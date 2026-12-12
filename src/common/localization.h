@@ -7048,6 +7048,11 @@ enum class StringId : UINT {
     DupFRecycleUnknown = IDS_DUP_F_RECYCLE_UNKNOWN,
     TaskbarShowProgress = IDS_TASKBAR_SHOW_PROGRESS,
     TaskbarTaskCount = IDS_TASKBAR_TASK_COUNT,
+    PickerQuickName = IDS_PICKER_QUICK_NAME,
+    PickerSuggestCopy = IDS_PICKER_SUGGEST_COPY,
+    PickerSuggestTimestamp = IDS_PICKER_SUGGEST_TIMESTAMP,
+    PickerSuggestFolder = IDS_PICKER_SUGGEST_FOLDER,
+    PickerSuggestStartVersion = IDS_PICKER_SUGGEST_START_VERSION,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

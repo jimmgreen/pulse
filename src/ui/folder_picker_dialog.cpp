@@ -189,6 +189,8 @@ constexpr UINT_PTR kSharedPlacesTimer = 0x504c;
 constexpr UINT_PTR kSaveDraftTimer = 0x5051;
 constexpr UINT_PTR kImageDimensionsTimer = 0x5052;
 constexpr UINT_PTR kBandizipReloadTimer = 0x5054;
+constexpr UINT_PTR kCutClipboardTimer = 0x5055;
+constexpr UINT_PTR kResumePaintTimer = 0x5056;
 constexpr UINT_PTR kJumpContextTimer = 0x504d;
 constexpr UINT kCustomUpdateMessage = WM_APP + 5;
 constexpr UINT kTextUpdateMessage = WM_APP + 11;
@@ -647,10 +649,6 @@ public:
         loader_ = std::make_unique<PickerLoader>(hwnd_, kListingMessage, kValidationMessage,
             spec_.on_dialog_event ? kFolderCommitMessage : 0, kSaveDirectoriesMessage, spec_.enable_save_followup);
         if (!spec_.navigation_root.empty()) navigation_root_.Set(hwnd_, kNavigationRootListingMessage, spec_.navigation_root, options_);
-        if (!IsolatedPickerClipboard()) AddClipboardFormatListener(hwnd_);
-        PickerProofPhase("clipboard-before");
-        if (!IsolatedPickerClipboard()) ReadCutClipboard();
-        PickerProofPhase("clipboard-after");
         initial_load_ = true;
         if (spec_.on_dialog_event) {
             // The actual window exists, but no folder has been committed yet.
@@ -715,6 +713,10 @@ public:
             if (notified != S_OK) { native_error_ = ERROR_FUNCTION_FAILED; NoteFailure(native_error_, "on-ready-rejected"); done_ = true; }
         }
 
+        if (!done_ && !IsolatedPickerClipboard()) {
+            AddClipboardFormatListener(hwnd_);
+            ScheduleCutClipboard();
+        }
         if (!done_ && pending_submit_) PostMessageW(hwnd_, WM_COMMAND, IDOK, 0);
         PickerProofPhase("modal-loop-enter");
         MSG message{};
@@ -1058,6 +1060,9 @@ private:
                 }
                 TranslateMessage(&message); DispatchMessageW(&message);
                 if (StopEmbeddedInitialization()) return false;
+                // A verified folder is sufficient for the first frame. Leave a
+                // queued listing and unrelated host messages to the modal loop.
+                if (!embedded_folder_pending_ && pending_navigation_.empty()) break;
             }
         }
         return !StopEmbeddedInitialization();
@@ -4010,6 +4015,10 @@ private:
             };
         }
         pane.entries.clear();
+        // The loader already filtered the snapshot. A non-empty filter_text
+        // would ask the main list for a second index map on populated rows.
+        pane.filter_text = entries_.empty() && !waiting_ && error_.empty() && !new_folder_draft_
+            ? options_.search : std::wstring{};
         pane.is_file_system = !current_.empty();
         pane.can_go_back = vm_.can_go_back;
         pane.can_go_forward = vm_.can_go_forward;
@@ -4128,6 +4137,7 @@ private:
                                    ? vm_.hover_control_index : -1;
     }
 
+
     static std::wstring PickerLeafName(const std::wstring& path) {
         std::wstring name = path::FriendlyPathText(path);
         while (name.size() > 3 && name.back() == L'\\') name.pop_back();
@@ -4212,17 +4222,8 @@ private:
             save_draft_key_ = key; ++save_draft_generation_; save_draft_probe_.Cancel(); save_draft_result_.reset();
             save_draft_path_ = target.state == SaveTargetState::Resolved ? target.path : std::wstring();
             save_draft_due_ = save_draft_path_.empty() ? 0 : GetTickCount64() + 180;
-            SYSTEMTIME local{}; GetLocalTime(&local); wchar_t date[16]{};
-            swprintf_s(date, L"%04u-%02u-%02u", local.wYear, local.wMonth, local.wDay);
-            save_name_suggestions_ = BuildSaveNameSuggestions(filename_text_, spec_.filename, date);
-            chrome_.save_suggestions.clear();
-            for (const auto& suggestion : save_name_suggestions_) {
-                const auto id = suggestion.kind == SaveNameSuggestionKind::Version ? l10n::StringId::PickerSuggestVersion :
-                    suggestion.kind == SaveNameSuggestionKind::Date ? l10n::StringId::PickerSuggestDate :
-                    suggestion.kind == SaveNameSuggestionKind::Original ? l10n::StringId::PickerSuggestOriginal : l10n::StringId::PickerSuggestRemoveCopy;
-                PickerOptionChip chip; chip.text = PickerLeafName(suggestion.filename) + L" · " + l10n::Get(id);
-                chip.label = suggestion.filename; chrome_.save_suggestions.push_back(std::move(chip));
-            }
+            if (filename_text_ != suggested_name_) save_name_undo_.clear();
+            RefreshNamingActions();
         }
         UpdateSaveWarning(target);
         chrome_.save_actions_enabled = !waiting_ && !validating_ && !operating_ && !done_ && !chrome_.overwrite_pending;
@@ -4246,15 +4247,59 @@ private:
         }
     }
 
+    static l10n::StringId NamingLabel(SaveNameSuggestionKind kind) {
+        using Kind = SaveNameSuggestionKind;
+        using Id = l10n::StringId;
+        switch (kind) {
+        case Kind::Version: return Id::PickerSuggestVersion;
+        case Kind::StartVersion: return Id::PickerSuggestStartVersion;
+        case Kind::Date: return Id::PickerSuggestDate;
+        case Kind::Copy: return Id::PickerSuggestCopy;
+        case Kind::Timestamp: return Id::PickerSuggestTimestamp;
+        case Kind::Folder: return Id::PickerSuggestFolder;
+        case Kind::Undo: return Id::Undo;
+        case Kind::Original: return Id::PickerSuggestOriginal;
+        case Kind::RemoveCopy: return Id::PickerSuggestRemoveCopy;
+        }
+        return Id::PickerQuickName;
+    }
+
+    void RefreshNamingActions() {
+        SYSTEMTIME local{}; GetLocalTime(&local);
+        wchar_t date[16]{}, clock[8]{};
+        swprintf_s(date, L"%04u-%02u-%02u", local.wYear, local.wMonth, local.wDay);
+        swprintf_s(clock, L"%02u%02u%02u", local.wHour, local.wMinute, local.wSecond);
+        const auto folder = PickerLeafName(current_);
+        const SaveNameActions actions{folder, clock, save_name_undo_.empty() ? std::wstring_view{} : save_name_undo_.back()};
+        save_name_suggestions_ = BuildSaveNameSuggestions(filename_text_, spec_.filename, date, &actions);
+        chrome_.save_suggestions.clear();
+        for (const auto& suggestion : save_name_suggestions_) {
+            PickerOptionChip chip;
+            chip.text = l10n::Get(NamingLabel(suggestion.kind));
+            chip.label = suggestion.filename;
+            chrome_.save_suggestions.push_back(std::move(chip));
+        }
+    }
+
     void ApplySaveSuggestion(size_t index) {
-        if (!chrome_.save_actions_enabled || index >= save_name_suggestions_.size()) return;
-        const auto filename = save_name_suggestions_[index].filename;
-        SetFilename(filename); InputChanged(filename_edit_); FocusFilename(); Relayout(); Invalidate();
+        if (!chrome_.save_actions_enabled || filename_ime_composing_ || index >= save_name_suggestions_.size()) return;
+        const auto suggestion = save_name_suggestions_[index];
+        if (suggestion.kind == SaveNameSuggestionKind::Undo) {
+            if (save_name_undo_.empty()) return;
+            save_name_undo_.pop_back();
+        } else {
+            if (save_name_undo_.size() == 16) save_name_undo_.erase(save_name_undo_.begin());
+            save_name_undo_.push_back(filename_text_);
+        }
+        suggested_name_ = suggestion.filename;
+        SetFilename(suggested_name_); InputChanged(filename_edit_); FocusFilename(); Relayout(); Invalidate();
     }
 
     void ShowSaveSuggestions() {
         if (!chrome_.save_actions_enabled) return;
         const auto key = save_draft_key_;
+        // Refresh the clock once on opening, then use the exact preview the user picked.
+        RefreshNamingActions();
         std::vector<FluentMenuItem> items;
         for (size_t i = 0; i < chrome_.save_suggestions.size(); ++i) {
             FluentMenuItem item; item.command = static_cast<int>(i) + 1;
@@ -5587,6 +5632,28 @@ private:
         if (index >= folders.size() || folders[index].path.empty()) return;
         Navigate(folders[index].path, true);
         Invalidate();
+    }
+    void ShowOpenFolderMenu() {
+        // Preserve the displayed order and paths while the dropdown pumps messages.
+        const auto folders = chrome_.open_folders;
+        std::vector<FluentMenuItem> items;
+        items.reserve(folders.size());
+        for (size_t i = 0; i < folders.size(); ++i) {
+            FluentMenuItem item;
+            item.command = static_cast<int>(i) + 1;
+            item.text = folders[i].label;
+            item.detail = path::FriendlyPathText(folders[i].path);
+            item.checked = folders[i].active;
+            if (i < 9) item.shortcut = L"Alt+" + std::to_wstring(i + 1);
+            item.enabled = !folders[i].path.empty();
+            items.push_back(std::move(item));
+        }
+        if (items.empty()) return;
+        const int choice = TrackPickerDropdown(ScreenRect(chrome_layout_.open_folder_menu), std::move(items));
+        if (!done_ && choice > 0 && static_cast<size_t>(choice) <= folders.size()) {
+            Navigate(folders[static_cast<size_t>(choice - 1)].path, true);
+            Invalidate();
+        }
     }
     void UndoAutoJump() {
         if (spec_.auto_jump_from.empty()) return;
@@ -6928,8 +6995,25 @@ private:
 #endif
         }
         if (spec_.pulse_painted_plain_child) {
-            first_present_occluded_=present_hr==DXGI_STATUS_OCCLUDED && painted_frame_==0;
-            if(first_present_occluded_){PickerProofPhase("first-present-occluded-retry");return;}
+            first_present_occluded_ = present_hr == DXGI_STATUS_OCCLUDED && painted_frame_ == 0;
+            if (present_hr == DXGI_STATUS_OCCLUDED) {
+                if (first_present_occluded_) {
+                    PickerProofPhase("first-present-occluded-retry");
+                } else {
+                    // Losing visibility after a successful frame is not a failed Show.
+                    // Pause animation and require a full repaint when visible again.
+                    // Do not advance painted_frame_: submission still needs a real present.
+                    frame_pump_.Disarm();
+                    KillTimer(hwnd_, kMotionTimer);
+                    if (!resume_paint_pending_ && !IsIconic(hwnd_))
+                        resume_paint_pending_ = SetTimer(hwnd_, kResumePaintTimer, 200, nullptr) != 0;
+                }
+                return;
+            }
+            if (resume_paint_pending_) {
+                KillTimer(hwnd_, kResumePaintTimer);
+                resume_paint_pending_ = false;
+            }
             if (present_hr != S_OK) {
                 PickerProofResult("strict-present-state-is-recovery", present_hr, ERROR_SUCCESS, compositor_.NeedsRecovery());
                 failure_hr_ = present_hr; FailPaintedEdit(ERROR_FUNCTION_FAILED, "strict-present"); return;
@@ -7097,7 +7181,10 @@ private:
                 repaint |= hover_preview_.view.slow;
             }
         } else if (!hover_preview_.view.path.empty()) repaint |= ClearHoverPreview("hover-nonrow");
-        if (hit.chrome >= kPickOpenFolderBase && hit.chrome < kPickJumpPanel) {
+        if (hit.chrome >= kPickSaveSuggestionBase && hit.chrome < kPickSaveSuggestionBase + 4) {
+            const size_t index = static_cast<size_t>(hit.chrome - kPickSaveSuggestionBase);
+            if (index < chrome_.save_suggestions.size()) vm_.tooltip_text = chrome_.save_suggestions[index].label;
+        } else if (hit.chrome >= kPickOpenFolderBase && hit.chrome < kPickJumpPanel) {
             const auto index = static_cast<size_t>(hit.chrome - kPickOpenFolderBase);
             if (index < chrome_.open_folders.size()) vm_.tooltip_text = path::FriendlyPathText(chrome_.open_folders[index].path);
         } else if (hit.chrome == kPickLastLocation) {
@@ -8059,11 +8146,56 @@ private:
         Invalidate();
     }
 
-    void ReadCutClipboard() {
-        ops::ClipboardData clipboard;
-        cut_paths_.clear();
-        if (ops::ReadClipboard(clipboard) && clipboard.cut) cut_paths_ = std::move(clipboard.paths);
-        Invalidate();
+    void ScheduleCutClipboard() {
+        if (done_ || !hwnd_) return;
+        if (!cut_paths_.empty()) {
+            cut_paths_.clear();
+            Invalidate();
+        }
+        if (cut_read_.valid() || IsClipboardFormatAvailable(CF_HDROP))
+            SetTimer(hwnd_, kCutClipboardTimer, 30, nullptr);
+    }
+
+    void PollCutClipboard() {
+        using namespace std::chrono_literals;
+        if (cut_read_.valid() && cut_read_.wait_for(0ms) != std::future_status::ready) return;
+        KillTimer(hwnd_, kCutClipboardTimer);
+        if (done_) return;
+        const DWORD sequence = GetClipboardSequenceNumber();
+        if (cut_read_.valid()) {
+            auto result = cut_read_.get();
+            if (cut_sequence_ == sequence) {
+                if (result.cut && result.sequence == sequence && !result.paths.empty()) {
+                    cut_paths_ = std::move(result.paths);
+                    Invalidate();
+                }
+                return;
+            }
+        }
+        if (!IsClipboardFormatAvailable(CF_HDROP)) return;
+        // A clipboard owner can delay rendering its file list. Never wait for
+        // that application on input or close, and never send to a retired HWND.
+        try {
+            static auto* budget = new PreviewResourceBudget(2);
+            auto lease = budget->TryAcquire();
+            if (!lease) return;
+            std::packaged_task<ops::ClipboardData()> read([sequence, lease = std::move(lease)] {
+                (void)lease;
+                ops::ClipboardData data;
+                try {
+                    for (int i = 0; i < 10; ++i) {
+                        if (ops::TryReadClipboardFiles(data, sequence) != ops::ClipboardFileRead::Busy) break;
+                        Sleep(10);
+                    }
+                } catch (...) { return ops::ClipboardData{}; }
+                return data;
+            });
+            auto future = read.get_future();
+            std::thread(std::move(read)).detach();
+            cut_sequence_ = sequence;
+            cut_read_ = std::move(future);
+            SetTimer(hwnd_, kCutClipboardTimer, 30, nullptr);
+        } catch (...) { /* Cut highlighting is optional. */ }
     }
 
     bool CanPaste() const {
@@ -8343,7 +8475,7 @@ private:
 
     std::vector<int> FocusOrder() const {
         if (chrome_.overwrite_pending) return {kPickRename, kPickOverwriteReplace, kPickCancel};
-        std::vector<int> order = {kPickAddress, kPickSearch, kPickList};
+        std::vector<int> order = {kPickAddress, kPickList};
         if (chrome_.pulse_selection_enabled && !chrome_.pulse_selection.empty()) {
             for (size_t i = 0; i < chrome_layout_.pulse_items.size(); ++i)
                 if (chrome_.pulse_selection[i].enabled && chrome_layout_.pulse_items[i].right > chrome_layout_.pulse_items[i].left)
@@ -8405,7 +8537,6 @@ private:
         chrome_.show_focus = true;
         if (address_editing_ && next != kPickAddress) EndAddressEdit(false);
         if (next == kPickAddress) { BeginAddressEdit(); return; }
-        if (next == kPickSearch) { BeginSearch(); return; }
         if (next == kPickFilename) { FocusFilename(); return; }
         if (next == kLegacyChildFocus) { focus_ = next; legacy_child_.Focus(hwnd_, direction < 0); return; }
         focus_ = next;
@@ -8506,10 +8637,21 @@ private:
             return;
         }
         // The jump strip (its chip ids sit inside the selection-tag range, so first).
+        if (id == kPickOpenFolderMenu) { ShowOpenFolderMenu(); return; }
         if (id == kPickOpenScrollLeft || id == kPickOpenScrollRight) {
-            const float vp_dip = (chrome_layout_.open_viewport.right - chrome_layout_.open_viewport.left) / std::max(0.5f, scale_);
-            const float step = std::max(140.0f, vp_dip * 0.6f);
-            ScrollOpenStrip(id == kPickOpenScrollLeft ? -step : step);
+            // Page to the first clipped folder, keeping its name and shortcut together.
+            const auto& vp = chrome_layout_.open_viewport;
+            const bool forward = id == kPickOpenScrollRight;
+            float shift = forward ? vp.right - vp.left : vp.left - vp.right;
+            for (const auto& chip : chrome_layout_.open_chips) {
+                if (forward && chip.right > vp.right + 0.5f && chip.left > vp.left + 0.5f) {
+                    shift = chip.left - vp.left;
+                    break;
+                }
+                if (!forward && chip.left < vp.left - 0.5f && chip.right < vp.right - 0.5f)
+                    shift = chip.right - vp.right;
+            }
+            ScrollOpenStrip(shift / std::max(0.5f, scale_));
             return;
         }
         if (id >= kPickOpenFolderBase && id < kPickJumpPanel) { JumpToOpenFolder(static_cast<size_t>(id - kPickOpenFolderBase)); return; }
@@ -8949,7 +9091,7 @@ private:
         case R::NavRefresh: Reload(); return;
         case R::AddressBar: BeginAddressEdit(); return;
         case R::BreadcrumbSegment:
-            if (double_click) { BeginAddressEdit(); return; }
+            if (double_click || SamePickerPath(hit.path, current_)) { BeginAddressEdit(); return; }
             if (address_editing_) EndAddressEdit(false);
             Navigate(hit.path, true);
             return;
@@ -9040,6 +9182,12 @@ private:
         case R::PaneViewButton: ShowViewMenu(hit.control_bounds.right > hit.control_bounds.left
                                                  ? hit.control_bounds
                                                  : renderer_.PaneViewButtonRect(PaneBounds()));
+            return;
+        case R::FilterEmptyAction:
+            if (hit.index == 1) {
+                EndAddressEdit(false);
+                ExitSearch();
+            }
             return;
         case R::PaneEmptyNewFolder: NewFolder(); return;
         case R::SidebarItem:
@@ -9410,6 +9558,7 @@ private:
             result.middle_file = test_middle_file_;
             wcsncpy_s(result.middle_path, test_middle_path_.c_str(), _TRUNCATE);
             if (!chrome_layout_.open_chips.empty()) result.middle_open_folder = rect(chrome_layout_.open_chips.front());
+            result.open_folder_menu = rect(chrome_layout_.open_folder_menu);
             result.pulse_use = rect(chrome_layout_.pulse_use);
             result.pulse_more = rect(chrome_layout_.pulse_more);
             result.pulse_count = static_cast<unsigned>(chrome_.pulse_selection.size());
@@ -9834,7 +9983,7 @@ private:
             if (HIWORD(wparam) == EN_CHANGE) InputChanged(reinterpret_cast<HWND>(lparam));
             return 0;
         case WM_CLIPBOARDUPDATE:
-            if (!IsolatedPickerClipboard()) ReadCutClipboard();
+            if (!IsolatedPickerClipboard()) ScheduleCutClipboard();
             return 0;
         case kExternalNavigationMessage:
             if (!done_ && !embedded_callback_depth_ && !external_navigation_ && !waiting_ && !external_navigation_queue_.empty()) {
@@ -10055,6 +10204,14 @@ private:
             hover_preview_.Receive(PickerLoader::Take(lparam));
             InvalidateFrame(); return 0;
         case WM_TIMER:
+            if (wparam == kResumePaintTimer) {
+                if (!resume_paint_pending_) return 0;
+                KillTimer(hwnd_, kResumePaintTimer);
+                resume_paint_pending_ = false;
+                if (!done_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) InvalidateFrame();
+                return 0;
+            }
+            if (wparam == kCutClipboardTimer) { PollCutClipboard(); return 0; }
             if (search_due_ && wparam != kSearchTimer && GetTickCount64() >= search_due_) ApplySearchNow();
             if (wparam == kBandizipReloadTimer) { ConsumeBandizipReload(true); return 0; }
             if (wparam == kImageDimensionsTimer) { if (image_dimensions_.Changed()) Invalidate(); return 0; }
@@ -10569,6 +10726,7 @@ private:
     bool basic_picker_rendering_ = false;
     bool initial_frame_prepared_ = false;
     bool first_present_occluded_=false;
+    bool resume_paint_pending_ = false;
     bool first_present_retrying_=false;
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
@@ -10588,6 +10746,8 @@ private:
     uint64_t filter_motion_start_ = 0;
     std::wstring reload_notice_;
     std::vector<std::wstring> cut_paths_;
+    std::future<ops::ClipboardData> cut_read_;
+    DWORD cut_sequence_ = 0;
     HFONT font_ = nullptr;
     HFONT rename_font_ = nullptr;
     HBRUSH edit_brush_ = nullptr;
@@ -10667,6 +10827,8 @@ private:
     ULONGLONG save_draft_due_ = 0;
     bool save_name_invalid_ = false;
     std::vector<SaveNameSuggestion> save_name_suggestions_;
+    std::vector<std::wstring> save_name_undo_;
+    std::wstring suggested_name_;
     bool counts_valid_ = false;           // the open filter bar's counts, from the last listing
     std::vector<uint32_t> filter_counts_;
     std::array<uint32_t, kPickerCategoryCount> category_counts_{};

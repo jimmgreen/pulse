@@ -206,7 +206,7 @@ void QueryDialogBrokerRunning(bool& running, DWORD& error) noexcept {
 }
 }
 struct DialogManagementController::State {
-    struct Command {DialogManagementOperation operation;uint64_t generation;std::wstring path;std::string digest;dialog_diagnostics::ReproductionWindow reproduction;};
+    struct Command {DialogManagementOperation operation;uint64_t generation;std::wstring path;std::string digest;dialog_diagnostics::ReproductionWindow reproduction;dialog_history::RecordKey record_key;};
     std::mutex mutex;std::condition_variable cv;
     HWND host=nullptr;UINT wake=0;bool stopping=false;uint64_t generation=0;
     std::deque<Command> commands;std::vector<DialogManagementResult> results;
@@ -672,12 +672,9 @@ struct DialogManagementController::State {
             history_loaded=true;
         }
         if(command.operation==DialogManagementOperation::ClearHistory) {
-            // "all", or "<image id>:<reason>" of one record.
-            const bool all=command.path==L"all";
-            wchar_t* end=nullptr;
-            const uint64_t id=all ? 0 : wcstoull(command.path.c_str(),&end,10);
-            const uint32_t reason=!all && end && *end==L':' ? static_cast<uint32_t>(wcstoul(end+1,nullptr,10)) : 0;
-            if(all || id) dialog_history::ForgetRecords(history,all,id,static_cast<dialog_history::Reason>(reason));
+            if (command.path.empty()) dialog_history::ForgetRecord(history, command.record_key);
+            else dialog_history::ForgetRecords(history, command.path == L"all",
+                command.record_key.app_image_id, command.record_key.reason);
         }
         // No PID-only historical joins. The collector requires producer identity.
         // New managed events also use the bounded global runtime log.
@@ -1003,9 +1000,10 @@ DialogManagementController::DialogManagementController(HWND host,UINT wake,std::
 DialogManagementController::~DialogManagementController(){
     std::lock_guard lock(state_->mutex);state_->stopping=true;state_->host=nullptr;state_->commands.clear();state_->results.clear();++state_->generation;state_->cv.notify_one();
 }
-uint64_t DialogManagementController::Submit(DialogManagementOperation operation,std::wstring path,std::string digest,dialog_diagnostics::ReproductionWindow reproduction){
+uint64_t DialogManagementController::Submit(DialogManagementOperation operation,std::wstring path,std::string digest,
+    dialog_diagnostics::ReproductionWindow reproduction,dialog_history::RecordKey record_key){
     std::lock_guard lock(state_->mutex);const auto generation=++state_->generation;
-    state_->commands.clear();state_->results.clear();state_->commands.push_back({operation,generation,std::move(path),std::move(digest),reproduction});state_->cv.notify_one();return generation;
+    state_->commands.clear();state_->results.clear();state_->commands.push_back({operation,generation,std::move(path),std::move(digest),reproduction,record_key});state_->cv.notify_one();return generation;
 }
 uint64_t DialogManagementController::SelectBundle(std::wstring path,std::string digest){return Submit(DialogManagementOperation::SelectBundle,std::move(path),std::move(digest));}
 uint64_t DialogManagementController::SelectApplication(std::wstring path){return Submit(DialogManagementOperation::SelectApplication,std::move(path));}
@@ -1025,7 +1023,11 @@ uint64_t DialogManagementController::ExportFeedback(dialog_diagnostics::Reproduc
 uint64_t DialogManagementController::PollHistory(bool refresh_running_applications){return Submit(DialogManagementOperation::PollHistory,refresh_running_applications ? L"refresh-running" : L"");}
 uint64_t DialogManagementController::ResumePaused(std::wstring basename){return basename.empty() ? 0 : Submit(DialogManagementOperation::ResumePaused,std::move(basename));}
 uint64_t DialogManagementController::ClearHistory(bool all,uint64_t app_image_id,uint32_t reason){
-    return Submit(DialogManagementOperation::ClearHistory,all ? std::wstring(L"all") : std::to_wstring(app_image_id)+L":"+std::to_wstring(reason));
+    return Submit(DialogManagementOperation::ClearHistory, all ? L"all" : L"legacy", {}, {},
+        {app_image_id, static_cast<dialog_history::Reason>(reason)});
+}
+uint64_t DialogManagementController::ClearHistory(dialog_history::RecordKey key){
+    return Submit(DialogManagementOperation::ClearHistory, {}, {}, {}, key);
 }
 uint64_t DialogManagementController::Refresh(){return Submit(DialogManagementOperation::Refresh);}
 uint64_t DialogManagementController::Disable(std::wstring path){return Submit(DialogManagementOperation::Disable,std::move(path));}

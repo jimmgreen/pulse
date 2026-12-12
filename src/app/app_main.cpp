@@ -4889,6 +4889,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 EnsureOperationWindow(*s);
                 StartTagRules(hwnd);   // 自动规则 watch while Pulse runs
                 if (!s->isolatedTest && !s->shot.active) {
+                    s->worker.EnqueueIo([] { app::SeedPickerStandby(); });
                     app::watch_legacy_delivery.store(true);
                     s->worker.EnqueueIo([] { app::watch_legacy_delivery.store(app::RetryLegacyDeliveryMaintenance(false)); });
                     SetTimer(hwnd, app::kLegacyDeliveryTimer, app::kLegacyDeliveryIntervalMs, nullptr);

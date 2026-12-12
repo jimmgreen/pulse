@@ -18,9 +18,7 @@ std::wstring_view ExtensionView(const std::wstring& name) {
     return std::wstring_view(name).substr(dot + 1);
 }
 
-int ExtensionCompare(const std::wstring& a, const std::wstring& b) {
-    const std::wstring_view ea = ExtensionView(a);
-    const std::wstring_view eb = ExtensionView(b);
+int ExtensionCompare(std::wstring_view ea, std::wstring_view eb) {
     const size_t n = std::min(ea.size(), eb.size());
     for (size_t i = 0; i < n; ++i) {
         const wint_t ca = std::towlower(ea[i]);
@@ -266,10 +264,11 @@ bool Less(const fs::DirEntry& a, const fs::DirEntry& b, ui::SortColumn col,
         if (cmp == 0) cmp = ItemNameCompare(a, b, na, nb);
         break;
     case ui::SortColumn::Type: {
-        // Drive rows have no extension; their type is the drive kind.
+        // Folders have no extension, including when mixed with regular files.
         cmp = a.drive_type != 0 && b.drive_type != 0
             ? static_cast<int>(a.drive_type) - static_cast<int>(b.drive_type)
-            : ExtensionCompare(a.name, b.name);
+            : ExtensionCompare(a_folder ? std::wstring_view{} : ExtensionView(a.name),
+                               b_folder ? std::wstring_view{} : ExtensionView(b.name));
         if (cmp == 0) cmp = ItemNameCompare(a, b, na, nb);
         break;
     }

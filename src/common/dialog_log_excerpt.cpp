@@ -11,6 +11,27 @@
 #include <vector>
 
 namespace pulse::dialog_diagnostics {
+bool ValidComponentVersion(std::string_view version) noexcept {
+    // The runtime logger writes the three numeric parts of PROJECT_VERSION.
+    for (unsigned part = 0; part < 3; ++part) {
+        const auto dot = version.find('.');
+        if ((dot == version.npos) != (part == 2)) return false;
+        const auto digits = version.substr(0, dot);
+        if (digits.empty() || digits.size() > 5 || (digits.size() > 1 && digits.front() == '0')) return false;
+        uint16_t value = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+        if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size()) return false;
+        if (dot != version.npos) version.remove_prefix(dot + 1);
+    }
+    return true;
+}
+
+bool KnownFailurePhase(std::string_view phase) noexcept {
+    return phase == "PROVIDER_SHOW_FAILED" || phase == "BRIDGE_RESPONSE_INVALID" ||
+        phase == "BRIDGE_RESULT_FAILED" || phase == "SHELL_ITEM_MATERIALIZE_FAILED" ||
+        phase == "CLOSE_REQUESTED" || phase == "UNHANDLED_EXCEPTION";
+}
+
 namespace {
 constexpr size_t kFiles = 8, kDirectoryEntries = 512, kTail = 256 * 1024, kRead = 1024 * 1024;
 constexpr size_t kLine = 8192, kLines = 4096, kRecords = 256, kOutput = 128 * 1024, kFileSize = 64 * 1024 * 1024;
@@ -167,9 +188,10 @@ constexpr Policy kPolicies[]{
     {"contract", "accepted category"}, {"pulse_show", "request"}, {"pulse_result", "request status hr flags count"},
     {"native_result", "hr request"},
     {"dialog_show_begin", "request dialog show_sequence process_arch entry_family launch_route dialog_kind"},
-    {"dialog_show_terminal", "request dialog show_sequence process_arch hr native_fallback provider_started ui_shown_known ui_shown entry_family launch_route dialog_kind terminal_status reason_name fallback_reason"}
+    {"dialog_show_terminal", "request dialog show_sequence process_arch hr native_fallback provider_started ui_shown_known ui_shown entry_family launch_route dialog_kind terminal_status reason_name fallback_reason failure_phase"}
 };
 bool Enum(std::string_view key, std::string_view value) {
+    if (key == "failure_phase") return KnownFailurePhase(value);
     if (key == "warning") return Word(value, "existing_target scan_incomplete none");
     if (key == "existing_target_managed") return value == "unknown";
     if (key == "stage") return Word(value, "initialize activation resolve validation");
@@ -208,6 +230,8 @@ std::string Filter(std::string_view line, bool managed, bool launcher, Summary& 
     const auto event = value.get_string("event");
     const Policy* policy = nullptr;
     for (const auto& item : kPolicies) if (item.event == event) { policy = &item; break; }
+    constexpr Policy bridge{"loaded_bridge", "pe_timestamp image_size"};
+    if (local && event == bridge.event && value.get_string("component") == "dialog_auto") policy = &bridge;
     if (!policy) { ++s.ignored; return {}; }
     const auto fields = Fields(Trim(line));
     const auto* data = value.find("data");
@@ -236,6 +260,10 @@ std::string Filter(std::string_view line, bool managed, bool launcher, Summary& 
         ",\"event\":" + Quote(event) + ",\"pid\":" + std::string(pid) + ",\"session\":" +
         ((managed || launcher) ? Quote(value.get_string("session")) : local ? Quote(session) : std::string(session));
     if (!managed && !launcher) result += ",\"utc\":" + Quote(value.get_string("utc")) + ",\"seq\":" + (local ? Quote(Get(fields,"seq")) : std::string(Get(fields, "seq")));
+    if (local && !managed && event == "dialog_show_terminal") {
+        const auto version = value.get_string("version");
+        if (ValidComponentVersion(version)) result += ",\"version\":" + Quote(version);
+    }
     for (const auto key : {"tid", "tick_ms", "severity"}) {
         const auto raw = Get(fields, key);
         if (Unsigned(raw, std::string_view(key) == "severity" ? 2 : std::string_view(key) == "tid" ? 0xffffffffu : (std::numeric_limits<uint64_t>::max)())) result += "," + Quote(key) + ":" + std::string(raw);
@@ -266,7 +294,7 @@ std::string Filter(std::string_view line, bool managed, bool launcher, Summary& 
                 if (field.second == "false" || field.second == "0") accepted = "false";
             } else if (parsed && parsed->is_string()) {
                 if (Enum(key, parsed->as_string())) accepted = Quote(parsed->as_string());
-            } else if (!Word(key, "warning existing_target_managed reason_name stage elevation_type_name token_type_name entry_family launch_route dialog_kind terminal_status fallback_reason") &&
+            } else if (!Word(key, "warning existing_target_managed reason_name stage elevation_type_name token_type_name entry_family launch_route dialog_kind terminal_status fallback_reason failure_phase") &&
                 Unsigned(field.second, Word(key, "dialog show_sequence call app_image_id") ? (std::numeric_limits<uint64_t>::max)() : 0xffffffffu)) {
                 if (!Word(key, "process_arch process_arch_bits") || field.second == "32" || field.second == "64") accepted = field.second;
             }

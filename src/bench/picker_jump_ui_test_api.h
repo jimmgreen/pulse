@@ -54,6 +54,7 @@ struct PickerJumpUiTest {
     bool middle_file = false;
     wchar_t middle_path[1024]{};
     RECT middle_open_folder{};
+    RECT open_folder_menu{};
     RECT filename{}, format_more{};
     RECT formats[64]{};
     int format_indices[64]{};

@@ -9,6 +9,7 @@
 #include <thread>
 #include <wrl/client.h>
 #include <propsys.h>
+#include <shlobj.h>
 
 using namespace pulse::shell_bridge;
 namespace wire = pulse::ipc::picker;
@@ -254,18 +255,47 @@ void ResolveRetry(const std::filesystem::path& folder) {
     }
 }
 void ShowDiagnostics(const std::filesystem::path& folder, const std::filesystem::path& fixture) {
-    const auto make_isolated = [](const FileDialogBridgeServices& services) {
+    const auto make_isolated = [](const FileDialogBridgeServices& services, DialogFactory kind = DialogFactory::Open) {
         using Entry = HRESULT (WINAPI*)(REFCLSID, REFIID, void**);
         static const auto module = LoadLibraryExW(L"comdlg32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         static const auto entry = module ? reinterpret_cast<Entry>(GetProcAddress(module, "DllGetClassObject")) : nullptr;
         ComPtr<IClassFactory> factory;
         ComPtr<IFileDialog> native, dialog;
-        HRESULT hr = entry ? entry(CLSID_FileOpenDialog, IID_PPV_ARGS(&factory)) : HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+        const auto& clsid = kind == DialogFactory::Open ? CLSID_FileOpenDialog : CLSID_FileSaveDialog;
+        HRESULT hr = entry ? entry(clsid, IID_PPV_ARGS(&factory)) : HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
         if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&native));
-        if (SUCCEEDED(hr)) hr = WrapNativeFileDialog(DialogFactory::Open, native.Get(), services, IID_PPV_ARGS(&dialog));
+        if (SUCCEEDED(hr)) hr = WrapNativeFileDialog(kind, native.Get(), services, IID_PPV_ARGS(&dialog));
         Check(hr == S_OK && dialog, "isolated system factory creates diagnostic wrapper");
         return dialog;
     };
+    for (const auto kind : {DialogFactory::Open, DialogFactory::Save}) {
+        Counters counts;
+        auto dialog = make_isolated(Services(counts, true), kind);
+        if (!dialog) return;
+        Check(Configure(dialog.Get(), folder, kind), "configure filter retry");
+        const COMDLG_FILTERSPEC types[] = {{L"Text", L"*.txt"}, {L"Images", L"*.png"}};
+        const HRESULT early = dialog->SetFileTypeIndex(2);
+        Check(early == E_FAIL, "early index preserves the system failure", early);
+        Check(dialog->SetFileTypes(2, types) == S_OK && dialog->SetFileTypeIndex(2) == S_OK,
+            "system accepts retry after installing filters");
+        Check(dialog->Show(nullptr) == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+            counts.native == 0 && counts.bridge == 1 && counts.last && counts.last->filter_index == 1 &&
+            counts.last->filters.size() == 2 && counts.last->filters[1].pattern == u"*.png",
+            "recovered filter selection reaches Pulse exactly once");
+    }
+    for (const auto kind : {DialogFactory::Open, DialogFactory::Save}) for (bool null_array : {false, true}) {
+        Counters counts;
+        auto dialog = make_isolated(Services(counts, true), kind);
+        if (!dialog) return;
+        COMDLG_FILTERSPEC unused{L"Text", L"*.txt"};
+        const HRESULT empty = dialog->SetFileTypes(0, null_array ? nullptr : &unused);
+        Check(null_array ? FAILED(empty) : empty == S_OK,
+            "system distinguishes null from a supplied zero-length filter array", empty);
+        Check(Configure(dialog.Get(), folder, kind), "configure after empty filter array");
+        Check(dialog->Show(nullptr) == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+            counts.native == (null_array ? 1 : 0) && counts.bridge == (null_array ? 0 : 1),
+            "only a rejected empty filter array forces native fallback");
+    }
     for (const bool verified : {false, true}) {
         Counters counts;
         auto services = Services(counts, verified);
@@ -309,6 +339,43 @@ void ShowDiagnostics(const std::filesystem::path& folder, const std::filesystem:
         Check(terminals.size() == 3 && terminals[0].accepted_result && !terminals[1].accepted_result && !terminals[2].accepted_result &&
             terminals[2].provider_started && !terminals[2].native_fallback && counts.native == 0,
             "cancel and failure never inherit prior result or replay native Show");
+        Check(terminals.size() == 3 && !terminals.back().FailedBeforeDispatch() &&
+            !terminals.back().ui_shown.has_value(), "unknown UI after dispatch cannot retry the legacy API");
+    }
+    {
+        Counters counts;
+        auto services = Services(counts, true);
+        services.access_policy = AccessPolicy::LocalOpenV1;
+        services.prefer_bridge = true;
+        auto dialog = make_isolated(services);
+        ComPtr<IShellItem> computer;
+        Check(dialog && SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&computer)) == S_OK &&
+            dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST |
+                FOS_DONTADDTORECENT | FOS_NOCHANGEDIR) == S_OK && dialog->SetFolder(computer.Get()) == S_OK &&
+            dialog->Show(nullptr) == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+            counts.bridge == 1 && counts.native == 0 && counts.last && counts.last->initial_directory == u"pulse:computer" &&
+            (counts.last->options & wire::ValidateLocalOpenAccessV1) && (counts.last->options & wire::AllowMultiSelect),
+            "real This PC Shell item reaches multi-open bridge once, cancellation stays terminal");
+    }
+    for (const auto factory : {DialogFactory::Open, DialogFactory::Save}) {
+        Counters counts;
+        auto services = Services(counts, true);
+        FileDialogShowObservation terminal;
+        services.observe_show = [&](bool begin, const auto& value) { if (!begin) terminal = value; };
+        services.run_bridge = [&](const wire::Message& request, HWND, HANDLE) {
+            ++counts.bridge;
+            wire::Response failed;
+            failed.operation = std::get<wire::Request>(request.body).operation;
+            failed.status = wire::Status::Failed;
+            failed.error_source = wire::ErrorSource::Win32;
+            failed.error_code = ERROR_BROKEN_PIPE;
+            return wire::Message{request.request_id, std::move(failed)};
+        };
+        auto dialog = make_isolated(services, factory);
+        Check(Configure(dialog.Get(), folder, factory) && dialog->Show(nullptr) == HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE) &&
+            counts.bridge == 1 && !counts.native && !terminal.FailedBeforeDispatch() &&
+            terminal.failure_phase == FileDialogShowFailurePhase::BridgeResultFailed,
+            "lost reply after Open or Save is terminal, without a second dialog");
     }
     {
         Counters counts;

@@ -2,6 +2,7 @@
 #include "dialog_management_ui.h"
 #include "dialog_api_probe.h"
 #include "dialog_management_controller.h"
+#include "picker_host_mode.h"
 #include "dialog_pack.h"
 #include "dialog_pack_ui.h"
 #include "../common/text_format.h"
@@ -354,8 +355,10 @@ void DialogManagementReady(AppState& s) {
             else if(current->snapshot.diagnostics_raw_incomplete)
                 current->notice+=L"\n"+l10n::Get(I::StartupDiagnosticsPartialRawLogs);
         }
-        if(operation==app::DialogManagementOperation::EnableAuto && !current->error)
+        if(operation==app::DialogManagementOperation::EnableAuto && !current->error) {
             current->notice=l10n::Get(I::StartupDialogsEnabledHint);
+            if (!s.isolatedTest && !s.shot.active) s.worker.EnqueueIo([] { app::SeedPickerStandby(); });
+        }
         // Turned off (also as part of restore): take the shared bridge away too, so a
         // machine where nobody uses Pulse dialogs keeps no broker service or hook DLLs.
         // A bridge that setup deployed stays until uninstall: turning takeover back on
@@ -510,7 +513,8 @@ void DialogManagementAction(AppState& s,int action) {
     }
     if(action==16 || (action>=100 && action<100+12)) {
         // 16 clears every record; 100+i deletes the i-th listed row, or resumes a paused program.
-        bool all=action==16;uint64_t id=0;uint32_t reason=0;
+        const bool all=action==16;
+        dialog_history::RecordKey key;
         if(!all) {
             // The rows as drawn: restart rows, paused programs, then records newest first.
             ui::WindowViewModel listed;FillHistoryVm(current->snapshot,listed);
@@ -527,10 +531,13 @@ void DialogManagementAction(AppState& s,int action) {
             for(const auto& record:current->snapshot.history.records) recent.push_back(&record);
             std::stable_sort(recent.begin(),recent.end(),[](const auto* a,const auto* b){return a->last_utc>b->last_utc;});
             if(index<restart || index-restart>=recent.size()) return;
-            id=recent[index-restart]->app_image_id;reason=static_cast<uint32_t>(recent[index-restart]->reason);
+            key=recent[index-restart]->Key();
         }
         current->refreshing=false;current->notice.clear();
-        try {current->generation=current->controller->ClearHistory(all,id,reason);current->busy=current->generation!=0;}
+        try {
+            current->generation=all ? current->controller->ClearHistory(true) : current->controller->ClearHistory(key);
+            current->busy=current->generation!=0;
+        }
         catch(...) {current->snapshot.history_error=ERROR_NOT_ENOUGH_MEMORY;}
         Redraw(s);return;
     }

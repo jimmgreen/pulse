@@ -2,6 +2,7 @@
 #include "../common/decode_memory_budget.h"
 #include "../ui/preview_resource_budget.h"
 #include "../ui/thumbnail_cache.h"
+#include "../ui/thumbnail_scroll.h"
 #include "../ui/thumbnail_pack_store.h"
 #include "../ui/thumbnail_retry_timer.h"
 #include "../ui/thumbnail_artwork_layout.h"
@@ -736,6 +737,15 @@ struct ThumbnailCacheTestAccess {
             std::printf("[%s] %s\n", value ? "PASS" : "FAIL", name);
             ok &= value;
         };
+        ThumbnailScroll scroll;
+        check(!scroll.Update(1, 0, 48, 2048, 100) && scroll.Update(1, 48, 48, 2048, 116) &&
+              scroll.Update(1, 96, 48, 2048, 132) && scroll.Update(1, 96, 48, 2048, 155) &&
+              !scroll.Update(1, 96, 48, 2048, 156) && !scroll.Update(1, 96, 48, 2048, 164),
+              "continuous 16 ms scrolling settles at 24 ms before a third frame can be missed");
+        check(scroll.Update(1, 144, 48, 2048, 182) && scroll.Update(1, 144, 48, 2048, 256) &&
+              !scroll.Update(1, 144, 48, 2048, 257), "slow input retains bounded glide grace");
+        check(!scroll.Update(2, 0, 48, 2048, 258) && !scroll.Update(2, 48, 48, 255, 274) &&
+              !scroll.Update(2, 49, 48, 2048, 290), "context changes, small folders and slow steps use full quality");
         ThumbnailCache cache;
         cache.SetParallelism(4);
         const auto add = [&](const std::wstring& key, uint64_t frame, uint64_t order, bool details = false) {
@@ -750,7 +760,7 @@ struct ThumbnailCacheTestAccess {
         check(cache.queue_.size() == 120, "one-frame grace preserves quick reverse scrolling");
         cache.AdvanceFrame();
         // Refresh visible requests as Draw does, including both panes.
-        for (int i = 0; i < 8; ++i) cache.wanted_[L"old" + std::to_wstring(i)] = {3, i};
+        for (uint64_t i = 0; i < 8; ++i) cache.wanted_[L"old" + std::to_wstring(i)] = {3, i};
         cache.AdvanceFrame();
         const auto retained = cache.queue_.size();
         std::printf("[MEASURE] scroll backlog before=120 retained=%zu dropped=%zu\n", retained, 120 - retained);
@@ -762,11 +772,11 @@ struct ThumbnailCacheTestAccess {
         const auto ahead_key = cache.Key(ahead_path, 128, 1, 1);
         add(ahead_key, 1, 1);
         cache.Prefetch(ahead_path, 0, 128, 1, 1, 1);
-        check(cache.wanted_.at(ahead_key).first == 0, "offscreen item entering prefetch range stays wanted");
+        check(cache.wanted_.at(ahead_key).frame == 0, "offscreen item entering prefetch range stays wanted");
         const auto visible_key = cache.Key(L"visible.png", 128, 1, 1);
         add(visible_key, cache.frame_, 1);
         cache.Prefetch(L"visible.png", 0, 128, 1, 1, 1);
-        check(cache.wanted_.at(visible_key).first == cache.frame_, "other pane prefetch cannot demote visible work");
+        check(cache.wanted_.at(visible_key).frame == cache.frame_, "other pane prefetch cannot demote visible work");
         add(L"prefetch", 0, 1);
         add(L"details", 1, 0, true);
         cache.AdvanceFrame();
@@ -786,6 +796,77 @@ struct ThumbnailCacheTestAccess {
         single.wanted_[request.key] = {1, 0};
         for (int i = 0; i < 5; ++i) single.AdvanceFrame();
         check(single.queue_.size() == 1, "non-grid queues keep their lifecycle");
+        return ok;
+    }
+
+    static bool GridRetentionRegression() {
+        ThumbnailCache cache(72u << 20, 1024);
+        cache.SetParallelism(4);
+        bool ok = true;
+        const auto check = [&](bool result, const char* label) {
+            std::printf("[%s] %s\n", result ? "PASS" : "FAIL", label);
+            ok &= result;
+        };
+        const auto store = [&](const wchar_t* key) {
+            ThumbnailCache::Request request;
+            request.key = key;
+            request.epoch = cache.epoch_.load();
+            ThumbnailCache::Item item;
+            item.kind = ipc::PreviewContentKind::Bitmap;
+            item.cost = 4u << 20;
+            cache.wanted_[key] = {1, 1};
+            ok &= cache.StoreResult(request, std::move(item));
+        };
+        const auto frame = [&](HWND window, const wchar_t* visible, const wchar_t* ahead = nullptr) {
+            cache.AdvanceFrame(window);
+            auto& interest = cache.interests_.at(window);
+            if (visible) {
+                interest.drawing.insert(visible);
+                interest.drawing_visible.insert(visible);
+            }
+            if (ahead) interest.drawing.insert(ahead);
+            cache.EndInterestFrame();
+        };
+        const HWND a = reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+        const HWND b = reinterpret_cast<HWND>(static_cast<uintptr_t>(2));
+        for (const auto* key : {L"old", L"near1", L"near2", L"a", L"b", L"ahead"}) store(key);
+        check(cache.wanted_.empty(), "completed grid requests release their scheduling ranks");
+        frame(b, L"b");
+        frame(a, L"a", L"ahead");
+        const auto changed = cache.last_grid_change_ms_;
+        cache.last_grid_change_ms_ = 1;
+        frame(a, L"a");
+        check(cache.last_grid_change_ms_ == 1 && cache.WantedByWindowLocked(L"ahead"),
+              "unchanged redraw preserves adjacent prefetch without restarting the idle timer");
+        cache.last_grid_change_ms_ = changed;
+        check(cache.TrimGridWorkingSet(changed + 9999, false) == 0 && cache.items_.size() == 6,
+              "active scrolling keeps recently seen tiles within the normal budget");
+        check(cache.TrimGridWorkingSet(changed + 10000, false) == (4u << 20) &&
+              !cache.items_.contains(L"old") && cache.items_.contains(L"ahead"),
+              "short idle drops the farthest tile before next-screen images");
+        check(cache.TrimGridWorkingSet(changed + 30000, false) == (12u << 20) &&
+              cache.items_.size() == 2 && cache.items_.contains(L"a") && cache.items_.contains(L"b"),
+              "long idle keeps both windows sharp and frees speculative tiles");
+        store(L"pending"); store(L"upload"); store(L"new"); store(L"unused");
+        cache.pending_.insert(L"pending");
+        cache.items_.at(L"upload").upload_token = 7;
+        cache.AdvanceFrame(a, false);
+        auto& partial = cache.interests_.at(a);
+        partial.drawing.insert(L"new");
+        partial.drawing_visible.insert(L"new");
+        check(cache.TrimGridWorkingSet(GetTickCount64(), true) == (4u << 20) &&
+              !cache.items_.contains(L"unused") && cache.items_.size() == 5,
+              "pressure frees offscreen tiles during a partial frame without dropping in-flight work");
+        cache.EndInterestFrame();
+        cache.pending_.clear();
+        cache.items_.at(L"upload").upload_token = 0;
+        frame(a, L"new");
+        check(!cache.WantedByWindowLocked(L"ahead") && !cache.WantedByWindowLocked(L"a"),
+              "a real viewport change retires the previous range");
+        frame(a, nullptr);
+        cache.RemoveNotifyWindow(b);
+        cache.TrimGridWorkingSet(GetTickCount64(), true);
+        check(cache.items_.empty() && cache.cache_bytes_ == 0, "empty grid releases all completed tiles");
         return ok;
     }
 
@@ -890,7 +971,7 @@ struct ThumbnailCacheTestAccess {
             ok &= active_ok && idle_ok;
         }
         std::printf("[%s] live retry backoff survives replacement; eviction clears metadata\n", backoff_ok ? "PASS" : "FAIL");
-        return ok && backoff_ok;
+        return GridRetentionRegression() && ok && backoff_ok;
     }
 
     static bool InlineAndWarmPrimaryRegression() {
@@ -1052,6 +1133,68 @@ struct ThumbnailCacheTestAccess {
         std::printf("[%s] preview retry deadline excludes pending work and capability eviction changes epoch\n", deadline && expired && inactive && queued && evicted ? "PASS" : "FAIL");
         return deadline && expired && inactive && queued && evicted;
     }
+    static bool GlidePromotion(ID2D1DeviceContext* dc) {
+        struct DelayedStore final : ThumbnailStore {
+            std::promise<void> started, resume;
+            std::atomic<int> loads{0}, probes{0};
+            bool LoadMicro(const ThumbnailStoreKey&, MicroThumbData&) override {
+                if (++probes == 1) {
+                    started.set_value();
+                    resume.get_future().wait();
+                }
+                return false;
+            }
+            bool Load(const ThumbnailStoreKey&, StoredThumbnail& out) override {
+                ++loads;
+                out.width = out.height = out.source_width = out.source_height = 64;
+                out.pixels.assign(64 * 64 * 4, 255);
+                return true;
+            }
+            void Save(const ThumbnailStoreKey&, uint32_t, const StoredThumbnail&) override {}
+        } store;
+        ComPtr<ID2D1Bitmap1> target;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(dc->CreateBitmap(D2D1::SizeU(64, 64), nullptr, 0, &props, &target))) return false;
+        const HWND hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+        if (!hwnd) return false;
+        dc->SetTarget(target.get());
+        bool ok = true;
+        ThumbnailCache::SetGridStore(&store);
+        {
+            ThumbnailCache grid;
+            grid.SetParallelism(1);
+            grid.SetDeviceContext(dc);
+            const auto paint = [&](bool glide) {
+                grid.AdvanceFrame(hwnd);
+                dc->BeginDraw();
+                grid.SetFastScrollGlide(glide);
+                const auto result = grid.DrawGridThumbnail(dc, D2D1::RectF(0, 0, 64, 64),
+                    L"delayed.mp4", 0, 64, 1, 2, 3, 1.0f, false, nullptr);
+                grid.SetFastScrollGlide(false);
+                grid.EndInterestFrame();
+                ok &= SUCCEEDED(dc->EndDraw());
+                return result;
+            };
+            ok &= paint(true) == PreviewDrawResult::Pending;
+            ok &= store.started.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+            ok &= store.loads == 0 && paint(false) == PreviewDrawResult::Pending;
+            store.resume.set_value();
+            const auto until = GetTickCount64() + 2000;
+            while (GetTickCount64() < until) {
+                { std::lock_guard lock(grid.mutex_); if (grid.pending_.empty()) break; }
+                Sleep(1);
+            }
+            ok &= paint(false) == PreviewDrawResult::Bitmap && store.loads == 1 && grid.next_id_ == 2;
+            grid.RemoveNotifyWindow(hwnd);
+        }
+        ThumbnailCache::SetGridStore(nullptr);
+        dc->SetTarget(nullptr);
+        DestroyWindow(hwnd);
+        std::printf("[%s] settling during micro lookup promotes one request to a full bitmap\n", ok ? "PASS" : "FAIL");
+        return ok;
+    }
+
     static bool UploadRegression() {
         ComPtr<ID3D11Device> d3d;
         HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
@@ -1116,6 +1259,40 @@ struct ThumbnailCacheTestAccess {
         cache.PrepareBitmap(key, false);
         ok &= cache.items_.empty();
         std::printf("[%s] upload budget defers CPU data and failed upload restores retryable ownership\n", ok ? "PASS" : "FAIL");
+        ok &= GlidePromotion(dc.get());
+        {
+            ThumbnailCache grid;
+            grid.SetParallelism(4);
+            grid.SetDeviceContext(dc.get());
+            auto& tile = grid.items_[L"tile"];
+            tile.w = tile.h = 2; tile.stride = 8; tile.pixels.assign(16, 255);
+            grid.upload_bytes_ = 4u << 20;
+            grid.SetFastScrollGlide(true);
+            grid.PrepareBitmap(L"tile", true);
+            const bool motion_limit = !tile.bitmap.get() && grid.TakeUploadFrameRequest();
+            grid.SetFastScrollGlide(false);
+            grid.upload_elapsed_us_ = 2600;
+            grid.PrepareBitmap(L"tile", true);
+            const bool time_limit = !tile.bitmap.get() && grid.TakeUploadFrameRequest();
+            grid.upload_elapsed_us_ = 500;
+            grid.PrepareBitmap(L"tile", true);
+            const bool burst = motion_limit && time_limit && tile.bitmap.get() && tile.pixels.empty();
+            std::printf("[%s] only a fast settled grid exceeds the regular byte limit\n", burst ? "PASS" : "FAIL");
+            ok &= burst;
+            MicroThumbData micro;
+            const std::vector<uint8_t> sample(64 * 64 * 4, 255);
+            const bool encoded = EncodeMicroThumb(sample.data(), 64, 64, 256, 64, 64, 64, micro);
+            grid.StageMicroLocked(1, 2, 3, micro);
+            grid.FlushStagedMicros(dc.get(), 1, 1);
+            grid.StageMicroLocked(4, 5, 6, micro);
+            grid.TrimToBytes(4u << 20);
+            const bool restored = encoded && grid.HasMicroInAtlas(1, 2, 3) && grid.has_staged_micros_;
+            grid.TrimGridWorkingSet(GetTickCount64(), true);
+            const bool cleared = !grid.HasMicroInAtlas(1, 2, 3) && !grid.has_staged_micros_;
+            std::printf("[%s] tray restore keeps micro previews and empty grid pressure releases them\n",
+                        restored && cleared ? "PASS" : "FAIL");
+            ok &= restored && cleared;
+        }
         // Photo Wall strobe regressions:
         // 1) Visible on-screen tiles exceeding nominal budget must stay resident
         //    (evicting off-screen tiles first) and reclaim once scrolled away.

@@ -4,6 +4,7 @@
 #include "picker_appearance_ui.h"
 #include "../common/localization.h"
 #include "../ui/typography.h"
+#include "picker_host_graphics.h"
 #include "../common/dialog_auto_registration.h"
 #include "../common/dialog_bridge_paths.h"
 #include "picker_bridge_model.h"
@@ -70,6 +71,8 @@ int RunPickerHostMode(const wchar_t* pipe_name, const wchar_t* parent_pid, const
     if (!parent) return 3;
     wire::Channel channel;
     if (!wire::Connect(pipe_name, parent.Get(), channel)) return 3;
+    // Reuse the main window's device hand-off while we receive the request.
+    PickerHostGraphics graphics;
     return Serve(channel, parent.Get(), static_cast<DWORD>(pid), owner_value);
 }
 
@@ -246,26 +249,43 @@ int RunPickerStandbyMode() {
     }
 }
 
-void SeedPickerStandbyAsync() {
-    std::thread([] {
-        const auto executable = RegisteredStandbyExecutable();
-        if (executable.empty()) return;
-        wire::PipeHandle existing(OpenMutexW(SYNCHRONIZE, FALSE, wire::StandbyIdleMutexName(executable).c_str()));
-        if (!existing) LaunchStandby(executable);
-        if (dialog_auto::PreferRemoteHost()) {
-            const std::wstring warm_mutex = wire::StandbyIdleMutexName(executable) + L".WarmV2";
-            wire::PipeHandle existing_warm(OpenMutexW(SYNCHRONIZE, FALSE, warm_mutex.c_str()));
-            if (!existing_warm) {
-                std::wstring cmd = L"\"" + executable + L"\" --picker-warm-remote-host";
-                STARTUPINFOW startup{}; startup.cb = sizeof(startup);
-                PROCESS_INFORMATION info{};
-                if (CreateProcessW(executable.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                                   CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info)) {
-                    CloseHandle(info.hThread);
-                    CloseHandle(info.hProcess);
-                }
-            }
+bool IsCurrentWarmPickerHost(const std::wstring& executable) {
+    if (executable.empty() || !dialog_auto::PreferOutOfProcess() || !dialog_auto::PreferRemoteHost()) return false;
+    wchar_t disabled[8]{};
+    if (GetEnvironmentVariableW(L"PULSE_DISABLE_WARM_REMOTE", disabled, ARRAYSIZE(disabled)) && disabled[0] == L'1')
+        return false;
+    // An active installation pointer can remain after the user disables interception.
+    const auto status = dialog_auto::Inspect();
+    if (!status.enabled || status.error || status.conflict || status.dll_path.empty()) return false;
+    const auto common = dialog_bridge_paths::CommonDialogBridgeRoot();
+    std::wstring expected;
+    if (!common.empty() && _wcsicmp(DirectoryOf(status.dll_path).c_str(), common.c_str()) == 0) {
+        dialog_bridge_paths::ActiveBridgePointer ptr{};
+        if (dialog_bridge_paths::ReadActiveBridgePointer(common, ptr) != ERROR_SUCCESS) return false;
+        expected = ptr.host_exe;
+    } else {
+        expected = DirectoryOf(status.dll_path) + L"\\pulse.exe";
+    }
+    return CompareStringOrdinal(expected.c_str(), -1, executable.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+void SeedPickerStandby() noexcept {
+    try {
+        const auto executable = OwnExecutable();
+        if (!IsCurrentWarmPickerHost(executable)) return;
+        const std::wstring name = wire::StandbyIdleMutexName(executable) + L".WarmV2";
+        wire::PipeHandle existing(OpenMutexW(SYNCHRONIZE, FALSE, name.c_str()));
+        if (existing || GetLastError() != ERROR_FILE_NOT_FOUND) return;
+        std::wstring cmd = L"\"" + executable + L"\" --picker-warm-remote-host";
+        STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+        PROCESS_INFORMATION info{};
+        if (CreateProcessW(executable.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info)) {
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
         }
-    }).detach();
+    } catch (...) {
+        // Cold launch remains available if the optional standby cannot start.
+    }
 }
 } // namespace pulse::app

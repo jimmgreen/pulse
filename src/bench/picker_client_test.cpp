@@ -185,12 +185,18 @@ int wmain(int argc, wchar_t** argv) {
         body.operation = Operation::OpenFiles; body.required_capabilities = Open;
         for (const auto* filename : {u"cancel", u"unsupported", u"wrong-id", u"crash"}) {
             body.filename = filename;
-            const auto result = RunPickerClient(executable, request, owner);
+            const auto outcome = RunPickerClientDetailed(executable, request, owner);
+            const auto& result = outcome.response;
+            Check(outcome.request_delivered && !outcome.CanRetryNative(),
+                "after dispatch neither crash nor wrong reply authorizes a blind native retry");
             const auto expected = body.filename == u"cancel" ? Status::Cancelled :
                 body.filename == u"unsupported" ? Status::Unsupported : Status::Failed;
             Check(StatusOf(result) == expected, "negotiated client preserves terminal outcome");
             Check(IsWindowEnabled(owner), "negotiated failure restores owner");
         }
+        const auto early = RunPickerClientDetailed(L"invalid-relative.exe", request, owner);
+        Check(early.CanRetryNative() && StatusOf(early.response) == Status::Failed,
+            "failure before launch permits native fallback");
         Check(ticks > 0, "negotiated client pumps caller messages");
         KillTimer(owner, 1);
         DestroyWindow(owner);

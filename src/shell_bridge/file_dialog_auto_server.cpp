@@ -748,12 +748,11 @@ void UseOriginalOnNativeFallback(shell::FileDialogBridgeServices& services, bool
         return ready;
     };
 }
-// A failure before any UI is shown (and not a cancel) retries the original API.
+// Failures before dispatch may not have reached the explicit fallback handler.
 void UseOriginalOnFailureBeforeUi(shell::FileDialogBridgeServices& services, bool* use_original) {
     services.observe_show = [previous = std::move(services.observe_show), use_original](bool begin, const shell::FileDialogShowObservation& value) {
         if (previous) previous(begin, value);
-        if (!begin && FAILED(value.result) && value.result != HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
-            !value.ui_shown.value_or(false)) *use_original = true;
+        if (!begin && value.FailedBeforeDispatch()) *use_original = true;
     };
 }
 template<class Ofn, class Original>

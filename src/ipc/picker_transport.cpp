@@ -455,7 +455,13 @@ TransportResult WarmRemoteServer::AcceptNext(Channel& output, DWORD& client_pid,
                 GetOverlappedResult(pipe_.Get(), &overlap, &bytes, TRUE);
             }
         }
-        if (error != ERROR_SUCCESS && error != ERROR_PIPE_CONNECTED) return {error};
+        if (error != ERROR_SUCCESS && error != ERROR_PIPE_CONNECTED) {
+            // A client that closed before ConnectNamedPipe leaves this instance
+            // disconnected until we acknowledge it. Also cover a timeout racing
+            // with a successful connect after CancelIoEx.
+            if (error == ERROR_NO_DATA || error == ERROR_TIMEOUT) DisconnectNamedPipe(pipe_.Get());
+            return {error};
+        }
     }
 
     struct DisconnectGuard {
@@ -515,18 +521,20 @@ TransportResult ConnectWarmRemote(const std::wstring& expected_executable, const
         if (rendezvous) break;
         const DWORD error = GetLastError();
         if (error != ERROR_PIPE_BUSY) return {error};
+        // A serial host can be busy for as long as a user keeps the first
+        // dialog open. Allow one short hand-off, then use the cold path.
         if (!WaitNamedPipeW(rendezvous_name.c_str(),
-                            (std::max)(DWORD{1}, (std::min)(deadline.Remaining(), DWORD{40}))) &&
-            GetLastError() != ERROR_SEM_TIMEOUT) {
-            return {GetLastError()};
+                            (std::max)(DWORD{1}, (std::min)(deadline.Remaining(), DWORD{20})))) {
+            const DWORD wait_error = GetLastError();
+            return {wait_error == ERROR_SEM_TIMEOUT ? ERROR_TIMEOUT : wait_error};
         }
     }
 
     uint32_t units = 0;
-    if (const DWORD read = RawTransfer(rendezvous.Get(), &units, sizeof(units), false, 2000)) return {read};
+    if (const DWORD read = RawTransfer(rendezvous.Get(), &units, sizeof(units), false, deadline.Remaining())) return {read};
     if (!units || units > 256) return {ERROR_INVALID_DATA};
     std::wstring name(units, L'\0');
-    if (const DWORD read = RawTransfer(rendezvous.Get(), name.data(), units * sizeof(wchar_t), false, 2000)) return {read};
+    if (const DWORD read = RawTransfer(rendezvous.Get(), name.data(), units * sizeof(wchar_t), false, deadline.Remaining())) return {read};
     rendezvous.Reset();
 
     const DWORD pid = PidFromPrivateName(name);
@@ -539,7 +547,7 @@ TransportResult ConnectWarmRemote(const std::wstring& expected_executable, const
     const DWORD peer_rid = ProcessIntegrityRid(server.Get());
     if (own_rid && peer_rid && own_rid != peer_rid) return {ERROR_ACCESS_DENIED};
 
-    if (const auto connected = Connect(name, server.Get(), output, {wait.cancel, 5000}); !connected) {
+    if (const auto connected = Connect(name, server.Get(), output, {wait.cancel, deadline.Remaining()}); !connected) {
         return connected;
     }
     server_pid = pid;

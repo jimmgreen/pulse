@@ -13,6 +13,7 @@
 #include "favorites_bar_layout.h"
 #include "folder_thumbnail_cache.h"
 #include "render_caches.h"
+#include "thumbnail_scroll.h"
 #include "name_highlight.h"
 #include "drive_capacity.h"
 #include "video_preview.h"
@@ -1889,13 +1890,7 @@ private:
     void DrawColumnBadge(int pane_index, const Theme& theme);
     std::array<uint64_t, 8> list_loading_since_{};
     std::array<uint64_t, 8> prefetch_signature_{};  // per pane: what was last prefetched
-    struct PaneScrollVelocity {
-        uint64_t list_context = 0;
-        int last_start_idx = 0;
-        uint64_t last_sample_ms = 0;
-        uint64_t glide_until_ms = 0;
-    };
-    std::array<PaneScrollVelocity, 8> pane_scroll_velocity_{};
+    std::array<ThumbnailScroll, 8> pane_scroll_velocity_{};
     bool list_loading_animate_ = true;
     bool list_loading_active_ = false;
     // Tab strip overflow state: ComputeTabStrip clamps the scroll and reveals

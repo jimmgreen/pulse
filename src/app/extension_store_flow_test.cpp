@@ -183,6 +183,47 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
     auto plugin_state = [&](const ui::ExtensionStoreView& view) { return store_probe::ReadSevenZip(s, view); };
     OpenSettingsTab(s, 8);
     action(A::StoreBrowse);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STORE_INSTALLED_REFRESH", nullptr, 0)) {
+        const auto theme = [](const ui::ExtensionStoreView& view) -> const ui::ExtensionStoreItem* {
+            const auto item = std::find_if(view.items.begin(), view.items.end(), [](const auto& entry) {
+                return entry.id == "pulse.themes.official" && !entry.releases.empty();
+            });
+            return item != view.items.end() ? &*item : nullptr;
+        };
+        const bool ready = wait([&](const auto& view) {
+            const auto* item = theme(view);
+            return view.installed_current && item && item->installed &&
+                std::any_of(view.items.begin(), view.items.end(), [](const auto& entry) { return !entry.installed && !entry.releases.empty(); });
+        }, 30000);
+        check(ready, "store has an installed theme and downloadable catalog entries");
+        if (!ready) return 1;
+        const auto registry = ExtensionStoreRoot(s) / L"registry.json";
+        const HANDLE held = CreateFileW(registry.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(held != INVALID_HANDLE_VALUE, "hold the isolated installed registry");
+        if (held == INVALID_HANDLE_VALUE) return 1;
+        action(A::InstalledRefresh);
+        const bool failed = wait([](const auto& view) {
+            return !view.installed_current && !view.installed_loading && !view.installed_error.empty();
+        });
+        const auto blocked = read();
+        CloseHandle(held);
+        const auto* installed_theme = theme(blocked);
+        check(failed && installed_theme && installed_theme->installed &&
+            installed_theme->button_label == l10n::Get(I::Installed) && !installed_theme->action_enabled,
+            "installed theme stays installed when the registry cannot be read");
+        check(std::none_of(blocked.items.begin(), blocked.items.end(), [](const auto& item) {
+            return item.action_enabled || item.button_label == l10n::Get(I::DownloadAndInstall);
+        }), "unknown install state offers no download or update action");
+        action(A::InstalledRefresh);
+        check(wait([&](const auto& view) {
+            const auto* item = theme(view);
+            return view.installed_current && view.installed_error.empty() && item && item->installed &&
+                std::any_of(view.items.begin(), view.items.end(), [](const auto& entry) {
+                    return !entry.installed && entry.button_label == l10n::Get(I::DownloadAndInstall);
+                });
+        }), "retry restores the install labels after the registry becomes readable");
+        return failures ? 1 : 0;
+    }
     const auto ready_started = GetTickCount64();
     const bool ready = wait([&](const auto& view) {
         const auto z = plugin_state(view);

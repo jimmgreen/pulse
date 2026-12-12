@@ -11,6 +11,7 @@
 #include "picker_places_test_api.h"
 #include "picker_view_switch_test_api.h"
 #include "../common/picker_save_request.h"
+#include "../ui/picker_save_suggestions.h"
 #include "../common/picker_tag_catalog_shared.h"
 #include <shobjidl.h>
 #include <atomic>
@@ -876,6 +877,7 @@ int wmain(int argc,wchar_t** argv) {
         config.access_policy=PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;config.open_options=0;config.native_options=0;config.filename={};config.save_options=0;config.controls=nullptr;config.control_count=0;
         Run(api,session,config,[&](HWND window,HWND sender,State& state){
             pulse::ui::PickerJumpUiTest q;if(!Wait([&]{return Geometry(window,sender,q);},state.done))return false;
+            Check(Capture(window,output/L"unified-idle.png"),"capture the picker address row before editing");
             pulse::ui::PickerJumpUiTest fixture;fixture.set_jump_fixture=true;fixture.jump_fixture_query=L"jg";fixture.jump_fixture_result=indexed.c_str();
             if(!Send(window,pulse::ui::kPickerJumpUiTestMessage,reinterpret_cast<WPARAM>(sender),reinterpret_cast<LPARAM>(&fixture)))return false;
             if(!key(window,'K',true,0)||!inspect(window,sender,q))return false;
@@ -888,6 +890,25 @@ int wmain(int argc,wchar_t** argv) {
                 std::printf("UNIFIED box edit=%ld..%ld client=%ld visible=%d\n",unified_rect.left,unified_rect.right,unified_w,IsWindowVisible(unified_edit)?1:0);
                 Check(IsWindowVisible(unified_edit)&&unified_rect.left<unified_w*35/100&&unified_rect.right>unified_w*85/100,"the active box spans the address row and the search slot");
                 Check(Capture(window,output/L"unified-box.png"),"capture the empty unified box");
+                if (!key(window,VK_ESCAPE,false,101)) return false;
+                Check(inspect(window,sender,q) && !q.address_editing && !q.jump_open,
+                      "Escape restores the breadcrumb without cancelling the picker");
+                const UINT dpi=GetDpiForWindow(window);
+                const auto click_search = [&] {
+                    RECT client{};GetClientRect(window,&client);
+                    Click(window,{client.right-MulDiv(62,dpi,96),Center(unified_rect).y});
+                    return Wait([&]{return inspect(window,sender,q) && q.address_editing &&
+                        q.address_focused && q.jump_open && !q.address_text[0];},state.done);
+                };
+                RECT original{};GetWindowRect(window,&original);
+                SetWindowPos(window,nullptr,0,0,MulDiv(520,dpi,96),original.bottom-original.top,
+                             SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                Check(Capture(window,output/L"unified-narrow.png"),"capture compact breadcrumb and search action");
+                Check(click_search(),"compact search icon activates the shared edit");
+                if (!key(window,VK_ESCAPE,false,101)) return false;
+                SetWindowPos(window,nullptr,0,0,original.right-original.left,original.bottom-original.top,
+                             SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                Check(click_search(),"wide search action activates the same edit");
             }
             SendOnly(GetDlgItem(window,101),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"jg"));
             const std::vector<std::wstring> expected_list={L"交割",L"结果"};
@@ -1770,8 +1791,45 @@ int wmain(int argc,wchar_t** argv) {
             if(version<0)return false;Click(w,Center(q.suggestions[version]));
             if(!Wait([&]{return Filename(w)==L"report-v010.txt";},state.done))return false;
             Check(state.file_ok==0,"version suggestion edits name without saving");
+            using Kind = pulse::ui::SaveNameSuggestionKind;
+            const auto choose = [&](Kind kind, std::wstring_view expected) {
+                if (!read(w, sender, q)) return false;
+                for (unsigned i = 0; i < q.suggestion_count; ++i) {
+                    if (q.suggestion_kinds[i] != static_cast<int>(kind) || q.suggestions[i].right <= q.suggestions[i].left) continue;
+                    Click(w, Center(q.suggestions[i]));
+                    return Wait([&]{return Filename(w)==expected;},state.done);
+                }
+                return false;
+            };
+            Check(choose(Kind::Copy, L"report-v010 (2).txt"), "copy preserves the version and extension");
+            Check(choose(Kind::Undo, L"report-v010.txt"), "undo reverts only the last naming action");
+            Check(choose(Kind::Undo, initial), "second undo restores original name");
+            Check(choose(Kind::Version, L"report-v010.txt") && state.file_ok==0, "repeat naming remains an edit only");
             submit(w);return Wait([&]{return state.file_ok==1;},state.done);
         },"version +1 preserves leading zeros and returns chosen name",(root/L"report-v010.txt").wstring());
+        const auto destination = root / L"quick-folder";
+        std::filesystem::create_directory(destination);
+        std::ofstream(destination / L"marker.txt") << "fixture";
+        Run(api, session, config, [&](HWND w, HWND sender, State& state) {
+            pulse::ui::PickerJumpUiTest q;
+            if (!Wait([&]{return read(w, sender, q) && q.ready;}, state.done)) return false;
+            q.middle_fixture_folder = destination.c_str();
+            if (!Send(w, pulse::ui::kPickerJumpUiTestMessage, reinterpret_cast<WPARAM>(sender), reinterpret_cast<LPARAM>(&q))) return false;
+            if (!Wait([&]{return read(w, sender, q) && q.open_folder_menu.right > q.open_folder_menu.left;}, state.done)) return false;
+            Click(w, Center(q.open_folder_menu));
+            if (!Wait([]{return Menu() != nullptr;}, state.done)) return false;
+            PostMessageW(Menu(), WM_KEYDOWN, VK_RETURN, 0);
+            if (!Wait([&]{return HasRow(w, (destination / L"marker.txt").wstring());}, state.done)) return false;
+            Check(Filename(w) == initial && !state.file_ok, "folder dropdown navigates without submitting or changing the name");
+            if (!read(w, sender, q) || q.suggestions_more.right <= q.suggestions_more.left) return false;
+            Click(w, Center(q.suggestions_more));
+            if (!Wait([]{return Menu() != nullptr;}, state.done)) return false;
+            PostMessageW(Menu(), WM_KEYDOWN, VK_ESCAPE, 0);
+            if (!Wait([]{return Menu() == nullptr;}, state.done)) return false;
+            Check(Filename(w) == initial && !state.file_ok, "dismissing naming previews preserves the draft");
+            submit(w);
+            return Wait([&]{return state.file_ok == 1;}, state.done);
+        }, "quick folders return the new directory and unchanged draft", (destination / initial).wstring());
         const auto hidden=root/L"hidden.txt";std::ofstream(hidden)<<"unchanged";SetFileAttributesW(hidden.c_str(),FILE_ATTRIBUTE_HIDDEN);
         const std::wstring hidden_name=L"hidden.txt";config.filename=Text(hidden_name);
         Run(api,session,config,[&](HWND w,HWND sender,State& state){

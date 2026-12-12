@@ -122,6 +122,23 @@ void ExplorerReproduction() {
     Check(!Contains(f.Collect(), "\"window\":101"), "ordinary dialog excerpts do not include app logs");
 }
 void Privacy() {
+    {
+        Fixture logs(453);
+        logs.Write(L"dialog_auto-42.jsonl",
+            Auto("loaded_bridge", R"("pe_timestamp":2345678901,"image_size":123456,"path":"PRIVATE_FILE")") +
+            Auto("dialog_show_terminal", R"("hr":2147500037,"failure_phase":"BRIDGE_RESPONSE_INVALID","filename":"PRIVATE_FILE")") +
+            Auto("dialog_show_terminal", R"("failure_phase":"PRIVATE_FILE")") +
+            Auto("dialog_show_terminal", R"("failure_phase":25)"));
+        const auto local = pulse::dialog_diagnostics::CollectLocalTakeoverExcerpt(logs.root.wstring());
+        const auto exported = logs.Collect();
+        Check(Contains(local, R"("pe_timestamp":2345678901)") && Contains(local, R"("image_size":123456)") &&
+            !Contains(exported, "loaded_bridge"), "mapped bridge build stays in local excerpt");
+        for (const auto* text : {&local, &exported}) {
+            Check(Contains(*text, R"("hr":2147500037)") && Contains(*text, "BRIDGE_RESPONSE_INVALID") &&
+                !Contains(*text, "PRIVATE_FILE") && !Contains(*text, R"("failure_phase":25)"),
+                "only allowlisted failure phases and numeric HRESULT survive filtering");
+        }
+    }
     Fixture f(1);
     f.Write(L"dialog_auto-42.jsonl", Auto("token_rejected", "\"reason\":5,\"reason_name\":\"ELEVATED_BUNDLE_UNTRUSTED\",\"stage\":\"activation\",\"detail\":\"PRIVATE_SENTINEL\",\"path\":\"C:\\\\secret\",\"filename\":\"PRIVATE_SENTINEL\",\"commandline\":\"PRIVATE_SENTINEL\",\"unknown\":\"PRIVATE_SENTINEL\",\"process_arch_bits\":64,\"process_elevated\":1") +
         Auto("activation_gate", "\"token_safe\":0,\"reason_name\":\"PRIVATE_SENTINEL\",\"stage\":\"activation\"", "18446744073709551615", 2) +

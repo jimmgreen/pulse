@@ -64,8 +64,9 @@ HRESULT ExerciseV2HandshakeAndValidate(const std::shared_ptr<const shell::FileDi
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 4) {
-        std::printf("[FAIL] usage: %ls <pulse.exe> <PulseDialogStub64.dll> <PulseDialogCore64.dll>\n", argv[0]);
+    const bool host_only = argc == 3 && wcscmp(argv[2], L"--host-only") == 0;
+    if (!host_only && argc < 4) {
+        std::printf("[FAIL] usage: %ls <pulse.exe> (--host-only | <PulseDialogStub64.dll> <PulseDialogCore64.dll>)\n", argv[0]);
         return 2;
     }
 
@@ -79,7 +80,7 @@ int wmain(int argc, wchar_t** argv) {
 
     const std::wstring pulse_exe = argv[1];
     const std::wstring stub_src = argv[2];
-    const std::wstring core_src = argv[3];
+    const std::wstring core_src = host_only ? L"" : argv[3];
 
     wchar_t temp[MAX_PATH]{};
     GetTempPathW(MAX_PATH, temp);
@@ -116,6 +117,26 @@ int wmain(int argc, wchar_t** argv) {
         // 2. Spawn REAL pulse.exe --picker-warm-remote-host on an isolated test pipe.
         const std::wstring suffix = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
         const std::wstring test_pipe = L"\\\\.\\pipe\\PulseRealWarmE2E-" + suffix;
+        // A listener that accepts the connection but never sends a redirect
+        // must not add a separate two-second read timeout before cold launch.
+        {
+            namespace ipc = pulse::ipc::picker;
+            ipc::WarmRemoteServer stalled;
+            const auto name = test_pipe + L"-stalled";
+            check(static_cast<bool>(stalled.Start(name)), "created unresponsive warm listener");
+            ipc::Channel unused;
+            DWORD pid = 0;
+            const auto start = GetTickCount64();
+            const auto result = ipc::ConnectWarmRemote(pulse_exe, {}, unused, pid, {nullptr, 80}, name);
+            check(!result && result.error == ERROR_TIMEOUT && !pid && GetTickCount64() - start < 500,
+                  "stalled warm redirect respects the connection budget");
+            // A client can time out and close before the host calls ConnectNamedPipe.
+            // The next accept must wait normally instead of spinning on ERROR_NO_DATA.
+            stalled.AcceptNext(unused, pid, {nullptr, 50});
+            const auto retry = stalled.AcceptNext(unused, pid, {nullptr, 50});
+            check(!retry && retry.error == ERROR_TIMEOUT,
+                  "abandoned warm redirect leaves the listener reusable");
+        }
         const std::wstring stop_name = L"Local\\PulseRealWarmStop-" + suffix;
         HANDLE stop_evt = CreateEventW(nullptr, TRUE, FALSE, stop_name.c_str());
         check(stop_evt != nullptr, "created stop event for real warm pulse.exe");
@@ -149,6 +170,16 @@ int wmain(int argc, wchar_t** argv) {
                 shell::RemoteProviderTimings wt{};
                 std::shared_ptr<const shell::FileDialogInprocessProvider> wp;
                 const HRESULT hr_load = shell::LoadFileDialogRemoteProvider(pulse_exe, wp, true, &wt);
+                if (iter == 0 && wp && wt.warm_connected) {
+                    namespace ipc = pulse::ipc::picker;
+                    ipc::Channel other;
+                    DWORD other_pid = 0;
+                    const auto start = GetTickCount64();
+                    const auto busy = ipc::ConnectWarmRemote(pulse_exe, {}, other, other_pid,
+                                                              {nullptr, 1000}, test_pipe);
+                    check(!busy && busy.error == ERROR_TIMEOUT && !other_pid && GetTickCount64() - start < 500,
+                          "busy warm host yields promptly without interrupting the first client");
+                }
                 const HRESULT hr_val = (SUCCEEDED(hr_load) && wp)
                     ? ExerciseV2HandshakeAndValidate(wp, fixture.dir.wstring(), "WARM") : E_FAIL;
                 wp.reset();
@@ -183,6 +214,11 @@ int wmain(int argc, wchar_t** argv) {
 
         SetEnvironmentVariableW(L"PULSE_WARM_REMOTE_PIPE_OVERRIDE", nullptr);
         if (stop_evt) CloseHandle(stop_evt);
+    }
+
+    if (host_only) {
+        CoUninitialize();
+        return failures ? 1 : 0;
     }
 
     // =========================================================================

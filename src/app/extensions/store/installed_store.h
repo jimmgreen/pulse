@@ -61,6 +61,7 @@ struct InstalledStoreServiceSnapshot {
     uint64_t generation = 0;
     InstalledStorePhase phase = InstalledStorePhase::Idle;
     std::shared_ptr<const InstalledSnapshot> installed;
+    bool installed_current = false;
     std::shared_ptr<const StoreChangeReview> review;
     std::optional<std::string> purged_package_id;
     std::string error;

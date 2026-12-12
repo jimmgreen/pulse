@@ -213,7 +213,7 @@ HRESULT WINAPI LegacyAutomatedEvent(void* context, const PulsePickerUiV2Event* e
     return result;
 }
 }
-int LegacyUiTest(bool save, bool ansi, bool filter_tail = false, bool cancel_ui = false, bool expanded_flags = false) {
+int LegacyUiTest(bool save, bool ansi, bool filter_tail = false, bool cancel_ui = false, bool expanded_flags = false, bool dwg = false) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
     const auto dll = std::filesystem::path(executable).parent_path() / L"PulsePickerUiProof.dll";
@@ -225,7 +225,7 @@ int LegacyUiTest(bool save, bool ansi, bool filter_tail = false, bool cancel_ui 
     if (!get || get(2, sizeof(provider->api), &provider->api) != S_OK) return 2;
     provider->module_lifetime = std::shared_ptr<void>(module, [](void* handle) { FreeLibrary(static_cast<HMODULE>(handle)); });
     provider->allow_unverified_proof = true;
-    if (filter_tail || expanded_flags) {
+    if (filter_tail || expanded_flags || dwg) {
         static decltype(provider->api.Show) real_show = nullptr;
         real_show = provider->api.Show;
         provider->api.Show = [](PulsePickerUiV2Session session, const PulsePickerUiV2Config* config, const PulsePickerUiV2Callbacks* callbacks, PulsePickerUiV2Result* result)->HRESULT {
@@ -239,7 +239,7 @@ int LegacyUiTest(bool save, bool ansi, bool filter_tail = false, bool cancel_ui 
     if (!std::filesystem::create_directory(root)) return 2;
     const auto original_cwd = std::filesystem::current_path();
     legacy_expected_folder = expanded_flags ? original_cwd.wstring() : root.wstring();
-    const auto fixture = root / L"probe.txt";
+    const auto fixture = root / (dwg ? L"probe.dwg" : L"probe.txt");
     HANDLE file = CreateFileW(fixture.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return 2;
     constexpr char probe_bytes[] = "Pulse Legacy Open fixture\r\n";
@@ -293,17 +293,23 @@ int LegacyUiTest(bool save, bool ansi, bool filter_tail = false, bool cancel_ui 
         }
         std::printf("LEGACY_UI result=%u error=%lu path=%s offset=%u extension=%u\n", accepted, HookDialogError(), buffer, input.nFileOffset, input.nFileExtension);
     } else {
-        wchar_t buffer[1024]{}; wcscpy_s(buffer, save ? L"output.txt" : L"probe.txt");
+        wchar_t buffer[1024]{}; wcscpy_s(buffer, save ? L"output.txt" : dwg ? L"probe.dwg" : L"probe.txt");
         OPENFILENAMEW input{}; input.lStructSize = sizeof(input); input.lpstrFile = buffer; input.nMaxFile = 1024;
         input.lpstrTitle = save ? L"Legacy test: Save W" : L"Legacy test: Open W";
         input.lpstrInitialDir = root.c_str(); input.lpstrFilter = filter_tail ? L"Text\0;*.txt;;*.zip;\0\0" : L"Text\0*.txt\0\0"; input.Flags = flags;
+        if (dwg) {
+            input.lpstrTitle = L"Select calculation files";
+            input.lpstrFilter = L"Calculations (*.dwg)\0*.dwg\0\0";
+            input.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_HIDEREADONLY |
+                OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_DONTADDTORECENT;
+        }
         if (expanded_flags) input.lCustData = 1234;
         accepted = save ? ObserveSaveW(&input) : ObserveOpenW(&input);
         if (accepted) returned_path = buffer;
         std::printf("LEGACY_UI result=%u error=%lu path=%ls offset=%u extension=%u\n", accepted, HookDialogError(), buffer, input.nFileOffset, input.nFileExtension);
     }
     SetEvent(ended); watchdog.join(); CloseHandle(ended);
-    const bool cwd_expected = std::filesystem::current_path() == (cancel_ui ? original_cwd : filter_tail ? root : original_cwd);
+    const bool cwd_expected = std::filesystem::current_path() == (cancel_ui ? original_cwd : (filter_tail || dwg) ? root : original_cwd);
     std::filesystem::current_path(original_cwd);
     const auto expected = save ? root / L"output.txt" : fixture;
     const bool path_matches = accepted && returned_path == expected.wstring();
@@ -340,7 +346,7 @@ int LegacyUiTest(bool save, bool ansi, bool filter_tail = false, bool cancel_ui 
     std::printf("LEGACY_UI path_matches=%u host_consumed=%u native=%u native_api=%u cleanup=%u\n",
         path_matches, consumed, native_fallback, legacy_native_calls, clean);
     legacy_test_services = {}; current = nullptr;
-    if (filter_tail || expanded_flags) {
+    if (filter_tail || expanded_flags || dwg) {
         std::printf("LEGACY_PULSE ready=%u file_ok=%u cwd_during=%u cwd_after=%u cancel=%u\n", legacy_ui_ready, legacy_file_ok, legacy_cwd_observed, cwd_expected, cancel_ui);
         return (cancel_ui ? !accepted && HookDialogError() == 0 : accepted && path_matches && consumed) &&
             legacy_ui_ready == 1 && legacy_file_ok == (cancel_ui ? 0u : 1u) && legacy_cwd_observed && cwd_expected && !native_fallback && !legacy_native_calls && clean ? 0 : 1;
@@ -503,6 +509,11 @@ int OtherCommonDialogErrorTest() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--legacy-dwg") {
+        const int accepted = LegacyUiTest(false, false, false, false, false, true);
+        const int cancelled = LegacyUiTest(false, false, false, true, false, true);
+        return accepted || cancelled;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--legacy-expanded-flags") {
         unsigned failed = 0;
         for (bool save : {false, true}) for (bool ansi : {false, true}) for (bool cancel : {false, true})

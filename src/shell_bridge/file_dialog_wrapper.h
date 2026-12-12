@@ -36,6 +36,13 @@ struct FileDialogShowObservation {
     NativeReason contract_reason = NativeReason::None;
     FileDialogShowFallback fallback = FileDialogShowFallback::None;
     FileDialogShowFailurePhase failure_phase = FileDialogShowFailurePhase::None;
+
+    // After dispatch, only ShowNative may explicitly authorize a retry. A
+    // missing visibility flag is not proof that the user saw no dialog.
+    bool FailedBeforeDispatch() const noexcept {
+        return FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+            !native_fallback && !provider_started && !ui_shown.value_or(false);
+    }
 };
 struct FileDialogBridgeServices {
     std::wstring executable;

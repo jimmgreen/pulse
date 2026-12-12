@@ -1036,7 +1036,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     };
     if (!TitleAddress()) {
         auto out = MakeToolbarLayout(right, scale_, title_bar_height_, margin_, create_width, left, filter_expand,
-                                     search_hidden_ ? -1.0f : search_min_dip_, group_width, sort_width, filter_width, pin_count_,
+                                     search_hidden_ || EmbeddedPickerLayout() ? -1.0f : search_min_dip_, group_width, sort_width, filter_width, pin_count_,
                                      selection_span, pins, navigation_can_forward_, search_pref_dip_, BarHeightDip());
         command_to_bottom(out, title_bar_height_);
         if (!embedded_ && !TabStripShown()) {
@@ -1054,14 +1054,22 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
                 nav.top += scale_;
                 nav.bottom += scale_;
             }
-            if (search_spans_address_ && !search_hidden_) {
-                // 搜索或跳转 active: the field grows left over the breadcrumb and
-                // refresh (HTML .srch.wide); the toolbar draws it as the merged overlay.
-                out.search.left = (std::min)(out.search.left, out.address.left);
-                out.search.top = out.address.top;
-                out.search.bottom = out.address.bottom;
-                out.navigation[3] = {};
-                out.merged_search = true;
+            if (!search_hidden_) {
+                // The picker has one fixed frame. Reserve its trailing action
+                // in both the breadcrumb viewport and the pointer hit test.
+                if (out.refresh_inside) {
+                    out.address.right = out.address_text.right;
+                    out.refresh_inside = false;
+                }
+                out.search = out.address;
+                if (search_spans_address_) {
+                    out.merged_search = true;
+                } else {
+                    const float width = (out.address.right - out.address.left) / scale_;
+                    const float action = width >= 600 ? 186.0f : width >= 390 ? 122.0f : 36.0f;
+                    out.search.left = (std::max)(out.address.left, out.address.right - action * scale_);
+                    out.address_text.right = (std::max)(out.address.left, out.search.left - 4.0f * scale_);
+                }
             }
         }
         return out;

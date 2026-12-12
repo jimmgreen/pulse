@@ -118,6 +118,7 @@ void ExtensionManagementUi::Fill(AppState& s, ui::ExtensionStoreView& view, bool
     const auto snapshot = impl_->service.GetSnapshot();
     s.store_manage_view_generation = snapshot.generation;
     view.installed_loading = snapshot.phase == Phase::Loading;
+    view.installed_current = snapshot.installed_current;
     view.installed_busy = installation_active || ActivePhase(snapshot.phase);
     view.pending_restart = view.pending_restart || snapshot.pending_restart;
     if (snapshot.phase == Phase::Failed) view.installed_error = Text(Id::StoreInstalledFailed) + L"\n" + json::Wide(snapshot.error);
@@ -157,7 +158,7 @@ void ExtensionManagementUi::Fill(AppState& s, ui::ExtensionStoreView& view, bool
                 item.notice = Text(entry.previous_revision.empty() ? Id::StoreUnsignedNeedsDevMode
                                                                    : Id::StoreUnsignedNeedsDevModeRollback);
         }
-        const bool ready = !view.installed_busy && !view.installed_loading;
+        const bool ready = view.installed_current && !view.installed_busy;
         const bool can_enable_unsigned = unsigned_local &&
             (snapshot.installed->policy_allows_unsigned || DeveloperModeSetting(impl_->root));
         item.can_enable = ready && !entry.enabled && (entry.error.empty() || can_enable_unsigned);
@@ -181,7 +182,9 @@ bool ExtensionManagementUi::Action(AppState& s, int action, bool installation_ac
     else if (action >= static_cast<int>(A::InstalledRollbackBase) && action < static_cast<int>(A::InstalledRollbackBase) + 10000) { base = static_cast<int>(A::InstalledRollbackBase); change = store::StoreChangeAction::Rollback; }
     if (!base) return false;
     const auto snapshot = impl_->service.GetSnapshot(); const auto index = static_cast<size_t>(action - base);
-    if (installation_active || Active() || snapshot.phase == Phase::Loading || snapshot.generation != s.store_manage_view_generation || !snapshot.installed || index >= snapshot.installed->entries.size()) return true;
+    if (installation_active || Active() || !snapshot.installed_current ||
+        snapshot.generation != s.store_manage_view_generation || !snapshot.installed ||
+        index >= snapshot.installed->entries.size()) return true;
     const auto& entry = snapshot.installed->entries[index];
     const bool unsigned_local = entry.publisher_id.empty() && entry.error == "store_open:2";
     const bool can_enable_unsigned = unsigned_local &&

@@ -59,7 +59,11 @@ inline void TrimRenderCachesForTray(RenderCaches& caches) {
 
 inline size_t TrimRenderCachesActiveWorkingSet(RenderCaches& caches, bool details_active, bool hover_active) {
     size_t freed = 0;
-    freed += caches.thumbnails.TrimInactiveToSlack(8u * 1024u * 1024u, 0);
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    const bool pressure = GlobalMemoryStatusEx(&memory) &&
+        (memory.dwMemoryLoad >= 90 || memory.ullAvailPhys < (512ull << 20));
+    freed += caches.thumbnails.TrimGridWorkingSet(GetTickCount64(), pressure);
     freed += caches.folder_thumbnails.TrimInactiveWorkingSet();
     if (!details_active) freed += caches.details.TrimInactiveToSlack(0, 0);
     if (!hover_active) freed += caches.hover.TrimInactiveToSlack(0, 0);

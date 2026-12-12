@@ -433,7 +433,7 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
         compositor.RecreateTextFormats(scale);
         fluent::Painter painter(&compositor);
         painter.SetScale(scale);
-        for (const float width : {420.0f, 640.0f, 1120.0f}) for (int variant = 0; variant < 7; ++variant) {
+        for (const float width : {420.0f, 640.0f, 1120.0f}) for (int variant = 0; variant < 8; ++variant) {
             std::printf("SAVE_DRAFT_CASE width=%.0f dpi=%.0f variant=%d\n", width, scale * 100, variant);
             auto c = MakeChrome(PickerMode::Save);
             c.title = L"另存为"; c.primary_text = L"保存";
@@ -453,11 +453,18 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
                 c.summary_warning = L"文件名不能包含以下字符：\\ / : * ? \" < > |";
                 c.summary_warning_error = true;
             }
-            const int count = variant == 0 ? 0 : variant == 1 ? 1 : 4;
+            const int count = variant == 0 ? 0 : variant == 1 ? 1 : variant == 7 ? 8 : 4;
+            const wchar_t* actions[] = {L"版本 +1", L"加日期", L"存为副本", L"撤销", L"原文件名", L"去掉副本", L"加日期和时间", L"加文件夹名"};
+            if (variant == 7) {
+                c.strip_top = kPickerTitleDip + 46.0f;
+                c.strip_caption = L"已打开的文件夹";
+                for (int i = 0; i < 12; ++i)
+                    c.open_folders.push_back({L"项目资料 " + std::to_wstring(i + 1), L"Pulse", L"D:\\资料"});
+            }
             const wchar_t* names[] = {L"banner-v4.png · 版本 +1", L"banner_2026-11-25.png · 加日期",
                 L"banner.png · 原名", L"banner-长名称用于检查建议的折叠而非覆盖操作区.png"};
             for (int i = 0; i < count; ++i)
-                c.save_suggestions.push_back({kPickSaveSuggestionBase + i, names[i]});
+                c.save_suggestions.push_back({kPickSaveSuggestionBase + i, variant == 7 ? actions[i] : names[i]});
             if (variant >= 2) {
                 c.formats = {{L"PNG", 0}, {L"JPEG", 1}, {L"WebP", 2}, {L"任意格式", 3, true}};
                 c.format_count = 4; c.format_selected = 0;
@@ -505,6 +512,17 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
             };
             check_hit(l.primary, kPickPrimary, c.primary_enabled);
             check_hit(l.cancel, kPickCancel, true);
+            if (variant == 7) {
+                Check(l.open_chips.size() == 12 && l.open_scroll_max > 0 &&
+                    !Overlaps(l.open_folder_menu, l.open_scroll_left), "all open folders retained beside menu", scale, variant);
+                check_hit(l.open_folder_menu, kPickOpenFolderMenu, true);
+                for (const auto& chip : l.open_chips) {
+                    const auto edge = l.open_viewport.right;
+                    if (chip.left + scale < edge && chip.right > edge + scale)
+                        Check(HitTestPickerChrome(l, c, chip.left + scale, CenterY(chip)) == kPickNone,
+                            "hidden edge chip cannot be clicked", scale, variant);
+                }
+            }
             Check(l.suggestion_items.size() == c.save_suggestions.size(), "suggestions keep model-indexed rectangles", scale, variant);
             size_t shown = 0; bool folded = false;
             std::vector<D2D1_RECT_F> suggestions;
@@ -539,7 +557,7 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
                 suggestions.push_back(l.suggestions_more);
             }
             if (width == 420 && count == 4) Check(shown < 4, "narrow four-suggestion case actually exercises More", scale, variant);
-            if (width == 1120) Check(shown == static_cast<size_t>(count), "wide naming row preserves all four suggestions", scale, variant);
+            if (width == 1120) Check(shown == std::min<size_t>(4, count), "wide naming row preserves all four suggestions", scale, variant);
             for (size_t i = 0; i < suggestions.size(); ++i) for (size_t j = i + 1; j < suggestions.size(); ++j)
                 Check(!Overlaps(suggestions[i], suggestions[j]), "naming suggestions never overlap More or each other", scale, variant);
             Check(visible(l.conflict) == (c.live_conflict || c.overwrite_pending), "conflict banner appears only for conflict states", scale, variant);

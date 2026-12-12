@@ -273,7 +273,9 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
             }
             return end;
         };
-        const float first_x = strip_x + CaptionWidth(painter, scale, chrome.strip_caption) + Dip(scale, 10.0f);
+        const bool menu = !chrome.open_folders.empty();
+        const float first_x = strip_x + CaptionWidth(painter, scale, chrome.strip_caption) + Dip(scale, menu ? 22.0f : 10.0f);
+        if (menu) l.open_folder_menu = D2D1::RectF(strip_x - Dip(scale, 5.0f), cy, first_x - Dip(scale, 4.0f), cy + ch);
         constexpr size_t kMaxOpenStripChips = 96;
         const size_t shown = std::min<size_t>(chrome.open_folders.size(), kMaxOpenStripChips);
         float end = place_buttons(true);
@@ -744,7 +746,7 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
             natural[i] = painter.MeasureButtonWidth(chrome.save_suggestions[i].text) + Dip(scale, 12.0f);
             const float suggestion_width = std::min(Dip(scale, 240.0f), natural[i]);
             const float reserve = i + 1 < chrome.save_suggestions.size() ? more_w + Dip(scale, 6.0f) : 0;
-            if (x + suggestion_width + reserve > suggestions_right) {
+            if (i >= 4 || x + suggestion_width + reserve > suggestions_right) {
                 l.suggestions_more = D2D1::RectF(x, y, std::min(suggestions_right, x + more_w), l.suggestions.bottom); break;
             }
             l.suggestion_items[i] = D2D1::RectF(x, y, x + suggestion_width, l.suggestions.bottom);
@@ -786,6 +788,17 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
     return l;
 }
 
+// The edge of the scrolling strip must not leave an isolated shortcut or an
+// invisible hit target. Keep clipping only if no whole folder fits at all.
+static bool ShowOpenChip(const FolderPickerChromeLayout& l, const D2D1_RECT_F& r) {
+    const auto& vp = l.open_viewport;
+    if (r.right <= vp.left || r.left >= vp.right) return false;
+    const auto fits = [&](const D2D1_RECT_F& box) {
+        return box.left >= vp.left - 0.5f && box.right <= vp.right + 0.5f;
+    };
+    return fits(r) || std::none_of(l.open_chips.begin(), l.open_chips.end(), fits);
+}
+
 int HitTestPickerChrome(const FolderPickerChromeLayout& l, const FolderPickerChrome& c,
                         float x, float y) {
     if ((l.format_note.right > l.format_note.left && ContainsRect(l.format_note, x, y)) ||
@@ -813,11 +826,13 @@ int HitTestPickerChrome(const FolderPickerChromeLayout& l, const FolderPickerChr
     if (ContainsRect(l.more_options, x, y)) return kPickMoreOptions;
     for (size_t i = 0; i < l.option_chips.size(); ++i)
         if (ContainsRect(l.option_chips[i], x, y)) return c.options[i].enabled ? c.options[i].id : kPickNone;
+    if (ContainsRect(l.open_folder_menu, x, y)) return kPickOpenFolderMenu;
     if (ContainsRect(l.open_scroll_left, x, y)) return c.open_scroll > 0.5f ? kPickOpenScrollLeft : kPickNone;
     if (ContainsRect(l.open_scroll_right, x, y)) return c.open_scroll < l.open_scroll_max - 0.5f ? kPickOpenScrollRight : kPickNone;
     if (ContainsRect(l.open_viewport, x, y)) {
         for (size_t i = 0; i < l.open_chips.size(); ++i)
-            if (ContainsRect(l.open_chips[i], x, y)) return kPickOpenFolderBase + static_cast<int>(i);
+            if (ContainsRect(l.open_chips[i], x, y) && ShowOpenChip(l, l.open_chips[i]))
+                return kPickOpenFolderBase + static_cast<int>(i);
         if (ContainsRect(l.last_location, x, y)) return kPickLastLocation;
         if (ContainsRect(l.save_origin, x, y)) return kPickSaveOrigin;
         if (ContainsRect(l.save_repo_root, x, y)) return kPickSaveRepoRoot;
@@ -990,6 +1005,12 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         const float left = l.strip.left + Dip(scale, c.strip_left > 0.0f ? 12.0f : kSidePad);
         const float mid_y = (l.strip.top + l.strip.bottom) * 0.5f;
         const float cap_w = CaptionWidth(painter, scale, c.strip_caption);
+        if (l.open_folder_menu.right > l.open_folder_menu.left) {
+            if (c.hover == kPickOpenFolderMenu || c.pressed == kPickOpenFolderMenu)
+                painter.FillRoundedRect(l.open_folder_menu, Dip(scale, 5.0f), WithAlpha(theme.text, 0.09f));
+            const float cx = l.open_folder_menu.right - Dip(scale, 8.0f), half = Dip(scale, 6.0f);
+            DrawStoreIcon(dc, StoreIcon::ChevronDown, D2D1::RectF(cx - half, mid_y - half, cx + half, mid_y + half), theme.text_secondary, 1.3f);
+        }
         const D2D1_RECT_F cap_rc = D2D1::RectF(left, l.strip.top, left + cap_w + Dip(scale, 4.0f), l.strip.bottom);
         draw_adaptive_text(c.strip_caption, cap_rc, compositor.SmallFormat(), AdaptiveInkRole::Secondary, theme.text_secondary);
         auto chip = [&](const D2D1_RECT_F& r, const PickerOpenChip& item, int key_index, int id, int icon_kind, bool show_source) {
@@ -1070,7 +1091,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             dc->PushAxisAlignedClip(l.open_viewport, D2D1_ANTIALIAS_MODE_ALIASED);
             for (size_t i = 0; i < l.open_chips.size() && i < c.open_folders.size(); ++i) {
                 const auto& r = l.open_chips[i];
-                if (r.right <= l.open_viewport.left || r.left >= l.open_viewport.right) continue;
+                if (!ShowOpenChip(l, r)) continue;
                 chip(r, c.open_folders[i], i < 9 ? static_cast<int>(i) : -1,
                      kPickOpenFolderBase + static_cast<int>(i), 0,
                      i < l.open_chip_source.size() && l.open_chip_source[i]);
@@ -1727,7 +1748,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             l.format_note.right - l.format_note.left), l.format_note, compositor.SmallFormat(), theme.text_secondary);
     }
     if (l.suggestions_caption.right > l.suggestions_caption.left) {
-        painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), l10n::Get(l10n::StringId::SearchSuggestions),
+        painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), l10n::Get(l10n::StringId::PickerQuickName),
             l.suggestions_caption.right - l.suggestions_caption.left), l.suggestions_caption, compositor.SmallFormat(), theme.text_secondary);
     }
     for (size_t i = 0; i < l.suggestion_items.size(); ++i) {

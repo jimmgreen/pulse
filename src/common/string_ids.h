@@ -7058,5 +7058,10 @@
 #define IDS_DUP_F_RECYCLE_UNKNOWN                                                        8482
 #define IDS_TASKBAR_SHOW_PROGRESS                                                        8531
 #define IDS_TASKBAR_TASK_COUNT                                                           8532
+#define IDS_PICKER_QUICK_NAME                                                            8533
+#define IDS_PICKER_SUGGEST_COPY                                                          8534
+#define IDS_PICKER_SUGGEST_TIMESTAMP                                                     8535
+#define IDS_PICKER_SUGGEST_FOLDER                                                        8536
+#define IDS_PICKER_SUGGEST_START_VERSION                                                 8537
 
 #endif  // PULSE_STRING_IDS_H

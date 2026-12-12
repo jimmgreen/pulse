@@ -7038,6 +7038,11 @@ BEGIN
     IDS_SEL_CHIP_FOLD_NOTE "收进 ⋯"
     IDS_TASKBAR_SHOW_PROGRESS "显示进度"
     IDS_TASKBAR_TASK_COUNT "%u 个任务"
+    IDS_PICKER_QUICK_NAME "快速命名"
+    IDS_PICKER_SUGGEST_COPY "存为副本"
+    IDS_PICKER_SUGGEST_TIMESTAMP "加日期和时间"
+    IDS_PICKER_SUGGEST_FOLDER "加文件夹名"
+    IDS_PICKER_SUGGEST_START_VERSION "加版本号"
 END
 
 LANGUAGE 0x09, 0x01
@@ -14075,6 +14080,11 @@ BEGIN
     IDS_SEL_CHIP_FOLD_NOTE "In ⋯"
     IDS_TASKBAR_SHOW_PROGRESS "Show progress"
     IDS_TASKBAR_TASK_COUNT "%u tasks"
+    IDS_PICKER_QUICK_NAME "Quick name"
+    IDS_PICKER_SUGGEST_COPY "Save a copy"
+    IDS_PICKER_SUGGEST_TIMESTAMP "Add date and time"
+    IDS_PICKER_SUGGEST_FOLDER "Prefix with folder name"
+    IDS_PICKER_SUGGEST_START_VERSION "Add version"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

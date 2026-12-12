@@ -1,9 +1,9 @@
 #include "picker_remote_host.h"
 #include "picker_remote_wake.h"
+#include "picker_host_graphics.h"
+#include "picker_host_mode.h"
 #include "../ipc/picker_remote_protocol.h"
 #include "../ipc/picker_transport.h"
-#include "../common/dialog_auto_registration.h"
-#include "../common/dialog_bridge_paths.h"
 #include "../common/picker_owner_guard.h"
 #include "../common/runtime_log.h"
 #include <objbase.h>
@@ -37,7 +37,31 @@ const wchar_t* OwnerStageName(PickerOwnerFailureStage stage) noexcept {
     default: return L"owner-guard";
     }
 }
+// Keep only the UI thread's graphics devices between adjacent warm sessions.
+// No HWND, caller state or session survives with them.
+class WarmDeviceLease {
+public:
+    void Retain() noexcept {
+        if (device_ && device_->GetDeviceRemovedReason() == S_OK) return;
+        Reset();
+        try {
+            ui::Compositor::SharedThreadDevices devices;
+            if (ui::Compositor::AcquireSharedThreadDevices(devices)) device_ = devices.d3d;
+        } catch (...) {
+            // An optional lease must never fail the dialog's Ready callback.
+        }
+    }
+    void Reset() noexcept {
+        if (device_) ui::Compositor::ReleaseSharedThreadDevices(device_.Get());
+        device_.Reset();
+    }
+    ~WarmDeviceLease() { Reset(); }
+private:
+    Microsoft::WRL::ComPtr<ID3D11Device> device_;
+};
+
 struct Host {
+    WarmDeviceLease* warm_devices = nullptr;
     Channel channel;
     PipeHandle parent_process;
     PulsePickerUiV2Api api{};
@@ -143,6 +167,7 @@ HRESULT Host::Event(wire::Message message, uint32_t* response) {
     active_show = message.event.show_id;
     if (failed) { Fail(); return HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE); }
     if (waiting_event || next_event == UINT64_MAX) return E_UNEXPECTED;
+    if (warm_devices && message.event.kind == PULSE_PICKER_UI_V2_EVENT_READY) warm_devices->Retain();
     message.request_id = request; message.sequence = ++next_event;
     waiting_event = message.sequence; event_reply.reset();
     if (!Send(message)) { waiting_event = 0; return HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE); }
@@ -297,7 +322,7 @@ std::wstring DirOf(const std::wstring& path) {
 }
 
 int ServeConnectedSession(Channel&& channel, DWORD parent_pid, const PulsePickerUiV2Api& api,
-                          uint32_t max_control_items, ULONGLONG t_start) {
+                          uint32_t max_control_items, ULONGLONG t_start, WarmDeviceLease* warm_devices = nullptr) {
     // Declare ParentGuard BEFORE Host so ~Host() shuts down the V2 session
     // before ClearRemoteParent() clears remote_parent_pid for the next warm session.
     struct ParentGuard {
@@ -307,6 +332,7 @@ int ServeConnectedSession(Channel&& channel, DWORD parent_pid, const PulsePicker
         }
     } parent_guard;
     Host host;
+    host.warm_devices = warm_devices;
     if (!host.cancel || !host.wake) return ERROR_NOT_ENOUGH_MEMORY;
     host.parent_process.Reset(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, parent_pid));
     if (!host.parent_process) return static_cast<int>(GetLastError());
@@ -340,6 +366,9 @@ int RunPickerRemoteHost(const std::wstring& pipe, DWORD parent_pid) {
                 {"parent_pid", parent_pid}, {"error", connected.error}, {"connect_ms", t_connect - t0}});
             return static_cast<int>(connected.error);
         }
+        // The cold host serves a single verified peer. Overlap driver startup
+        // with the protocol handshake and appearance/configuration work.
+        PickerHostGraphics graphics;
         PulsePickerUiV2ApiControlLimits extended{};
         if (FAILED(PulsePickerUiGetApiV2(PULSE_PICKER_UI_V2_VERSION, sizeof(extended), &extended.base)) ||
             extended.reserved || extended.max_control_items < PULSE_PICKER_UI_V2_LEGACY_CONTROL_ITEMS) return ERROR_NOT_SUPPORTED;
@@ -354,22 +383,7 @@ int RunPickerWarmRemoteHost(const std::wstring& override_pipe, const std::wstrin
         if (self.empty()) return 2;
 
         const bool isolated = !override_pipe.empty();
-        auto still_current = [&]() -> bool {
-            if (isolated) return true;
-            if (!pulse::dialog_auto::PreferOutOfProcess() || !pulse::dialog_auto::PreferRemoteHost()) return false;
-            const auto common = pulse::dialog_bridge_paths::CommonDialogBridgeRoot();
-            pulse::dialog_bridge_paths::ActiveBridgePointer ptr{};
-            if (!common.empty() &&
-                pulse::dialog_bridge_paths::ReadActiveBridgePointer(common, ptr) == ERROR_SUCCESS &&
-                !ptr.host_exe.empty() &&
-                CompareStringOrdinal(ptr.host_exe.c_str(), -1, self.c_str(), -1, TRUE) == CSTR_EQUAL) {
-                return true;
-            }
-            const auto st = pulse::dialog_auto::Inspect();
-            if (!st.enabled || st.conflict || st.error || st.dll_path.empty()) return false;
-            const std::wstring expected = DirOf(st.dll_path) + L"\\pulse.exe";
-            return CompareStringOrdinal(expected.c_str(), -1, self.c_str(), -1, TRUE) == CSTR_EQUAL;
-        };
+        const auto still_current = [&] { return isolated || IsCurrentWarmPickerHost(self); };
 
         PipeHandle singleton;
         if (!isolated) {
@@ -379,7 +393,10 @@ int RunPickerWarmRemoteHost(const std::wstring& override_pipe, const std::wstrin
             if (!singleton || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
         }
 
-        // Pre-warm GPU, DirectWrite, DirectComposition, and LumaText once while idle.
+        // Consume the one-shot prefetch even if no client arrives, so that
+        // the idle timeout can release the device as well as the font cache.
+        std::optional<PickerHostGraphics> graphics(std::in_place);
+        WarmDeviceLease warm_devices;
         for (const wchar_t* library : {L"d2d1.dll", L"dwrite.dll", L"d3d11.dll", L"dxgi.dll",
                                        L"dcomp.dll", L"windowscodecs.dll", L"uxtheme.dll"}) {
             LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -399,6 +416,7 @@ int RunPickerWarmRemoteHost(const std::wstring& override_pipe, const std::wstrin
             if (!stop_event) stop_event.Reset(CreateEventW(nullptr, TRUE, FALSE, stop_event_name.c_str()));
         }
 
+        warm_devices.Retain();
         pulse::ipc::picker::WarmRemoteServer server;
         const auto started = server.Start(override_pipe);
         if (!started) return static_cast<int>(started.error);
@@ -413,12 +431,15 @@ int RunPickerWarmRemoteHost(const std::wstring& override_pipe, const std::wstrin
             const auto accepted = server.AcceptNext(channel, client_pid, {stop_event.Get(), 60000});
             if (accepted.error == ERROR_CANCELLED) break;
             if (accepted.error == ERROR_TIMEOUT) {
+                warm_devices.Reset();
+                graphics.reset();
                 if (!still_current()) break;
                 continue;
             }
             if (!accepted) continue;
             const ULONGLONG t_session = GetTickCount64();
-            ServeConnectedSession(std::move(channel), client_pid, extended.base, max_items, t_session);
+            ServeConnectedSession(std::move(channel), client_pid, extended.base, max_items, t_session, &warm_devices);
+            if (!still_current()) break;
         }
         server.Stop();
         return ERROR_SUCCESS;

@@ -323,6 +323,73 @@ struct Entry {
     std::string revision;
     bool enabled = false;
 };
+std::string LoadStorePackage(const std::filesystem::path& root, const Entry& entry,
+                             std::string_view signature_policy, bool allow_unsigned,
+                             PackageStoreResult& result) {
+    std::string bytes;
+    std::string error;
+    if (!Read(root / "versions" / (entry.revision + ".json"), kMaxManifestBytes, bytes, error))
+        return error;
+    if (PackageRevision(bytes) != entry.revision) return "manifest SHA-256 does not match activeRevision.";
+    std::string signature;
+    const auto signature_path = root / "versions" / (entry.revision + ".sig.json");
+    if (GetFileAttributesW(signature_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (!Read(signature_path, 16384, signature, error)) return error;
+        if (signature.empty()) return "invalid empty signature.";
+    } else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) {
+        return "Cannot inspect package signature.";
+    }
+    if (!VerifyPackageSignature(bytes, signature, signature_policy, error)) {
+        if (!(signature.empty() && error == "signature_required")) return error;
+        if (!allow_unsigned) {
+            result.skipped_unsigned.push_back(entry.id);
+            return {};
+        }
+        error.clear();
+    }
+    std::string publisher_id;
+    if (!signature.empty()) {
+        json::Value signed_value;
+        if (!json::Parse(signature, signed_value, nullptr, {16384, 4}) ||
+            !publish_trust_detail::ValidPublisherPin(signed_value.get_string("publisher")))
+            return "invalid signature publisher.";
+        publisher_id = signed_value.get_string("publisher");
+    }
+    auto parsed = ParseManifest(bytes);
+    if (!parsed) return parsed.error;
+    if (parsed.manifest->id != entry.id || parsed.manifest->name != entry.name)
+        return "manifest id or name does not match registry.";
+    std::wstring native_path;
+    std::wstring package_dir;
+    if (parsed.manifest->native) {
+        const auto& native = *parsed.manifest->native;
+        native_path = native.files.empty()
+            ? (root / "binaries" / (native.sha256 + ".dll")).wstring()
+            : (root / "packages" / entry.revision / native.library).wstring();
+        std::vector<HANDLE> locks;
+        const bool valid = OpenVerifiedNativePackage(native_path, native, locks, error);
+        for (HANDLE handle : locks) CloseHandle(handle);
+        if (!valid) return error;
+        if (!native.files.empty()) {
+            package_dir = (root / "packages" / entry.revision).wstring();
+        }
+    }
+    if (!VerifyStoreVisualAssets(root, entry.revision, *parsed.manifest, package_dir, error)) {
+        return error;
+    }
+    if (package_dir.empty()) {
+        const auto candidate_dir = root / "packages" / entry.revision;
+        if (Directory(candidate_dir)) package_dir = candidate_dir.wstring();
+    }
+    result.packages.push_back(std::move(*parsed.manifest));
+    result.revisions.push_back(entry.revision);
+    result.manifest_bytes.push_back(std::move(bytes));
+    result.signatures.push_back(std::move(signature));
+    result.publisher_ids.push_back(std::move(publisher_id));
+    result.native_paths.push_back(std::move(native_path));
+    result.package_dirs.push_back(std::move(package_dir));
+    return {};
+}
 PackageStoreResult Failure(std::string error) {
     PackageStoreResult result;
     result.error = std::move(error);
@@ -411,70 +478,20 @@ PackageStoreResult LoadPackageStore(const std::wstring& directory, const Package
         PackageStoreResult result;
         bool versions_checked = false;
         for (const auto& entry : entries) {
+            result.registered_ids.push_back(entry.id);
             if (!entry.enabled) continue;
             if (!versions_checked) {
                 if (!Directory(root / "versions")) return Failure("Enabled packages require a non-reparse versions directory.");
                 versions_checked = true;
             }
-            if (!Read(root / "versions" / (entry.revision + ".json"), kMaxManifestBytes, bytes, error))
-                return Failure(entry.id + ": " + error);
-            if (PackageRevision(bytes) != entry.revision) return Failure(entry.id + ": manifest SHA-256 does not match activeRevision.");
-            std::string signature;
-            const auto signature_path = root / "versions" / (entry.revision + ".sig.json");
-            if (GetFileAttributesW(signature_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                if (!Read(signature_path, 16384, signature, error)) return Failure(entry.id + ": " + error);
-                if (signature.empty()) return Failure(entry.id + ": invalid empty signature.");
-            } else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) {
-                return Failure("Cannot inspect package signature.");
-            }
-            if (!VerifyPackageSignature(bytes, signature, signature_policy, error)) {
-                // Unsigned under requireSigned: developer mode accepts it, otherwise only this
-                // package is left out. A bad or untrusted signature still fails the store.
-                if (!(signature.empty() && error == "signature_required")) return Failure(entry.id + ": " + error);
-                if (!options.allow_unsigned) { result.skipped_unsigned.push_back(entry.id); continue; }
-                error.clear();
-            }
-            std::string publisher_id;
-            if (!signature.empty()) {
-                json::Value signed_value;
-                if (!json::Parse(signature, signed_value, nullptr, {16384, 4}) ||
-                    !publish_trust_detail::ValidPublisherPin(signed_value.get_string("publisher")))
-                    return Failure(entry.id + ": invalid signature publisher.");
-                publisher_id = signed_value.get_string("publisher");
-            }
-            auto parsed = ParseManifest(bytes);
-            if (!parsed) return Failure(entry.id + ": " + parsed.error);
-            if (parsed.manifest->id != entry.id || parsed.manifest->name != entry.name)
-                return Failure(entry.id + ": manifest id or name does not match registry.");
-            std::wstring native_path;
-            std::wstring package_dir;
-            if (parsed.manifest->native) {
-                const auto& native = *parsed.manifest->native;
-                native_path = native.files.empty()
-                    ? (root / "binaries" / (native.sha256 + ".dll")).wstring()
-                    : (root / "packages" / entry.revision / native.library).wstring();
-                std::vector<HANDLE> locks;
-                const bool valid = OpenVerifiedNativePackage(native_path, native, locks, error);
-                for (HANDLE handle : locks) CloseHandle(handle);
-                if (!valid) return Failure(entry.id + ": " + error);
-                if (!native.files.empty()) {
-                    package_dir = (root / "packages" / entry.revision).wstring();
-                }
-            }
-            if (!VerifyStoreVisualAssets(root, entry.revision, *parsed.manifest, package_dir, error)) {
-                return Failure(entry.id + ": " + error);
-            }
-            if (package_dir.empty()) {
-                const auto candidate_dir = root / "packages" / entry.revision;
-                if (Directory(candidate_dir)) package_dir = candidate_dir.wstring();
-            }
-            result.packages.push_back(std::move(*parsed.manifest));
-            result.revisions.push_back(entry.revision);
-            result.manifest_bytes.push_back(bytes);
-            result.signatures.push_back(signature);
-            result.publisher_ids.push_back(std::move(publisher_id));
-            result.native_paths.push_back(std::move(native_path));
-            result.package_dirs.push_back(std::move(package_dir));
+            auto package_error = LoadStorePackage(root, entry, signature_policy, options.allow_unsigned, result);
+            if (package_error.empty()) continue;
+            if (!options.skip_invalid_packages) return Failure(entry.id + ": " + package_error);
+            // Distinguish a bad package from an invalid shared policy before allowing partial startup.
+            if (result.skipped_invalid.empty() && !signature_policy.empty() &&
+                !VerifyPackageSignature({}, {}, signature_policy, error) && error != "signature_required")
+                return Failure(error);
+            result.skipped_invalid.push_back({entry.id, std::move(package_error)});
         }
         return result;
     } catch (const std::exception& error) { return Failure(error.what()); }

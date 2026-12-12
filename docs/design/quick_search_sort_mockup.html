@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Pulse 快速搜索 · 排序与分类 效果图</title>
+<style>
+:root{--font:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0e0f12;color:#e8e8ea;font-family:var(--font);font-size:13px}
+body.light-page{background:#dfe3dc;color:#303b50}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* page chrome (not part of Pulse) */
+.top{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:14px 22px 0}
+.top h1{font-size:15px;font-weight:600;margin-right:14px}
+.top .grp{display:flex;gap:2px;background:rgba(127,127,127,.14);border-radius:8px;padding:2px;margin-right:8px}
+.top .grp button{padding:5px 10px;border-radius:6px;font-size:12px;opacity:.75}
+.top .grp button.on{background:rgba(127,127,127,.28);opacity:1}
+.stage{display:flex;gap:26px;align-items:flex-start;padding:18px 22px 30px}
+.desk{flex:none;padding:28px;border-radius:14px;background:radial-gradient(120% 90% at 20% 0%,#2b3350 0%,#151820 60%,#101217 100%)}
+body.light-page .desk{background:radial-gradient(120% 90% at 20% 0%,#c9d6e6 0%,#e7ebe4 65%,#eef0ea 100%)}
+.notes{flex:1;min-width:300px;max-width:440px;font-size:12.5px;line-height:1.65;color:inherit;opacity:.92}
+.notes h2{font-size:13.5px;margin:14px 0 4px}
+.notes h2:first-child{margin-top:0}
+.notes ul{padding-left:18px}
+.notes code{font-family:Consolas,monospace;font-size:12px;background:rgba(127,127,127,.18);padding:0 4px;border-radius:4px}
+.notes .new{color:#e6b44c}
+
+/* ===== Pulse quick search window ===== */
+.win{--accent:#006fc4;position:relative;height:620px;border-radius:8px;overflow:hidden;background:var(--bg);color:var(--text);
+  box-shadow:0 18px 60px rgba(0,0,0,.45),0 0 0 1px var(--frame);user-select:none;font-size:13px}
+.win.dark{--bg:#1a1a1a;--text:#fff;--muted:#a6aab3;--faint:#7c808a;--line:rgba(255,255,255,.08);--hover:rgba(255,255,255,.05);
+  --sel:rgba(0,111,196,.26);--selStroke:rgba(97,166,218,.34);--chip:rgba(255,255,255,.06);--key:rgba(255,255,255,.09);
+  --accentText:#61a6da;--field:#1e1e1e;--fieldStroke:rgba(255,255,255,.06);--btn:#2e2e2e;--flyout:#2b2b2b;--flyStroke:rgba(255,255,255,.08);
+  --frame:rgba(255,255,255,.10);--mark:rgba(0,111,196,.42);--page:#e9ebef;--pageEdge:#c9ccd2}
+.win.light{--bg:#f3f5f1;--text:#303b50;--muted:#50545e;--faint:#767a84;--line:rgba(0,0,0,.08);--hover:rgba(0,0,0,.04);
+  --sel:rgba(0,111,196,.16);--selStroke:rgba(0,111,196,.34);--chip:rgba(0,0,0,.05);--key:rgba(0,0,0,.06);
+  --accentText:#0062ac;--field:#fff;--fieldStroke:#dce3d9;--btn:#eef1ec;--flyout:#fff;--flyStroke:#dce3d9;
+  --frame:rgba(0,0,0,.10);--mark:rgba(0,111,196,.22);--page:#ffffff;--pageEdge:#b9bec6}
+
+.hdr{position:absolute;left:0;right:0;top:0;height:72px;border-bottom:1px solid var(--line)}
+.logo{position:absolute;left:20px;top:21px;width:30px;height:30px}
+.field{position:absolute;left:62px;top:14px;height:44px;border-radius:7px;background:var(--field);border:1px solid var(--fieldStroke);display:flex;align-items:center;padding:3px;gap:6px}
+.field::after{content:"";position:absolute;left:6px;right:6px;bottom:-1px;height:2px;border-radius:1px;background:var(--accent)}
+.scopebtn{height:36px;border-radius:6px;background:var(--btn);display:flex;align-items:center;gap:7px;padding:0 10px 0 9px;font-size:12px;min-width:104px}
+.scopebtn .chev{margin-left:auto;width:10px;height:10px;opacity:.7}
+.field input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font:inherit;font-size:16px;padding:0 4px}
+.modebtn{height:36px;border-radius:6px;background:var(--btn);display:flex;align-items:center;gap:6px;padding:0 12px;font-size:12px}
+.clearbtn{width:30px;height:36px;display:grid;place-items:center;border-radius:6px}
+.clearbtn:hover,.modebtn:hover,.scopebtn:hover{filter:brightness(1.12)}
+.esc{position:absolute;top:25px;height:22px;width:36px;border-radius:5px;background:var(--key);color:var(--muted);font-size:11px;display:grid;place-items:center}
+.sweep{position:absolute;top:71px;height:2px;width:28%;background:var(--accentText);opacity:.9;animation:sweep 1.1s linear infinite}
+@keyframes sweep{from{left:-28%}to{left:100%}}
+
+.side{position:absolute;left:0;top:73px;bottom:42px;width:216px;border-right:1px solid var(--line);overflow-y:auto;overflow-x:hidden;padding-bottom:12px;scrollbar-width:thin;scrollbar-color:rgba(127,127,127,.35) transparent}
+.slabel{font-size:11.5px;color:var(--faint);padding:0 20px;height:22px;display:flex;align-items:center;justify-content:space-between}
+.slabel .reset{font-size:11.5px;color:var(--accentText);opacity:0}
+.slabel .reset.show{opacity:1}
+.scope{position:relative;margin:0 10px;height:30px;border-radius:6px;display:flex;align-items:center;padding:0 10px 0 12px;gap:10px;cursor:pointer}
+.scope:hover{background:var(--hover)}
+.scope.on{background:var(--sel)}
+.scope.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--accent)}
+.scope .lbl{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scope .sub{font-size:11px;color:var(--faint);white-space:nowrap}
+.scope .cnt{margin-left:auto;font-size:11.5px;color:var(--faint)}
+.scope.on .cnt,.scope.on svg{color:var(--accentText)}
+.scope svg{color:var(--muted)}
+.scope.zero .lbl{color:var(--faint)}
+.scope.add{color:var(--faint);font-size:12.5px}
+.scope.add:hover{color:var(--accentText)}
+.chips{display:flex;flex-wrap:wrap;gap:5px;padding:0 10px 0 16px;margin-bottom:9px}
+.chip{height:26px;border-radius:13px;background:var(--chip);color:var(--muted);font-size:12px;display:flex;align-items:center;gap:5px;padding:0 9px;white-space:nowrap}
+.chip:hover{background:var(--hover);color:var(--text)}
+.chip .dot{width:8px;height:8px;border-radius:2px}
+.chip .n{font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+.chip.on{background:var(--accent);color:#fff}
+.chip.on .n{color:rgba(255,255,255,.78)}
+.chip.on .dot{background:rgba(255,255,255,.85)!important}
+.chip.zero{opacity:.5}
+.chip.dis{opacity:.45;pointer-events:none}
+.chip.ext{height:24px;border-radius:6px;font-family:Consolas,"Segoe UI",monospace;font-size:11.5px}
+.subrow{margin:-4px 10px 10px 16px;padding:8px 0 0 10px;border-left:2px solid var(--line)}
+.subrow .chips{padding:0;margin:0}
+.subcap{font-size:10.5px;color:var(--faint);margin-bottom:6px}
+.timeline{display:flex;align-items:flex-end;gap:3px;height:48px;margin:0 18px}
+.timeline i{flex:1;border-radius:2px;background:var(--faint);opacity:.45;min-height:2px}
+.tlcap{font-size:10.5px;color:var(--faint);padding:4px 18px 0}
+
+.main{position:absolute;top:73px;bottom:42px;right:0}
+.rbar{height:43px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:8px;position:relative}
+.rcount{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.rcount b{font-weight:400;color:var(--muted)}
+.tbtn{height:28px;border-radius:7px;background:var(--chip);color:var(--muted);display:flex;align-items:center;gap:6px;padding:0 9px 0 8px;font-size:12px;white-space:nowrap;position:relative}
+.tbtn:hover{background:var(--hover);color:var(--text)}
+.tbtn.act{background:var(--sel);color:var(--accentText)}
+.tbtn.open{box-shadow:inset 0 0 0 1px var(--selStroke)}
+.tbtn .dir{width:12px;height:12px}
+.tbtn .x{width:16px;height:16px;margin-right:-4px;border-radius:4px;display:grid;place-items:center;opacity:.8}
+.tbtn .x:hover{background:var(--hover);opacity:1}
+.tbtn .x svg{width:10px;height:10px}
+.seg{height:28px;border-radius:7px;background:var(--chip);display:flex;padding:3px;gap:0;flex:none}
+.seg button{height:22px;border-radius:5px;color:var(--muted);font-size:12px;padding:0 10px;min-width:62px}
+.seg button.on{background:var(--key)}
+.seg.icon button{min-width:30px;padding:0 6px;display:grid;place-items:center}
+.cats{height:38px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:5px;padding:0 14px;overflow:hidden;mask-image:linear-gradient(90deg,#000 92%,transparent)}
+.cats .chip{flex:none}
+
+.list{position:absolute;left:0;right:0;bottom:0;overflow-y:auto;padding:6px 14px 8px;scrollbar-width:thin;scrollbar-color:rgba(127,127,127,.4) transparent}
+.ghead{height:30px;display:flex;align-items:flex-end;padding:0 0 4px 12px;gap:6px;font-size:11.5px;color:var(--faint);position:relative}
+.ghead .line{flex:1;height:1px;background:var(--line);margin:0 0 6px 6px}
+.ghead.fold{cursor:pointer;padding-left:4px}
+.ghead.fold:hover{color:var(--muted)}
+.ghead .chev{width:12px;height:12px;transition:transform .14s;margin-bottom:2px}
+.ghead.closed .chev{transform:rotate(-90deg)}
+.ghead .gdot{width:8px;height:8px;border-radius:2px;margin-bottom:3px}
+.ghead .sub{opacity:.75}
+.ghead .gsel{position:absolute;right:0;bottom:2px;font-size:11.5px;color:var(--accentText);opacity:0;padding:2px 6px;border-radius:5px}
+.ghead.fold:hover .gsel{opacity:1}
+.ghead .gsel:hover{background:var(--hover)}
+.ghead.collapsed-sum{height:auto}
+.row{position:relative;height:52px;border-radius:7px;display:flex;align-items:center;padding:0 12px;gap:12px;cursor:default}
+.row:hover{background:var(--hover)}
+.row.sel{background:var(--sel);box-shadow:inset 0 0 0 1px var(--selStroke)}
+.row.sel::before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:3px;border-radius:2px;background:var(--accent)}
+.row.content{height:78px;align-items:flex-start;padding-top:10px}
+.row .ic{width:28px;height:28px;flex:none}
+.row .tx{flex:1;min-width:0}
+.row .nm{font-size:14px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .pt{font-size:12px;line-height:17px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .pt.em{color:var(--muted)}
+.row .sn{font-size:12.5px;color:var(--muted);line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.row mark{background:var(--mark);color:inherit;border-radius:2px;box-shadow:inset 0 -2px 0 var(--accent);padding:0 1px}
+.row .meta{width:112px;flex:none;text-align:right;font-size:11.5px;line-height:17px;color:var(--faint);white-space:nowrap;font-variant-numeric:tabular-nums}
+.row .meta .em{color:var(--text)}
+.row.content .meta{padding-top:1px}
+.hints{display:flex;gap:12px;align-items:center;flex:none;font-size:12px;color:var(--muted)}
+.kh{display:flex;align-items:center;gap:6px}
+.kbd{height:20px;min-width:22px;padding:0 6px;border-radius:4px;background:var(--key);font-size:11px;display:grid;place-items:center;color:var(--muted)}
+.grid{display:grid;gap:8px;padding:4px 0 8px}
+.tile{height:150px;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;position:relative}
+.tile:hover{background:var(--hover)}
+.tile.sel{background:var(--sel);box-shadow:inset 0 0 0 1px var(--selStroke)}
+.tile .art{flex:1;border-radius:7px;background:var(--chip);display:grid;place-items:center;overflow:hidden}
+.tile .art .ic{width:46px;height:46px}
+.tile .nm{font-size:12px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .nm mark{background:var(--mark);color:inherit;border-radius:2px}
+.empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding-bottom:40px}
+.empty .t1{font-size:15px}
+.empty .t2{font-size:12.5px;color:var(--muted)}
+.empty button{margin-top:12px;height:30px;padding:0 14px;border-radius:7px;background:var(--chip);color:var(--accentText);font-size:12.5px}
+.empty button:hover{background:var(--hover)}
+.stale .row,.stale .ghead{opacity:.45}
+
+.foot{position:absolute;left:0;right:0;bottom:0;height:42px;border-top:1px solid var(--line);display:flex;align-items:center;padding:0 16px 0 20px;gap:14px;font-size:12px;color:var(--muted)}
+.foot .st{display:flex;align-items:center;gap:8px;flex:1;min-width:0;white-space:nowrap;overflow:hidden}
+.foot .sd{width:6px;height:6px;border-radius:3px;background:#46c27a;flex:none}
+.foot .sd.wait{background:#e6b44c}
+
+/* flyout */
+.fly{position:absolute;z-index:20;width:286px;border-radius:8px;background:var(--flyout);border:1px solid var(--flyStroke);
+  box-shadow:0 8px 28px rgba(0,0,0,.38),0 2px 6px rgba(0,0,0,.2);padding:6px}
+.fly.anim{animation:pop .14s ease-out}
+.win.light .fly{box-shadow:0 8px 28px rgba(40,55,40,.16),0 2px 6px rgba(40,55,40,.08)}
+@keyframes pop{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.fly .fh{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--faint);padding:4px 10px 6px}
+.fly .fh .kbd{height:18px;font-size:10.5px}
+.fi{position:relative;display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 10px 4px 32px;border-radius:5px;cursor:pointer}
+.fi:hover,.fi.kb{background:var(--hover)}
+.fi .ck{position:absolute;left:9px;top:50%;margin-top:-8px;color:var(--accentText)}
+.fi .l1{font-size:13px}
+.fi .l2{font-size:11.5px;color:var(--faint);margin-top:1px}
+.fi .dirtag{margin-left:auto;font-size:11.5px;color:var(--accentText);white-space:nowrap}
+.fi.on .l1{color:var(--accentText)}
+.fi.dis{opacity:.4;pointer-events:none}
+.fsep{height:1px;background:var(--line);margin:6px 4px}
+.frow{display:flex;align-items:center;justify-content:space-between;padding:4px 6px 4px 10px;font-size:12.5px;color:var(--muted);height:36px}
+.frow .seg{height:26px}
+.frow .seg button{height:20px;min-width:0;padding:0 9px;font-size:12px}
+.frow .seg button.on{background:var(--accent);color:#fff}
+.flink{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border-radius:5px;font-size:12.5px;color:var(--accentText);cursor:pointer}
+.flink:hover{background:var(--hover)}
+.flink .kbd{margin-left:auto}
+.tip{position:absolute;z-index:30;background:var(--flyout);border:1px solid var(--flyStroke);color:var(--text);font-size:12px;padding:5px 9px;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.3);white-space:nowrap;pointer-events:none}
+.toast{position:absolute;left:50%;transform:translateX(-50%);bottom:56px;height:32px;padding:0 14px 0 12px;border-radius:16px;background:rgba(21,22,27,.94);color:#fff;font-size:12.5px;display:flex;align-items:center;gap:8px;z-index:25}
+.toast svg{color:#7fd6a0;width:14px;height:14px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M5 4V20M2 17L5 20L8 17M11 5H21M11 11H18M11 17H15"/></symbol>
+  <symbol id="i-group" viewBox="0 0 24 24"><path d="M6.5 3.5H4V10.5H6.5M9.5 5H20.5M9.5 9H16.5M6.5 13.5H4V20.5H6.5M9.5 15H20.5M9.5 19H16.5"/></symbol>
+  <symbol id="i-all" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M4 10.5H17M10.5 4C12.2 5.8 13 8 13 10.5C13 13 12.2 15.2 10.5 17C8.8 15.2 8 13 8 10.5C8 8 8.8 5.8 10.5 4ZM15.3 15.3L20 20"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 8V6C3 4.9 3.9 4 5 4H9C9.6 4 9.9 4.3 10.3 4.7L12 6.5H19C20.1 6.5 21 7.4 21 8.5V18C21 19.1 20.1 20 19 20H5C3.9 20 3 19.1 3 18ZM3 9H21"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M14.5 3.5L20.5 9.5L17 11L13 15L13.5 19L5 10.5L9 11L13 7Z M8.5 15.5L3.5 20.5"/></symbol>
+  <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5V19M5 12H19"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6L18 18M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5L10 17.5L19.5 7"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6.5 9.5L12 15L17.5 9.5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6.5 10.5L12 5L17.5 10.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5V19M6.5 13.5L12 19L17.5 13.5"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M6 6H18M12 6V19"/></symbol>
+  <symbol id="i-content" viewBox="0 0 24 24"><path d="M5 6H19M5 10H19M5 14H14M5 18H11"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 5H21M9 12H21M9 19H21"/><circle cx="4" cy="5" r=".9" fill="currentColor"/><circle cx="4" cy="12" r=".9" fill="currentColor"/><circle cx="4" cy="19" r=".9" fill="currentColor"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><path d="M5 12.5L10 17.5L19.5 7"/></symbol>
+</svg>
+
+<div class="top" id="top"></div>
+<div class="stage">
+  <div class="desk"><div class="win dark" id="win"></div></div>
+  <aside class="notes" id="notes"></aside>
+</div>
+
+<script>
+// ---------------- strings (real catalog.tsv ids where they exist; NEW = to add) ----------------
+const T = {
+ zh:{
+  Placeholder:'搜索文件和内容', Everywhere:'全部位置', CurrentFolder:'当前文件夹', AddPlace:'添加常用位置…', Location:'位置',
+  ChipType:'类型', ChipDate:'修改时间', ChipSize:'大小', Timeline:'当前结果 · 最近 12 周', Results:' 个结果',
+  ModeName:'文件名', ModeContent:'内容', List:'列表', Thumbs:'缩略图', Select:'选择', Preview:'预览', Open:'打开', LocationK:'位置',
+  BestMatch:'最佳匹配', Jump:'跳转', Folder:'文件夹', Files:'文件', ContentMatches:'内容匹配', NoResults:'没有匹配的结果',
+  NoFiltered:'当前筛选下没有结果', ClearFilters:'去掉筛选条件', Loading:'正在搜索…', Handoff:'在主界面搜索',
+  KindAll:'全部', KindFolder:'文件夹', KindDocument:'文档', KindImage:'图片', KindVideo:'视频', KindAudio:'音频', KindArchive:'压缩包', KindCode:'代码',
+  SortBy:'排序方式', GroupBy:'分组依据', Asc:'升序', Desc:'降序', Direction:'方向', FoldersRow:'文件夹', FTop:'置顶', FMixed:'混排', FBottom:'置底',
+  CName:'名称', CModified:'修改日期', CSize:'大小', CType:'类型', CPath:'路径',
+  HName:'按文件名的字母顺序', HModified:'按最后一次修改的时间', HSize:'按文件占用空间的大小', HType:'按文件种类，如 PDF、图片',
+  SelectGroup:'选择本组', GroupNone:'（无）', GroupClear:'取消分组',
+  GDToday:'今天', GDYesterday:'昨天', GDWeek:'本周早些时候', GDLastWeek:'上周', GDMonth:'本月早些时候', GDLastMonth:'上个月', GDYear:'今年早些时候', GDOlder:'更早',
+  GSFolders:'文件夹', GSTiny:'极小 (0 – 16 KB)', GSSmall:'小 (16 KB – 1 MB)', GSMedium:'中 (1 – 128 MB)', GSLarge:'大 (128 MB – 1 GB)', GSHuge:'超大 (1 – 4 GB)', GSGiant:'巨大 (> 4 GB)',
+  Today:'今天', Yesterday:'昨天', Any:'任意', Other:'其他',
+  // NEW strings
+  SRel:'相关性', SRelHint:'跳转、最佳匹配在前，其余按匹配度', SPath:'路径', SPathHint:'同一位置的文件排在一起',
+  GSmart:'匹配程度', GSmartHint:'跳转 · 最佳匹配 · 文件夹 · 文件', GTypeHint:'文件夹、文档、图片… 分开列出', GDateHint:'今天、昨天、上周…',
+  GFolder:'所在文件夹', GFolderHint:'同一文件夹里的结果放在一起', GSizeHint:'从极小到巨大', GNoneHint:'一个列表，只按排序',
+  CollapseAll:'折叠全部组', ExpandAll:'展开全部组', Ext:'扩展名', SizeAny:'任意', SizeS:'< 1 MB', SizeM:'1 – 128 MB', SizeL:'128 MB – 1 GB', SizeXL:'> 1 GB',
+  SortedBy:'按{0}', ResetFilters:'重置', SortScope:'排序覆盖全部匹配，不只是前 200 个', ContentOnly:'内容搜索只支持这几种排序',
+  OpenToast:'已打开', Groups:'{0} 组', Collapsed:'已折叠 {0} 项',
+ },
+ en:{
+  Placeholder:'Search files and contents', Everywhere:'All locations', CurrentFolder:'Current folder', AddPlace:'Add a place…', Location:'Location',
+  ChipType:'Type', ChipDate:'Date', ChipSize:'Size', Timeline:'Current results · last 12 weeks', Results:' results',
+  ModeName:'File name', ModeContent:'Contents', List:'List', Thumbs:'Thumbnails', Select:'Select', Preview:'Preview', Open:'Open', LocationK:'Location',
+  BestMatch:'Best match', Jump:'Go to', Folder:'Folders', Files:'Files', ContentMatches:'Content matches', NoResults:'No matching results',
+  NoFiltered:'No results with these filters', ClearFilters:'Clear filters', Loading:'Searching…', Handoff:'Search in Pulse',
+  KindAll:'All', KindFolder:'Folder', KindDocument:'Document', KindImage:'Image', KindVideo:'Video', KindAudio:'Audio', KindArchive:'Archive', KindCode:'Code',
+  SortBy:'Sort by', GroupBy:'Group by', Asc:'Ascending', Desc:'Descending', Direction:'Order', FoldersRow:'Folders', FTop:'Top', FMixed:'Mixed', FBottom:'Bottom',
+  CName:'Name', CModified:'Date modified', CSize:'Size', CType:'Type', CPath:'Path',
+  HName:'Alphabetical by file name', HModified:'By when it was last changed', HSize:'By how big the file is', HType:'By kind of file, like PDF',
+  SelectGroup:'Select group', GroupNone:'(None)', GroupClear:'Remove grouping',
+  GDToday:'Today', GDYesterday:'Yesterday', GDWeek:'Earlier this week', GDLastWeek:'Last week', GDMonth:'Earlier this month', GDLastMonth:'Last month', GDYear:'Earlier this year', GDOlder:'A long time ago',
+  GSFolders:'Folders', GSTiny:'Tiny (0 – 16 KB)', GSSmall:'Small (16 KB – 1 MB)', GSMedium:'Medium (1 – 128 MB)', GSLarge:'Large (128 MB – 1 GB)', GSHuge:'Huge (1 – 4 GB)', GSGiant:'Gigantic (> 4 GB)',
+  Today:'Today', Yesterday:'Yesterday', Any:'Any', Other:'Other',
+  SRel:'Relevance', SRelHint:'Go to and best matches first, then by match', SPath:'Path', SPathHint:'Files in the same place stay together',
+  GSmart:'Match', GSmartHint:'Go to · Best match · Folders · Files', GTypeHint:'Folders, documents, images… listed apart', GDateHint:'Today, yesterday, last week…',
+  GFolder:'Folder', GFolderHint:'Results in the same folder stay together', GSizeHint:'From tiny to gigantic', GNoneHint:'One list, sort order only',
+  CollapseAll:'Collapse all groups', ExpandAll:'Expand all groups', Ext:'Extension', SizeAny:'Any', SizeS:'< 1 MB', SizeM:'1 – 128 MB', SizeL:'128 MB – 1 GB', SizeXL:'> 1 GB',
+  SortedBy:'by {0}', ResetFilters:'Reset', SortScope:'Sorting covers every match, not just the first 200', ContentOnly:'Content search supports these orders only',
+  OpenToast:'Opened', Groups:'{0} groups', Collapsed:'{0} collapsed',
+ }
+};
+let L = T.zh;
+const fmt = (s,...a)=>s.replace(/\{(\d)\}/g,(_,i)=>a[i]);
+
+// ---------------- sample data (today = 2026-11-25, Wed) ----------------
+const NOW = new Date(2026,10,25,11,30);
+const KINDS = ['all','folder','document','image','video','audio','archive','code'];
+const KLBL = {all:'KindAll',folder:'KindFolder',document:'KindDocument',image:'KindImage',video:'KindVideo',audio:'KindAudio',archive:'KindArchive',code:'KindCode'};
+const KCOL = {all:null,folder:'#f4c04e',document:'#2b6fd6',image:'#7b5ee0',video:'#d0603a',audio:'#1f9d8a',archive:'#8a6d3b',code:'#6b7385'};
+const KB=1024, MB=KB*1024, GB=MB*1024;
+const R = (name,dir,kind,size,date,cls,snip)=>({name,dir,kind,size,date:new Date(date),cls,snip,ext:kind==='folder'?'':name.split('.').pop().toLowerCase()});
+const ROWS = [
+ R('年度报告','D:\\项目\\2026','folder',0,'2026-11-25T10:40','jump'),
+ R('年度报告 2026.docx','D:\\项目\\2026\\年度报告','document',2.41*MB,'2026-11-25T10:42','best','…第三季度营收同比增长 18%，年度报告将在 12 月初定稿…'),
+ R('报告.pdf','C:\\Users\\SS\\Documents','document',856*KB,'2026-11-24T18:05','best','…本报告汇总了 11 月的项目进度与风险…'),
+ R('报告模板','C:\\Users\\SS\\Documents\\模板','folder',0,'2026-10-12T14:00','best'),
+ R('周报','D:\\工作','folder',0,'2026-11-23T09:20','folder'),
+ R('报告素材','D:\\项目\\2026\\年度报告','folder',0,'2026-11-20T16:10','folder'),
+ R('体检报告','C:\\Users\\SS\\Documents\\个人','folder',0,'2026-03-02T10:00','folder'),
+ R('报告-会议纪要.txt','D:\\工作','document',4*KB,'2026-11-25T11:08','file','…会议决定把报告评审提前到周五…'),
+ R('report_gen.py','D:\\代码\\pulse-tools','code',9.2*KB,'2026-11-25T08:55','file','def build_report(rows, out_path):'),
+ R('报告截图 2026-11-24.png','C:\\Users\\SS\\Pictures\\Screenshots','image',640*KB,'2026-11-24T16:31','file'),
+ R('月度运营报告-11月.xlsx','D:\\工作\\运营','document',680*KB,'2026-11-24T09:12','file'),
+ R('周报-第47周.md','D:\\工作\\周报','document',14*KB,'2026-11-23T09:20','file','## 本周报告 · 完成索引服务重构'),
+ R('报告录音-周会.m4a','C:\\Users\\SS\\Music\\录音','audio',23.4*MB,'2026-11-23T15:02','file'),
+ R('报告封面.png','D:\\项目\\2026\\年度报告\\报告素材','image',2.83*MB,'2026-11-20T15:40','file'),
+ R('报告配图-趋势.jpg','D:\\项目\\2026\\年度报告\\报告素材','image',1.92*MB,'2026-11-19T11:05','file'),
+ R('周报-第46周.md','D:\\工作\\周报','document',12*KB,'2026-11-16T18:30','file','## 本周报告 · 回收站搜索上线'),
+ R('报告素材-原始数据.zip','D:\\项目\\2026\\年度报告','archive',1.42*GB,'2026-11-12T20:16','file'),
+ R('用户调研报告.pptx','D:\\工作\\产品','document',12.6*MB,'2026-11-10T17:45','file','…受访者中 64% 每天使用快捷键搜索…'),
+ R('销售报告_10月.xlsx','D:\\工作\\财务','document',1.1*MB,'2026-11-02T10:20','file'),
+ R('竞品分析报告.pdf','D:\\工作\\产品','document',2.1*MB,'2026-10-27T13:00','file','…对比报告显示 Everything 的索引速度…'),
+ R('季度报告-Q3.xlsx','D:\\工作\\财务','document',312*KB,'2026-10-09T09:00','file'),
+ R('发布会报告演示.mp4','D:\\视频\\2026','video',486*MB,'2026-09-28T21:12','file'),
+ R('report_template.html','D:\\代码\\pulse-tools\\templates','code',22*KB,'2026-08-14T12:00','file'),
+ R('实验报告-光谱分析.docx','D:\\学习\\实验','document',4.6*MB,'2026-06-18T22:40','file'),
+ R('体检报告2026.pdf','C:\\Users\\SS\\Documents\\个人\\体检报告','document',3.2*MB,'2026-03-02T10:15','file'),
+ R('年度报告 2025-终稿.pdf','D:\\项目\\2025','document',5.4*MB,'2026-01-06T16:00','file','…2025 年度报告终稿，已提交董事会…'),
+ R('年度报告 2025.docx','D:\\项目\\2025','document',1.8*MB,'2025-12-30T19:30','file'),
+ R('旧报告备份 2024.7z','E:\\备份','archive',3.6*GB,'2025-01-08T08:00','file'),
+];
+ROWS.forEach((r,i)=>r.rel=i);
+const SCOPES = [
+ {key:'all', icon:'i-all', label:()=>L.Everywhere, path:''},
+ {key:'cur', icon:'i-folder', label:()=>L.CurrentFolder, sub:'工作', path:'D:\\工作'},
+ {key:'pin', icon:'i-pin', label:()=>'项目', path:'D:\\项目'},
+];
+
+// ---------------- state ----------------
+const DEF = {theme:'dark',lang:'zh',w:960,q:'报告',mode:'name',sort:'rel',dir:'desc',folders:'top',group:'smart',kind:'all',ext:null,size:0,scope:0,
+  collapsed:[],menu:null,view:'list',sel:1,loading:false,toast:null,kb:-1};
+let S = JSON.parse(JSON.stringify(DEF));
+const PRESETS = {
+ default:{}, sortmenu:{menu:'sort'}, date:{sort:'date',dir:'desc',sel:0}, size:{sort:'size',dir:'desc',folders:'bottom',sel:0},
+ type:{group:'type'}, groupdate:{group:'date',sort:'date',dir:'desc',collapsed:['GDLastMonth','GDYear'],sel:0}, groupmenu:{group:'type',menu:'group'},
+ facet:{kind:'document',ext:'pdf',sort:'date',sel:0}, folder:{group:'folder',sort:'name',dir:'asc',sel:0},
+ grid:{view:'grid',group:'type',sel:1}, narrow:{w:680,group:'type'}, content:{mode:'content',sort:'date',sel:0},
+ loading:{loading:true,sort:'size'}, empty:{kind:'video',size:4},
+};
+const PRESET_LABEL = {default:'默认（相关性）',sortmenu:'排序菜单',date:'按修改日期',size:'按大小',type:'按类型分组',groupdate:'按日期分组·折叠',groupmenu:'分组菜单',
+ facet:'类型→扩展名',folder:'按文件夹分组',grid:'缩略图+分组',narrow:'窄窗口',content:'内容搜索',loading:'加载中',empty:'筛选无结果'};
+let preset='default', animFly=false;
+
+const SORTS = [
+ {k:'rel', l:'SRel', h:'SRelHint'},
+ {k:'name',l:'CName',h:'HName',def:'asc'},
+ {k:'date',l:'CModified',h:'HModified',def:'desc'},
+ {k:'size',l:'CSize',h:'HSize',def:'desc'},
+ {k:'type',l:'CType',h:'HType',def:'asc'},
+ {k:'path',l:'CPath',h:'SPathHint',def:'asc'},
+];
+const GROUPS = [
+ {k:'smart',l:'GSmart',h:'GSmartHint'},
+ {k:'type',l:'CType',h:'GTypeHint'},
+ {k:'date',l:'CModified',h:'GDateHint'},
+ {k:'folder',l:'GFolder',h:'GFolderHint'},
+ {k:'size',l:'CSize',h:'GSizeHint'},
+ {k:'none',l:'GroupNone',h:'GNoneHint'},
+];
+const SIZE_CHIPS = [['SizeAny',0,Infinity],/* index 0 = no size filter, not drawn */['SizeS',0,MB],['SizeM',MB,128*MB],['SizeL',128*MB,GB],['SizeXL',GB,Infinity]];
+const CONTENT_SORTS = ['rel','date','name'];
+
+function dirWords(k,d){
+  if(k==='date') return d==='desc'?(S.lang==='zh'?'新→旧':'New→Old'):(S.lang==='zh'?'旧→新':'Old→New');
+  if(k==='size') return d==='desc'?(S.lang==='zh'?'大→小':'Large→Small'):(S.lang==='zh'?'小→大':'Small→Large');
+  return d==='asc'?'A → Z':'Z → A';
+}
+
+// ---------------- helpers ----------------
+const esc = s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ic = (id,cls='i',st='')=>`<svg class="${cls}" style="${st}"><use href="#${id}"/></svg>`;
+function hl(name){
+  const q=S.q.trim(); if(!q) return esc(name);
+  const i=name.toLowerCase().indexOf(q.toLowerCase()); if(i<0) return esc(name);
+  return esc(name.slice(0,i))+'<mark>'+esc(name.slice(i,i+q.length))+'</mark>'+esc(name.slice(i+q.length));
+}
+function fsize(b){ if(!b) return '0 字节'.replace('字节',S.lang==='zh'?'字节':'bytes');
+  const u=['B','KB','MB','GB']; let i=0; while(b>=1024&&i<3){b/=1024;i++;}
+  if(i===0) return Math.round(b)+(S.lang==='zh'?' 字节':' bytes');
+  let t=b>=100?String(Math.round(b)):b>=10?b.toFixed(1):b.toFixed(2); if(t.includes('.')) t=t.replace(/\.?0+$/,''); return t+' '+u[i]; }
+const pad=n=>String(n).padStart(2,'0');
+function dayDiff(d){ const a=new Date(NOW.getFullYear(),NOW.getMonth(),NOW.getDate()), b=new Date(d.getFullYear(),d.getMonth(),d.getDate()); return Math.round((a-b)/864e5); }
+function ftime(d){ const dd=dayDiff(d); const hm=pad(d.getHours())+':'+pad(d.getMinutes());
+  if(dd===0) return L.Today+' '+hm; if(dd===1) return L.Yesterday+' '+hm;
+  return S.lang==='zh'?`${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`:`${d.getMonth()+1}/${d.getDate()}/${d.getFullYear()}`; }
+const TYPE_NAMES = {zh:{docx:'Microsoft Word 文档',pdf:'PDF 文件',xlsx:'Microsoft Excel 工作表',pptx:'PowerPoint 演示文稿',md:'Markdown 文件',txt:'文本文档',png:'PNG 文件',jpg:'JPG 文件',mp4:'MP4 文件',m4a:'M4A 文件',zip:'压缩(zipped)文件夹',py:'Python 文件','7z':'7Z 文件',html:'HTML 文档','':'文件夹'},
+ en:{docx:'Microsoft Word Document',pdf:'PDF File',xlsx:'Microsoft Excel Worksheet',pptx:'PowerPoint Presentation',md:'Markdown File',txt:'Text Document',png:'PNG File',jpg:'JPG File',mp4:'MP4 File',m4a:'M4A File',zip:'Compressed (zipped) Folder',py:'Python File','7z':'7Z File',html:'HTML Document','':'File folder'}};
+const typeName = r=>TYPE_NAMES[S.lang][r.ext]||r.ext.toUpperCase();
+function dateBucket(d){
+  const dd=dayDiff(d); if(dd<0) return 'GDToday';
+  if(dd===0) return 'GDToday'; if(dd===1) return 'GDYesterday';
+  const dow=(NOW.getDay()+6)%7; // Mon=0
+  if(dd<=dow) return 'GDWeek'; if(dd<=dow+7) return 'GDLastWeek';
+  if(d.getMonth()===NOW.getMonth()&&d.getFullYear()===NOW.getFullYear()) return 'GDMonth';
+  if(d.getFullYear()===NOW.getFullYear()&&d.getMonth()===NOW.getMonth()-1) return 'GDLastMonth';
+  if(d.getFullYear()===NOW.getFullYear()) return 'GDYear'; return 'GDOlder';
+}
+const DATE_ORDER=['GDToday','GDYesterday','GDWeek','GDLastWeek','GDMonth','GDLastMonth','GDYear','GDOlder'];
+function sizeBucket(r){ if(r.kind==='folder') return 'GSFolders'; const b=r.size;
+  return b<16*KB?'GSTiny':b<MB?'GSSmall':b<128*MB?'GSMedium':b<GB?'GSLarge':b<4*GB?'GSHuge':'GSGiant'; }
+const SIZE_ORDER=['GSFolders','GSGiant','GSHuge','GSLarge','GSMedium','GSSmall','GSTiny'];
+
+// file icon (stand-in for the shell icon Pulse draws)
+const EXTCOL={docx:'#2b6fd6',pdf:'#c8463b',xlsx:'#1f8a55',pptx:'#c4602d',md:'#6b7385',txt:'#6b7385',png:'#7b5ee0',jpg:'#7b5ee0',mp4:'#d0603a',m4a:'#1f9d8a',zip:'#8a6d3b','7z':'#8a6d3b',py:'#3a78b5',html:'#d0603a'};
+function fileIcon(r,cls='ic'){
+  if(r.kind==='folder') return `<svg class="${cls}" viewBox="0 0 28 28"><path d="M2.5 7.5c0-1.1.9-2 2-2h6.2c.5 0 1 .2 1.4.6l1.7 1.7h9.7c1.1 0 2 .9 2 2V21c0 1.1-.9 2-2 2h-19c-1.1 0-2-.9-2-2z" fill="#e8a521"/><path d="M2.5 11c0-1.1.9-2 2-2h19c1.1 0 2 .9 2 2v10c0 1.1-.9 2-2 2h-19c-1.1 0-2-.9-2-2z" fill="#ffca45"/></svg>`;
+  const c=EXTCOL[r.ext]||'#6b7385';
+  return `<svg class="${cls}" viewBox="0 0 28 28"><path d="M6 2.5h10.5l6 6V24c0 .8-.7 1.5-1.5 1.5H6c-.8 0-1.5-.7-1.5-1.5V4c0-.8.7-1.5 1.5-1.5z" fill="var(--page)" stroke="var(--pageEdge)" stroke-width=".8"/><path d="M16.5 2.5v4.5c0 .8.7 1.5 1.5 1.5h4.5" fill="none" stroke="var(--pageEdge)" stroke-width=".8"/><rect x="2.5" y="14" width="15" height="8" rx="1.6" fill="${c}"/><text x="10" y="20.1" font-size="5.6" font-weight="700" text-anchor="middle" fill="#fff" font-family="Segoe UI,sans-serif">${r.ext.toUpperCase().slice(0,4)}</text></svg>`;
+}
+const PHOTO={'报告截图 2026-11-24.png':'linear-gradient(135deg,#253047,#3c4f78 55%,#5b6f9e)','报告封面.png':'linear-gradient(160deg,#1f5f8b,#3aa0c8 45%,#f1d38a)','报告配图-趋势.jpg':'linear-gradient(170deg,#f6efe1,#e9d7b6 50%,#7f9a6e)','发布会报告演示.mp4':'linear-gradient(140deg,#0e1424,#3a2b56 55%,#c86b4a)'};
+
+// ---------------- pipeline ----------------
+function inScope(r){ const sc=SCOPES[S.scope]; return !sc.path||(r.dir+'\\').toLowerCase().startsWith((sc.path+'\\').toLowerCase())||(r.dir+'\\'+r.name).toLowerCase()===sc.path.toLowerCase(); }
+function base(){
+  const q=S.q.trim().toLowerCase();
+  return ROWS.filter(r=>{
+    if(S.mode==='content'){ if(!r.snip) return false; if(q&&!r.snip.toLowerCase().includes(q)&&!r.name.toLowerCase().includes(q)) return false; }
+    else if(q&&!r.name.toLowerCase().includes(q)) return false;
+    return inScope(r);
+  });
+}
+const sizeOk=r=>{ if(!S.size) return true; const [,lo,hi]=SIZE_CHIPS[S.size]; return r.kind!=='folder'&&r.size>=lo&&r.size<hi; };
+function facets(){
+  const b=base().filter(sizeOk);
+  const kinds={}; KINDS.forEach(k=>kinds[k]=0); b.forEach(r=>{kinds.all++;kinds[r.kind]++;});
+  const exts={}; b.filter(r=>r.kind===S.kind).forEach(r=>exts[r.ext]=(exts[r.ext]||0)+1);
+  const sizes=SIZE_CHIPS.map((c,i)=>base().filter(r=>(S.kind==='all'||r.kind===S.kind)&&(i===0||(r.kind!=='folder'&&r.size>=c[1]&&r.size<c[2]))).length);
+  return {kinds,exts,sizes};
+}
+function filtered(){
+  if(S.mode==='content') return base();
+  return base().filter(r=>(S.kind==='all'||r.kind===S.kind)&&(!S.ext||r.ext===S.ext)&&sizeOk(r));
+}
+function cmp(a,b){
+  const d=S.dir==='asc'?1:-1;
+  switch(S.sort){
+   case 'name': return d*a.name.localeCompare(b.name,'zh-CN',{numeric:true});
+   case 'date': return d*(a.date-b.date);
+   case 'size': return d*(a.size-b.size)||a.name.localeCompare(b.name,'zh-CN');
+   case 'type': return d*typeName(a).localeCompare(typeName(b),'zh-CN')||a.name.localeCompare(b.name,'zh-CN');
+   case 'path': return d*(a.dir+'\\'+a.name).localeCompare(b.dir+'\\'+b.name,'zh-CN');
+   default: return a.rel-b.rel;
+  }
+}
+function sorted(rows){
+  const out=rows.slice().sort(cmp);
+  if(S.sort!=='rel'&&S.folders!=='mixed'){
+    const f=out.filter(r=>r.kind==='folder'), o=out.filter(r=>r.kind!=='folder');
+    return S.folders==='top'?f.concat(o):o.concat(f);
+  }
+  return out;
+}
+function groups(){
+  const rows=sorted(filtered());
+  if(S.mode==='content'){
+    if(S.group==='date'||S.group==='folder') return bucketize(rows);
+    return [{id:'cm',title:L.ContentMatches,rows,fold:false}];
+  }
+  if(S.group==='none'||(S.group==='smart'&&S.sort!=='rel')) return [{id:'flat',title:null,rows}];
+  if(S.group==='smart'){
+    const g=[]; const by=c=>rows.filter(r=>r.cls===c);
+    const j=by('jump'),b=by('best'),f=by('folder'),x=by('file');
+    if(j.length) g.push({id:'jump',title:L.Jump,rows:j}); if(b.length) g.push({id:'best',title:L.BestMatch,rows:b});
+    if(f.length) g.push({id:'fold',title:L.Folder,rows:f}); if(x.length) g.push({id:'files',title:L.Files,rows:x});
+    return g;
+  }
+  return bucketize(rows);
+}
+function bucketize(rows){
+  const map=new Map(); let order;
+  const key=r=> S.group==='type'?r.kind: S.group==='date'?dateBucket(r.date): S.group==='size'?sizeBucket(r): r.dir;
+  rows.forEach(r=>{const k=key(r); if(!map.has(k)) map.set(k,[]); map.get(k).push(r);});
+  let keys=[...map.keys()];
+  if(S.group==='type') keys.sort((a,b)=>KINDS.indexOf(a)-KINDS.indexOf(b));
+  else if(S.group==='date'){ keys.sort((a,b)=>DATE_ORDER.indexOf(a)-DATE_ORDER.indexOf(b)); if(S.sort==='date'&&S.dir==='asc') keys.reverse(); }
+  else if(S.group==='size'){ keys.sort((a,b)=>SIZE_ORDER.indexOf(a)-SIZE_ORDER.indexOf(b)); if(S.sort==='size'&&S.dir==='asc') keys.reverse(); }
+  else keys.sort((a,b)=>map.get(b).length-map.get(a).length||a.localeCompare(b));
+  if(S.group==='folder'){ // single-result folders go to 其他 (GroupNameOther) at the end
+    const lone=keys.filter(k=>map.get(k).length===1);
+    if(lone.length>1){ keys=keys.filter(k=>map.get(k).length>1); const rest=sorted(lone.map(k=>map.get(k)[0])); map.set('__other',rest); keys.push('__other'); }
+  }
+  return keys.map(k=>{
+    if(S.group==='type') return {id:k,title:L[KLBL[k]],dot:KCOL[k],rows:map.get(k),fold:true};
+    if(S.group==='date'||S.group==='size') return {id:k,title:L[k],rows:map.get(k),fold:true};
+    if(k==='__other') return {id:k,title:L.Other,rows:map.get(k),fold:true};
+    const parts=k.split('\\'); return {id:k,title:parts.pop(),sub:parts.join('\\'),rows:map.get(k),fold:true};
+  });
+}
+
+// ---------------- render ----------------
+const win=document.getElementById('win');
+function visibleRows(gs){ const out=[]; gs.forEach(g=>{ if(!S.collapsed.includes(g.id)) out.push(...g.rows); }); return out; }
+function sortLabel(){ const s=SORTS.find(x=>x.k===S.sort); return L[s.l]; }
+function groupLabel(){ const g=GROUPS.find(x=>x.k===S.group); return S.mode==='content'&&g.k==='smart'?L.ContentMatches:L[g.l]; }
+
+function render(){
+  L=T[S.lang];
+  document.body.className = S.theme==='light'?'light-page':'';
+  win.className='win '+S.theme; win.style.width=S.w+'px';
+  const W=S.w, side=W>=700?216:0;
+  const gs=groups(), vis=visibleRows(gs), total=filtered().length, fc=facets();
+  if(S.sel>=vis.length) S.sel=vis.length-1;
+  const cur=vis[S.sel];
+  const nonDefSort=S.sort!=='rel', nonDefGroup=S.group!=='smart';
+  const filtersOn=S.kind!=='all'||S.size||S.ext||S.scope;
+  let h='';
+
+  // header
+  h+=`<div class="hdr"><img class="logo" src="assets/pulse-logo.svg" alt="">
+   <div class="field" style="width:${W-62-70}px">
+    <button class="scopebtn" data-a="noop">${ic(SCOPES[S.scope].icon,'i','width:14px;height:14px')}<span>${esc(SCOPES[S.scope].label())}</span>${ic('i-chev','i chev')}</button>
+    <input id="q" value="${esc(S.q)}" placeholder="${esc(L.Placeholder)}" spellcheck="false">
+    <button class="modebtn" data-a="mode">${ic(S.mode==='content'?'i-content':'i-text','i','width:13px;height:13px')}${S.mode==='content'?L.ModeContent:L.ModeName}</button>
+    <button class="clearbtn" data-a="clear">${ic('i-close','i','width:14px;height:14px')}</button>
+   </div>
+   <div class="esc" style="left:${W-56}px">Esc</div></div>`;
+  if(S.loading) h+=`<div class="sweep"></div>`;
+
+  // sidebar
+  if(side){
+    h+=`<div class="side"><div style="height:8px"></div><div class="slabel">${L.Location}</div><div style="height:2px"></div>`;
+    SCOPES.forEach((sc,i)=>{
+      const n=ROWS.filter(r=>{ const o=S.scope; S.scope=i; const ok=(S.mode==='content'?!!r.snip:true)&&r.name.toLowerCase().includes(S.q.trim().toLowerCase())&&inScope(r); S.scope=o; return ok; }).length;
+      h+=`<div class="scope ${i===S.scope?'on':''} ${n===0&&i!==S.scope?'zero':''}" data-a="scope" data-v="${i}">${ic(sc.icon,'i','width:14px;height:14px')}<span class="lbl">${esc(sc.label())}</span>${sc.sub?`<span class="sub">${esc(sc.sub)}</span>`:''}<span class="cnt">${S.q.trim()?n:''}</span></div>`;
+    });
+    h+=`<div class="scope add">${ic('i-add','i','width:12px;height:12px')}<span>${L.AddPlace}</span></div><div style="height:8px"></div>`;
+    h+=`<div class="slabel"><span>${L.ChipType}</span><button class="reset ${filtersOn?'show':''}" data-a="resetf">${L.ResetFilters}</button></div><div style="height:4px"></div><div class="chips">`;
+    KINDS.forEach(k=>{ const n=fc.kinds[k];
+      h+=`<button class="chip ${S.kind===k?'on':''} ${n===0&&S.kind!==k?'zero':''} ${S.mode==='content'?'dis':''}" data-a="kind" data-v="${k}">${KCOL[k]?`<span class="dot" style="background:${KCOL[k]}"></span>`:''}${L[KLBL[k]]}${S.mode!=='content'?`<span class="n">${n}</span>`:''}</button>`; });
+    h+='</div>';
+    if(S.kind!=='all'&&S.kind!=='folder'&&S.mode!=='content'){
+      const ex=Object.entries(fc.exts).sort((a,b)=>b[1]-a[1]);
+      if(ex.length>1||S.ext){ h+=`<div class="subrow"><div class="subcap">${L.Ext}</div><div class="chips">`;
+        ex.forEach(([e,n])=>h+=`<button class="chip ext ${S.ext===e?'on':''}" data-a="ext" data-v="${e}">.${e}<span class="n">${n}</span></button>`);
+        h+='</div></div>'; }
+    }
+    h+=`<div class="slabel">${L.ChipSize}</div><div style="height:4px"></div><div class="chips">`;
+    SIZE_CHIPS.forEach((c,i)=>{ if(!i) return; const n=fc.sizes[i];
+      h+=`<button class="chip ${S.size===i?'on':''} ${n===0&&S.size!==i&&i?'zero':''} ${S.mode==='content'||S.kind==='folder'?'dis':''}" data-a="size" data-v="${i}">${L[c[0]]}${S.mode!=='content'?`<span class="n">${n}</span>`:''}</button>`; });
+    h+='</div>';
+    // timeline (existing feature, data from current results)
+    const weeks=new Array(12).fill(0); filtered().forEach(r=>{ const w=Math.floor(dayDiff(r.date)/7); if(w>=0&&w<12) weeks[11-w]++; });
+    const mx=Math.max(1,...weeks);
+    h+=`<div class="slabel">${L.ChipDate}</div><div style="height:4px"></div>`;
+    if(S.mode!=='content'){ h+=`<div class="timeline">${weeks.map(n=>`<i style="height:${Math.max(2,48*n/mx)}px"></i>`).join('')}</div><div class="tlcap">${L.Timeline}</div>`; }
+    h+='</div>';
+  }
+
+  // main column
+  const mainL=side?side+1:0;
+  h+=`<div class="main" style="left:${mainL}px">`;
+  // result bar
+  const narrow=W<760;
+  const cntTxt = S.loading? L.Loading : `${total}${L.Results}` + (nonDefSort? ` · <b>${fmt(L.SortedBy,sortLabel())}</b>`:'');
+  h+=`<div class="rbar"><div class="rcount">${cntTxt}</div>
+    <button class="tbtn ${nonDefSort?'act':''} ${S.menu==='sort'?'open':''}" data-a="menu" data-v="sort" data-tip="${L.SortBy} (Alt+S)">${ic('i-sort','i','width:15px;height:15px')}${narrow&&!nonDefSort?'':`<span>${sortLabel()}</span>`}${nonDefSort?ic(S.dir==='asc'?'i-up':'i-down','i dir'):''}${ic('i-chev','i','width:10px;height:10px;opacity:.7')}</button>
+    <button class="tbtn ${nonDefGroup?'act':''} ${S.menu==='group'?'open':''}" data-a="menu" data-v="group" data-tip="${L.GroupBy} (Alt+G)">${ic('i-group','i','width:15px;height:15px')}${narrow&&!nonDefGroup?'':`<span>${groupLabel()}</span>`}${ic('i-chev','i','width:10px;height:10px;opacity:.7')}</button>
+    <div class="seg ${narrow?'icon':''}"><button class="${S.view==='list'?'on':''}" data-a="view" data-v="list">${narrow?ic('i-list','i','width:14px;height:14px'):L.List}</button><button class="${S.view==='grid'?'on':''}" data-a="view" data-v="grid">${narrow?ic('i-grid','i','width:14px;height:14px'):L.Thumbs}</button></div>
+  </div>`;
+  // narrow: category strip replaces the hidden sidebar chips
+  let listTop=43;
+  if(!side&&S.mode!=='content'){
+    h+=`<div class="cats">`;
+    KINDS.forEach(k=>{ const n=fc.kinds[k]; if(n===0&&S.kind!==k&&k!=='all') return;
+      h+=`<button class="chip ${S.kind===k?'on':''}" data-a="kind" data-v="${k}">${KCOL[k]?`<span class="dot" style="background:${KCOL[k]}"></span>`:''}${L[KLBL[k]]}<span class="n">${n}</span></button>`; });
+    h+=`</div>`; listTop+=38;
+  }
+  // list
+  h+=`<div class="list ${S.loading?'stale':''}" id="list" style="top:${listTop}px">`;
+  if(!vis.length&&!gs.some(g=>g.rows.length)){
+    h+=`<div class="empty"><div class="t1">${L.NoResults}</div>${filtersOn?`<div class="t2">${L.NoFiltered}</div>`:''}<button data-a="resetf">${filtersOn?L.ClearFilters:L.ModeContent}</button></div>`;
+  } else if(S.view==='grid'){
+    const colW=Math.max(1,Math.floor((W-mainL-28)/128));
+    gs.forEach(g=>{
+      h+=ghead(g);
+      if(S.collapsed.includes(g.id)) return;
+      h+=`<div class="grid" style="grid-template-columns:repeat(${colW},minmax(0,1fr))">`;
+      g.rows.forEach(r=>{ const i=vis.indexOf(r);
+        const art = PHOTO[r.name]?`<div class="art" style="background:${PHOTO[r.name]}"></div>`:`<div class="art">${fileIcon(r)}</div>`;
+        h+=`<div class="tile ${i===S.sel?'sel':''}" data-a="sel" data-v="${i}">${art}<div class="nm">${hl(r.name)}</div></div>`; });
+      h+='</div>';
+    });
+  } else {
+    gs.forEach(g=>{
+      h+=ghead(g);
+      if(S.collapsed.includes(g.id)) return;
+      g.rows.forEach(r=>{ const i=vis.indexOf(r); h+=rowHtml(r,i,W-mainL-28); });
+      h+='<div style="height:4px"></div>';
+    });
+  }
+  h+=`</div>`;
+  // flyouts
+  if(S.menu==='sort') h+=sortMenu(W-mainL);
+  if(S.menu==='group') h+=groupMenu(W-mainL,gs);
+  h+=`</div>`;
+
+  // footer
+  const collapsedN=gs.filter(g=>S.collapsed.includes(g.id)).reduce((a,g)=>a+g.rows.length,0);
+  let st = S.loading? L.Loading : `${total}${L.Results}`;
+  if(!S.loading&&gs.length>1&&gs[0].title) st+=` · ${fmt(L.Groups,gs.length)}`;
+  if(!S.loading&&collapsedN) st+=` · ${fmt(L.Collapsed,collapsedN)}`;
+  h+=`<div class="foot"><div class="st"><span class="sd ${S.loading?'wait':''}"></span>${st}</div>`;
+  const hints=[['Tab',S.mode==='content'?L.ModeName:L.ModeContent],['Space',L.Preview],['↑↓',L.Select]];
+  if(W>=900) hints.unshift(['Alt G',L.GroupBy.replace('依据','')],['Alt S',S.lang==='zh'?'排序':'Sort']);
+  hints.forEach(([k,l])=>h+=`<span class="kh"><span class="kbd">${k}</span>${l}</span>`);
+  h+=`</div>`;
+  if(S.toast) h+=`<div class="toast">${ic('i-ok')}${esc(S.toast)}</div>`;
+  win.innerHTML=h;
+
+  const q=document.getElementById('q');
+  q.oninput=e=>{S.q=e.target.value;S.sel=0;const p=e.target.selectionStart;render();const n=document.getElementById('q');n.focus();n.setSelectionRange(p,p);};
+  const fly=win.querySelector('.fly');
+  if(fly&&animFly) fly.classList.add('anim'); animFly=false;
+  if(fly){ const b=win.querySelector(`.tbtn[data-v="${fly.dataset.for}"]`), m=win.querySelector('.main');
+    fly.style.left=Math.max(8,Math.min(b.offsetLeft,m.clientWidth-fly.offsetWidth-8))+'px'; }
+  const sel=win.querySelector('.row.sel,.tile.sel'); if(sel) sel.scrollIntoView({block:'nearest'});
+  renderTop(); renderNotes();
+}
+
+function ghead(g){
+  if(!g.title) return '';
+  const closed=S.collapsed.includes(g.id);
+  if(g.fold===false||S.group==='smart'&&S.mode!=='content')
+    return `<div class="ghead"><span>${esc(g.title)}</span><span>${g.rows.length}</span><span class="line"></span></div>`;
+  return `<div class="ghead fold ${closed?'closed':''}" data-a="fold" data-v="${esc(g.id)}">${ic('i-chev','i chev')}${g.dot?`<span class="gdot" style="background:${g.dot}"></span>`:''}<span>${esc(g.title)}</span>${g.sub?`<span class="sub">${esc(g.sub)}</span>`:''}<span>${g.rows.length}</span><span class="line"></span><span class="gsel" data-a="gsel" data-v="${esc(g.id)}">${L.SelectGroup}</span></div>`;
+}
+function rowHtml(r,i,w){
+  const sel=i===S.sel, content=S.mode==='content';
+  let meta='';
+  if(!sel&&w>=360){
+    const t=ftime(r.date), sz=r.kind==='folder'?L.KindFolder:fsize(r.size);
+    if(S.sort==='size') meta=`<div class="meta"><div class="em">${sz}</div><div>${t}</div></div>`;
+    else if(S.sort==='type') meta=`<div class="meta"><div class="em" style="overflow:hidden;text-overflow:ellipsis">${esc(typeName(r))}</div><div>${sz}</div></div>`;
+    else if(S.sort==='date') meta=`<div class="meta"><div class="em">${t}</div><div>${sz}</div></div>`;
+    else meta=`<div class="meta"><div>${t}</div><div>${sz}</div></div>`;
+  }
+  let hints='';
+  if(sel&&w>=460) hints=`<div class="hints">${r.kind!=='folder'?`<span class="kh"><span class="kbd">Space</span>${L.Preview}</span>`:''}<span class="kh"><span class="kbd">↵</span>${L.Open}</span><span class="kh"><span class="kbd">Ctrl ↵</span>${L.LocationK}</span></div>`;
+  return `<div class="row ${sel?'sel':''} ${content?'content':''}" data-a="sel" data-v="${i}">${fileIcon(r)}<div class="tx"><div class="nm">${hl(r.name)}</div><div class="pt ${S.sort==='path'?'em':''}">${esc(r.dir)}</div>${content&&r.snip?`<div class="sn">${hl(r.snip)}</div>`:''}</div>${meta}${hints}</div>`;
+}
+function sortMenu(mw){
+  const content=S.mode==='content';
+  let h=`<div class="fly" data-for="sort" style="top:40px"><div class="fh"><span>${L.SortBy}</span><span class="kbd">Alt+S</span></div>`;
+  SORTS.forEach((s,i)=>{ const on=S.sort===s.k, dis=content&&!CONTENT_SORTS.includes(s.k);
+    h+=`<div class="fi ${on?'on':''} ${dis?'dis':''} ${S.kb===i?'kb':''}" data-a="sort" data-v="${s.k}">${on?ic('i-check','i ck'):''}<div><div class="l1">${L[s.l]}</div><div class="l2">${L[s.h]}</div></div>${on&&s.k!=='rel'?`<span class="dirtag">${dirWords(s.k,S.dir)}</span>`:''}</div>`; });
+  h+=`<div class="fsep"></div>`;
+  const canDir=S.sort!=='rel';
+  h+=`<div class="frow" style="${canDir?'':'opacity:.45;pointer-events:none'}"><span>${L.Direction}</span><div class="seg"><button class="${S.dir==='asc'?'on':''}" data-a="dir" data-v="asc">${canDir?dirWords(S.sort,'asc'):L.Asc}</button><button class="${S.dir==='desc'?'on':''}" data-a="dir" data-v="desc">${canDir?dirWords(S.sort,'desc'):L.Desc}</button></div></div>`;
+  h+=`<div class="frow" style="${canDir&&!content?'':'opacity:.45;pointer-events:none'}"><span>${L.FoldersRow}</span><div class="seg">${['top','mixed','bottom'].map(f=>`<button class="${S.folders===f?'on':''}" data-a="folders" data-v="${f}">${L[{top:'FTop',mixed:'FMixed',bottom:'FBottom'}[f]]}</button>`).join('')}</div></div>`;
+  h+=`<div class="fh" style="padding-top:8px;line-height:1.4">${content?L.ContentOnly:L.SortScope}</div></div>`;
+  return h;
+}
+function groupMenu(mw,gs){
+  const content=S.mode==='content';
+  let h=`<div class="fly" data-for="group" style="top:40px;width:272px"><div class="fh"><span>${L.GroupBy}</span><span class="kbd">Alt+G</span></div>`;
+  GROUPS.forEach((g,i)=>{ const on=S.group===g.k, dis=content&&!['smart','date','folder','none'].includes(g.k);
+    h+=`<div class="fi ${on?'on':''} ${dis?'dis':''} ${S.kb===i?'kb':''}" data-a="group" data-v="${g.k}">${on?ic('i-check','i ck'):''}<div><div class="l1">${content&&g.k==='smart'?L.ContentMatches:L[g.l]}</div><div class="l2">${content&&g.k==='smart'?L.GNoneHint:L[g.h]}</div></div></div>`; });
+  const foldable=gs.length>1&&S.group!=='smart'&&S.group!=='none';
+  if(foldable){ const allClosed=gs.every(g=>S.collapsed.includes(g.id));
+    h+=`<div class="fsep"></div><div class="flink" data-a="foldall">${ic('i-chev','i',`width:13px;height:13px;${allClosed?'':'transform:rotate(180deg)'}`)}${allClosed?L.ExpandAll:L.CollapseAll}<span class="kbd">Ctrl ← →</span></div>`; }
+  h+=`</div>`;
+  return h;
+}
+
+// ---------------- page chrome ----------------
+function renderTop(){
+  const top=document.getElementById('top');
+  let h=`<h1>快速搜索 · 排序与分类</h1><div class="grp">`;
+  Object.keys(PRESETS).forEach(k=>h+=`<button class="${preset===k?'on':''}" data-p="${k}">${PRESET_LABEL[k]}</button>`);
+  h+=`</div><div class="grp"><button class="${S.theme==='dark'?'on':''}" data-t="dark">深色</button><button class="${S.theme==='light'?'on':''}" data-t="light">浅色</button></div>`;
+  h+=`<div class="grp"><button class="${S.lang==='zh'?'on':''}" data-l="zh">中文</button><button class="${S.lang==='en'?'on':''}" data-l="en">English</button></div>`;
+  top.innerHTML=h;
+}
+function renderNotes(){
+  document.getElementById('notes').innerHTML=`
+  <h2>改了什么</h2>
+  <ul>
+   <li><b>排序按钮</b>（结果栏右侧，<code>Alt+S</code>）：相关性 / 名称 / 修改日期 / 大小 / 类型 / 路径。再点当前项翻转方向；菜单里还能选方向和文件夹置顶·混排·置底（沿用排序轮盘的文案）。</li>
+   <li>非默认排序时按钮变成强调色，结果数后面写「按修改日期」，行尾元信息把排序依据提到第一行并加亮。</li>
+   <li><b>分组按钮</b>（<code>Alt+G</code>）：匹配程度（现在的 跳转·最佳匹配·文件夹·文件）/ 类型 / 修改日期 / 所在文件夹 / 大小 / 无。组标题可折叠，悬停出现「选择本组」，菜单里一键折叠全部。按所在文件夹分组时，只有 1 个结果的文件夹并入「其他」，避免碎成十几组。</li>
+   <li>非相关性排序 + 匹配程度分组时自动平铺（「最佳匹配」按大小排没有意义）。</li>
+   <li><b>分类筛选带计数</b>：类型标签显示当前范围内的数量，为 0 的变淡；选了文档 / 图片等之后出现<b>扩展名</b>二级标签（.pdf 4、.docx 3…）。新增<b>大小</b>筛选。位置、类型、大小互相联动计数，「重置」一次清空。</li>
+   <li><b>窄窗口</b>（&lt;700）侧栏隐藏时，类型标签改为结果栏下的横条，不再丢掉分类入口；排序/分组按钮只留图标。</li>
+   <li><b>内容搜索</b>：类型、大小筛选沿用现在的禁用；排序只开放相关性 / 修改日期 / 名称，分组只开放修改日期 / 所在文件夹。</li>
+  </ul>
+  <h2>实现要点</h2>
+  <ul>
+   <li>结果上限 200：排序必须下发给索引服务（<code>request.needle</code> 之外加排序字段），否则只是对前 200 个相关结果重排，「最大的文件」会不准。菜单底部这句提示依赖这一点。</li>
+   <li>分组、折叠、计数都在 UI 线程对已返回结果做；类型计数需要服务返回各类型总数（截断时不能靠本地数）。</li>
+   <li>排序、分组、文件夹位置记进偏好，下次呼出沿用；筛选不记。键盘：<code>Ctrl+↑↓</code> 跳组，<code>Ctrl+← →</code> 折叠/展开。</li>
+   <li>图标沿用 <code>command_icons.h</code> 的 Sort / GroupBy 画法；颜色、尺寸取自 <code>global_search_window.cpp</code> 与 <code>MakeTheme</code>。</li>
+  </ul>
+  <h2>需新增的文字 <span class="new">（catalog.tsv）</span></h2>
+  <ul><li>相关性、按匹配程度的说明、路径排序说明、匹配程度 / 所在文件夹 分组及说明、扩展名、四档大小、折叠/展开全部组、「按{0}」、排序覆盖全部匹配的提示。其余（排序方式、分组依据、升降序、新→旧、置顶/混排/置底、日期与大小分组名、选择本组）都已存在。</li></ul>
+  <h2>说明</h2>
+  <ul><li>这是效果图：文件图标是系统图标的示意，数据为示例。布局以 2026-11-24 的真实截图（960×620）为准。</li></ul>`;
+}
+
+// ---------------- interaction ----------------
+document.addEventListener('click',e=>{
+  const p=e.target.closest('[data-p]'); if(p){ applyPreset(p.dataset.p); return; }
+  const t=e.target.closest('[data-t]'); if(t){ S.theme=t.dataset.t; render(); return; }
+  const l=e.target.closest('[data-l]'); if(l){ S.lang=l.dataset.l; render(); return; }
+  const a=e.target.closest('[data-a]');
+  if(!a){ if(S.menu&&!e.target.closest('.fly')){ S.menu=null; render(); } return; }
+  const v=a.dataset.v; S.toast=null;
+  switch(a.dataset.a){
+   case 'menu': S.menu=S.menu===v?null:v; S.kb=-1; animFly=true; break;
+   case 'sort': if(S.sort===v&&v!=='rel') S.dir=S.dir==='asc'?'desc':'asc'; else { S.sort=v; S.dir=(SORTS.find(s=>s.k===v).def)||'desc'; } S.sel=0; break;
+   case 'dir': S.dir=v; break;
+   case 'folders': S.folders=v; break;
+   case 'group': S.group=v; S.collapsed=[]; S.menu=null; S.sel=0; break;
+   case 'foldall': { const gs=groups(); S.collapsed=gs.every(g=>S.collapsed.includes(g.id))?[]:gs.map(g=>g.id); S.menu=null; S.sel=0; break; }
+   case 'fold': if(e.target.closest('.gsel')) { const g=groups().find(x=>x.id===v); S.toast=`${L.Select} ${g.rows.length}`; break; }
+     S.collapsed=S.collapsed.includes(v)?S.collapsed.filter(x=>x!==v):S.collapsed.concat(v); S.sel=0; break;
+   case 'kind': S.kind=S.kind===v?'all':v; S.ext=null; if(S.kind==='folder') S.size=0; S.sel=0; break;
+   case 'ext': S.ext=S.ext===v?null:v; S.sel=0; break;
+   case 'size': S.size=S.size===+v?0:+v; S.sel=0; break;
+   case 'scope': S.scope=+v; S.sel=0; break;
+   case 'resetf': S.kind='all'; S.ext=null; S.size=0; S.scope=0; break;
+   case 'view': S.view=v; break;
+   case 'mode': S.mode=S.mode==='content'?'name':'content'; if(S.mode==='content'&&!CONTENT_SORTS.includes(S.sort)) S.sort='rel'; if(S.mode==='content'&&!['smart','date','folder','none'].includes(S.group)) S.group='smart'; S.sel=0; break;
+   case 'clear': S.q=''; break;
+   case 'sel': S.sel=+v; if(e.detail===2){ const r=visibleRows(groups())[+v]; S.toast=`${L.OpenToast} ${r.name}`; } break;
+   default: return;
+  }
+  render();
+});
+document.addEventListener('mouseover',e=>{
+  const b=e.target.closest('[data-tip]'); document.querySelectorAll('.tip').forEach(x=>x.remove());
+  if(!b||S.menu) return; const r=b.getBoundingClientRect();
+  const d=document.createElement('div'); d.className='tip'; d.textContent=b.dataset.tip; document.body.appendChild(d);
+  d.style.left=(r.left+r.width/2-d.offsetWidth/2+scrollX)+'px'; d.style.top=(r.bottom+6+scrollY)+'px';
+});
+document.addEventListener('keydown',e=>{
+  if(e.altKey&&(e.key==='s'||e.key==='S')){ animFly=true; S.menu=S.menu==='sort'?null:'sort'; S.kb=SORTS.findIndex(s=>s.k===S.sort); render(); e.preventDefault(); return; }
+  if(e.altKey&&(e.key==='g'||e.key==='G')){ animFly=true; S.menu=S.menu==='group'?null:'group'; S.kb=GROUPS.findIndex(g=>g.k===S.group); render(); e.preventDefault(); return; }
+  if(e.altKey&&(e.key==='1'||e.key==='2')){ S.view=e.key==='1'?'list':'grid'; render(); e.preventDefault(); return; }
+  if(S.menu){
+    const items=S.menu==='sort'?SORTS:GROUPS;
+    if(e.key==='Escape'){ S.menu=null; render(); e.preventDefault(); return; }
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){ S.kb=(S.kb+(e.key==='ArrowDown'?1:-1)+items.length)%items.length; render(); e.preventDefault(); return; }
+    if(e.key==='Enter'&&S.kb>=0){ const k=items[S.kb].k; win.querySelector(`.fly [data-v="${k}"]`)?.click(); e.preventDefault(); return; }
+    return;
+  }
+  const gs=groups(), vis=visibleRows(gs);
+  if(e.ctrlKey&&(e.key==='ArrowDown'||e.key==='ArrowUp')){ // jump group
+    const starts=[]; let n=0; gs.forEach(g=>{ if(!S.collapsed.includes(g.id)&&g.rows.length){ starts.push(n); n+=g.rows.length; } });
+    const idx=starts.findIndex((s,i)=>S.sel>=s&&(i===starts.length-1||S.sel<starts[i+1]));
+    const nx=e.key==='ArrowDown'?Math.min(starts.length-1,idx+1):Math.max(0,S.sel===starts[idx]?idx-1:idx);
+    S.sel=starts[nx]??0; render(); e.preventDefault(); return; }
+  if(e.ctrlKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')&&S.group!=='smart'&&S.group!=='none'){
+    const r=vis[S.sel]; const g=gs.find(x=>x.rows.includes(r)); if(g&&e.key==='ArrowLeft'){ S.collapsed=S.collapsed.concat(g.id); S.sel=0; }
+    if(e.key==='ArrowRight') S.collapsed=[]; render(); e.preventDefault(); return; }
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){ const step=S.view==='grid'?Math.max(1,Math.floor((S.w-(S.w>=700?217:0)-28)/128)):1;
+    S.sel=Math.max(0,Math.min(vis.length-1,S.sel+(e.key==='ArrowDown'?step:-step))); render(); document.getElementById('q').focus(); e.preventDefault(); return; }
+  if(e.key==='Tab'){ win.querySelector('[data-a=mode]').click(); e.preventDefault(); return; }
+  if(e.key==='Enter'&&vis[S.sel]){ S.toast=`${L.OpenToast} ${vis[S.sel].name}`; render(); return; }
+});
+function applyPreset(k){
+  const keep={theme:S.theme,lang:S.lang};
+  preset=k; S=Object.assign(JSON.parse(JSON.stringify(DEF)),PRESETS[k],keep);
+  render();
+}
+// ?state=&theme=&lang= for headless capture
+(function(){
+  const u=new URLSearchParams(location.search);
+  preset=u.get('state')&&PRESETS[u.get('state')]?u.get('state'):'default';
+  S=Object.assign(JSON.parse(JSON.stringify(DEF)),PRESETS[preset]);
+  if(u.get('theme')) S.theme=u.get('theme'); if(u.get('lang')) S.lang=u.get('lang');
+  render();
+})();
+</script>
+</body>
+</html>

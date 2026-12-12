@@ -20,13 +20,13 @@ inline LinkKind ClassifyLink(DWORD attrs, DWORD reparse_tag) {
     return LinkKind::None;
 }
 
-// Fields that only virtual views, the recycle bin, change history, shortcuts
-// and "This PC" rows set, held out of line so an ordinary row stays small.
-struct DirEntryExtra {
-    std::wstring full_path;
+struct DirEntryHistory {
     std::wstring recycle_path;
     std::wstring change_type_text;
     std::wstring change_old_path;
+};
+
+struct DirEntryShell {
     std::wstring link_target;
     std::wstring link_destination;
     uint64_t link_target_size = 0;
@@ -37,31 +37,34 @@ struct DirEntryExtra {
     std::wstring shell_id;
 };
 
-inline const DirEntryExtra kNoDirEntryExtra{};
-
-// Owns a DirEntryExtra and copies it with the entry.
-class DirEntryExtraPtr {
+// Allocate only populated field groups. A copied row owns its own values.
+template<class T>
+class EntryFields {
 public:
-    DirEntryExtraPtr() = default;
-    DirEntryExtraPtr(const DirEntryExtraPtr& other) : p_(Clone(other)) {}
-    DirEntryExtraPtr(DirEntryExtraPtr&&) noexcept = default;
-    DirEntryExtraPtr& operator=(const DirEntryExtraPtr& other) {
-        if (this != &other) p_ = Clone(other);
+    EntryFields() = default;
+    EntryFields(const EntryFields& other) : p_(other.p_ ? std::make_unique<T>(*other.p_) : nullptr) {}
+    EntryFields(EntryFields&&) noexcept = default;
+    EntryFields& operator=(EntryFields other) noexcept {
+        p_.swap(other.p_);
         return *this;
     }
-    DirEntryExtraPtr& operator=(DirEntryExtraPtr&&) noexcept = default;
-    const DirEntryExtra& Get() const { return p_ ? *p_ : kNoDirEntryExtra; }
-    DirEntryExtra& Mutable() {
-        if (!p_) p_ = std::make_unique<DirEntryExtra>();
+    const T& Get() const { return p_ ? *p_ : empty_; }
+    T& Mutable() {
+        if (!p_) p_ = std::make_unique<T>();
         return *p_;
     }
     explicit operator bool() const { return p_ != nullptr; }
 
 private:
-    static std::unique_ptr<DirEntryExtra> Clone(const DirEntryExtraPtr& other) {
-        return other.p_ ? std::make_unique<DirEntryExtra>(*other.p_) : nullptr;
-    }
-    std::unique_ptr<DirEntryExtra> p_;
+    inline static const T empty_{};
+    std::unique_ptr<T> p_;
+};
+
+// Search, tag and expanded tree rows normally need just the absolute path.
+struct DirEntryExtra {
+    std::wstring full_path;
+    EntryFields<DirEntryHistory> history;
+    EntryFields<DirEntryShell> shell;
 };
 
 inline bool IsUnsetExtra(const std::wstring& value) { return value.empty(); }
@@ -75,13 +78,15 @@ inline bool IsUnsetExtra(const FILETIME& value) { return !value.dwLowDateTime &&
 // of a temporary entry: `const auto& p = tab->EntryAt(i).recycle_path;` was
 // left pointing at freed memory (还原 found no payload and did nothing).
 // Reading a temporary entry therefore yields a copy; a named one, a reference.
-#define PULSE_DIR_ENTRY_EXTRA(Type, field)                                          \
+#define PULSE_DIR_ENTRY_FIELD(Type, field, read, write)                             \
     __declspec(property(get = field##_get, put = field##_put)) Type field;          \
-    const Type& field##_get() const& { return extra_.Get().field; }                 \
-    Type field##_get() const&& { return extra_.Get().field; }                       \
+    const Type& field##_get() const& { return read.field; }                         \
+    Type field##_get() const&& { return read.field; }                               \
     void field##_put(Type value) {                                                   \
-        if (extra_ || !IsUnsetExtra(value)) extra_.Mutable().field = std::move(value); \
+        if (!IsUnsetExtra(value) || !IsUnsetExtra(field##_get())) write.field = std::move(value); \
     }
+#define PULSE_DIR_ENTRY_EXTRA(group, Type, field) \
+    PULSE_DIR_ENTRY_FIELD(Type, field, extra_.Get().group.Get(), extra_.Mutable().group.Mutable())
 
 struct DirEntry {
     std::wstring name;
@@ -91,9 +96,9 @@ struct DirEntry {
     FILETIME atime{}; // last access time; same rule
     DWORD attrs = 0;
     DWORD reparse_tag = 0; // Unknown tags, including cloud placeholders, are not links.
-    bool is_dir = false;
-    bool is_reparse = false;
-    bool cloud_recall = false;
+    bool is_dir : 1 = false;
+    bool is_reparse : 1 = false;
+    bool cloud_recall : 1 = false;
     uint8_t drive_type = 0; // GetDriveTypeW for "This PC" rows, 0 otherwise
     // "This PC" program icon (网盘程序入口, full_path "shell:::{CLSID}"):
     // 0 none, 1 other, 2 Baidu, 3 WPS. Never a file operation source.
@@ -106,38 +111,39 @@ struct DirEntry {
     uint8_t net_group = 0;
     // pulse:networks device rows (app::LanDeviceKind): 0 none, 1 PC, 2 NAS, 3 Mac.
     uint8_t net_kind = 0;
-    bool change_record_only = false; // Historical deleted/moved-out item, never a file operation source.
-    bool link_target_is_dir = false;
-    bool drive_locked = false; // "This PC" rows: BitLocker volume not unlocked yet
-    bool drive_remote_like = false; // "This PC" rows: mapped or user-mode (cloud) mount, see drive_kind.h
-    DirEntryExtraPtr extra_;
+    bool change_record_only : 1 = false; // Historical deleted/moved-out item, never a file operation source.
+    bool link_target_is_dir : 1 = false;
+    bool drive_locked : 1 = false; // "This PC" rows: BitLocker volume not unlocked yet
+    bool drive_remote_like : 1 = false; // "This PC" rows: mapped or user-mode (cloud) mount, see drive_kind.h
+    EntryFields<DirEntryExtra> extra_;
 
-    PULSE_DIR_ENTRY_EXTRA(std::wstring, full_path)    // set for virtual views (search/tag); empty = parent+name
-    PULSE_DIR_ENTRY_EXTRA(std::wstring, recycle_path) // $R payload when listing pulse:recycle; not a .lnk target
-    PULSE_DIR_ENTRY_EXTRA(std::wstring, change_type_text)
-    PULSE_DIR_ENTRY_EXTRA(std::wstring, change_old_path)
+    PULSE_DIR_ENTRY_FIELD(std::wstring, full_path, extra_.Get(), extra_.Mutable()) // empty = parent+name
+    PULSE_DIR_ENTRY_EXTRA(history, std::wstring, recycle_path) // $R payload when listing pulse:recycle; not a .lnk target
+    PULSE_DIR_ENTRY_EXTRA(history, std::wstring, change_type_text)
+    PULSE_DIR_ENTRY_EXTRA(history, std::wstring, change_old_path)
     // Resolved .lnk target (empty = not a link or unresolvable). The fields
     // above always describe the .lnk file itself; these describe the target.
-    PULSE_DIR_ENTRY_EXTRA(std::wstring, link_target)
+    PULSE_DIR_ENTRY_EXTRA(shell, std::wstring, link_target)
     // Worker-read, immediate destination for display only; may no longer exist.
     // Does not change the entry's identity or shortcut penetration semantics.
-    PULSE_DIR_ENTRY_EXTRA(std::wstring, link_destination)
-    PULSE_DIR_ENTRY_EXTRA(uint64_t, link_target_size)
-    PULSE_DIR_ENTRY_EXTRA(FILETIME, link_target_mtime)
+    PULSE_DIR_ENTRY_EXTRA(shell, std::wstring, link_destination)
+    PULSE_DIR_ENTRY_EXTRA(shell, uint64_t, link_target_size)
+    PULSE_DIR_ENTRY_EXTRA(shell, FILETIME, link_target_mtime)
     // "This PC" rows: capacity and bytes available to the user; 0 = unknown
     // (no media). Read on the worker thread with the rest of the listing.
-    PULSE_DIR_ENTRY_EXTRA(uint64_t, drive_total)
-    PULSE_DIR_ENTRY_EXTRA(uint64_t, drive_free)
+    PULSE_DIR_ENTRY_EXTRA(shell, uint64_t, drive_total)
+    PULSE_DIR_ENTRY_EXTRA(shell, uint64_t, drive_free)
     // "This PC" rows: the volume's file system (NTFS, exFAT, ...); empty = unknown.
-    PULSE_DIR_ENTRY_EXTRA(std::wstring, drive_fs)
+    PULSE_DIR_ENTRY_EXTRA(shell, std::wstring, drive_fs)
     // Phone rows (pulse:device:): the item's shell parsing name, so the
     // shell host can run Explorer's own verbs on it. Empty elsewhere.
-    PULSE_DIR_ENTRY_EXTRA(std::wstring, shell_id)
+    PULSE_DIR_ENTRY_EXTRA(shell, std::wstring, shell_id)
 };
 
 #undef PULSE_DIR_ENTRY_EXTRA
-// Listings hold one per row; keep rarely set fields in DirEntryExtra.
-static_assert(sizeof(DirEntry) <= 96);
+#undef PULSE_DIR_ENTRY_FIELD
+// Allow for the debug iterator proxy in std::wstring (88 bytes in x64 Release).
+static_assert(sizeof(DirEntry) <= sizeof(std::wstring) + 56);
 
 // pulse:tag: / pulse:search: / pulse:workspace: — not filesystem paths.
 bool IsVirtualPath(const std::wstring& path);

@@ -4138,11 +4138,11 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
     }
     if (!pane.filter_text.empty()) {
         // Filter matched nothing: offer the subfolder search (real folders) and a reset.
-        const int first = pane.is_file_system ? 0 : 1;
+        const int first = pane.is_file_system && !EmbeddedPickerLayout() ? 0 : 1;
         const int count = 2 - first;
         const SearchEmptyLayout layout = MakeSearchEmptyLayout(bounds, scale_, count);
         if (layout.show_art) DrawNoSelectionSvg(layout.art, 1.0f);
-        painter_.DrawText(pulse::l10n::Get(pane.is_file_system ? pulse::l10n::StringId::EmptyFilterTry
+        painter_.DrawText(pulse::l10n::Get(first == 0 ? pulse::l10n::StringId::EmptyFilterTry
                                                                : pulse::l10n::StringId::NoMatches),
                           layout.title, compositor_->HeaderFormat(), theme.text,
                           fluent::HorizontalAlignment::Center);
@@ -6870,32 +6870,10 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     const uint64_t list_context = std::hash<std::wstring>{}(vm.path) ^
         (static_cast<uint64_t>(vm.view_mode) << 56) ^
         (vm.tree ? vm.tree->revision * 0x9e3779b97f4a7c15ULL : 0);
-    bool fast_glide = false;
-    if (pane_index >= 0 && pane_index < static_cast<int>(pane_scroll_velocity_.size()) &&
-        UsesThumbnails(vm.view_mode)) {
-        auto& vel = pane_scroll_velocity_[pane_index];
-        const int visible_span = (std::max)(1, endIdx - startIdx);
-        if (vel.list_context != list_context) {
-            vel = {list_context, startIdx, motion_now_, 0};
-        } else if (startIdx != vel.last_start_idx) {
-            const uint64_t dt_ms = motion_now_ > vel.last_sample_ms ? (motion_now_ - vel.last_sample_ms) : 0;
-            const int delta_items = std::abs(startIdx - vel.last_start_idx);
-            const bool big_jump = delta_items >= visible_span && dt_ms <= 60;
-            const bool high_velocity = dt_ms > 0 && dt_ms <= 60 &&
-                delta_items >= (std::max)(4, visible_span / 5) &&
-                static_cast<uint64_t>(delta_items) * 400ull >= static_cast<uint64_t>(visible_span) * dt_ms;
-            if (entryCount >= 256 && (big_jump || high_velocity)) {
-                vel.glide_until_ms = motion_now_ + 75;
-                RequestMotionFrame();
-            }
-            vel.last_start_idx = startIdx;
-            vel.last_sample_ms = motion_now_;
-        }
-        if (motion_now_ < vel.glide_until_ms) {
-            fast_glide = true;
-            RequestMotionFrame();
-        }
-    }
+    const bool fast_glide = pane_index >= 0 && pane_index < static_cast<int>(pane_scroll_velocity_.size()) &&
+        UsesThumbnails(vm.view_mode) && pane_scroll_velocity_[pane_index].Update(
+            list_context, startIdx, (std::max)(1, endIdx - startIdx), entryCount, motion_now_);
+    if (fast_glide) RequestMotionFrame();
     const uint64_t arrangement = (std::hash<std::wstring>{}(vm.filter_text) * 31u) ^
         (static_cast<uint64_t>(vm.sort_column) << 40) ^ (static_cast<uint64_t>(vm.sort_direction) << 48);
     motion::ListShiftMotion* shift =
@@ -6938,7 +6916,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             const D2D1_RECT_F target = D2D1::RectF(cell.left + inset, cell.top + scale_,
                 std::max(cell.left + inset, cell.right - inset),
                 std::max(cell.top + scale_, cell.bottom - scale_));
-            list_hover_motion_[pane_index].SetAnimationsEnabled(folder_size_animate);
+            // A picker must highlight the file a click would accept on this frame.
+            // Retargeting the spring on every pointer move leaves it over the previous file.
+            list_hover_motion_[pane_index].SetAnimationsEnabled(folder_size_animate && !EmbeddedPickerLayout());
             const D2D1_RECT_F plate = list_hover_motion_[pane_index].Update(
                 list_context, vm.hover_index, target, motion_frame_, motion_now_);
             hover_drawn = true;

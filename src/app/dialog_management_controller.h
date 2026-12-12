@@ -86,9 +86,9 @@ public:
     uint64_t LaunchAdmin();
     uint64_t Refresh();
     uint64_t PollHistory(bool refresh_running_applications = false);
-    // Deletes every takeover record (all) or the record of (app_image_id, reason),
-    // saves, and answers like PollHistory.
+    // Legacy two-field requests only delete an unambiguous record.
     uint64_t ClearHistory(bool all, uint64_t app_image_id = 0, uint32_t reason = 0);
+    uint64_t ClearHistory(dialog_history::RecordKey key);
     // Ends the automatic pause of one program (by executable name) and answers like PollHistory.
     uint64_t ResumePaused(std::wstring basename);
     uint64_t EnableAuto();
@@ -101,6 +101,7 @@ public:
 private:
     struct State;
     std::shared_ptr<State> state_;
-    uint64_t Submit(DialogManagementOperation, std::wstring = {}, std::string = {}, dialog_diagnostics::ReproductionWindow = {});
+    uint64_t Submit(DialogManagementOperation, std::wstring = {}, std::string = {},
+        dialog_diagnostics::ReproductionWindow = {}, dialog_history::RecordKey = {});
 };
 }

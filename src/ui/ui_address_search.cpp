@@ -31,6 +31,33 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
     if (search_hidden_) return;
     const auto field = SearchBarRect(w);
     const auto toolbar = ToolbarLayoutAt(w, 0);
+    if (EmbeddedPickerLayout() && !vm.address_searching) {
+        const float width = field.right - field.left;
+        if (width < 24.0f * scale_) return;
+        const bool hover = IsHovered(vm, HitTestResult::AddressSearch);
+        const bool filtered = !vm.address_search_text.empty();
+        const auto ink = filtered ? theme.accent : hover ? theme.text : theme.text_secondary;
+        const float center = (field.top + field.bottom) * 0.5f;
+        const float inset = 3.0f * scale_;
+        const auto button = D2D1::RectF(field.left, field.top + inset, field.right - inset, field.bottom - inset);
+        if (hover) painter_.FillRoundedRect(button, theme.radius_control * scale_, theme.fill_hover);
+        const float icon = (std::min)(button.right - button.left, 30.0f * scale_);
+        DrawIconText(button.left, button.top, icon, button.bottom - button.top, kIconSearch, L"", ink, 0.85f);
+        if (width < 60.0f * scale_) return;
+        const auto& label = filtered ? vm.address_search_text : vm.address_search_placeholder;
+        const float left = button.left + icon;
+        float right = button.right - 6.0f * scale_;
+        const float key = painter_.MeasureBadgeWidth(L"Ctrl+K");
+        if (right - left >= key + 90.0f * scale_) {
+            painter_.DrawBadge({D2D1::RectF(right - key, center - 9.0f * scale_, right, center + 9.0f * scale_),
+                                L"Ctrl+K", fluent::BadgeKind::Keycap});
+            right -= key + 6.0f * scale_;
+        }
+        MakeBrush(compositor_->Dc(), ink, brTextSecondary_);
+        DrawTextEndEllipsis(compositor_, compositor_->SmallFormat(), brTextSecondary_.get(), label,
+                            left, field.top, right - left, field.bottom - field.top);
+        return;
+    }
     if (!vm.address_searching && toolbar.merged_search) {
         const auto button=D2D1::RectF(field.right-32*scale_,field.top,field.right,field.bottom);
         DrawButton(button,theme,IsHovered(vm,HitTestResult::AddressSearch) ? theme.fill_hover : kTransparent,

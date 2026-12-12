@@ -162,7 +162,7 @@ void SortPickerEntries(std::vector<PickerEntry>& entries, const PickerOptions& o
         int order = 0;
         if (options.sort == PickerSort::Modified) order = CompareFileTime(&a.modified, &b.modified);
         else if (options.sort == PickerSort::Size) order = a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
-        else if (options.sort == PickerSort::Type) {
+        else if (options.sort == PickerSort::Type && !a_folder) {
             auto extension = [](const std::wstring& name) { const auto dot = name.rfind(L'.'); return dot == std::wstring::npos ? std::wstring() : name.substr(dot); };
             order = CompareNames(extension(a.name), extension(b.name));
         }

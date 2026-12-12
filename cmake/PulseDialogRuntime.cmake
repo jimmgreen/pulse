@@ -347,7 +347,7 @@ add_executable(pulse_process_launch_path_test EXCLUDE_FROM_ALL src/bench/process
 
 add_executable(pulse_legacy_call_observer_test EXCLUDE_FROM_ALL src/bench/legacy_call_observer_test.cpp)
 target_link_libraries(pulse_file_dialog_ui_proof_runtime PRIVATE comdlg32)
-target_link_libraries(pulse_file_dialog_runtime_entry_test PRIVATE comdlg32)
+target_link_libraries(pulse_file_dialog_runtime_entry_test PRIVATE comdlg32 comctl32)
 
 add_executable(pulse_file_dialog_client_state_test EXCLUDE_FROM_ALL src/bench/file_dialog_client_state_test.cpp src/shell_bridge/file_dialog_client_state.cpp)
 target_link_libraries(pulse_file_dialog_client_state_test PRIVATE advapi32)
@@ -466,6 +466,7 @@ add_executable(pulse_dialog_takeover_history_test EXCLUDE_FROM_ALL src/bench/dia
 target_link_libraries(pulse_dialog_takeover_history_test PRIVATE pulse_dialog_takeover_history)
 add_executable(pulse_dialog_auto_global_history_test EXCLUDE_FROM_ALL
     src/bench/dialog_auto_global_history_test.cpp src/shell_bridge/runtime_auto_imports.cpp
+    src/shell_bridge/direct_reveal_hook.cpp src/app/open_request_pipe.cpp
     src/shell_bridge/file_dialog_client_state.cpp src/shell_bridge/file_dialog_properties.cpp src/shell_bridge/save_as_item_model.cpp
     src/shell_bridge/runtime_auto_lease.cpp src/common/dialog_auto_binding.cpp ${_runtime_entry_sources})
 target_compile_definitions(pulse_dialog_auto_global_history_test PRIVATE PULSE_RUNTIME_AUTO_ENTRY=1 PULSE_DIALOG_HISTORY_GLOBAL=1)

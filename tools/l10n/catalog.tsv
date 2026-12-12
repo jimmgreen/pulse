@@ -7065,3 +7065,8 @@ SelChipFoldNote	IDS_SEL_CHIP_FOLD_NOTE	8530	收进 ⋯	In ⋯	收進 ⋯
 DupFRecycleUnknown	IDS_DUP_F_RECYCLE_UNKNOWN	8482	暂时无法确认回收站容量，没有删除任何文件。	Recycle Bin capacity couldn't be confirmed. No files were deleted.	目前無法確認資源回收筒容量，未刪除任何檔案。
 TaskbarShowProgress	IDS_TASKBAR_SHOW_PROGRESS	8531	显示进度	Show progress	顯示進度
 TaskbarTaskCount	IDS_TASKBAR_TASK_COUNT	8532	%u 个任务	%u tasks	%u 個任務
+PickerQuickName	IDS_PICKER_QUICK_NAME	8533	快速命名	Quick name	快速命名
+PickerSuggestCopy	IDS_PICKER_SUGGEST_COPY	8534	存为副本	Save a copy	另存副本
+PickerSuggestTimestamp	IDS_PICKER_SUGGEST_TIMESTAMP	8535	加日期和时间	Add date and time	加日期和時間
+PickerSuggestFolder	IDS_PICKER_SUGGEST_FOLDER	8536	加文件夹名	Prefix with folder name	加資料夾名稱
+PickerSuggestStartVersion	IDS_PICKER_SUGGEST_START_VERSION	8537	加版本号	Add version	加版本號

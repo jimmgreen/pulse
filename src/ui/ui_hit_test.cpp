@@ -2103,7 +2103,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             }
             if (!paneVm.loading && paneVm.EntryCount() == 0 && !paneVm.filter_text.empty() &&
                 !paneVm.is_changes) {
-                const int first = paneVm.is_file_system ? 0 : 1;
+                const int first = paneVm.is_file_system && !EmbeddedPickerLayout() ? 0 : 1;
                 const SearchEmptyLayout emptyLayout = MakeSearchEmptyLayout(
                     D2D1::RectF(paneRc.left, listTop, paneRc.right, paneRc.bottom), scale_, 2 - first);
                 for (int i = 0; i < 2 - first; ++i) {

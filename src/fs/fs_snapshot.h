@@ -6,6 +6,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -107,7 +108,9 @@ private:
     static constexpr size_t kStaleLimit = 1024;
 
     size_t SnapshotBytes(const std::wstring& key, const SnapshotPtr& snapshot) const;
-    void EvictToBudget(const std::wstring* protected_key = nullptr);
+    uint64_t Publish(const std::wstring& path, SnapshotPtr snapshot, std::optional<uint64_t> generation,
+                     DirectoryIdentity identity = {}, uint64_t listed_at = 0);
+    Entry& FindOrCreate(const std::wstring& key);
     // Removes one entry (map and LRU); a dirty one leaves its mark in stale_.
     void Evict(std::unordered_map<std::wstring, Entry>::iterator it);
     void EvictOldest();

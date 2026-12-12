@@ -52,24 +52,32 @@ int wmain(int argc, wchar_t** argv) {
     const auto global = root / L"Diagnostics" / L"Runtime";
     history::History archive;
     const auto collected = history::CollectTakeoverHistory(global.wstring(), {}, archive);
-    const auto classified = [&] {
-        return archive.records.size() == 1 && archive.records[0].count == 2 &&
-            archive.records[0].state == history::State::Fallback && archive.records[0].reason == history::Reason::UnsupportedRequest &&
-            archive.records[0].operation == history::Operation::Unknown;
+    const auto classified = [](const history::History& result) {
+        if (result.records.size() != 2 || result.records[0].operation != history::Operation::Save ||
+            result.records[1].operation != history::Operation::Open) return false;
+        for (const auto& row : result.records) {
+            if (row.count != 1 || row.state != history::State::Fallback ||
+                row.reason != history::Reason::UnsupportedRequest) return false;
+        }
+        return true;
     };
-    check(!collected.error && classified(), "global-only archive groups two administrator Open and Save contract fallbacks");
+    check(!collected.error && classified(archive), "global-only archive distinguishes administrator Save and Open contract fallbacks");
+    check(archive.records.size() == 2 && !archive.records[0].component_version.empty() &&
+        archive.records[0].component_version == archive.records[1].component_version,
+        "global receipts retain the version emitted by the loaded runtime");
     const auto& identity = shell::application_identity::CurrentApplication();
     check(archive.identities.size() == 1 && archive.identities[0].creation_time == identity.creation_time &&
         archive.identities[0].image_id == identity.instance_id && archive.identities[0].pid == GetCurrentProcessId(),
         "global receipt retains target producer identity, not helper identity");
     const auto duplicate = history::CollectTakeoverHistory(global.wstring(), {session.wstring()}, archive);
-    check(!duplicate.error && !duplicate.added && classified(),
+    check(!duplicate.error && !duplicate.added && classified(archive),
         "global and session receipts share sequence and deduplicate");
     history::History local_first;
     const auto local = history::CollectTakeoverHistory((root / L"absent").wstring(), {session.wstring()}, local_first);
+    check(!local.error && local.added == 2 && classified(local_first),
+        "session alone identifies native Save and Open fallbacks without an explicit native flag");
     const auto global_again = history::CollectTakeoverHistory(global.wstring(), {}, local_first);
-    check(!local.error && !global_again.error && !global_again.added && local_first.records.size() == 1 &&
-        local_first.records[0].count == 2,
+    check(!local.error && !global_again.error && !global_again.added && classified(local_first),
         "session-first then global receipt also deduplicates");
     std::string terminal;
     for (const auto& file : fs::directory_iterator(global)) {

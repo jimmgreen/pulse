@@ -16,6 +16,31 @@ uint64_t Number(const Value& v,std::string_view name) {
     if(p->is_string()) {const auto& s=p->as_string();uint64_t n=0;auto r=std::from_chars(s.data(),s.data()+s.size(),n);return !s.empty()&&r.ec==std::errc{}&&r.ptr==s.data()+s.size()?n:0;}
     int64_t n=0;return p->get_int(n,0,0xffffffff)?static_cast<uint64_t>(n):0;
 }
+std::optional<uint32_t> HResult(const Value& data) {
+    const auto* hr = data.find("hr");
+    if (!hr) return {};
+    if (hr->is_string()) {
+        const auto& text = hr->as_string();
+        uint32_t value = 0;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size()) return value;
+        return {};
+    }
+    int64_t value = 0;
+    if (!hr->get_int(value, 0, UINT32_MAX)) return {};
+    return static_cast<uint32_t>(value);
+}
+
+void ObserveSuccess(Record& prior, const Record& success) {
+    if (prior.state == State::Success || prior.app_image_id != success.app_image_id ||
+        success.operation == Operation::Unknown || prior.operation != success.operation ||
+        prior.bridge_build != success.bridge_build || prior.component_version != success.component_version ||
+        success.last_utc < prior.last_utc) return;
+    if (prior.last_producer == success.last_producer && success.last_sequence > prior.last_sequence)
+        prior.resolved_by_success = true;
+    else if (success.last_utc > prior.last_utc)
+        prior.later_success = true;
+}
 bool Basename(const std::wstring& s) {
     return s.size()>4&&s.size()<=255&&_wcsicmp(s.c_str()+s.size()-4,L".exe")==0&&s.find_first_of(L"\\/:<>\"|?*")==s.npos&&
         std::none_of(s.begin(),s.end(),[](wchar_t c){return c<32;});
@@ -33,7 +58,7 @@ std::wstring UtcFiletime(uint64_t t) {
     wchar_t out[32]{};swprintf_s(out,L"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);return out;
 }
 bool Token(std::string_view s) {return !s.empty()&&s.size()<=128&&s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:|")==s.npos;}
-struct Event {Value data;std::string name,source,session,base,producer;uint32_t pid=0;uint64_t sequence=0;std::wstring utc;};
+struct Event {Value data;std::string name,source,session,base,component_version;uint32_t pid=0;uint64_t sequence=0;std::wstring utc;};
 std::string Base(const Identity& i){return i.source+"|"+std::to_string(i.pid)+"|"+i.session;}
 Identity ParseIdentity(const Event& e) {
     Identity i;if(Number(e.data,"identity_revision")!=2)return i;
@@ -69,15 +94,18 @@ bool Classify(const Event& e,State& state,Reason& reason) {
     if (e.name != "dialog_show_terminal") return false;
     const auto terminal=e.data.get_string("terminal_status"),r=e.data.get_string("reason_name"),fallback=e.data.get_string("fallback_reason");
     const auto hr=Number(e.data,"hr");
+    // Managed session logs encode the native fallback in terminal_status
+    // alone. Global receipts for the same event also have a separate flag.
+    const bool native = terminal == "native" || e.data.get_bool("native_fallback");
     if(e.name=="dialog_show_terminal") {
-        if(!e.data.get_bool("native_fallback")&&(terminal=="cancelled"||terminal=="closed"||hr==0x800704c7u)) {
+        if(!native&&(terminal=="cancelled"||terminal=="closed"||hr==0x800704c7u)) {
             if ((terminal=="cancelled"||terminal=="closed") && e.data.get_bool("ui_shown_known") && e.data.get_bool("ui_shown")) {
                 state=State::Success;reason=Reason::ShownClosed;return true;
             }
             return false;
         }
-        if(terminal=="accepted"&&e.data.get_bool("ui_shown_known")&&e.data.get_bool("ui_shown")&&!e.data.get_bool("native_fallback")) {state=State::Success;reason=Reason::Succeeded;return true;}
-        state=e.data.get_bool("native_fallback")?State::Fallback:terminal=="failed"?State::Failure:State::Unknown;
+        if(terminal=="accepted"&&e.data.get_bool("ui_shown_known")&&e.data.get_bool("ui_shown")&&!native) {state=State::Success;reason=Reason::Succeeded;return true;}
+        state=native?State::Fallback:terminal=="failed"?State::Failure:State::Unknown;
     } else return false;
     if(hr==0x800705b4u||hr==0x8001011fu||Number(e.data,"error")==ERROR_TIMEOUT)reason=Reason::Timeout;
     else if(r=="REGISTERED_MODULE_MISMATCH"||r=="REGISTRATION_CHANGED_OR_NOT_CURRENT")reason=Reason::ComponentMismatch;
@@ -114,26 +142,81 @@ DWORD Read(const std::wstring& path,std::string& bytes) {
 void Text(Value& v,const char* name,const std::wstring& text){v.set(name,json::Utf8(text));}
 void Num(Value& v,const char* name,uint64_t n){v.set(name,std::to_string(n));}
 Value Encode(const History& h) {
-    auto v=Value::Object();v.set("schema",1);Num(v,"unattributed",h.unattributed_events);Text(v,"cutoff",h.ignore_before_utc);v.set("partial",h.partial);v.set("retention",h.retention_limited);
-    auto rows=Value::Array();for(const auto& r:h.records){auto x=Value::Object();Text(x,"app",r.app_basename);Num(x,"image",r.app_image_id);Num(x,"count",r.count);x.set("state",static_cast<int>(r.state));x.set("reason",static_cast<int>(r.reason));x.set("action",static_cast<int>(r.action));x.set("certainty",static_cast<int>(r.certainty));x.set("operation",static_cast<int>(r.operation));Text(x,"first",r.first_utc);Text(x,"last",r.last_utc);x.set("resolved",r.resolved_by_success);x.set("later",r.later_success);x.set("producer",r.last_producer);Num(x,"seq",r.last_sequence);rows.push(std::move(x));}v.set("records",std::move(rows));
+    auto v=Value::Object();v.set("schema",2);Num(v,"unattributed",h.unattributed_events);Text(v,"cutoff",h.ignore_before_utc);v.set("partial",h.partial);v.set("retention",h.retention_limited);
+    auto rows = Value::Array();
+    for (const auto& r : h.records) {
+        auto x = Value::Object();
+        Text(x,"app",r.app_basename); Num(x,"image",r.app_image_id); Num(x,"count",r.count);
+        x.set("state",static_cast<int>(r.state)); x.set("reason",static_cast<int>(r.reason));
+        x.set("action",static_cast<int>(r.action)); x.set("certainty",static_cast<int>(r.certainty));
+        x.set("operation",static_cast<int>(r.operation)); Text(x,"first",r.first_utc); Text(x,"last",r.last_utc);
+        x.set("resolved",r.resolved_by_success); x.set("later",r.later_success);
+        x.set("producer",r.last_producer); Num(x,"seq",r.last_sequence);
+        Num(x,"bridge_build",r.bridge_build);
+        x.set("component_version",r.component_version);
+        x.set("failure_phase", r.failure_phase);
+        x.set("hr", r.hr ? Value(static_cast<uint64_t>(*r.hr)) : Value());
+        rows.push(std::move(x));
+    }
+    v.set("records",std::move(rows));
     auto cursors=Value::Array();for(const auto& c:h.cursors){auto x=Value::Object();x.set("producer",c.producer);Num(x,"seq",c.sequence);Text(x,"utc",c.last_utc);cursors.push(std::move(x));}v.set("cursors",std::move(cursors));
-    auto ids=Value::Array();for(const auto& i:h.identities){auto x=Value::Object();x.set("producer",i.producer);x.set("source",i.source);x.set("session",i.session);Num(x,"pid",i.pid);Num(x,"creation",i.creation_time);Num(x,"image",i.image_id);Text(x,"app",i.basename);x.set("ambiguous",i.ambiguous);ids.push(std::move(x));}v.set("identities",std::move(ids));return v;
+    auto ids=Value::Array();for(const auto& i:h.identities){auto x=Value::Object();x.set("producer",i.producer);x.set("source",i.source);x.set("session",i.session);Num(x,"pid",i.pid);Num(x,"creation",i.creation_time);Num(x,"image",i.image_id);Text(x,"app",i.basename);x.set("ambiguous",i.ambiguous);Num(x,"bridge_build",i.bridge_build);Num(x,"bridge_seq",i.bridge_sequence);ids.push(std::move(x));}v.set("identities",std::move(ids));return v;
 }
 bool Keys(const Value& v,std::initializer_list<std::string_view> keys){if(!v.is_object()||v.size()!=keys.size())return false;for(const auto key:keys)if(!v.find(key))return false;return true;}
 bool EnumValue(const Value& v,const char* key,int maximum){const auto* p=v.find(key);int64_t n=0;return p&&p->get_int(n,0,maximum);}
 bool Decode(const Value& v,History& h) {
-    if(!Keys(v,{"schema","unattributed","cutoff","partial","retention","records","cursors","identities"})||Number(v,"schema")!=1)return false;
+    const auto schema = Number(v, "schema");
+    if(!Keys(v,{"schema","unattributed","cutoff","partial","retention","records","cursors","identities"})||(schema!=1&&schema!=2))return false;
     const auto* unattributed=v.find("unattributed");uint64_t parsed=0; if(!unattributed->is_string())return false; const auto& raw=unattributed->as_string();const auto conversion=std::from_chars(raw.data(),raw.data()+raw.size(),parsed);if(raw.empty()||conversion.ec!=std::errc{}||conversion.ptr!=raw.data()+raw.size())return false;h.unattributed_events=parsed;h.ignore_before_utc=json::Wide(v.get_string("cutoff"));if(!h.ignore_before_utc.empty()&&!Utc(h.ignore_before_utc))return false;
     if(!v.find("partial")->is_bool()||!v.find("retention")->is_bool())return false;h.partial=v.get_bool("partial");h.retention_limited=v.get_bool("retention");
     const auto* rows=v.find("records"),*cursors=v.find("cursors"),*ids=v.find("identities");
     if(!rows->is_array()||rows->size()>kRecords||!cursors->is_array()||cursors->size()>kCursors||!ids->is_array()||ids->size()>kIdentities)return false;
     for(const auto& x:rows->items()) {
-        if(!Keys(x,{"app","image","count","state","reason","action","certainty","operation","first","last","resolved","later","producer","seq"})||!EnumValue(x,"state",3)||!EnumValue(x,"reason",15)||!EnumValue(x,"action",5)||!EnumValue(x,"certainty",1)||!EnumValue(x,"operation",2)||!x.find("resolved")->is_bool()||!x.find("later")->is_bool())return false;
+        const bool row_shape = schema == 1 ?
+            Keys(x,{"app","image","count","state","reason","action","certainty","operation","first","last","resolved","later","producer","seq"}) :
+            Keys(x,{"app","image","count","state","reason","action","certainty","operation","first","last","resolved","later","producer","seq","bridge_build","component_version","failure_phase","hr"});
+        if(!row_shape||!EnumValue(x,"state",3)||!EnumValue(x,"reason",15)||!EnumValue(x,"action",5)||!EnumValue(x,"certainty",1)||!EnumValue(x,"operation",2)||!x.find("resolved")->is_bool()||!x.find("later")->is_bool())return false;
         Record r;r.app_basename=json::Wide(x.get_string("app"));r.app_image_id=Number(x,"image");r.count=Number(x,"count");r.state=static_cast<State>(Number(x,"state"));r.reason=static_cast<Reason>(Number(x,"reason"));r.action=static_cast<Action>(Number(x,"action"));r.certainty=static_cast<Certainty>(Number(x,"certainty"));r.operation=static_cast<Operation>(Number(x,"operation"));r.first_utc=json::Wide(x.get_string("first"));r.last_utc=json::Wide(x.get_string("last"));r.resolved_by_success=x.get_bool("resolved");r.later_success=x.get_bool("later");r.last_producer=x.get_string("producer");r.last_sequence=Number(x,"seq");
-        if(!Basename(r.app_basename)||!r.app_image_id||!r.count||!Utc(r.first_utc)||!Utc(r.last_utc)||r.first_utc>r.last_utc||!Token(r.last_producer)||!r.last_sequence||r.action!=Advice(r.reason))return false;if(std::any_of(h.records.begin(),h.records.end(),[&](const Record& old){return old.app_image_id==r.app_image_id&&old.reason==r.reason;}))return false;h.records.push_back(std::move(r));
+        if (schema == 2) {
+            r.bridge_build = Number(x, "bridge_build");
+            r.component_version = x.get_string("component_version");
+            r.failure_phase = x.get_string("failure_phase");
+            r.hr = HResult(x);
+            if (x.get_string("bridge_build") != std::to_string(r.bridge_build) ||
+                !x.find("component_version")->is_string() ||
+                (!r.component_version.empty() && !dialog_diagnostics::ValidComponentVersion(r.component_version)) ||
+                !x.find("failure_phase")->is_string() ||
+                (!r.failure_phase.empty() && !dialog_diagnostics::KnownFailurePhase(r.failure_phase)) ||
+                (!x.find("hr")->is_null() && !r.hr)) return false;
+        } else {
+            // Legacy resolution flags could be set by an unrelated operation.
+            r.resolved_by_success = r.later_success = false;
+        }
+        if(!Basename(r.app_basename)||!r.app_image_id||!r.count||!Utc(r.first_utc)||!Utc(r.last_utc)||r.first_utc>r.last_utc||!Token(r.last_producer)||!r.last_sequence||r.action!=Advice(r.reason))return false;
+        const auto key = r.Key();
+        if (std::any_of(h.records.begin(), h.records.end(), [&](const Record& old){return old.Matches(key);})) return false;
+        h.records.push_back(std::move(r));
     }
     for(const auto& x:cursors->items()){if(!Keys(x,{"producer","seq","utc"}))return false;Cursor c{x.get_string("producer"),Number(x,"seq"),json::Wide(x.get_string("utc"))};if(!Token(c.producer)||!c.sequence||!Utc(c.last_utc)||std::any_of(h.cursors.begin(),h.cursors.end(),[&](const Cursor& old){return old.producer==c.producer;}))return false;h.cursors.push_back(std::move(c));}
-    for(const auto& x:ids->items()){if(!Keys(x,{"producer","source","session","pid","creation","image","app","ambiguous"}))return false;Identity i;i.producer=x.get_string("producer");i.source=x.get_string("source");i.session=x.get_string("session");const auto pid=Number(x,"pid");if(!pid||pid>0xffffffff)return false;i.pid=static_cast<uint32_t>(pid);i.creation_time=Number(x,"creation");i.image_id=Number(x,"image");i.basename=json::Wide(x.get_string("app"));if(!x.find("ambiguous")->is_bool())return false;i.ambiguous=x.get_bool("ambiguous");if(!i.creation_time||!i.image_id||!Basename(i.basename)||(i.source!="dialog_auto"&&i.source!="managed_runtime"&&i.source!="dialog_admin_auto")||!Token(i.session)||i.producer!=Base(i)+"|"+std::to_string(i.creation_time))return false;if(std::any_of(h.identities.begin(),h.identities.end(),[&](const Identity& old){return old.producer==i.producer;}))return false;h.identities.push_back(std::move(i));}
+    for (const auto& x : ids->items()) {
+        const bool identity_shape = schema == 1 ?
+            Keys(x,{"producer","source","session","pid","creation","image","app","ambiguous"}) :
+            Keys(x,{"producer","source","session","pid","creation","image","app","ambiguous","bridge_build","bridge_seq"});
+        if (!identity_shape) return false;
+        Identity i;
+        if (schema == 2) {
+            i.bridge_build = Number(x,"bridge_build");
+            i.bridge_sequence = Number(x,"bridge_seq");
+            if (x.get_string("bridge_build") != std::to_string(i.bridge_build) ||
+                x.get_string("bridge_seq") != std::to_string(i.bridge_sequence) ||
+                (!i.bridge_sequence && i.bridge_build)) return false;
+        }
+        i.producer=x.get_string("producer");i.source=x.get_string("source");i.session=x.get_string("session");const auto pid=Number(x,"pid");if(!pid||pid>0xffffffff)return false;i.pid=static_cast<uint32_t>(pid);i.creation_time=Number(x,"creation");i.image_id=Number(x,"image");i.basename=json::Wide(x.get_string("app"));if(!x.find("ambiguous")->is_bool())return false;i.ambiguous=x.get_bool("ambiguous");if(!i.creation_time||!i.image_id||!Basename(i.basename)||(i.source!="dialog_auto"&&i.source!="managed_runtime"&&i.source!="dialog_admin_auto")||!Token(i.session)||i.producer!=Base(i)+"|"+std::to_string(i.creation_time))return false;if(std::any_of(h.identities.begin(),h.identities.end(),[&](const Identity& old){return old.producer==i.producer;}))return false;h.identities.push_back(std::move(i));}
+    if (schema == 1) {
+        for (const auto& success : h.records) if (success.state == State::Success) {
+            for (auto& prior : h.records) ObserveSuccess(prior, success);
+        }
+    }
     // Migrate old loader-only failures without changing event cursors or logs.
     std::erase_if(h.records, [](const Record& r) { return r.reason == Reason::AdminAutoEntryFailed; });
     return true;
@@ -159,6 +242,8 @@ static CollectionResult ApplyInto(History& h,std::string_view text) {
         if(v.get_string("kind")!="dialog_log_excerpt")continue;const auto* data=v.find("data");if(!data||!data->is_object())continue;
         Event e;e.data=*data;e.name=v.get_string("event");e.source=v.get_string("source");e.session=v.get_string("session");const auto pid=Number(v,"pid");if(!pid||pid>0xffffffff||!Token(e.session)) {++result.invalid;continue;}e.pid=static_cast<uint32_t>(pid);
         e.sequence=Number(v,"seq");e.utc=json::Wide(v.get_string("utc"));
+        const auto version = v.get_string("version");
+        if (dialog_diagnostics::ValidComponentVersion(version)) e.component_version = version;
         if(e.source=="dialog_runtime") {e.source="managed_runtime";const auto session=Number(e.data,"source_session");e.sequence=Number(e.data,"source_event_sequence");if(session)e.session=std::to_string(e.pid)+"-"+std::to_string(session);}
         if(e.source=="managed_runtime") {if(!e.sequence)e.sequence=Number(e.data,"event_sequence");if(!Utc(e.utc))e.utc=UtcFiletime(Number(e.data,"event_time_filetime"));}
         if (e.source == "dialog_admin_auto") {
@@ -189,21 +274,62 @@ static CollectionResult ApplyInto(History& h,std::string_view text) {
     for(const auto& e:events) {
         if(e.name=="dialog_identity"||e.name=="dialog_show_begin")continue;
         State state=State::Unknown;Reason reason=Reason::Unknown;const bool issue=Classify(e,state,reason);
-        if(!issue&&e.name!="dialog_show_terminal")continue;
-        const Identity* identity=nullptr;bool conflict=false;for(const auto& i:h.identities)if(Base(i)==e.base){if(identity)conflict=true;identity=&i;}
+        const bool bridge = e.source == "dialog_auto" && e.name == "loaded_bridge";
+        if(!bridge && !issue && e.name!="dialog_show_terminal")continue;
+        Identity* identity=nullptr;bool conflict=false;for(auto& i:h.identities)if(Base(i)==e.base){if(identity)conflict=true;identity=&i;}
         const auto unknown="unknown|"+e.base;
         if(conflict||!identity||!identity->image_id||identity->ambiguous) {if(issue&&Consume(h,unknown,e.sequence,e.utc)&&h.unattributed_events!=(std::numeric_limits<uint64_t>::max)())++h.unattributed_events;if(!e.sequence)result.partial=true;continue;}
+        if (bridge) {
+            // A rolling log may replay previous module loads or omit the load
+            // entirely on subsequent polls. Only advance this producer's build.
+            if (e.sequence > identity->bridge_sequence) {
+                const auto stamp = Number(e.data, "pe_timestamp"), size = Number(e.data, "image_size");
+                identity->bridge_sequence = e.sequence;
+                identity->bridge_build = stamp && stamp <= UINT32_MAX && size && size <= UINT32_MAX ?
+                    (stamp << 32) | size : 0;
+            }
+            continue;
+        }
         const auto prior_unknown=std::find_if(h.cursors.begin(),h.cursors.end(),[&](const Cursor& c){return c.producer==unknown;});
         if(prior_unknown!=h.cursors.end()&&e.sequence<=prior_unknown->sequence)continue;
         if(!Consume(h,identity->producer,e.sequence,e.utc))continue;
         if(!issue)continue;
-        if(state==State::Success)for(auto& r:h.records)if(r.app_image_id==identity->image_id&&r.state!=State::Success&&e.utc>=r.last_utc){if(r.last_producer==identity->producer&&e.sequence>r.last_sequence)r.resolved_by_success=true;else if(e.utc>r.last_utc)r.later_success=true;}
-        const auto kind=e.data.get_string("dialog_kind");const auto op=e.name!="dialog_show_terminal"?Operation::Unknown:kind=="open"?Operation::Open:kind=="save"?Operation::Save:Operation::Unknown;
-        auto it=std::find_if(h.records.begin(),h.records.end(),[&](const Record& r){return r.app_image_id==identity->image_id&&r.reason==reason;});
-        if(it==h.records.end()){Record r;r.app_basename=identity->basename;r.app_image_id=identity->image_id;r.reason=reason;r.action=Advice(reason);r.first_utc=e.utc;r.last_utc=e.utc;r.operation=op;h.records.push_back(std::move(r));it=h.records.end()-1;}
-        if(it->count!=(std::numeric_limits<uint64_t>::max)())++it->count;
-        it->first_utc=(std::min)(it->first_utc,e.utc);if(it->operation!=op)it->operation=Operation::Unknown;
-        if(e.utc>=it->last_utc){it->last_utc=e.utc;it->state=state;it->certainty=reason==Reason::Unknown?Certainty::Incomplete:Certainty::Observed;it->last_producer=identity->producer;it->last_sequence=e.sequence;it->resolved_by_success=false;it->later_success=false;}
+        const auto kind = e.data.get_string("dialog_kind");
+        Record incoming;
+        incoming.app_image_id = identity->image_id;
+        incoming.operation = kind == "open" ? Operation::Open : kind == "save" ? Operation::Save : Operation::Unknown;
+        incoming.bridge_build = e.sequence > identity->bridge_sequence ? identity->bridge_build : 0;
+        incoming.component_version = e.component_version;
+        incoming.reason = reason;
+        incoming.state = state;
+        incoming.last_utc = e.utc;
+        incoming.last_producer = identity->producer;
+        incoming.last_sequence = e.sequence;
+        if (state == State::Success) {
+            for (auto& prior : h.records) ObserveSuccess(prior, incoming);
+        }
+        const auto key = incoming.Key();
+        auto it = std::find_if(h.records.begin(), h.records.end(), [&](const Record& r){ return r.Matches(key); });
+        if (it == h.records.end() || incoming.last_utc >= it->last_utc) {
+            incoming.app_basename = identity->basename;
+            incoming.action = Advice(reason);
+            incoming.certainty = reason == Reason::Unknown ? Certainty::Incomplete : Certainty::Observed;
+            incoming.hr = HResult(e.data);
+            const auto phase = e.data.get_string("failure_phase");
+            if (dialog_diagnostics::KnownFailurePhase(phase)) incoming.failure_phase = phase;
+            incoming.first_utc = e.utc;
+            if (it == h.records.end()) {
+                h.records.push_back(std::move(incoming));
+                it = h.records.end() - 1;
+            } else {
+                incoming.count = it->count;
+                incoming.first_utc = (std::min)(it->first_utc,e.utc);
+                *it = std::move(incoming);
+            }
+        } else {
+            it->first_utc = (std::min)(it->first_utc, e.utc);
+        }
+        if (it->count != (std::numeric_limits<uint64_t>::max)()) ++it->count;
         ++result.added;
     }
     Trim(h);h.partial=h.partial||result.partial;result.partial=h.partial;return result;
@@ -255,9 +381,23 @@ DWORD SaveHistory(const std::wstring& directory,const History& h) noexcept {
         return 0;
     }catch(...){return ERROR_NOT_ENOUGH_MEMORY;}
 }
+size_t ForgetRecord(History& h, const RecordKey& key) noexcept {
+    return std::erase_if(h.records, [&](const Record& row){ return row.Matches(key); });
+}
 size_t ForgetRecords(History& h,bool all,uint64_t app_image_id,Reason reason) noexcept {
-    const auto before=h.records.size();
-    std::erase_if(h.records,[&](const Record& r){return all || (r.app_image_id==app_image_id && r.reason==reason);});
-    return before-h.records.size();
+    if (all) {
+        const auto before = h.records.size();
+        h.records.clear();
+        return before;
+    }
+    auto selected = h.records.end();
+    for (auto it = h.records.begin(); it != h.records.end(); ++it) {
+        if (it->app_image_id != app_image_id || it->reason != reason) continue;
+        if (selected != h.records.end()) return 0;
+        selected = it;
+    }
+    if (selected == h.records.end()) return 0;
+    h.records.erase(selected);
+    return 1;
 }
 }

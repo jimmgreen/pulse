@@ -261,6 +261,21 @@ struct RememberSelection {
     Tab& tab;
     ~RememberSelection() { tab.RememberContentSelection(); }
 };
+
+// clear() keeps the buckets of a previous large selection alive in each tab.
+void ResetSelectedRows(std::unordered_set<int>& rows) {
+    if (rows.bucket_count() > 4096) std::unordered_set<int>().swap(rows);
+    else rows.clear();
+}
+
+// Filter results are in source order. Only the complete visible sequence
+// can use the all-selected flag without building a set to remove duplicates.
+bool CoversListing(const Tab& tab, const std::vector<int>& indices, int n) {
+    if (indices.size() != static_cast<size_t>(n) || tab.TreeEntries() || tab.content_action_ready) return false;
+    for (int i = 0; i < n; ++i)
+        if (indices[i] != i || !tab.EntryVisible(i)) return false;
+    return true;
+}
 }
 
 void Tab::ClearSelection() {
@@ -269,7 +284,7 @@ void Tab::ClearSelection() {
     selected_index = -1;
     selection_anchor = -1;
     all_selected = false;
-    selected.clear();
+    ResetSelectedRows(selected);
 }
 
 int Tab::CountBound() const {
@@ -294,7 +309,7 @@ void Tab::FocusFirstEntry() {
 void Tab::SelectOnly(int index) {
     RememberSelection remember{*this};
     ++selection_revision;
-    selected.clear();
+    ResetSelectedRows(selected);
     all_selected = false;
     const int n = CountBound();
     if (index < 0 || index >= n || !EntryVisible(index)) {
@@ -397,7 +412,7 @@ void Tab::SelectAll() {
         ClearSelection();
         return;
     }
-    selected.clear();
+    ResetSelectedRows(selected);
     all_selected = true;
     if (selected_index < 0 || selected_index >= n) selected_index = 0;
     if (selection_anchor < 0) selection_anchor = selected_index;
@@ -411,8 +426,13 @@ void Tab::SelectIndices(const std::vector<int>& indices) {
         ClearSelection();
         return;
     }
+    all_selected = CoversListing(*this, indices, n);
+    if (all_selected) {
+        ResetSelectedRows(selected);
+        selected_index = selection_anchor = 0;
+        return;
+    }
     selected.clear();
-    all_selected = false;
     selected.reserve(indices.size());
     int focus = -1;
     for (int index : indices) {
@@ -421,17 +441,11 @@ void Tab::SelectIndices(const std::vector<int>& indices) {
         if (TreeEntries() && tree->IsPlaceholder(static_cast<size_t>(index))) continue;
         if (selected.insert(index).second && focus < 0) focus = index;
     }
-    if (selected.empty()) {
-        selected_index = -1;
-        selection_anchor = -1;
-        return;
-    }
     if (static_cast<int>(selected.size()) == n) {
         all_selected = true;
-        selected.clear();
+        ResetSelectedRows(selected);
     }
-    selected_index = focus;
-    selection_anchor = focus;
+    selected_index = selection_anchor = focus;
 }
 
 void Tab::InvertIndices(const std::vector<int>& universe) {
@@ -443,25 +457,25 @@ void Tab::InvertIndices(const std::vector<int>& universe) {
         return;
     }
     if (universe.empty()) return;
-    MaterializeSelection();
-    std::unordered_set<int> uni;
-    uni.reserve(universe.size());
-    for (int index : universe) {
-        if (index >= 0 && index < n && EntryVisible(index) &&
-            !(TreeEntries() && tree->IsPlaceholder(static_cast<size_t>(index)))) uni.insert(index);
+    if ((all_selected || selected.empty()) && CoversListing(*this, universe, n)) {
+        all_selected = !all_selected;
+        ResetSelectedRows(selected);
+    } else {
+        MaterializeSelection();
+        std::unordered_set<int> flips;
+        flips.reserve(universe.size());
+        for (int index : universe) {
+            if (index >= 0 && index < n && EntryVisible(index) &&
+                !(TreeEntries() && tree->IsPlaceholder(static_cast<size_t>(index)))) flips.insert(index);
+        }
+        if (flips.empty()) return;
+        // Toggle the smaller set into the larger one. No third table is needed.
+        if (selected.size() < flips.size()) selected.swap(flips);
+        for (int index : flips)
+            if (!selected.erase(index)) selected.insert(index);
+        all_selected = static_cast<int>(selected.size()) == n;
+        if (all_selected || selected.empty()) ResetSelectedRows(selected);
     }
-    if (uni.empty()) return;
-    std::unordered_set<int> next;
-    next.reserve(selected.size() + uni.size());
-    for (int index : selected) {
-        if (!uni.contains(index)) next.insert(index);
-    }
-    for (int index : uni) {
-        if (!selected.contains(index)) next.insert(index);
-    }
-    selected = std::move(next);
-    all_selected = static_cast<int>(selected.size()) == n;
-    if (all_selected) selected.clear();
     if (all_selected) {
         if (selected_index < 0 || selected_index >= n) selected_index = 0;
         if (selection_anchor < 0) selection_anchor = selected_index;
@@ -491,7 +505,7 @@ void Tab::AddRange(int from, int to, const ui::PaneViewModel* view) {
     for (int index : base) selected.insert(index);
     if (static_cast<int>(selected.size()) == n) {
         all_selected = true;
-        selected.clear();
+        ResetSelectedRows(selected);
     }
     to = std::clamp(to, 0, n - 1);
     if (IsSelected(to)) selected_index = to;
@@ -603,7 +617,7 @@ void Tab::RemapSelection(const std::vector<std::wstring>& names, const std::wstr
     selection_anchor = selected_index;
     if (static_cast<int>(selected.size()) == n) {
         all_selected = true;
-        selected.clear();
+        ResetSelectedRows(selected);
     }
 }
 

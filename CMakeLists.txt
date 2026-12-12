@@ -3204,7 +3204,8 @@ foreach(_target IN LISTS _runtime_path_targets)
     endif()
 endforeach()
 
-add_executable(pulse_listing_selection_identity_test EXCLUDE_FROM_ALL src/bench/listing_selection_identity_test.cpp ${PULSE_LISTING_TEST_SOURCES} src/app/git_status.cpp src/app/tag_query.cpp)
+add_executable(pulse_listing_selection_identity_test EXCLUDE_FROM_ALL src/bench/listing_selection_identity_test.cpp
+    ${PULSE_LISTING_TEST_SOURCES} src/app/git_status.cpp src/app/tag_query.cpp src/app/entry_sort.cpp)
 target_link_libraries(pulse_listing_selection_identity_test PRIVATE ${PULSE_LISTING_TEST_LIBS})
 target_include_directories(pulse_listing_selection_identity_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
 

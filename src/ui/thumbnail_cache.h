@@ -18,6 +18,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -158,6 +159,7 @@ public:
     void Evict();
     void TrimToBytes(size_t max_bytes);
     size_t TrimInactiveToSlack(size_t active_slack_bytes, size_t idle_max_bytes);
+    size_t TrimGridWorkingSet(uint64_t now_ms, bool memory_pressure);
     // Caller verifies unchanged file metadata; only matching image extensions transfer.
     void RenameImage(const std::wstring& from, const std::wstring& to, uint64_t modified, uint64_t size);
     std::shared_future<void> SuspendVolume(const std::wstring& root);
@@ -328,6 +330,7 @@ private:
         // Set when taken: on screen and quick, so its host runs a step higher.
         bool urgent = false;
         bool store_checked = false;
+        bool micro_ready = false;
         uint32_t timeout_ms = 0;
         uint32_t budget_deferrals = 0;
         uint32_t flags = 0;
@@ -348,6 +351,7 @@ private:
     struct UploadBudget { std::atomic<uint64_t> elapsed_us{0}; std::atomic<size_t> bytes{0}; };
     std::shared_ptr<UploadBudget> shared_upload_budget_;
     bool upload_frame_pending_ = false;
+    bool micro_drawn_ = false; // UI thread, current interest frame
     void (*upload_probe_)(ThumbnailCache&) = nullptr;
     Item* StaleBitmap(const std::wstring& identity, const std::wstring& except_key);
     static uint32_t ResponseTimeoutMs(const std::wstring& path, ipc::PreviewRequestKind kind, uint64_t source_size = 0);
@@ -394,7 +398,12 @@ private:
     };
     std::unordered_map<HWND, WindowInterest> interests_;
     HWND interest_window_ = nullptr;
-    bool WantedByWindowLocked(const std::wstring& key) const;
+    uint64_t last_grid_change_ms_ = 0;
+    bool WantedByWindowLocked(const std::wstring& key, bool visible_only = false) const;
+    void PruneUnwantedLocked();
+    enum class Retain { Wanted, Visible, InFlight };
+    size_t TrimInactiveLocked(size_t slack, size_t idle_max, Retain retain);
+    bool ActiveStaleLocked(const std::wstring& key, const Item& item, std::wstring_view identity = {}) const;
     void NotifyResult(const Request& req);
     RepaintTargets repaint_;
     std::atomic<bool> quick_look_content_{false};
@@ -443,6 +452,7 @@ private:
         MicroThumbData data;
     };
     void StoreWorker();
+    void ClearStagedMicrosLocked();
     void StageMicroLocked(uint64_t identity_hash, uint64_t modified, uint64_t size, const MicroThumbData& micro);
     void FlushStagedMicros(ID2D1DeviceContext* dc, uint64_t priority_hash, uint32_t max_uploads);
     bool HasMicroInAtlas(uint64_t identity_hash, uint64_t modified, uint64_t size);
@@ -476,6 +486,16 @@ private:
     uint64_t frame_ = 1;
     uint64_t draw_sequence_ = 0;
     // Visible order: queued key -> (frame, paint sequence) of its latest draw.
-    std::unordered_map<std::wstring, std::pair<uint64_t, uint64_t>> wanted_;
+    struct Demand {
+        uint64_t frame = 0;
+        uint64_t order = UINT64_MAX;
+        bool gliding = false;
+        bool EarlierThan(const Demand& other) const {
+            return frame != other.frame ? frame > other.frame : order < other.order;
+        }
+    };
+    Demand DemandLocked(const Request& request) const;
+    void QueueStoreLocked(Request&& request);
+    std::unordered_map<std::wstring, Demand> wanted_;
 };
 } // namespace pulse::ui

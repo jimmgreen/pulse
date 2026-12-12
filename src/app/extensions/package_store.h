@@ -42,6 +42,11 @@ bool ReadSafePackageAssetBytes(
     std::string& bytes,
     std::string* error = nullptr);
 
+struct PackageStoreIssue {
+    std::string id;
+    std::string error;
+};
+
 struct PackageStoreResult {
     std::vector<Manifest> packages;
     std::string error;
@@ -58,6 +63,8 @@ struct PackageStoreResult {
     // Enabled unsigned packages left out because the policy requires signatures and
     // developer mode is off. Skipped per package; the store itself still loads.
     std::vector<std::string> skipped_unsigned;
+    std::vector<std::string> registered_ids;
+    std::vector<PackageStoreIssue> skipped_invalid;
     explicit operator bool() const { return error.empty(); }
 };
 struct PackageStoreOptions {
@@ -65,6 +72,8 @@ struct PackageStoreOptions {
     // signature_required. Every other check (hashes, native image, ids) still applies,
     // and the signature policy file is never written.
     bool allow_unsigned = false;
+    // Normal startup may leave out unavailable revisions after validating the shared registry and policy.
+    bool skip_invalid_packages = false;
 };
 // Startup-only, transactionally reads enabled declarations. Disabled versions are never opened.
 PackageStoreResult LoadPackageStore(const std::wstring& directory);

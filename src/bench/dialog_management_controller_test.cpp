@@ -289,6 +289,52 @@ int wmain(int argc,wchar_t** argv){
         Check(result && result->restart_checked && !remains,"manual refresh replaces old observation after owned module unload");
         std::printf("Checks: %d, failures: %d\n",checks,failures);return failures?1:0;
     }
+    if (argc == 2 && wcscmp(argv[1], L"--history-delete") == 0) {
+        namespace history = pulse::dialog_history;
+        diagnostics_test_data = (root / L"data").wstring();
+        const auto logs = fs::path(diagnostics_test_data) / L"Diagnostics" / L"Runtime";
+        fs::create_directories(logs);
+        {
+            std::ofstream log(logs / L"dialog_auto-42.jsonl");
+            const auto emit = [&](unsigned seq, const char* event, const char* data) {
+                log << R"({"schema":1,"component":"dialog_auto","utc":"2026-11-11T04:00:00.000Z","session":100,"pid":42,"seq":)"
+                    << seq << R"(,"event":")" << event << R"(","data":{)" << data << "}}\n";
+            };
+            emit(1, "dialog_identity", R"("identity_revision":2,"app_instance_id":123,"creation_time_filetime":134000000000000001,"app_basename":"fixture.exe")");
+            emit(2, "loaded_bridge", R"("pe_timestamp":456,"image_size":123456)");
+            emit(3, "dialog_show_terminal", R"("dialog_kind":"save","terminal_status":"failed","ui_shown_known":1,"ui_shown":1,"failure_phase":"BRIDGE_RESULT_FAILED","hr":2147500037)");
+            emit(4, "dialog_show_terminal", R"("dialog_kind":"open","terminal_status":"failed","ui_shown_known":1,"ui_shown":1)");
+            emit(5, "loaded_bridge", R"("pe_timestamp":789,"image_size":123456)");
+            emit(6, "dialog_show_terminal", R"("dialog_kind":"save","terminal_status":"failed","ui_shown_known":1,"ui_shown":1)");
+        }
+        const auto siblings = [](const auto& result) {
+            return result && !result->error && !result->history_error && result->history.records.size() == 2 &&
+                result->history.records[0].operation == history::Operation::Open &&
+                result->history.records[1].operation == history::Operation::Save &&
+                result->history.records[1].bridge_build == ((789ull << 32) | 123456);
+        };
+        {
+            DialogManagementController c(nullptr, 0, (root / L"state").wstring());
+            auto result = Await(c, c.PollHistory());
+            Check(result && !result->history_error && result->history.records.size() == 3 &&
+                result->history.records[0].failure_phase == "BRIDGE_RESULT_FAILED" &&
+                result->history.records[0].hr == 0x80004005u, "controller poll splits mapped builds and operations");
+            if (result && result->history.records.size() == 3) {
+                result = Await(c, c.ClearHistory(result->history.records.front().Key()));
+                Check(siblings(result), "controller removes only selected Save failure and preserves siblings");
+            }
+        }
+        {
+            DialogManagementController c(nullptr, 0, (root / L"state").wstring());
+            Check(siblings(Await(c, c.PollHistory())), "controller restart and log replay preserve exact deletion");
+            const auto cleared = Await(c, c.ClearHistory(true));
+            Check(cleared && !cleared->history_error && cleared->history.records.empty() &&
+                !cleared->history.cursors.empty(), "clear all still preserves cursors");
+        }
+        if (!failures) Check(SafeCleanup(bench,root,owned_name,bench_id,root_id),"owned deletion fixture cleanup");
+        std::printf("Checks: %d, failures: %d\n",checks,failures);
+        return failures ? 1 : 0;
+    }
     if(argc==2 && wcscmp(argv[1],L"--history-poll")==0) {
         diagnostics_test_data=(root/L"data").wstring();
         const auto logs=fs::path(diagnostics_test_data)/L"Diagnostics"/L"Runtime";

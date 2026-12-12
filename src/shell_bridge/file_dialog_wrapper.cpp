@@ -450,7 +450,7 @@ public:
                 c.save_no_overwrite_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_SAVE_NO_OVERWRITE);
                 c.save_caller_validation_supported = bridge || provided(PULSE_PICKER_UI_V2_FEATURE_SAVE_SKIP_ACCESS);
                 c.save_caller_readonly_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_SAVE_SKIP_ACCESS);
-                c.computer_initial_folder_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_COMPUTER_PLACE);
+                c.computer_initial_folder_supported = bridge || provided(PULSE_PICKER_UI_V2_FEATURE_COMPUTER_PLACE);
                 c.open_missing_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_OPEN_MISSING);
                 c.open_missing_validated_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_OPEN_MISSING_VALIDATED);
                 c.caller_validation_supported = bridge || provided(PULSE_PICKER_UI_V2_FEATURE_OPEN_SKIP_ACCESS);
@@ -852,20 +852,22 @@ public:
             }
             const bool valid_response = wire::ValidateResponse(request, outcome.response);
             if (!valid_response) {
-                if (!outcome.ui_shown) {
+                if (outcome.CanRetryNative()) {
                     bridge_result_ = false;
                     ObserveNativeReason("bridge-invalid-pre-ui-native-fallback");
                     return ShowNative(owner, FileDialogShowFallback::ProviderFailedBeforeUi);
                 }
-                show_observation_.ui_shown = true;
+                if (outcome.ui_shown) show_observation_.ui_shown = true;
                 show_observation_.failure_phase = FileDialogShowFailurePhase::BridgeResponseInvalid;
                 return E_UNEXPECTED;
             }
             const auto& result = std::get<wire::Response>(outcome.response.body);
             if (outcome.ui_shown) show_observation_.ui_shown = true;
             if (result.status == wire::Status::Cancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-            if (result.status == wire::Status::Unsupported ||
-                (!outcome.ui_shown && result.status == wire::Status::Failed)) {
+            // Unsupported is an explicit pre-UI decline. A failed exchange
+            // after dispatch has an unknown outcome and must never be replayed.
+            if ((!outcome.ui_shown && result.status == wire::Status::Unsupported) ||
+                (outcome.CanRetryNative() && result.status == wire::Status::Failed)) {
                 bridge_result_ = false;
                 ObserveNativeReason(result.status == wire::Status::Unsupported
                     ? "bridge-unsupported-native-fallback"
@@ -954,7 +956,7 @@ public:
         if (const auto hr = Mutable(); FAILED(hr)) return hr;
         SetterCall call; call.setting = Setting::FileTypeIndex; call.value = index; call.native_result = native_->SetFileTypeIndex(index);
         const HRESULT setter_result = call.native_result;
-        if (setter_result == S_OK) {
+        if (setter_result == S_OK || setter_result == E_FAIL) {
             UINT observed = 0;
             if (native_->GetFileTypeIndex(&observed) == S_OK) call.observed_filter_index = observed;
         }

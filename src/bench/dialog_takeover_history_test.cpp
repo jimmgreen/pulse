@@ -36,7 +36,7 @@ int wmain(int argc,wchar_t** argv) {
     Check(result.added==1&&h.records.size()==1&&h.records[0].state==State::Fallback,"observed terminal fallback creates one attributed record");
     ApplyLocalExcerpt(h,fallback);Check(h.records[0].count==1,"duplicate polling does not count twice");
     Check(SaveHistory(root.wstring(),h)==0,"bounded history saves");History restored;Check(LoadHistory(root.wstring(),restored)==0&&restored.records.size()==1,"bounded history reloads");ApplyLocalExcerpt(restored,fallback);Check(restored.records[0].count==1,"restart replay preserves dedup cursor");
-    auto accepted=Data();accepted.set("terminal_status","accepted");accepted.set("ui_shown_known",true);accepted.set("ui_shown",true);
+    auto accepted=Data();accepted.set("terminal_status","accepted");accepted.set("ui_shown_known",true);accepted.set("ui_shown",true);accepted.set("dialog_kind","open");
     ApplyLocalExcerpt(h,Line(3,"dialog_show_terminal",accepted));Check(h.records.size()==2&&h.records[0].resolved_by_success,"synthetic UI proof success resolves same-instance fallback");
     auto cancelled=Data();cancelled.set("terminal_status","cancelled");ApplyLocalExcerpt(h,Line(4,"dialog_show_terminal",cancelled));Check(h.records.size()==2&&h.records[1].count==1,"cancel only advances cursor");
     {
@@ -47,12 +47,102 @@ int wmain(int argc,wchar_t** argv) {
         Check(ForgetRecords(forget,true)==1&&forget.records.empty()&&!forget.cursors.empty(),"clearing removes every record but keeps the read cursors");
     }
     History shown;ApplyLocalExcerpt(shown,fallback);
-    auto shown_cancel=Data();shown_cancel.set("terminal_status","cancelled");shown_cancel.set("ui_shown_known",true);shown_cancel.set("ui_shown",true);
+    auto shown_cancel=Data();shown_cancel.set("terminal_status","cancelled");shown_cancel.set("ui_shown_known",true);shown_cancel.set("ui_shown",true);shown_cancel.set("dialog_kind","open");
     ApplyLocalExcerpt(shown,Line(3,"dialog_show_terminal",shown_cancel));
     Check(shown.records.size()==2&&shown.records[0].resolved_by_success&&shown.records[1].state==State::Success&&static_cast<unsigned>(shown.records[1].reason)==13&&shown.records[1].action==Action::None,"shown cancellation resolves old failure without claiming file result");
     auto not_shown=shown_cancel;not_shown.set("ui_shown",false);History unseen;ApplyLocalExcerpt(unseen,Line(1,"dialog_show_terminal",not_shown));Check(unseen.records.empty(),"cancel before UI is not takeover success");
     auto shown_closed=shown_cancel;shown_closed.set("terminal_status","closed");History closed;ApplyLocalExcerpt(closed,Line(1,"dialog_show_terminal",shown_closed));Check(closed.records.size()==1&&static_cast<unsigned>(closed.records[0].reason)==13,"shown programmatic close is not file acceptance");
     auto shown_failed=shown_cancel;shown_failed.set("terminal_status","failed");History failed;ApplyLocalExcerpt(failed,Line(1,"dialog_show_terminal",shown_failed));Check(failed.records.size()==1&&failed.records[0].state==State::Failure,"failure after UI remains failure");
+    {
+        auto receipt = [](uint64_t seq, const pulse::json::Value& data, const char* version) {
+            pulse::json::Value event;
+            pulse::json::Parse(Line(seq,"dialog_show_terminal",data), event);
+            event.set("version", version);
+            return pulse::json::Serialize(event) + "\n";
+        };
+        History versions;
+        ApplyLocalExcerpt(versions, receipt(1,shown_failed,"1.0.61") + receipt(2,shown_cancel,"1.0.62") +
+            receipt(3,shown_failed,"1.0.62") + receipt(4,shown_failed,"private-file.txt"));
+        const auto dir = root / L"versions";
+        fs::create_directories(dir);
+        History loaded;
+        Check(SaveHistory(dir.wstring(),versions) == 0 && LoadHistory(dir.wstring(),loaded) == 0 &&
+            loaded.records.size() == 4 && loaded.records[0].component_version == "1.0.61" &&
+            !loaded.records[0].resolved_by_success && loaded.records[2].component_version == "1.0.62" &&
+            loaded.records[3].component_version.empty(), "runtime versions isolate failures and reject free-form version text");
+    }
+    {
+        auto save = shown_failed;
+        save.set("dialog_kind", "save");
+        save.set("failure_phase", "BRIDGE_RESULT_FAILED");
+        save.set("hr", "2147500037");
+        save.set("selected_path", "private-document.txt");
+        auto bridge = Data(false);
+        bridge.set("pe_timestamp", 1700000000);
+        bridge.set("image_size", 123456);
+        History separate;
+        auto begin = Data(false);
+        begin.set("dialog_kind", "open");
+        begin.set("request", "42:1");
+        auto end = shown_cancel;
+        end.set("dialog_kind", "");
+        end.set("request", "42:1");
+        ApplyLocalExcerpt(separate, Line(1,"loaded_bridge",bridge) + Line(2,"dialog_show_terminal",save) +
+            Line(3,"dialog_show_begin",begin) + Line(4,"dialog_show_terminal",end));
+        Check(separate.records.size() == 2 && !separate.records[0].resolved_by_success &&
+            !separate.records[0].later_success && separate.records[1].operation == Operation::Open,
+            "shown Open cancellation paired via begin never resolves a Save failure");
+        auto unknown = accepted;
+        unknown.set("dialog_kind", "unknown");
+        ApplyLocalExcerpt(separate, Line(5,"dialog_show_terminal",unknown));
+        Check(separate.records.size() == 3 && !separate.records[0].resolved_by_success,
+            "unknown operation cannot prove that Save recovered");
+        ApplyLocalExcerpt(separate, Line(6,"dialog_show_terminal",shown_failed));
+        const auto dir = root / L"split";
+        fs::create_directories(dir);
+        History reloaded;
+        Check(SaveHistory(dir.wstring(), separate) == 0 && LoadHistory(dir.wstring(), reloaded) == 0 &&
+            reloaded.records.size() == 4 && reloaded.records[0].operation == Operation::Save &&
+            reloaded.records[3].operation == Operation::Open &&
+            reloaded.records[0].bridge_build == ((1700000000ull << 32) | 123456) &&
+            reloaded.records[0].failure_phase == "BRIDGE_RESULT_FAILED" && reloaded.records[0].hr == 0x80004005u,
+            "same reason stays split by operation and round-trips mapped build, phase and HRESULT");
+        std::ifstream input(dir / L"takeover-history.json");
+        const std::string persisted((std::istreambuf_iterator<char>(input)), {});
+        Check(!persisted.empty() && persisted.find("private-document") == persisted.npos,
+            "saved history contains no request filename");
+        if (reloaded.records.size() == 4) {
+            ApplyLocalExcerpt(reloaded, Line(7,"dialog_show_terminal",save));
+            Check(reloaded.records.size() == 4 && reloaded.records[0].count == 2,
+                "producer build survives log rotation and history reload");
+            bridge.set("image_size", 456789);
+            auto save_success = accepted;
+            save_success.set("dialog_kind", "save");
+            ApplyLocalExcerpt(reloaded, Line(8,"loaded_bridge",bridge) + Line(9,"dialog_show_terminal",save_success) +
+                Line(10,"dialog_show_terminal",save));
+            Check(reloaded.records.size() == 6 && !reloaded.records[0].resolved_by_success &&
+                !reloaded.records[0].later_success && reloaded.records[0].bridge_build != reloaded.records.back().bridge_build,
+                "different mapped build cannot resolve or absorb a previous build's Save failure");
+            Check(ForgetRecords(reloaded,false,123,Reason::ShownThenFailed) == 0 &&
+                ForgetRecord(reloaded,reloaded.records[0].Key()) == 1 && reloaded.records.size() == 5 &&
+                reloaded.records.back().operation == Operation::Save && reloaded.records[2].operation == Operation::Open,
+                "legacy ambiguous delete is safe and exact delete keeps sibling operation and build");
+        }
+    }
+    {
+        const auto dir = root / L"schema-one";
+        fs::create_directories(dir);
+        std::ofstream(dir / L"takeover-history.json") <<
+            R"({"schema":1,"unattributed":"0","cutoff":"","partial":false,"retention":false,"records":[)"
+            R"({"app":"example.exe","image":"123","count":"3","state":2,"reason":15,"action":3,"certainty":1,"operation":2,)"
+            R"("first":"2026-11-11T10:00:00.000Z","last":"2026-11-11T10:00:00.000Z","resolved":true,"later":true,"producer":"old","seq":"4"}],)"
+            R"("cursors":[{"producer":"old","seq":"4","utc":"2026-11-11T10:00:00.000Z"}],"identities":[]})";
+        History old;
+        Check(LoadHistory(dir.wstring(),old) == 0 && old.records.size() == 1 && old.records[0].count == 3 &&
+            old.records[0].operation == Operation::Save && !old.records[0].bridge_build && !old.records[0].hr &&
+            !old.records[0].resolved_by_success && !old.records[0].later_success && old.cursors.size() == 1 &&
+            SaveHistory(dir.wstring(),old) == 0, "schema one migrates without invented build, HRESULT or unsupported resolution");
+    }
     Check(failed.records.size()==1&&failed.records[0].reason==Reason::ShownThenFailed&&failed.records[0].action==Action::RetryDialog&&failed.records[0].certainty==Certainty::Observed,"failure after visible UI gets its own reason, not unknown");
     {const auto sf_dir=root/L"shown_failed";fs::create_directories(sf_dir);History sf_loaded;Check(SaveHistory(sf_dir.wstring(),failed)==0&&LoadHistory(sf_dir.wstring(),sf_loaded)==0&&sf_loaded.records.size()==1&&sf_loaded.records[0].reason==Reason::ShownThenFailed,"shown-then-failed reason persists");}
     auto hidden_failed=shown_failed;hidden_failed.set("ui_shown",false);History hidden;ApplyLocalExcerpt(hidden,Line(1,"dialog_show_terminal",hidden_failed));Check(hidden.records.size()==1&&hidden.records[0].reason==Reason::Unknown,"failure without visible UI stays unknown");

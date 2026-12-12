@@ -140,6 +140,12 @@ bool HasRegisteredSvgThumbnailHandler() noexcept {
     }();
     return has_handler;
 }
+
+std::wstring ThumbnailExtension(std::wstring_view path) {
+    std::wstring extension(preview::DiagnosticExtension(path));
+    for (auto& c : extension) c = static_cast<wchar_t>(std::towlower(c));
+    return extension;
+}
 } // namespace
 
 // Shell thumbnail providers (Office, CAD, video) routinely need a few seconds
@@ -149,11 +155,7 @@ bool HasRegisteredSvgThumbnailHandler() noexcept {
 uint32_t ThumbnailCache::ResponseTimeoutMs(const std::wstring& path,
                                            ipc::PreviewRequestKind kind, uint64_t source_size) {
     if (kind == ipc::PreviewRequestKind::Properties) return 4000;
-    const size_t slash = path.find_last_of(L"\\/");
-    const size_t dot = path.find_last_of(L'.');
-    std::wstring ext = dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)
-        ? std::wstring() : path.substr(dot);
-    for (auto& c : ext) c = static_cast<wchar_t>(std::towlower(c));
+    const auto ext = ThumbnailExtension(path);
     // Large lossless PNGs can spend seconds streaming compressed scanlines.
     // Snapshot size is already available; never stat the file on the UI thread.
     if ((ext == L".png" || ext == L".apng") && source_size >= (32ull << 20)) {
@@ -223,7 +225,7 @@ bool ThumbnailCache::Prefetch(const std::wstring& path, DWORD attrs, uint32_t pi
     if (pending_.contains(key)) {
         // An item that scrolled into the prefetch range is still wanted.
         // Do not demote a request drawn by another pane in this frame.
-        if (auto it = wanted_.find(key); it != wanted_.end() && it->second.first < frame_)
+        if (auto it = wanted_.find(key); it != wanted_.end() && it->second.frame < frame_)
             it->second = {0, ++draw_sequence_};
         return true;
     }
@@ -243,15 +245,7 @@ bool ThumbnailCache::Prefetch(const std::wstring& path, DWORD attrs, uint32_t pi
     wanted_[key] = {0, ++draw_sequence_};
     pending_.insert(key);
     if (g_grid_store.load(std::memory_order_acquire) != nullptr) {
-        while (store_queue_.size() >= 256) {
-            const auto dropped = store_queue_.front().key;
-            pending_.erase(dropped);
-            wanted_.erase(dropped);
-            store_queue_.pop_front();
-        }
-        store_queue_.push_back(std::move(request));
-        StartWorkersLocked();
-        store_cv_.notify_one();
+        QueueStoreLocked(std::move(request));
     } else {
         queue_.push_back(std::move(request));
         DropOverflowLocked();
@@ -383,10 +377,11 @@ void ThumbnailCache::SetParallelism(uint32_t lanes) {
         !(GetEnvironmentVariableW(L"PULSE_THUMBNAIL_BOOST", boost, 4) > 0 && boost[0] == L'0');
 }
 
-bool ThumbnailCache::WantedByWindowLocked(const std::wstring& key) const {
+bool ThumbnailCache::WantedByWindowLocked(const std::wstring& key, bool visible_only) const {
     for (const auto& [window, interest] : interests_) {
         (void)window;
-        if (interest.committed.contains(key) || (interest.active && interest.drawing.contains(key))) return true;
+        const auto& keys = visible_only ? interest.visible : interest.committed;
+        if (keys.contains(key) || (interest.active && interest.drawing.contains(key))) return true;
     }
     return false;
 }
@@ -396,6 +391,10 @@ void ThumbnailCache::RemoveNotifyWindow(HWND window) {
     interests_.erase(window);
     if (interest_window_ == window) interest_window_ = nullptr;
     repaint_.Remove(window);
+    PruneUnwantedLocked();
+}
+
+void ThumbnailCache::PruneUnwantedLocked() {
     const auto prune_unwanted = [&](std::deque<Request>& q) {
         std::erase_if(q, [&](const Request& req) {
             if (!req.interest_tracked || WantedByWindowLocked(req.key)) return false;
@@ -410,31 +409,31 @@ void ThumbnailCache::EndInterestFrame() {
     std::lock_guard lock(mutex_);
     if (!interest_window_) return;
     auto& interest = interests_.at(interest_window_);
+    const bool grid = visible_order_ && !folder_thumbnail_;
+    bool prune = interest.full_frame;
     if (interest.full_frame) {
-        interest.committed.swap(interest.drawing);
-        interest.drawing.clear();
-        interest.visible.swap(interest.drawing_visible);
-        interest.drawing_visible.clear();
+        const bool changed = grid && interest.visible != interest.drawing_visible;
+        if (changed) last_grid_change_ms_ = GetTickCount64();
+        // The pane only submits next-screen prefetch when its range changes.
+        // A decode repaint of the same tiles must not cancel that work.
+        prune = !grid || changed || interest.visible.empty() ||
+            interest.drawing.size() != interest.drawing_visible.size();
+        if (prune) {
+            interest.committed.swap(interest.drawing);
+            interest.visible.swap(interest.drawing_visible);
+        }
     } else {
+        const size_t before = interest.visible.size();
         interest.committed.insert(interest.drawing.begin(), interest.drawing.end());
-        interest.drawing.clear();
         interest.visible.insert(interest.drawing_visible.begin(), interest.drawing_visible.end());
-        interest.drawing_visible.clear();
+        if (grid && before != interest.visible.size()) last_grid_change_ms_ = GetTickCount64();
     }
-    const bool prune = interest.full_frame;
+    interest.drawing.clear();
+    interest.drawing_visible.clear();
     interest.active = false;
     interest.full_frame = true;
     interest_window_ = nullptr;
-    if (!prune) return;
-    const auto prune_unwanted = [&](std::deque<Request>& q) {
-        std::erase_if(q, [&](const Request& req) {
-            if (!req.interest_tracked || WantedByWindowLocked(req.key)) return false;
-            pending_.erase(req.key); wanted_.erase(req.key);
-            return true;
-        });
-    };
-    prune_unwanted(queue_);
-    prune_unwanted(store_queue_);
+    if (prune) PruneUnwantedLocked();
 }
 
 void ThumbnailCache::NotifyResult(const Request& req) {
@@ -456,6 +455,7 @@ void ThumbnailCache::NotifyResult(const Request& req) {
 
 void ThumbnailCache::AdvanceFrame(HWND window, bool full) {
     std::lock_guard lock(mutex_);
+    micro_drawn_ = false;
     interest_window_ = window;
     if (window) {
         auto& interest = interests_[window];
@@ -475,8 +475,8 @@ void ThumbnailCache::AdvanceFrame(HWND window, bool full) {
             std::erase_if(q, [&](const Request& request) {
                 if (request.interest_tracked) return false;
                 const auto wanted = wanted_.find(request.key);
-                if (request.details || wanted == wanted_.end() || wanted->second.first == 0 ||
-                    frame_ <= wanted->second.first || frame_ - wanted->second.first <= 2) return false;
+                if (request.details || wanted == wanted_.end() || wanted->second.frame == 0 ||
+                    frame_ <= wanted->second.frame || frame_ - wanted->second.frame <= 2) return false;
                 pending_.erase(request.key);
                 wanted_.erase(wanted);
                 return true;
@@ -485,16 +485,9 @@ void ThumbnailCache::AdvanceFrame(HWND window, bool full) {
         retire_stale(queue_);
         retire_stale(store_queue_);
     }
-    // Keys drawn while their decode was already running stay behind; keep
-    // only what is still queued.
-    if (wanted_.size() > 256) {
-        std::unordered_map<std::wstring, std::pair<uint64_t, uint64_t>> queued;
-        for (const auto& request : queue_)
-            if (const auto it = wanted_.find(request.key); it != wanted_.end()) queued.insert(*it);
-        for (const auto& request : store_queue_)
-            if (const auto it = wanted_.find(request.key); it != wanted_.end()) queued.insert(*it);
-        wanted_.swap(queued);
-    }
+    // An in-flight micro lookup may have been promoted by a settled frame.
+    if (wanted_.size() > 256)
+        std::erase_if(wanted_, [&](const auto& entry) { return !pending_.contains(entry.first); });
 }
 
 ThumbnailCache::LaneRef ThumbnailCache::LaneAt(uint32_t lane) {
@@ -524,11 +517,17 @@ bool ThumbnailCache::IsSlowRequest(const Request& request) noexcept {
         (request.kind == ipc::PreviewRequestKind::Content && request.timeout_ms > 2500);
 }
 
+ThumbnailCache::Demand ThumbnailCache::DemandLocked(const Request& request) const {
+    if (request.details) return {UINT64_MAX, 0};
+    const auto demand = wanted_.find(request.key);
+    return demand == wanted_.end() ? Demand{} : demand->second;
+}
+
 bool ThumbnailCache::TakeRequestLocked(Request& out, bool& slow, uint32_t lane) {
     if (queue_.empty()) return false;
     const uint32_t slow_cap = lane_count_ > 1 ? lane_count_ - 1 : 1;
     auto pick = queue_.end();
-    std::pair<uint64_t, uint64_t> best{0, 0};
+    Demand best;
     for (auto it = queue_.begin(); it != queue_.end(); ++it) {
         if (picture_lookahead_ && it->lookahead != (lane == 1)) continue;
         if (!it->lookahead && slow_in_flight_ >= slow_cap && IsSlowRequest(*it)) continue;
@@ -541,11 +540,8 @@ bool ThumbnailCache::TakeRequestLocked(Request& out, bool& slow, uint32_t lane) 
         if (picked_refine && !refine) pick = queue_.end();
         if (!visible_order_) { if (pick == queue_.end()) pick = it; if (!refine) break; continue; }
         // Latest frame first, then paint order (top-left first).
-        std::pair<uint64_t, uint64_t> rank{0, UINT64_MAX};
-        if (it->details) rank = {UINT64_MAX, 0};
-        else if (const auto wanted = wanted_.find(it->key); wanted != wanted_.end()) rank = wanted->second;
-        if (pick == queue_.end() || rank.first > best.first ||
-            (rank.first == best.first && rank.second < best.second)) {
+        const auto rank = DemandLocked(*it);
+        if (pick == queue_.end() || rank.EarlierThan(best)) {
             pick = it;
             best = rank;
         }
@@ -553,7 +549,7 @@ bool ThumbnailCache::TakeRequestLocked(Request& out, bool& slow, uint32_t lane) 
     if (pick == queue_.end()) return false;
     slow = !pick->lookahead && IsSlowRequest(*pick);
     // Drawn by a frame (prefetch ranks 0) and quick: worth a priority step.
-    pick->urgent = !pick->lookahead && boost_hosts_ && !slow && (pick->details || best.first > 0);
+    pick->urgent = !pick->lookahead && boost_hosts_ && !slow && (pick->details || best.frame > 0);
     if (slow) ++slow_in_flight_;
     if (pick->flags & ipc::kPreviewRequestFlagPsdRefine) ++psd_refinements_in_flight_;
     wanted_.erase(pick->key);
@@ -568,13 +564,11 @@ void ThumbnailCache::DropOverflowLocked() {
     while (queue_.size() > 256) {
         auto victim = std::prev(queue_.end());
         if (visible_order_) {
-            std::pair<uint64_t, uint64_t> worst{UINT64_MAX, 0};
+            Demand worst{UINT64_MAX, 0};
             for (auto it = queue_.begin(); it != queue_.end(); ++it) {
                 if (it->details) continue;
-                const auto wanted = wanted_.find(it->key);
-                const std::pair<uint64_t, uint64_t> rank = wanted == wanted_.end()
-                    ? std::pair<uint64_t, uint64_t>{0, UINT64_MAX} : wanted->second;
-                if (rank.first < worst.first || (rank.first == worst.first && rank.second > worst.second)) {
+                const auto rank = DemandLocked(*it);
+                if (worst.EarlierThan(rank)) {
                     worst = rank;
                     victim = it;
                 }
@@ -839,6 +833,12 @@ struct ThumbnailCache::MicroThumbAtlas {
     }
 };
 
+void ThumbnailCache::ClearStagedMicrosLocked() {
+    staged_micro_order_.clear();
+    staged_micros_.clear();
+    has_staged_micros_.store(false, std::memory_order_relaxed);
+}
+
 void ThumbnailCache::StageMicroLocked(uint64_t identity_hash, uint64_t modified,
                                       uint64_t size, const MicroThumbData& micro) {
     if (!identity_hash || micro.blocks.empty()) return;
@@ -862,6 +862,12 @@ void ThumbnailCache::FlushStagedMicros(ID2D1DeviceContext* dc, uint64_t priority
     uint64_t dev_gen = 0;
     {
         std::lock_guard lock(mutex_);
+        // CopyFromMemory on an atlas already sampled by this draw can force a
+        // synchronous D2D flush. Pick up late arrivals on the next paint.
+        if (interest_window_ && micro_drawn_) {
+            upload_frame_pending_ = true;
+            return;
+        }
         dev_gen = device_generation_;
         if (staged_micros_.empty()) {
             has_staged_micros_.store(false, std::memory_order_relaxed);
@@ -907,46 +913,49 @@ PreviewDrawResult ThumbnailCache::TryDrawMicroThumb(ID2D1DeviceContext* dc, cons
     if (!micro_atlas_) return PreviewDrawResult::Pending;
     if (micro_atlas_->Draw(dc, dev_gen, identity_hash, modified, size, dest, opacity, align_artwork_bottom,
                            artwork_rect, decoded_width, decoded_height, source_width, source_height)) {
+        micro_drawn_ = true;
         t_drew_micro = true;
         return PreviewDrawResult::Bitmap;
     }
     return PreviewDrawResult::Pending;
 }
 
+void ThumbnailCache::QueueStoreLocked(Request&& request) {
+    if (store_queue_.size() >= 256) {
+        const auto& dropped = store_queue_.front().key;
+        pending_.erase(dropped);
+        wanted_.erase(dropped);
+        store_queue_.pop_front();
+    }
+    store_queue_.push_back(std::move(request));
+    StartWorkersLocked();
+    store_cv_.notify_one();
+}
+
 void ThumbnailCache::StoreWorker() {
+    Demand previous;
     while (running_) {
         Request req;
+        Demand best;
         {
             std::unique_lock lock(mutex_);
             store_cv_.wait(lock, [this] { return !running_ || !store_queue_.empty(); });
             if (!running_) break;
-            if (store_queue_.size() > 256) {
-                const uint64_t stale_cutoff = frame_ > 2 ? frame_ - 2 : 0;
-                for (auto it = store_queue_.begin(); it != store_queue_.end();) {
-                    const auto w = wanted_.find(it->key);
-                    const uint64_t rf = (w == wanted_.end()) ? 0 : w->second.first;
-                    if (rf < stale_cutoff) {
-                        pending_.erase(it->key);
-                        wanted_.erase(it->key);
-                        it = store_queue_.erase(it);
-                    } else {
-                        ++it;
+            auto pick = store_queue_.begin();
+            best = DemandLocked(*pick);
+            // The first screen is normally queued in paint order. A contiguous
+            // run in the newest frame cannot be outranked by a later tile.
+            if (!frame_ || best.frame != frame_ ||
+                best.order != (previous.frame == frame_ ? previous.order + 1 : 1)) {
+                for (auto it = std::next(pick); it != store_queue_.end(); ++it) {
+                    const auto rank = DemandLocked(*it);
+                    if (rank.EarlierThan(best)) {
+                        pick = it;
+                        best = rank;
                     }
                 }
             }
-            if (store_queue_.empty()) continue;
-            auto pick = store_queue_.begin();
-            std::pair<uint64_t, uint64_t> best{0, UINT64_MAX};
-            for (auto it = store_queue_.begin(); it != store_queue_.end(); ++it) {
-                const auto w = wanted_.find(it->key);
-                const std::pair<uint64_t, uint64_t> rank = (w == wanted_.end())
-                    ? std::pair<uint64_t, uint64_t>{0, UINT64_MAX} : w->second;
-                if (it == store_queue_.begin() || rank.first > best.first ||
-                    (rank.first == best.first && rank.second < best.second)) {
-                    pick = it;
-                    best = rank;
-                }
-            }
+            previous = best;
             req = std::move(*pick);
             store_queue_.erase(pick);
         }
@@ -967,21 +976,36 @@ void ThumbnailCache::StoreWorker() {
 
         req.store_checked = true;
         const ThumbnailStoreKey store_key{req.path, req.attrs, req.pixels, req.modified, req.size, false};
-        if (fast_scroll_glide_.load(std::memory_order_relaxed)) {
+        const uint64_t id_hash = MicroThumbPack::IdentityHash(req.path);
+        // A cold directory has no tiny previews. Give the leading light images
+        // a head start without flooding all lanes with pages being passed over.
+        const bool leading = best.gliding && best.order <= 2 * lane_count_ &&
+            !IsSlowRequest(req) && !fs::IsCloudPlaceholder(req.attrs) && req.size <= (16ull << 20) &&
+            preview::IsImageExtension(ThumbnailExtension(req.path)) &&
+            fs::DriveLetterOf(req.path) && !fs::IsRemoteLikeDrive(req.path);
+        // The painter resets its per-pane glide flag before the worker usually
+        // runs. Use the demand for this tile, including a promotion during I/O.
+        if (best.gliding && !leading) {
             MicroThumbData micro;
-            if (store->LoadMicro(store_key, micro)) {
-                {
-                    std::lock_guard lock(mutex_);
-                    StageMicroLocked(MicroThumbPack::IdentityHash(req.path), req.modified, req.size, micro);
+            req.micro_ready = store->LoadMicro(store_key, micro);
+            bool upgrade = false;
+            {
+                std::lock_guard lock(mutex_);
+                if (!running_ || req.epoch != epoch_.load(std::memory_order_relaxed)) continue;
+                const bool current = !VolumeSuspendedLocked(req.path) &&
+                    (!req.interest_tracked || WantedByWindowLocked(req.key));
+                const auto demand = wanted_.find(req.key);
+                upgrade = current && demand != wanted_.end() && !demand->second.gliding;
+                if (req.micro_ready && current)
+                    StageMicroLocked(id_hash, req.modified, req.size, micro);
+                if (!upgrade) {
+                    pending_.erase(req.key);
+                    wanted_.erase(req.key);
                 }
-                NotifyResult(req);
+                if (!current) continue;
             }
-            std::lock_guard lock(mutex_);
-            if (req.epoch == epoch_.load(std::memory_order_relaxed)) {
-                pending_.erase(req.key);
-                wanted_.erase(req.key);
-            }
-            continue;
+            if (req.micro_ready) NotifyResult(req);
+            if (!upgrade) continue;
         }
         StoredThumbnail kept;
         if (store->Load(store_key, kept)) {
@@ -1000,8 +1024,7 @@ void ThumbnailCache::StoreWorker() {
             hit.animation_identity = req.identity;
             hit.cost = hit.pixels.size();
 
-            const uint64_t id_hash = MicroThumbPack::IdentityHash(req.path);
-            if (!HasMicroInAtlas(id_hash, req.modified, req.size)) {
+            if (!req.micro_ready && !HasMicroInAtlas(id_hash, req.modified, req.size)) {
                 MicroThumbData micro;
                 if (store->LoadMicro(store_key, micro)) {
                     std::lock_guard lock(mutex_);
@@ -1034,26 +1057,22 @@ void ThumbnailCache::StoreWorker() {
         }
 
         MicroThumbData micro;
-        if (store->LoadMicro(store_key, micro)) {
-            {
-                std::lock_guard lock(mutex_);
-                StageMicroLocked(MicroThumbPack::IdentityHash(req.path), req.modified, req.size, micro);
+        if (!req.micro_ready && store->LoadMicro(store_key, micro)) {
+            req.micro_ready = true;
+            // Leave the atlas alone on a cold miss or if D2D already has the tile.
+            if (!HasMicroInAtlas(id_hash, req.modified, req.size)) {
+                {
+                    std::lock_guard lock(mutex_);
+                    StageMicroLocked(id_hash, req.modified, req.size, micro);
+                }
+                NotifyResult(req);
             }
-            NotifyResult(req);
-        }
-
-        if (fast_scroll_glide_.load(std::memory_order_relaxed)) {
-            std::lock_guard lock(mutex_);
-            if (req.epoch == epoch_.load(std::memory_order_relaxed)) {
-                pending_.erase(req.key);
-                wanted_.erase(req.key);
-            }
-            continue;
         }
 
         {
             std::lock_guard lock(mutex_);
-            if (running_ && req.epoch == epoch_.load(std::memory_order_relaxed) && !VolumeSuspendedLocked(req.path)) {
+            if (running_ && req.epoch == epoch_.load(std::memory_order_relaxed) && !VolumeSuspendedLocked(req.path) &&
+                (!req.interest_tracked || WantedByWindowLocked(req.key)) && (leading || !DemandLocked(req).gliding)) {
                 queue_.push_back(std::move(req));
                 DropOverflowLocked();
                 cv_.notify_all();
@@ -1101,9 +1120,7 @@ std::wstring ThumbnailCache::Key(const std::wstring& path, uint32_t pixels,
 void ThumbnailCache::RenameImage(const std::wstring& from, const std::wstring& to,
                                   uint64_t modified, uint64_t size) {
     if (from.empty() || to.empty() || from == to) return;
-    std::wstring extension(preview::DiagnosticExtension(from));
-    std::transform(extension.begin(), extension.end(), extension.begin(),
-        [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    const auto extension = ThumbnailExtension(from);
     if (!preview::IsImageExtension(extension) ||
         _wcsicmp(extension.c_str(), std::wstring(preview::DiagnosticExtension(to)).c_str()) != 0) return;
     const auto prefix = from + L"\n";
@@ -1182,7 +1199,8 @@ void ThumbnailCache::Reset() {
     }
     std::lock_guard lock(mutex_); queue_.clear(); store_queue_.clear(); pending_.clear(); items_.clear(); lru_.clear(); folder_requests_.clear();
     wanted_.clear(); interests_.clear(); interest_window_ = nullptr; slow_in_flight_ = 0; psd_refinements_in_flight_ = 0;
-    staged_micro_order_.clear(); staged_micros_.clear(); has_staged_micros_.store(false, std::memory_order_relaxed);
+    last_grid_change_ms_ = 0;
+    ClearStagedMicrosLocked();
     still_by_identity_.clear(); transient_failures_.clear(); retry_interest_.clear();
     cache_bytes_ = 0; device_binding_.Bind(nullptr); dc_ = nullptr; latest_details_identity_.clear(); lookahead_key_.clear();
     draw_retry_deadline_ = 0;
@@ -1286,9 +1304,10 @@ void ThumbnailCache::Evict() {
     std::lock_guard lock(mutex_);
     if (folder_revisit_) folder_revisit_->Evict();
     queue_.clear(); store_queue_.clear(); pending_.clear(); items_.clear(); lru_.clear(); folder_requests_.clear();
-    staged_micro_order_.clear(); staged_micros_.clear(); has_staged_micros_.store(false, std::memory_order_relaxed);
+    ClearStagedMicrosLocked();
     still_by_identity_.clear(); transient_failures_.clear(); retry_interest_.clear();
     wanted_.clear(); interests_.clear(); interest_window_ = nullptr;
+    last_grid_change_ms_ = 0;
     cache_bytes_ = 0;
     latest_details_identity_.clear(); lookahead_key_.clear();
     draw_retry_deadline_ = 0;
@@ -1302,6 +1321,7 @@ void ThumbnailCache::TrimToBytes(size_t max_bytes) {
     }
     if (revisit) revisit->TrimToBytes(max_bytes / 2);
 
+    // A partial tray trim keeps the micro previews for the first frame on restore.
     if (max_bytes == 0) {
         std::lock_guard atlas_lock(atlas_mutex_);
         if (micro_atlas_) micro_atlas_->Clear();
@@ -1329,9 +1349,7 @@ void ThumbnailCache::TrimToBytes(size_t max_bytes) {
     if (max_bytes == 0) {
         items_.clear();
         lru_.clear();
-        staged_micro_order_.clear();
-        staged_micros_.clear();
-        has_staged_micros_.store(false, std::memory_order_relaxed);
+        ClearStagedMicrosLocked();
         still_by_identity_.clear();
         transient_failures_.clear();
         latest_details_identity_.clear(); lookahead_key_.clear();
@@ -1364,17 +1382,54 @@ size_t ThumbnailCache::TrimInactiveToSlack(size_t active_slack_bytes, size_t idl
     if (revisit) freed += revisit->TrimInactiveToSlack(active_slack_bytes / 2, idle_max_bytes / 2);
 
     std::lock_guard lock(mutex_);
+    return freed + TrimInactiveLocked(active_slack_bytes, idle_max_bytes, Retain::Wanted);
+}
+
+size_t ThumbnailCache::TrimGridWorkingSet(uint64_t now_ms, bool memory_pressure) {
+    std::unique_lock lock(mutex_);
+    const uint64_t idle = now_ms - (std::min)(now_ms, last_grid_change_ms_);
+    // Keep quick reversals within the normal LRU budget. A stationary viewport
+    // first loses distant tiles, then its speculative next screen.
+    if (!memory_pressure && last_grid_change_ms_ && idle < 30000) {
+        if (idle < 10000) {
+            if (cache_bytes_ <= budget_bytes_) return 0;
+            return TrimInactiveLocked(budget_bytes_, budget_bytes_, Retain::Wanted);
+        }
+        return TrimInactiveLocked(8u << 20, 0, Retain::Wanted);
+    }
+    const bool showing = std::any_of(interests_.begin(), interests_.end(), [](const auto& entry) {
+        return entry.second.active || !entry.second.visible.empty();
+    });
+    const size_t freed = TrimInactiveLocked(0, 0, showing ? Retain::Visible : Retain::InFlight);
+    if (!showing && pending_.empty()) {
+        ClearStagedMicrosLocked();
+        lock.unlock();
+        std::lock_guard atlas_lock(atlas_mutex_);
+        micro_atlas_.reset();
+    }
+    return freed;
+}
+
+bool ThumbnailCache::ActiveStaleLocked(const std::wstring& key, const Item& item, std::wstring_view identity) const {
+    if (!item.bitmap.get() || item.animation_identity.empty()) return false;
+    if (item.animation_identity != identity && (!item.last_stale_draw_frame ||
+        frame_ < item.last_stale_draw_frame || frame_ - item.last_stale_draw_frame > 2)) return false;
+    const auto link = still_by_identity_.find(item.animation_identity);
+    return link != still_by_identity_.end() && link->second == key;
+}
+
+size_t ThumbnailCache::TrimInactiveLocked(size_t active_slack_bytes, size_t idle_max_bytes, Retain retain) {
+    size_t freed = 0;
     size_t protected_bytes = 0;
     bool any_protected = false;
-    const auto active_stale = [&](const std::wstring& k, const Item& item) {
-        if (!item.bitmap.get() || item.animation_identity.empty() || item.last_stale_draw_frame == 0 ||
-            frame_ < item.last_stale_draw_frame || frame_ - item.last_stale_draw_frame > 2) return false;
-        const auto link = still_by_identity_.find(item.animation_identity);
-        return link != still_by_identity_.end() && link->second == k;
+    const auto keep = [&](const std::wstring& key, const Item& item) {
+        if (item.upload_token || pending_.contains(key)) return true;
+        if (retain == Retain::InFlight) return false;
+        return (retain == Retain::Wanted && wanted_.contains(key)) ||
+            WantedByWindowLocked(key, retain == Retain::Visible) || ActiveStaleLocked(key, item);
     };
     for (const auto& [key, item] : items_) {
-        if (item.upload_token != 0 || pending_.contains(key) || wanted_.contains(key) ||
-            WantedByWindowLocked(key) || active_stale(key, item)) {
+        if (keep(key, item)) {
             any_protected = true;
             protected_bytes += item.cost;
         }
@@ -1390,10 +1445,7 @@ size_t ThumbnailCache::TrimInactiveToSlack(size_t active_slack_bytes, size_t idl
             it = lru_.erase(it);
             continue;
         }
-        const bool keep_item = item_it->second.upload_token != 0 ||
-            pending_.contains(*it) || wanted_.contains(*it) || WantedByWindowLocked(*it) ||
-            active_stale(*it, item_it->second);
-        if (keep_item) {
+        if (keep(*it, item_it->second)) {
             ++it;
             continue;
         }
@@ -1408,11 +1460,7 @@ size_t ThumbnailCache::TrimInactiveToSlack(size_t active_slack_bytes, size_t idl
         if (items_.contains(link->second)) ++link;
         else link = still_by_identity_.erase(link);
     }
-    if (!any_protected) {
-        staged_micro_order_.clear();
-        staged_micros_.clear();
-        has_staged_micros_.store(false, std::memory_order_relaxed);
-    }
+    if (!any_protected && retain == Retain::Wanted) ClearStagedMicrosLocked();
     return freed;
 }
 
@@ -1468,8 +1516,13 @@ void ThumbnailCache::PrepareBitmap(const std::wstring& key, bool budgeted) {
         if ((item.bitmap.get() && !item.bitmap_dirty) || item.failed || item.pixels.empty() || item.upload_token || !dc_) return;
         const auto elapsed = shared_upload_budget_ ? shared_upload_budget_->elapsed_us.load() : upload_elapsed_us_;
         const auto bytes = shared_upload_budget_ ? shared_upload_budget_->bytes.load() : upload_bytes_;
+        // Let a fast device finish more visible tiles in this frame. Leave the
+        // normal byte limit in place during motion and as soon as uploads slow.
+        const bool burst = visible_order_ && !folder_thumbnail_ && elapsed < 2500 &&
+            !fast_scroll_glide_.load(std::memory_order_relaxed);
+        const size_t byte_limit = (burst ? 12u : 4u) << 20;
         if (budgeted && (elapsed >= 3000 || (bytes &&
-            item.pixels.size() > 4194304 - (std::min)(bytes, size_t(4194304))))) {
+            item.pixels.size() > byte_limit - (std::min)(bytes, byte_limit)))) {
             upload_frame_pending_ = true;
             const auto deadline = GetTickCount64() + 16;
             if (!draw_retry_deadline_ || deadline < draw_retry_deadline_) draw_retry_deadline_ = deadline;
@@ -1662,45 +1715,64 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
     if (pulse::fs::IsCloudPlaceholder(attrs)) document_key += L":cloud";
     std::wstring key = Key(path, pixels, modified, size, frame_index) + document_key;
     if (paused_animation_detail) key += L":paused";
-    PrepareBitmap(key, !direct_preview);
-    if (!viewport && !(pan_x && pan_y) && frame_index == 0) {
-        std::wstring stale_key;
-        {
-            std::lock_guard lock(mutex_);
-            const auto link = still_by_identity_.find(Key(path, 0, modified, size) + document_key);
-            if (link != still_by_identity_.end() && link->second != key) stale_key = link->second;
-        }
-        if (!stale_key.empty()) PrepareBitmap(stale_key, !direct_preview);
-    }
-    const uint64_t micro_id_hash =
-        (visible_order_ && !direct_preview && !folder_thumbnail_ && frame_index == 0 && !document)
-        ? MicroThumbPack::IdentityHash(path)
-        : 0;
-    if (micro_id_hash != 0 && has_staged_micros_.load(std::memory_order_acquire))
-        FlushStagedMicros(dc, micro_id_hash, 32);
-    const bool has_micro_ready =
-        micro_id_hash != 0 && fast_scroll_glide_.load(std::memory_order_relaxed) &&
-        HasMicroInAtlas(micro_id_hash, modified, size);
+    uint64_t micro_id_hash = 0;
     {
-        std::unique_lock lock(mutex_);
+        const bool grid = visible_order_ && !direct_preview && !folder_thumbnail_ && !frame_index && !document;
+        bool has_micro_ready = false;
+        std::wstring identity;
+        std::unique_lock lock(mutex_, std::defer_lock);
+        // A clean grid hit needs neither a second key nor a fallback upload.
+        // Keep the lock through Touch and DrawBitmap so the item stays valid.
+        Item* cached = nullptr;
+        if (grid) {
+            lock.lock();
+            const auto hit = items_.find(key);
+            if (hit != items_.end() && hit->second.bitmap.get() && !hit->second.bitmap_dirty &&
+                !hit->second.needs_psd_refine && !hit->second.failed) cached = &hit->second;
+            else lock.unlock();
+        }
+        if (!cached) {
+            PrepareBitmap(key, !direct_preview);
+            identity = Key(path, 0, modified, size) + document_key;
+            if (!viewport && !(pan_x && pan_y) && frame_index == 0) {
+                std::wstring stale_key;
+                {
+                    std::lock_guard guard(mutex_);
+                    const auto link = still_by_identity_.find(identity);
+                    if (link != still_by_identity_.end() && link->second != key) stale_key = link->second;
+                }
+                if (!stale_key.empty()) PrepareBitmap(stale_key, !direct_preview);
+            }
+            if (grid) {
+                micro_id_hash = MicroThumbPack::IdentityHash(path);
+                if (micro_id_hash && has_staged_micros_.load(std::memory_order_acquire))
+                    FlushStagedMicros(dc, micro_id_hash, 64);
+                has_micro_ready = micro_id_hash && fast_scroll_glide_.load(std::memory_order_relaxed) &&
+                    HasMicroInAtlas(micro_id_hash, modified, size);
+            }
+            lock.lock();
+        }
         if (VolumeSuspendedLocked(path)) return PreviewDrawResult::Failed;
         if (interest_window_ && !direct_preview) {
             auto& interest = interests_[interest_window_];
             interest.drawing.insert(key); interest.drawing_visible.insert(key);
         }
         if (track_retry_interest_) retry_interest_.insert(key);
-        const std::wstring identity = Key(path, 0, modified, size) + document_key;
         if (direct_preview) SelectDetailsLocked(identity);
         const bool visible_order = visible_order_ && !direct_preview;
         auto queue_request = [&](bool psd_refine = false) {
-            if (visible_order) wanted_[key] = {frame_, ++draw_sequence_};
-            if (pending_.contains(key)) return;
             const bool disk_fast_lane = visible_order && !folder_thumbnail_ &&
                 !(attrs & FILE_ATTRIBUTE_DIRECTORY) && frame_index == 0 &&
                 !psd_refine && !document && g_grid_store.load(std::memory_order_acquire) != nullptr;
             const bool gliding = visible_order && !folder_thumbnail_ && frame_index == 0 &&
                 !psd_refine && !document && fast_scroll_glide_.load(std::memory_order_relaxed);
             if (gliding && (has_micro_ready || !disk_fast_lane)) return;
+            if (visible_order) {
+                auto& demand = wanted_[key];
+                if (!gliding || demand.gliding || !demand.frame || demand.frame != frame_)
+                    demand = {frame_, ++draw_sequence_, gliding};
+            }
+            if (pending_.contains(key)) return;
             for (auto old = queue_.begin(); old != queue_.end();) {
                 if ((old->document && !old->document->active.load()) ||
                     ((old->flags & ipc::kPreviewRequestFlagPausedAnimation) &&
@@ -1738,15 +1810,7 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
             request.path = path; request.key = key; request.identity = identity;
             request.modified = modified; request.size = size;
             if (disk_fast_lane) {
-                while (store_queue_.size() >= 256) {
-                    const auto dropped = store_queue_.front().key;
-                    pending_.erase(dropped);
-                    wanted_.erase(dropped);
-                    store_queue_.pop_front();
-                }
-                store_queue_.push_back(std::move(request));
-                StartWorkersLocked();
-                store_cv_.notify_one();
+                QueueStoreLocked(std::move(request));
             } else {
                 if (visible_order) queue_.push_back(std::move(request));
                 else queue_.push_front(std::move(request));
@@ -1755,9 +1819,12 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
                 cv_.notify_all();
             }
         };
-        auto it = items_.find(key);
-        if (it != items_.end()) {
-            Item& item = it->second;
+        if (!cached) {
+            const auto hit = items_.find(key);
+            if (hit != items_.end()) cached = &hit->second;
+        }
+        if (cached) {
+            Item& item = *cached;
             if (confirmed_transport) *confirmed_transport = item.confirmed_transport;
             if (scalable_raster) *scalable_raster = item.scalable_raster;
             if (!direct_preview && item.needs_psd_refine) queue_request(true);
@@ -2549,6 +2616,7 @@ bool ThumbnailCache::StoreResult(const Request& source, Item result) {
         result.cost > budget_bytes_ - (std::min)(budget_bytes_, cache_bytes_))) return false;
     }
     pending_.erase(req.key);
+    if (grid_file) wanted_.erase(req.key);
     if (req.flags & ipc::kPreviewRequestFlagPsdRefine) {
         if (const auto old = items_.find(req.key); old != items_.end()) old->second.needs_psd_refine = false;
         if (result.failed || result.transient || result.kind != ipc::PreviewContentKind::Bitmap)
@@ -2577,12 +2645,7 @@ bool ThumbnailCache::StoreResult(const Request& source, Item result) {
         req.kind == ipc::PreviewRequestKind::Content && req.frame_index == 0 &&
         !(req.attrs & FILE_ATTRIBUTE_DIRECTORY) &&
         !(req.flags & ipc::kPreviewRequestFlagFolderThumbnail) &&
-        [&] {
-            std::wstring extension(preview::DiagnosticExtension(req.path));
-            std::transform(extension.begin(), extension.end(), extension.begin(),
-                [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-            return preview::IsImageExtension(extension);
-        }()) {
+        preview::IsImageExtension(ThumbnailExtension(req.path))) {
         // Partial saves can look like corrupt data. Probe only four times
         // per snapshot identity; a corrupt image must eventually settle.
         auto& attempts = transient_failures_[req.key];
@@ -2667,20 +2730,11 @@ bool ThumbnailCache::StoreResult(const Request& source, Item result) {
         budget_bytes_ <= (std::numeric_limits<size_t>::max)() / 4 ? budget_bytes_ * 4 : budget_bytes_);
     const size_t hard_max_items = (std::max)(max_items_,
         max_items_ <= (std::numeric_limits<size_t>::max)() / 2 ? max_items_ * 2 : max_items_);
-    const auto is_active_stale = [&](const std::wstring& k, const Item& item) {
-        if (!item.bitmap.get() || item.animation_identity.empty()) return false;
-        const bool needed_now = item.animation_identity == req.identity ||
-            (item.last_stale_draw_frame != 0 && frame_ >= item.last_stale_draw_frame &&
-             frame_ - item.last_stale_draw_frame <= 2);
-        if (!needed_now) return false;
-        const auto link = still_by_identity_.find(item.animation_identity);
-        return link != still_by_identity_.end() && link->second == k;
-    };
     const auto is_protected = [&](const std::wstring& k) {
         const auto found = items_.find(k);
         if (found != items_.end()) {
             if (found->second.upload_token != 0) return true;
-            if (is_active_stale(k, found->second)) return true;
+            if (ActiveStaleLocked(k, found->second, req.identity)) return true;
         }
         return pending_.contains(k) || WantedByWindowLocked(k);
     };
@@ -3522,7 +3576,7 @@ void ThumbnailCache::Worker(uint32_t lane) {
         }
         MicroThumbData micro_thumb;
         bool has_micro_thumb = false;
-        if (want_micro && visible_order_ && !req.details && !folder_thumbnail_ &&
+        if (want_micro && (!req.micro_ready || psd_refine) && visible_order_ && !req.details && !folder_thumbnail_ &&
             !result.failed && !result.transient &&
             result.kind == ipc::PreviewContentKind::Bitmap && result.frame_count == 1 &&
             result.stride == result.w * 4 && req.frame_index == 0 &&

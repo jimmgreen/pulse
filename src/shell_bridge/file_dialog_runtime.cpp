@@ -666,8 +666,7 @@ BOOL RouteLegacy(Ofn* input, Original original, bool save, const char* entry) {
                     auto prev_observe = std::move(services.observe_show);
                     services.observe_show = [prev_observe = std::move(prev_observe), &use_original, wants_hook](bool begin, const shell::FileDialogShowObservation& obs) {
                         if (prev_observe) prev_observe(begin, obs);
-                        if (!begin && !wants_hook && FAILED(obs.result) &&
-                            obs.result != HRESULT_FROM_WIN32(ERROR_CANCELLED) && !obs.ui_shown.value_or(false)) {
+                        if (!begin && !wants_hook && obs.FailedBeforeDispatch()) {
                             use_original = true;
                         }
                     };
@@ -743,8 +742,7 @@ PIDLIST_ABSOLUTE RouteBrowse(Input* input, Original original, const char* entry)
                         auto prev_observe = std::move(services.observe_show);
                         services.observe_show = [prev_observe = std::move(prev_observe), fallback = policy.use_original, has_callback = policy.callback != nullptr](bool begin, const shell::FileDialogShowObservation& obs) {
                             if (prev_observe) prev_observe(begin, obs);
-                            if (!begin && !has_callback && FAILED(obs.result) &&
-                                obs.result != HRESULT_FROM_WIN32(ERROR_CANCELLED) && !obs.ui_shown.value_or(false)) {
+                            if (!begin && !has_callback && obs.FailedBeforeDispatch()) {
                                 *fallback = true;
                             }
                         };

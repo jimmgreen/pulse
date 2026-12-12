@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>应用抽屉重设计</title>
+<style>
+:root{
+  --ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+  --disp:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;
+  --acc:#0A84FF;
+  --panel-bg:rgba(250,250,253,.74); --panel-bd:rgba(255,255,255,.8); --panel-ol:rgba(20,24,40,.08);
+  --ink:#1c1c1e; --ink2:#6c6c72; --ink3:#a3a3aa; --line:rgba(20,20,30,.08);
+  --fill:rgba(20,20,40,.055); --fill2:rgba(20,20,40,.1); --hover:rgba(255,255,255,.75); --sel:rgba(10,132,255,.14);
+  --field:rgba(255,255,255,.72); --side-sel:rgba(255,255,255,.85);
+}
+html[data-theme="dark"]{
+  --panel-bg:rgba(36,36,44,.7); --panel-bd:rgba(255,255,255,.14); --panel-ol:rgba(0,0,0,.45);
+  --ink:#f5f5f7; --ink2:#a6a6ae; --ink3:#6e6e76; --line:rgba(255,255,255,.08);
+  --fill:rgba(255,255,255,.07); --fill2:rgba(255,255,255,.13); --hover:rgba(255,255,255,.1); --sel:rgba(10,132,255,.28);
+  --field:rgba(255,255,255,.08); --side-sel:rgba(255,255,255,.12);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:var(--ui);background:#0f0f11;color:#e8e8ea;overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+.bar{position:fixed;inset:0 0 auto 0;height:52px;display:flex;align-items:center;gap:16px;padding:0 16px;background:rgba(16,16,18,.92);
+  border-bottom:1px solid rgba(255,255,255,.07);z-index:50;font-size:12.5px;color:#c9c9cc;white-space:nowrap;overflow-x:auto}
+.bar b{color:#fff;font-size:13.5px}
+.bar small{color:#7c7c84}
+.seg{display:inline-flex;background:rgba(255,255,255,.07);border-radius:8px;padding:2px;gap:2px}
+.seg button{border:0;background:transparent;padding:5px 11px;border-radius:6px;color:#bdbdc2;font-size:12px;cursor:pointer}
+.seg button.on{background:rgba(255,255,255,.16);color:#fff}
+.bar .sp{flex:1}
+.hint{color:#8a8a92}
+main{position:absolute;inset:52px 0 0 0;display:flex}
+#stage{flex:1;position:relative;overflow:hidden}
+.desk{position:absolute;left:50%;top:50%;width:1600px;height:960px;border-radius:10px;overflow:hidden;transform-origin:center;
+  box-shadow:0 30px 80px rgba(0,0,0,.55);user-select:none}
+.wall{position:absolute;inset:0;background:
+  radial-gradient(900px 620px at 12% 8%,#9FD0FF 0%,transparent 62%),radial-gradient(900px 700px at 92% 12%,#FFC2D4 0%,transparent 58%),
+  radial-gradient(1100px 800px at 60% 108%,#8C9BFF 0%,transparent 62%),linear-gradient(162deg,#BCD8FF 0%,#EAD9F6 52%,#A6B8F7 100%)}
+html[data-theme="dark"] .wall{background:radial-gradient(900px 620px at 15% 12%,#2A4A9A 0%,transparent 62%),
+  radial-gradient(900px 700px at 88% 18%,#6B2F78 0%,transparent 58%),radial-gradient(1100px 800px at 55% 110%,#173E68 0%,transparent 62%),
+  linear-gradient(162deg,#0E1433 0%,#22183F 52%,#0B1A33 100%)}
+.dock{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);height:70px;display:flex;align-items:flex-end;gap:12px;padding:0 14px 9px;
+  border-radius:24px;background:linear-gradient(180deg,rgba(255,255,255,.46),rgba(255,255,255,.24));backdrop-filter:blur(26px) saturate(1.9);
+  border:1px solid rgba(255,255,255,.62);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 18px 50px rgba(28,38,90,.22)}
+html[data-theme="dark"] .dock{background:linear-gradient(180deg,rgba(60,60,72,.46),rgba(30,30,38,.38));border-color:rgba(255,255,255,.16)}
+.dock i{display:block;width:52px;height:52px;border-radius:12px;box-shadow:0 2px 6px rgba(0,0,0,.18)}
+.dock .apps{background:rgba(255,255,255,.7);display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:9px;position:relative}
+.dock .apps s{border-radius:4px}
+.dock .apps::after{content:"";position:absolute;left:50%;bottom:-8px;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:rgba(28,28,34,.72)}
+
+/* ---------------- drawer ---------------- */
+.drawer{position:absolute;left:50%;bottom:96px;width:780px;height:600px;margin-left:-390px;border-radius:22px;display:flex;flex-direction:column;
+  background:var(--panel-bg);backdrop-filter:blur(44px) saturate(1.9);border:1px solid var(--panel-bd);
+  box-shadow:0 0 0 .5px var(--panel-ol),0 30px 80px rgba(10,16,50,.3),0 4px 16px rgba(0,0,0,.1);color:var(--ink);
+  transform-origin:50% 100%;animation:open .26s cubic-bezier(.2,.9,.3,1.12)}
+@keyframes open{from{opacity:0;transform:translateY(14px) scale(.96)}}
+.top{display:flex;align-items:center;gap:10px;padding:16px 16px 12px}
+.search{flex:1;height:40px;border-radius:12px;background:var(--field);display:flex;align-items:center;gap:10px;padding:0 12px;
+  box-shadow:inset 0 0 0 1px var(--line);transition:box-shadow .15s}
+.search:focus-within{box-shadow:inset 0 0 0 1.5px var(--acc),0 0 0 4px color-mix(in srgb,var(--acc) 18%,transparent)}
+.search svg{width:17px;height:17px;color:var(--ink2);flex:none}
+.search input{flex:1;border:0;outline:0;background:transparent;font-size:15px;min-width:0}
+.search input::placeholder{color:var(--ink3)}
+.kbd{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+.iconbtn{width:40px;height:40px;border-radius:12px;border:0;background:var(--field);box-shadow:inset 0 0 0 1px var(--line);display:grid;place-items:center;cursor:pointer;color:var(--ink2)}
+.iconbtn:hover{background:var(--fill2)}
+.iconbtn svg{width:18px;height:18px}
+.body{flex:1;display:flex;min-height:0}
+.side{width:156px;flex:none;padding:2px 8px 12px 12px;display:flex;flex-direction:column;gap:2px;overflow:auto}
+.side .cat{height:34px;border-radius:9px;display:flex;align-items:center;gap:9px;padding:0 10px;font-size:13px;color:var(--ink2);cursor:pointer;border:0;background:none;text-align:left}
+.side .cat:hover{background:var(--fill)}
+.side .cat.on{background:var(--side-sel);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.side .cat svg{width:16px;height:16px;flex:none;opacity:.85}
+.side .sep{height:1px;background:var(--line);margin:8px 6px}
+.side .add{color:var(--ink3)}
+.content{flex:1;overflow:auto;padding:0 14px 16px 6px;scrollbar-width:thin;scrollbar-color:var(--fill2) transparent}
+.sect{display:flex;align-items:baseline;justify-content:space-between;margin:6px 8px 4px}
+.sect b{font-size:12px;font-weight:600;color:var(--ink2);letter-spacing:.02em}
+.sect span{font-size:11.5px;color:var(--ink3)}
+.frequent{display:grid;grid-template-columns:repeat(6,1fr);gap:2px;padding:4px 0 10px;margin-bottom:6px;border-bottom:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(6,1fr);gap:2px 2px}
+.app{position:relative;display:flex;flex-direction:column;align-items:center;gap:7px;padding:12px 4px 10px;border-radius:14px;cursor:default;outline:0}
+.app:hover{background:var(--hover)}
+.app.sel{background:var(--sel)}
+.app .ico{position:relative;width:52px;height:52px;border-radius:12.5px;display:grid;place-items:center;color:#fff;font:600 21px/1 var(--disp);
+  box-shadow:0 2px 6px rgba(0,0,0,.18),inset 0 0 0 .5px rgba(255,255,255,.3);transition:transform .15s}
+.app:hover .ico{transform:translateY(-2px)}
+.app .ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,rgba(255,255,255,.24),transparent 46%)}
+.frequent .app .ico{width:58px;height:58px;border-radius:14px;font-size:23px}
+.app .nm{font-size:12px;line-height:1.3;text-align:center;max-width:100%;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;min-height:31px}
+.app .nm mark{background:none;color:var(--acc);font-weight:700}
+.app .new{position:absolute;top:8px;right:calc(50% - 32px);width:9px;height:9px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 2px var(--panel-bd)}
+.app .run{position:absolute;left:50%;top:69px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:var(--ink2)}
+.frequent .app .run{top:75px}
+.app .pin{position:absolute;top:7px;left:calc(50% - 34px);width:15px;height:15px;color:var(--ink3)}
+.letter{grid-column:1/-1;font:600 11.5px/1 var(--ui);color:var(--ink3);padding:14px 10px 2px}
+/* best match */
+.best{display:flex;align-items:center;gap:16px;margin:2px 4px 12px;padding:14px 16px;border-radius:16px;background:var(--sel);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acc) 30%,transparent)}
+.best .ico{width:64px;height:64px;border-radius:15px;display:grid;place-items:center;color:#fff;font:600 26px/1 var(--disp);position:relative;flex:none;box-shadow:0 4px 12px rgba(0,0,0,.2)}
+.best .ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,rgba(255,255,255,.24),transparent 46%)}
+.best .meta{flex:1;min-width:0}
+.best .meta b{display:block;font:600 17px/1.2 var(--disp)}
+.best .meta b mark{background:none;color:var(--acc)}
+.best .meta span{display:block;font-size:12px;color:var(--ink2);margin-top:4px}
+.best .acts{display:flex;gap:6px}
+.btn{height:32px;padding:0 13px;border-radius:9px;border:0;background:var(--fill);font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn:hover{background:var(--fill2)}
+.btn.pri{background:var(--acc);color:#fff;font-weight:600}
+.btn .kbd{border-color:rgba(255,255,255,.4);color:rgba(255,255,255,.85)}
+.empty{text-align:center;padding:80px 20px;color:var(--ink2);font-size:13.5px}
+.empty b{display:block;font-size:16px;color:var(--ink);margin-bottom:8px}
+.foot{height:40px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 18px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink3)}
+.foot a{color:var(--ink2);cursor:pointer;text-decoration:none}
+.foot a:hover{color:var(--acc)}
+/* menus */
+.menu{position:absolute;z-index:70;min-width:208px;padding:6px;border-radius:13px;font-size:13px;color:var(--ink);background:var(--panel-bg);
+  backdrop-filter:blur(40px) saturate(1.9);border:1px solid var(--panel-bd);box-shadow:0 0 0 .5px var(--panel-ol),0 18px 50px rgba(10,16,50,.3);display:none}
+.menu.on{display:block}
+.menu .mi{display:flex;align-items:center;justify-content:space-between;gap:16px;height:30px;padding:0 10px;border-radius:7px;cursor:default}
+.menu .mi:hover{background:var(--acc);color:#fff}
+.menu .mi small{color:var(--ink3);font-size:11.5px}
+.menu .mi:hover small{color:rgba(255,255,255,.8)}
+.menu .ms{height:1px;margin:5px 8px;background:var(--line)}
+.menu .mh{padding:6px 10px 4px;font-size:11px;color:var(--ink3);font-weight:600}
+.menu .mi.chk::before{content:"✓";width:14px;margin-right:-6px;color:var(--acc)}
+.menu .mi.nochk::before{content:"";width:14px;margin-right:-6px}
+.toast{position:absolute;left:50%;top:24px;transform:translate(-50%,-10px);padding:10px 16px;border-radius:12px;font-size:13px;color:var(--ink);background:var(--panel-bg);
+  backdrop-filter:blur(30px);border:1px solid var(--panel-bd);box-shadow:0 12px 40px rgba(0,0,0,.2);opacity:0;transition:.25s;pointer-events:none}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+/* notes */
+.notes{width:360px;flex:none;border-left:1px solid rgba(255,255,255,.07);background:#141416;overflow:auto;padding:20px 18px 40px;font-size:12.5px;line-height:1.65;color:#a4a4ac}
+.notes h2{font:600 16px/1.3 var(--disp);color:#fff;margin:0 0 10px}
+.notes h3{font-size:13px;color:#f2f2f4;margin:18px 0 6px}
+.notes ul{margin:0;padding-left:18px}
+.notes li{margin:3px 0}
+.notes .was{color:#d6a65a}
+.notes table{width:100%;border-collapse:collapse;font-size:12px}
+.notes td{padding:6px 4px;border-top:1px solid rgba(255,255,255,.05);vertical-align:top}
+.notes td:first-child{color:#f2f2f4;white-space:nowrap;padding-right:10px}
+@media (max-width:1100px){.notes{display:none}}
+</style>
+</head>
+<body>
+<div class="bar">
+  <b>应用抽屉 · 重设计</b><small>效果图 · 桌面整理插件</small>
+  <div class="seg" id="segTheme"><button class="on" data-t="light">浅色玻璃</button><button data-t="dark">深色玻璃</button></div>
+  <div class="seg" id="segDemo"><button class="on" data-d="home">打开时</button><button data-d="search">搜索 “wx”</button><button data-d="cat">分类：开发工具</button><button data-d="none">没有结果</button></div>
+  <div class="sp"></div>
+  <span class="hint">直接打字即搜索 · ↑↓←→ 选择 · Enter 打开 · 右键更多</span>
+</div>
+<main>
+  <div id="stage">
+    <div class="desk" id="desk">
+      <div class="wall"></div>
+      <div class="drawer" id="drawer">
+        <div class="top">
+          <label class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input id="q" placeholder="搜索应用，支持拼音首字母（如 wx）" autocomplete="off">
+            <span class="kbd" id="escHint">Esc</span>
+          </label>
+          <button class="iconbtn" id="moreBtn" title="排序与视图"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg></button>
+        </div>
+        <div class="body">
+          <nav class="side" id="side"></nav>
+          <div class="content" id="content"></div>
+        </div>
+        <div class="foot"><span id="count"></span><a id="hiddenLink">隐藏的应用 (2)</a></div>
+      </div>
+      <div class="dock" id="dock"></div>
+      <div class="menu" id="menu"></div>
+      <div class="toast" id="toast"></div>
+    </div>
+  </div>
+  <aside class="notes">
+    <h2>改了什么，为什么</h2>
+    <p>功能基本都保留（自动分类、拼音首字母、固定 / 隐藏、使用次数、自定义分类、五种排序），把<b style="color:#fff">每天最常做的两件事——打开常用应用、搜到某个应用</b>放到最顺手的位置，其余收起来。</p>
+    <h3>布局</h3>
+    <ul>
+      <li><b style="color:#fff">一个搜索框</b>：打开即可打字；排序、视图、显示隐藏应用收进右上角 “⋯”。<br><span class="was">原来：搜索框旁并排两个下拉按钮。</span></li>
+      <li><b style="color:#fff">常用</b>：已固定的应用在前，其余按“智能排序”（次数 + 最近使用）补满一行，图标更大。<br><span class="was">原来：已固定单独一段，每个图标顶一个橙色星标。</span></li>
+      <li><b style="color:#fff">分类放左侧竖排</b>：不再截断、不用左右翻；去掉数量角标。<br><span class="was">原来：一排胶囊横向溢出，“社…”被截断，要点箭头。</span></li>
+      <li><b style="color:#fff">网格</b>：6 列连续排列（按拼音 / 字母顺序），名字最多两行，不再“Adobe Photosh…”；不再按字母分组、每组占一整行标题。</li>
+      <li><b style="color:#fff">去掉 A–Z 竖条和底部操作提示</b>：拼音搜索比跳字母更快；提示放进占位文字和右键菜单。</li>
+    </ul>
+    <h3>好用</h3>
+    <ul>
+      <li>搜索时第一项放大成<b style="color:#fff">最佳匹配</b>，回车直接打开；旁边是“以管理员身份运行”“打开文件位置”。命中的字母高亮。</li>
+      <li>蓝点 = 最近 7 天新装；小灰点 = 正在运行（点它就是切过去）。</li>
+      <li>右键：固定到常用 / 固定到程序坞 / 移到分类 / 隐藏 / 以管理员身份运行 / 打开文件位置 / 复制路径。</li>
+      <li>拖到程序坞即固定（沿用现有拖放）。</li>
+    </ul>
+    <h3>沿用的数据</h3>
+    <table>
+      <tr><td>分类、拼音、排序</td><td>app_drawer_catalog（已有）</td></tr>
+      <tr><td>常用</td><td>overrides 里的 launch_count / last_launched_utc（已有）</td></tr>
+      <tr><td>新装蓝点</td><td>installed_utc（已有）</td></tr>
+      <tr><td>运行中</td><td>Dock 已有的运行窗口列表（新增读取）</td></tr>
+    </table>
+  </aside>
+</main>
+<script>
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const CATS=[
+  {id:'all',name:'全部',g:'M4 5h7v7H4zM13 5h7v7h-7zM4 14h7v6H4zM13 14h7v6h-7z'},
+  {id:'dev',name:'开发工具',g:'M8 7l-5 5 5 5M16 7l5 5-5 5'},
+  {id:'office',name:'办公效率',g:'M6 3h9l4 4v14H6zM14 3v5h5'},
+  {id:'social',name:'社交通讯',g:'M4 5h16v11H9l-5 4z'},
+  {id:'media',name:'影音娱乐',g:'M5 4l14 8-14 8z'},
+  {id:'design',name:'设计创意',g:'M12 3a9 9 0 1 0 0 18c1.5 0 2-1 2-2s-1-1.5-1-2.5S14 15 15.5 15H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9z'},
+  {id:'net',name:'浏览器与网络',g:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18'},
+  {id:'game',name:'游戏',g:'M7 8h10a4 4 0 0 1 4 4.5l-.6 3.6a2.4 2.4 0 0 1-4.2 1.1L14.5 15h-5l-1.7 2.2a2.4 2.4 0 0 1-4.2-1.1L3 12.5A4 4 0 0 1 7 8z'},
+  {id:'sys',name:'系统工具',g:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2'},
+];
+// name, pinyin initials, category, color pair, glyph, launches, days since install, running, pinned
+const APPS=[
+  ['微信','wx','social',['#3BD16F','#07B451'],'微',58,400,1,1],['QQ','qq','social',['#5BCBFF','#1A97EE'],'Q',21,400,1,0],
+  ['钉钉','dd','social',['#45A0FF','#1162F5'],'钉',9,300,0,0],['飞书','fs','social',['#3ED7C9','#1D7BE8'],'飞',4,3,0,0],
+  ['企业微信','qywx','social',['#4DA3FF','#2471F0'],'企',2,120,0,0],
+  ['Visual Studio Code','vsc','dev',['#36A2F4','#0B63C6'],'&lt;/&gt;',73,200,1,1],['Visual Studio 2022','vs','dev',['#A86BE8','#6A2FC4'],'VS',12,260,0,0],
+  ['Windows 终端','wzd','dev',['#3A3F4B','#1C1F26'],'›_',40,500,1,0],['Git Bash','gb','dev',['#F2795A','#D6432B'],'G',6,210,0,0],
+  ['Docker Desktop','dd','dev',['#47A9F0','#1D73D6'],'D',3,90,0,0],['CLion','cl','dev',['#22D088','#0A8E8E'],'CL',2,40,0,0],
+  ['Cursor','cs','dev',['#3A3A3F','#121214'],'C',15,60,0,0],['Claude','cl','dev',['#E8946A','#C9613A'],'✳',30,5,1,1],
+  ['Pulse','pl','sys',['#47A0FF','#1FC3E6'],'P',95,220,1,1],['Everything','e','sys',['#FFA24A','#E26B12'],'E',18,500,1,0],
+  ['任务管理器','rwglq','sys',['#4FA3E8','#1C6FC0'],'任',7,900,0,0],['系统设置','xtsz','sys',['#A3AAB5','#69707B'],'设',11,900,0,0],
+  ['FlClash','fc','net',['#8A7CFF','#5747E0'],'F',5,30,1,0],['Microsoft Edge','me','net',['#3FD3B0','#0B4FA8'],'e',27,900,1,0],
+  ['Google Chrome','gc','net',['#F6C445','#DB4437'],'G',19,700,0,1],['Dia','dia','net',['#FFD25C','#F5A623'],'D',8,6,0,0],
+  ['网易云音乐','wyyyy','media',['#FF5A5A','#D90F1E'],'云',25,400,1,0],['哔哩哔哩','blbl','media',['#FF83AE','#E64D8A'],'B',14,380,0,0],
+  ['QQ 音乐','qqyy','media',['#34D47A','#13A85A'],'♪',3,380,0,0],['PotPlayer','pp','media',['#F7A23C','#D86B12'],'▶',4,600,0,0],
+  ['Word','word','office',['#4A8CFF','#1D5BD6'],'W',22,800,0,0],['Excel','excel','office',['#2FBA6A','#127A43'],'X',26,800,0,0],
+  ['PowerPoint','ppt','office',['#FF8C5A','#D64A1F'],'P',8,800,0,0],['WPS Office','wps','office',['#FF6060','#C62828'],'W',6,600,0,0],
+  ['Adobe Acrobat','aa','office',['#FF5E5E','#B71C1C'],'A',5,300,0,0],['Notion','nt','office',['#4A4A4F','#1A1A1C'],'N',9,2,0,0],
+  ['AutoCAD 2026','acad','design',['#E64A4A','#A1171A'],'A',16,150,0,0],['Figma','fg','design',['#B46CFF','#7B3FE4'],'F',7,120,0,0],
+  ['Adobe Photoshop','ps','design',['#31A8FF','#001E36'],'Ps',6,300,0,0],['Blender','bd','design',['#FF9A3C','#E0661A'],'B',2,90,0,0],
+  ['Steam','steam','game',['#33516C','#16202D'],'S',3,700,0,0],['Epic Games','eg','game',['#5A5A5F','#2A2A2E'],'E',1,700,0,0],
+  ['原神','ys','game',['#9AD1FF','#4E86D8'],'原',2,200,0,0],
+].map(([name,py,cat,col,glyph,launches,age,running,pinned],i)=>({id:i,name,py,cat,col,glyph,launches,age,running:!!running,pinned:!!pinned}));
+const st={cat:'all',q:'',sel:0,sort:'smart',view:'cats',theme:'light'};
+
+const icoHTML=(a,cls='ico')=>`<div class="${cls}" style="background:linear-gradient(160deg,${a.col[0]},${a.col[1]})">${a.glyph.replace(/&[a-z]+;/g,'x').length>2?`<span style="font-size:14px">${a.glyph}</span>`:a.glyph}</div>`;
+function hl(name,q){ // highlight the matched letters (prefix in name, or the pinyin initials of Chinese chars)
+  if(!q)return name; const lo=name.toLowerCase(); const i=lo.indexOf(q);
+  if(i>=0)return name.slice(0,i)+'<mark>'+name.slice(i,i+q.length)+'</mark>'+name.slice(i+q.length);
+  // pinyin initials: mark the first q.length Han characters whose initials match
+  const a=APPS.find(x=>x.name===name); if(a&&a.py.startsWith(q)){let out='',k=0;for(const ch of name){if(k<q.length&&/[一-鿿]/.test(ch)){out+='<mark>'+ch+'</mark>';k++}else out+=ch}return out}
+  return name;
+}
+function score(a,q){const lo=a.name.toLowerCase(); if(lo.startsWith(q))return 300+a.launches; if(a.py.startsWith(q))return 250+a.launches;
+  if(lo.split(/\s+/).some(w=>w.startsWith(q)))return 200+a.launches; if(lo.includes(q))return 100+a.launches; if(a.py.includes(q))return 60+a.launches; return -1}
+function frequent(){const pins=APPS.filter(a=>a.pinned); const rest=APPS.filter(a=>!a.pinned).sort((x,y)=>y.launches-x.launches); return [...pins,...rest].slice(0,6)}
+function appHTML(a,q,idx){return `<div class="app${idx===st.sel?' sel':''}" data-id="${a.id}" data-idx="${idx}" tabindex="-1">${icoHTML(a)}${a.age<=7?'<i class="new" title="最近 7 天新装"></i>':''}${a.running?'<i class="run" title="正在运行"></i>':''}<div class="nm">${hl(a.name,q)}</div></div>`}
+let flat=[];
+function render(){
+  const side=$('#side');
+  side.innerHTML=CATS.map(c=>`<button class="cat${st.cat===c.id&&!st.q?' on':''}" data-cat="${c.id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${c.g}"/></svg>${c.name}</button>`).join('')+
+    `<div class="sep"></div><button class="cat add" data-act="newcat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>新建分类</button>`;
+  $$('.cat[data-cat]',side).forEach(b=>b.onclick=()=>{st.cat=b.dataset.cat;st.q='';$('#q').value='';st.sel=0;render()});
+  const c=$('#content'); const q=st.q.trim().toLowerCase(); flat=[]; let h='';
+  if(q){
+    const hits=APPS.map(a=>({a,s:score(a,q)})).filter(x=>x.s>=0).sort((x,y)=>y.s-x.s).map(x=>x.a);
+    if(!hits.length){h=`<div class="empty"><b>没有找到 “${st.q}”</b>可以试试拼音首字母，或 <a style="color:var(--acc);cursor:pointer" onclick="toast('已在 Pulse 中搜索 “'+st.q+'”')">在 Pulse 中搜索文件</a></div>`}
+    else{
+      const b=hits[0]; flat=hits;
+      h+=`<div class="best" data-idx="0">${icoHTML(b)}<div class="meta"><b>${hl(b.name,q)}</b><span>${CATS.find(x=>x.id===b.cat).name}${b.running?' · 正在运行':''}</span></div><div class="acts"><button class="btn" onclick="toast('以管理员身份运行 '+'${b.name}')">以管理员身份运行</button><button class="btn" onclick="toast('已打开文件位置')">打开文件位置</button><button class="btn pri" onclick="launch(${b.id})">打开 <span class="kbd">Enter</span></button></div></div>`;
+      if(hits.length>1)h+=`<div class="sect"><b>其他结果</b><span>${hits.length-1} 个</span></div><div class="grid">${hits.slice(1).map((a,i)=>appHTML(a,q,i+1)).join('')}</div>`;
+    }
+  }else{
+    let list=APPS.filter(a=>st.cat==='all'||a.cat===st.cat);
+    if(st.sort==='name'||st.cat==='all')list.sort((x,y)=>x.py.localeCompare(y.py));
+    else list.sort((x,y)=>y.launches-x.launches);
+    if(st.cat==='all'){
+      const fq=frequent(); flat=[...fq];
+      h+=`<div class="sect"><b>常用</b><span>固定的在前，其余按使用习惯</span></div><div class="frequent">${fq.map((a,i)=>appHTML(a,'',i)).join('')}</div>`;
+      h+=`<div class="sect"><b>全部应用</b><span>${list.length} 个</span></div><div class="grid">`;
+      list.forEach(a=>{h+=appHTML(a,'',flat.length); flat.push(a)});
+      h+='</div>';
+    }else{
+      flat=list;
+      h+=`<div class="sect"><b>${CATS.find(x=>x.id===st.cat).name}</b><span>按使用习惯排序</span></div><div class="grid">${list.map((a,i)=>appHTML(a,'',i)).join('')}</div>`;
+    }
+  }
+  c.innerHTML=h;
+  $('#count').textContent=q?`${flat.length} 个结果`:`${APPS.length} 个应用`;
+  $('#escHint').textContent=q?'Esc 清除':'Esc';
+  $$('.app',c).forEach(el=>{
+    el.onmouseenter=()=>{st.sel=+el.dataset.idx;$$('.app.sel').forEach(x=>x.classList.remove('sel'));el.classList.add('sel')};
+    el.onclick=()=>launch(+el.dataset.id);
+    el.oncontextmenu=e=>{e.preventDefault();appMenu(+el.dataset.id,e)};
+  });
+}
+function launch(id){const a=APPS[id];a.launches++;toast(`已打开 ${a.name}`)}
+let tt=0;function toast(t){const el=$('#toast');el.textContent=t;el.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>el.classList.remove('on'),1800)}
+function local(e){const d=$('#desk').getBoundingClientRect();return {x:(e.clientX-d.left)/S,y:(e.clientY-d.top)/S}}
+function showMenu(html,p){const m=$('#menu');m.innerHTML=html;m.style.left=Math.min(1600-230,p.x)+'px';m.style.top=Math.min(960-m.offsetHeight-10,p.y)+'px';m.classList.add('on');
+  requestAnimationFrame(()=>{m.style.top=Math.min(960-m.offsetHeight-10,p.y)+'px'});
+  $$('.mi',m).forEach(mi=>mi.onclick=()=>{m.classList.remove('on');if(mi.dataset.do)eval(mi.dataset.do)})}
+function appMenu(id,e){const a=APPS[id];const it=(t,k,d)=>`<div class="mi" data-do="${d||''}">${t}${k?`<small>${k}</small>`:''}</div>`;
+  showMenu(`<div class="mh">${a.name}</div>`+it('打开','Enter',`launch(${id})`)+it('以管理员身份运行','Ctrl+Shift+Enter',`toast('以管理员身份运行 ${a.name}')`)+it('打开文件位置','',`toast('已打开文件位置')`)+
+    '<div class="ms"></div>'+it(a.pinned?'从常用取消固定':'固定到常用','',`APPS[${id}].pinned=!APPS[${id}].pinned;render()`)+it('固定到程序坞','',`toast('已固定到程序坞')`)+
+    it('移到分类','›',`toast('选择分类…')`)+it('隐藏','',`toast('已隐藏 ${a.name}（可在底部“隐藏的应用”中恢复）')`)+'<div class="ms"></div>'+it('复制路径','',`toast('已复制路径')`),local(e))}
+$('#moreBtn').onclick=e=>{const it=(t,on,d)=>`<div class="mi ${on?'chk':'nochk'}" data-do="${d}">${t}</div>`;
+  showMenu('<div class="mh">排序</div>'+it('按使用习惯（智能）',st.sort==='smart',"st.sort='smart';render()")+it('按名称',st.sort==='name',"st.sort='name';render()")+it('最近使用',false,"toast('按最近使用')")+it('最近安装',false,"toast('按最近安装')")+
+    '<div class="ms"></div><div class="mh">管理</div>'+it('显示隐藏的应用',false,"toast('显示隐藏的应用')")+it('刷新应用列表',false,"toast('已刷新')")+it('恢复默认分类',false,"toast('已恢复默认分类')"),{x:1600/2+390-230,y:960-96-600+60})};
+document.addEventListener('mousedown',e=>{if(!$('#menu').contains(e.target))$('#menu').classList.remove('on')});
+$('#q').addEventListener('input',e=>{st.q=e.target.value;st.sel=0;render()});
+document.addEventListener('keydown',e=>{
+  const q=$('#q');
+  if(e.key==='Escape'){if(st.q){st.q='';q.value='';render()}else toast('（关闭抽屉）');return}
+  if(e.key.length===1&&!e.ctrlKey&&document.activeElement!==q){q.focus()}
+  const cols=6, n=flat.length; if(!n)return;
+  const mv={ArrowRight:1,ArrowLeft:-1,ArrowDown:cols,ArrowUp:-cols}[e.key];
+  if(mv!==undefined){e.preventDefault();st.sel=Math.max(0,Math.min(n-1,st.sel+mv));render();$('.app.sel')?.scrollIntoView({block:'nearest'})}
+  if(e.key==='Enter'){e.preventDefault();launch(flat[st.sel].id)}
+});
+$('#hiddenLink').onclick=()=>toast('隐藏的应用：Uninstall Tool、Git FAQs');
+// dock strip with the 应用程序 icon open
+$('#dock').innerHTML=['#47A0FF','#3BD16F','#FF5A5A','#36A2F4'].map(c=>`<i style="background:linear-gradient(160deg,${c},${c}cc)"></i>`).join('')+
+  `<i class="apps">${['#FF6B6B','#FFB84D','#4CD964','#5AC8FA','#007AFF','#AF52DE','#FF2D55','#8E8E93','#34C759'].map(c=>`<s style="background:${c}"></s>`).join('')}</i>`+
+  ['#8C9099','#A3AAB5'].map(c=>`<i style="background:linear-gradient(160deg,${c},${c}cc)"></i>`).join('');
+let S=1;function fit(){const g=$('#stage');S=Math.min((g.clientWidth-30)/1600,(g.clientHeight-30)/960);$('#desk').style.transform=`translate(-50%,-50%) scale(${S})`}
+window.addEventListener('resize',fit);
+$('#segTheme').onclick=e=>{const b=e.target.closest('button');if(!b)return;document.documentElement.dataset.theme=b.dataset.t;$$('#segTheme button').forEach(x=>x.classList.toggle('on',x===b))};
+$('#segDemo').onclick=e=>{const b=e.target.closest('button');if(!b)return;$$('#segDemo button').forEach(x=>x.classList.toggle('on',x===b));
+  const d=b.dataset.d;st.sel=0;st.cat=d==='cat'?'dev':'all';st.q=d==='search'?'wx':d==='none'?'photoshopx':'';$('#q').value=st.q;render()};
+const P=new URLSearchParams(location.search);
+if(P.get('theme'))$(`#segTheme [data-t="${P.get('theme')}"]`)?.click();
+if(P.get('demo'))$(`#segDemo [data-d="${P.get('demo')}"]`)?.click();
+fit();render();
+if(P.get('demo'))$(`#segDemo [data-d="${P.get('demo')}"]`)?.click();
+</script>
+</body>
+</html>

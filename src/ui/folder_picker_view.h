@@ -55,6 +55,7 @@ enum PickerControl : int {
     kPickSaveRepoRoot,
     kPickSaveFilterAll,
     kPickSaveFilterSame,
+    kPickOpenFolderMenu,
 };
 
 inline constexpr int kPickRemoveSelectionBase = 100;
@@ -228,6 +229,7 @@ struct FolderPickerChromeLayout {
     bool pulse_caption_show_folder = false;
     std::vector<D2D1_RECT_F> pulse_items;
     std::wstring pulse_more_text;
+    D2D1_RECT_F open_folder_menu{};
     D2D1_RECT_F open_viewport{};           // clipped horizontal viewport for open_chips + last_location
     D2D1_RECT_F open_scroll_left{};        // compact left chevron button when open_scroll_max > 0
     D2D1_RECT_F open_scroll_right{};       // compact right chevron button when open_scroll_max > 0

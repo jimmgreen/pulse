@@ -490,6 +490,12 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
             view.notice_kind = Notice::Success;
         }
     } else if (catalog.result) FillCatalogNotice(*controller, catalog, view);
+    if (controller->management && !view.installed_current && !view.installed_busy &&
+        (view.notice.empty() || (!view.installed_error.empty() && view.notice_kind == Notice::Success))) {
+        view.notice = Text(view.installed_loading ? Id::StoreInstalledLoading : Id::StoreInstalledFailed);
+        view.notice_kind = view.installed_loading ? Notice::Information : Notice::Warning;
+        view.notice_refresh = !view.installed_loading;
+    }
     // Match immutable manifest identity, never assume the latest release is installed. A package the
     // catalog does not list (a local or test build) names the version its signed manifest records,
     // or, without one, its revision.
@@ -540,9 +546,10 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
         const auto& release = extension.versions.front();
         item.version = json::Wide(release.version);
         item.size = SizeText(release.package.size);
-        item.button_label = Text(Id::DownloadAndInstall);
+        if (view.installed_current) item.button_label = Text(Id::DownloadAndInstall);
         const bool compatible = store::IsReleaseCompatible(release, PULSE_VERSION_STRING_A, PULSE_SDK_PREVIEW);
-        item.action_enabled = controller->installer && !view.busy && compatible && view.state==State::Online;
+        item.action_enabled = view.installed_current && controller->installer && !view.busy &&
+            compatible && view.state == State::Online;
         if (!compatible) item.status = Text(Id::ExtensionStoreIncompatible);
         else if (!controller->installer) item.status = Text(Id::ExtensionStoreUnavailable);
         for (size_t idx = 0; idx < view.installed.size(); ++idx) {
@@ -556,6 +563,12 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
             item.installed_index = static_cast<int>(idx);
             // Its loaded, enabled package may provide a settings page (opened from 设置).
             if (installed.enabled) item.settings_package = SettingsPackage(extension.id);
+            if (!view.installed_current) {
+                item.button_label = Text(Id::Installed);
+                item.version = installed.version;
+                item.size.clear();
+                break;
+            }
             // The catalog's newest release is what is installed: nothing to download.
             const bool known_revision = std::any_of(extension.versions.begin(), extension.versions.end(),
                 [&](const auto& candidate) { return candidate.manifest_sha256 == installed.revision; });
@@ -818,8 +831,11 @@ bool ExtensionStoreAction(AppState& s, int action) {
     const auto install_phase = controller->installer ? controller->installer->GetSnapshot().phase : Phase::Idle;
     const bool installing = Busy(install_phase) || install_phase == Phase::AwaitingInstall || install_phase == Phase::AwaitingPublisherTrust;
     if (controller->management && controller->management->Action(s, action, installing)) { InvalidateRect(s.hwnd, nullptr, FALSE); return true; }
-    if (action == static_cast<int>(Action::StoreRefresh)) controller->RefreshCatalog();
-    else if (action == static_cast<int>(Action::StoreCancel)) {
+    if (action == static_cast<int>(Action::StoreRefresh)) {
+        controller->RefreshCatalog();
+        if (!installing && controller->management && !controller->management->Active())
+            controller->management->Refresh();
+    } else if (action == static_cast<int>(Action::StoreCancel)) {
         controller->dialog.Destroy();
         if (controller->installer) controller->installer->Cancel();
         if (controller->management) controller->management->Cancel();

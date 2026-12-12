@@ -2,8 +2,11 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 
 namespace pulse::dialog_diagnostics {
+bool KnownFailurePhase(std::string_view phase) noexcept;
+bool ValidComponentVersion(std::string_view version) noexcept;
 struct ExcerptCounts {
     unsigned shows_started = 0, shows_finished = 0, runtime_decisions = 0;
     unsigned foreground_shows_started = 0, foreground_shows_finished = 0;

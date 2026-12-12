@@ -774,6 +774,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             crumb_scroll_shown_ = crumb_scroll_;
             crumb_scroll_tick_ = 0;
         }
+        if (EmbeddedPickerLayout() && !search_hidden_) addrRc.right = layout.address_text.right;
         dc->PushAxisAlignedClip(addrRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         if (!vm.address_editing || vm.address_searching) {
             std::vector<BreadcrumbPlaced> placed;
@@ -994,21 +995,6 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                     addrRc.left + 12.0f * scale_, addrRc.top,
                     addrRc.right - addrRc.left - 18.0f * scale_,
                     addrRc.bottom - addrRc.top);
-            }
-            if (EmbeddedPickerLayout() && !vm.address_searching && !placed.empty() && strip.overflow <= 0.0f) {
-                const auto text = pulse::l10n::Get(pulse::l10n::StringId::PickerTypeToJump);
-                const float key_width = painter_.MeasureBadgeWidth(L"Ctrl L");
-                const float text_width = MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), text);
-                const float right = addrRc.right - (FavoritesButtonShown() ? 36.0f : 10.0f) * scale_;
-                const float hint_left = right - key_width - 6.0f * scale_ - text_width;
-                // Only use genuinely empty breadcrumb space; long paths keep their full viewport.
-                if (placed.back().rc.right + 26.0f * scale_ <= hint_left) {
-                    painter_.DrawText(text, D2D1::RectF(hint_left, addrRc.top, right - key_width - 6.0f * scale_, addrRc.bottom),
-                        compositor_->SmallFormat(), theme.text_secondary);
-                    const float top = (addrRc.top + addrRc.bottom - 18.0f * scale_) * 0.5f;
-                    painter_.DrawBadge({D2D1::RectF(right - key_width, top, right, top + 18.0f * scale_),
-                        L"Ctrl L", fluent::BadgeKind::Keycap});
-                }
             }
         }
         if (FavoritesButtonShown() && !vm.address_editing && !vm.address_searching) {

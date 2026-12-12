@@ -22,6 +22,28 @@ std::wstring Find(std::wstring_view filename, SaveNameSuggestionKind kind,
 
 int main() {
     using Kind = SaveNameSuggestionKind;
+    const pulse::ui::SaveNameActions actions{L"结构", L"093012", L"原稿.dwg"};
+    const auto quick = [&](std::wstring_view filename, Kind kind) -> std::wstring {
+        for (const auto& option : BuildSaveNameSuggestions(filename, L"初稿.dwg", L"2026-12-11", &actions))
+            if (option.kind == kind) return option.filename;
+        return {};
+    };
+    Check(quick(L"图纸.dwg", Kind::StartVersion) == L"图纸_v01.dwg", "explicitly start a numbered version");
+    Check(quick(L"图纸_v009_2026-12-10_173015.dwg", Kind::Version) == L"图纸_v010_2026-12-10_173015.dwg",
+        "increment version before date and time");
+    Check(quick(L"图纸_2026-12-10_173015.dwg", Kind::Timestamp) == L"图纸_2026-12-11_093012.dwg",
+        "replace timestamp rather than stacking");
+    Check(quick(L"图纸_2026-12-10_253015.dwg", Kind::Date) == L"图纸_2026-12-10_253015_2026-12-11.dwg",
+        "retain invalid time as part of name");
+    Check(quick(L".env", Kind::Copy) == L".env (2)", "copy extensionless dotfile");
+    Check(quick(L"plan.施工 (99).DWG", Kind::Copy) == L"plan.施工 (100).DWG", "next copy retains extension");
+    Check(quick(L"plan.dwg", Kind::Folder) == L"结构_plan.dwg", "prefix current directory name");
+    Check(quick(L"结构_plan.dwg", Kind::Folder).empty(), "no duplicate folder prefix");
+    Check(quick(L"\\\\host\\share\\图纸\\plan.dwg", Kind::Folder) == L"\\\\host\\share\\图纸\\图纸_plan.dwg",
+        "explicit UNC destination overrides current directory");
+    Check(quick(L"C:\\plan.dwg", Kind::Folder).empty(), "do not prefix drive root");
+    Check(quick(L"plan.dwg", Kind::Undo) == L"原稿.dwg" && quick(L"plan.dwg", Kind::Original) == L"初稿.dwg",
+        "undo and caller original remain distinct");
     Check(Find(L"report_v009.txt", Kind::Version) == L"report_v010.txt", "version increments while retaining leading zeros");
     Check(Find(L"report-V099.TXT", Kind::Version) == L"report-V100.TXT", "version retains delimiter marker case and extension case");
     Check(Find(L"report v9", Kind::Version) == L"report v10", "extensionless space-delimited version stays extensionless");

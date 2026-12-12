@@ -94,6 +94,7 @@ struct ExtensionStoreView {
     std::vector<ExtensionStoreItem> items;
     std::vector<InstalledExtensionItem> installed;
     bool installed_loading = false;
+    bool installed_current = false;
     bool installed_busy = false; // Local mutation/review only; independent of catalog network loading.
     std::wstring installed_error;
     // Browse filters and the extension detail page.

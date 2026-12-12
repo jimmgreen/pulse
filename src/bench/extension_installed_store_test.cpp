@@ -157,7 +157,24 @@ int wmain() {
         {
             InstalledStoreService real;
             const auto refresh = real.Refresh(identity_root);
-            Check(real.WaitForPhase(refresh, InstalledStorePhase::Ready, std::chrono::seconds(10)) && real.GetSnapshot().installed->entries.size() == 1, "real worker reads disabled registry snapshot");
+            const auto timeout = std::chrono::seconds(10);
+            const bool initial_ready = real.WaitForPhase(refresh, InstalledStorePhase::Ready, timeout);
+            const auto initial = real.GetSnapshot();
+            Check(initial_ready && initial.installed_current && initial.installed && initial.installed->entries.size() == 1,
+                "real worker reads disabled registry snapshot");
+            const HANDLE locked_registry = CreateFileW((identity_root / L"registry.json").c_str(), GENERIC_READ, 0,
+                nullptr, OPEN_EXISTING, 0, nullptr);
+            if (locked_registry == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot pin isolated registry");
+            const auto blocked_refresh = real.Refresh(identity_root);
+            const bool read_failed = real.WaitForPhase(blocked_refresh, InstalledStorePhase::Failed, timeout);
+            const auto blocked = real.GetSnapshot();
+            CloseHandle(locked_registry);
+            Check(read_failed && !blocked.installed_current && blocked.installed == initial.installed,
+                "failed refresh retains last installed rows without treating them as current");
+            const auto recovered = real.Refresh(identity_root);
+            Check(real.WaitForPhase(recovered, InstalledStorePhase::Ready, timeout) && real.GetSnapshot().installed_current &&
+                real.GetSnapshot().installed && real.GetSnapshot().installed != initial.installed,
+                "registry read after releasing the lock restores authoritative installed status");
             const auto prepare = real.PrepareChange(identity_root, native.Declaration().id, StoreChangeAction::Enable);
             Check(real.WaitForPhase(prepare, InstalledStorePhase::AwaitingConfirmation, std::chrono::seconds(10)) && real.Confirm(prepare, yes) && real.WaitForPhase(prepare, InstalledStorePhase::Changed, std::chrono::seconds(10)) && real.GetSnapshot().installed->entries[0].enabled && real.GetSnapshot().pending_restart, "real worker commits enable then refreshes persisted rows");
             const auto again = real.PrepareChange(identity_root, native.Declaration().id, StoreChangeAction::Enable);
