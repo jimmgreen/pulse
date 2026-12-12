@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -36,7 +37,7 @@ public:
     MicroThumbPack(const MicroThumbPack&) = delete;
     MicroThumbPack& operator=(const MicroThumbPack&) = delete;
 
-    static uint64_t IdentityHash(const std::wstring& path) noexcept {
+    static uint64_t IdentityHash(std::wstring_view path) noexcept {
         uint64_t hash = 14695981039346656037ull;
         for (wchar_t ch : path) {
             if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch + (L'a' - L'A'));

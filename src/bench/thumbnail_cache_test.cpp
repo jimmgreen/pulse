@@ -1292,6 +1292,43 @@ struct ThumbnailCacheTestAccess {
             std::printf("[%s] tray restore keeps micro previews and empty grid pressure releases them\n",
                         restored && cleared ? "PASS" : "FAIL");
             ok &= restored && cleared;
+
+            // Place visible tiles from two windows on opposite sides of a cold page.
+            const std::wstring left = L"C:\\photos\\left.jpg", right = L"C:\\photos\\right.jpg";
+            const auto first = MicroThumbPack::IdentityHash(left), second = MicroThumbPack::IdentityHash(right);
+            for (uint64_t i = 0; i <= 768; ++i)
+                grid.StageMicroLocked(i == 0 ? first : i == 512 ? second : i, 2, 3, micro);
+            grid.FlushStagedMicros(dc.get(), 0, 769);
+            auto show = [&](HWND view, const std::wstring& path) {
+                grid.AdvanceFrame(view);
+                const auto visible = grid.Key(path, 256, 2, 3);
+                grid.interests_[view].drawing.insert(visible);
+                grid.interests_[view].drawing_visible.insert(visible);
+                grid.EndInterestFrame();
+            };
+            show(window, left);
+            show(reinterpret_cast<HWND>(2), right);
+            const auto has = [&](uint64_t id) { return grid.HasMicroInAtlas(id, 2, 3); };
+            const auto changed = grid.last_grid_change_ms_;
+            grid.TrimGridWorkingSet(changed + 29999, false);
+            const bool retained = has(256) && has(768);
+            grid.TrimGridWorkingSet(changed + 30000, false);
+            const bool cooled = retained && !has(256) && has(768) && has(first) && has(second);
+            std::printf("[%s] idle atlas releases cold pages and keeps visible and recent tiles\n",
+                        cooled ? "PASS" : "FAIL");
+            ok &= cooled;
+            grid.AdvanceFrame(window, false);
+            grid.TrimGridWorkingSet(changed + 30000, true);
+            const bool during_paint = has(768);
+            grid.EndInterestFrame();
+            grid.TrimGridWorkingSet(changed + 30000, true);
+            const bool pinned = during_paint && !has(768) && has(first) && has(second);
+            grid.StageMicroLocked(768, 4, 5, micro);
+            grid.FlushStagedMicros(dc.get(), 768, 1);
+            const bool reused = pinned && !has(768) && grid.HasMicroInAtlas(768, 4, 5);
+            std::printf("[%s] pressure respects both windows and a reclaimed page accepts fresh pixels\n",
+                        reused ? "PASS" : "FAIL");
+            ok &= reused;
         }
         // Photo Wall strobe regressions:
         // 1) Visible on-screen tiles exceeding nominal budget must stay resident

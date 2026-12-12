@@ -582,19 +582,16 @@ void ThumbnailCache::DropOverflowLocked() {
 
 struct ThumbnailCache::MicroThumbAtlas {
     static constexpr uint32_t kTileSize = 64u;
-    static constexpr uint32_t kBcTilesPerRow = 32u;
+    // Smaller allocations for the first screen, with the same total tile capacity.
+    static constexpr uint32_t kBcTilesPerRow = 16u;
     static constexpr uint32_t kBcTilesPerPage = kBcTilesPerRow * kBcTilesPerRow;
-    static constexpr uint32_t kMaxBc1Pages = 12u;
-    static constexpr uint32_t kMaxBc3Pages = 2u;
-    static constexpr uint32_t kPbgraTilesPerRow = 16u;
+    static constexpr uint32_t kPbgraTilesPerRow = 8u;
     static constexpr uint32_t kPbgraTilesPerPage = kPbgraTilesPerRow * kPbgraTilesPerRow;
-    static constexpr uint32_t kMaxPbgraPages = 4u;
 
     enum class PoolKind : uint8_t { Bc1 = 0, Bc3 = 1, Pbgra = 2 };
 
     struct Page {
         ComPtr<ID2D1Bitmap> bitmap;
-        PoolKind kind = PoolKind::Bc1;
         std::vector<uint64_t> slot_keys;
     };
 
@@ -619,6 +616,34 @@ struct ThumbnailCache::MicroThumbAtlas {
     uint32_t cursor_bc3 = 0;
     uint32_t cursor_pbgra = 0;
     std::unordered_map<uint64_t, Slot> entries;
+
+    std::vector<Page>& Pages(PoolKind kind) noexcept {
+        return kind == PoolKind::Bc1 ? bc1_pages : kind == PoolKind::Bc3 ? bc3_pages : pbgra_pages;
+    }
+
+    void Trim(const std::unordered_set<uint64_t>& visible, bool pressure) {
+        bool released = false;
+        auto trim = [&](auto& pages, uint32_t cursor, uint32_t per_page) {
+            if (pages.empty()) return;
+            // Keep the two newest pages across a ring wrap for a quick reverse.
+            const size_t last = cursor ? (cursor - 1) / per_page : pages.size() - 1;
+            for (size_t i = 0; i < pages.size(); ++i) {
+                auto& page = pages[i];
+                if (!page.bitmap.get() || (!pressure && (last + pages.size() - i) % pages.size() < 2)) continue;
+                if (std::any_of(page.slot_keys.begin(), page.slot_keys.end(),
+                                [&](uint64_t key) { return key && visible.contains(key); })) continue;
+                page = {};
+                released = true;
+            }
+        };
+        trim(bc1_pages, cursor_bc1, kBcTilesPerPage);
+        trim(bc3_pages, cursor_bc3, kBcTilesPerPage);
+        trim(pbgra_pages, cursor_pbgra, kPbgraTilesPerPage);
+        if (released) std::erase_if(entries, [&](const auto& entry) {
+            const auto& slot = entry.second;
+            return !Pages(slot.kind)[slot.page_idx].bitmap.get();
+        });
+    }
 
     void Clear() noexcept {
         bc1_pages.clear();
@@ -680,10 +705,7 @@ struct ThumbnailCache::MicroThumbAtlas {
             const PoolKind kind = !bc_supported
                 ? PoolKind::Pbgra
                 : (micro.format == kMicroThumbFormatBc3 ? PoolKind::Bc3 : PoolKind::Bc1);
-            auto& pages = kind == PoolKind::Bc1 ? bc1_pages
-                        : kind == PoolKind::Bc3 ? bc3_pages : pbgra_pages;
-            const uint32_t max_pages = kind == PoolKind::Bc1 ? kMaxBc1Pages
-                                     : kind == PoolKind::Bc3 ? kMaxBc3Pages : kMaxPbgraPages;
+            auto& pages = Pages(kind);
             const uint32_t tiles_per_row = (kind == PoolKind::Pbgra) ? kPbgraTilesPerRow : kBcTilesPerRow;
             const uint32_t tiles_per_page = tiles_per_row * tiles_per_row;
             uint32_t& cursor = kind == PoolKind::Bc1 ? cursor_bc1
@@ -699,29 +721,23 @@ struct ThumbnailCache::MicroThumbAtlas {
                 slot_idx = existing->second.slot_idx;
                 reuse_existing = true;
             } else {
-                const uint32_t max_slots = max_pages * tiles_per_page;
-                const uint32_t linear = cursor % max_slots;
-                cursor = (linear + 1u) % max_slots;
-                page_idx = static_cast<uint16_t>(linear / tiles_per_page);
-                slot_idx = static_cast<uint16_t>(linear % tiles_per_page);
-                while (pages.size() <= page_idx) {
-                    Page np;
-                    np.kind = kind;
-                    if (!CreatePageBitmap(dc, kind, np.bitmap)) {
-                        if (kind != PoolKind::Pbgra) {
-                            bc_supported = false;
-                            Clear();
-                            break;
-                        }
-                        return false;
+                const uint32_t capacity = kind == PoolKind::Bc1 ? 12288u : kind == PoolKind::Bc3 ? 2048u : 1024u;
+                page_idx = static_cast<uint16_t>(cursor / tiles_per_page);
+                slot_idx = static_cast<uint16_t>(cursor % tiles_per_page);
+                if (pages.size() <= page_idx) pages.resize(page_idx + 1u);
+                auto& next = pages[page_idx];
+                if (!next.bitmap.get()) {
+                    if (!CreatePageBitmap(dc, kind, next.bitmap)) {
+                        if (kind == PoolKind::Pbgra) return false;
+                        bc_supported = false;
+                        Clear();
+                        continue;
                     }
-                    np.slot_keys.assign(tiles_per_page, 0);
-                    pages.push_back(std::move(np));
+                    next.slot_keys.assign(tiles_per_page, 0);
                 }
-                if (!bc_supported && kind != PoolKind::Pbgra) continue;
+                cursor = (cursor + 1u) % capacity;
             }
 
-            if (page_idx >= pages.size() || !pages[page_idx].bitmap.get()) return false;
             Page& page = pages[page_idx];
             const uint32_t col = slot_idx % tiles_per_row;
             const uint32_t row = slot_idx / tiles_per_row;
@@ -785,8 +801,7 @@ struct ThumbnailCache::MicroThumbAtlas {
         const auto it = entries.find(id_hash);
         if (it == entries.end() || it->second.modified != modified || it->second.size != size) return false;
         const Slot& s = it->second;
-        const auto& pages = s.kind == PoolKind::Bc1 ? bc1_pages
-                          : s.kind == PoolKind::Bc3 ? bc3_pages : pbgra_pages;
+        const auto& pages = Pages(s.kind);
         if (s.page_idx >= pages.size() || !pages[s.page_idx].bitmap.get()) return false;
 
         const uint32_t tiles_per_row = (s.kind == PoolKind::Pbgra) ? kPbgraTilesPerRow : kBcTilesPerRow;
@@ -1406,6 +1421,16 @@ size_t ThumbnailCache::TrimGridWorkingSet(uint64_t now_ms, bool memory_pressure)
         lock.unlock();
         std::lock_guard atlas_lock(atlas_mutex_);
         micro_atlas_.reset();
+    } else if (showing) {
+        std::unordered_set<uint64_t> visible;
+        for (const auto& [window, interest] : interests_) {
+            if (interest.active) return freed;
+            for (std::wstring_view key : interest.visible)
+                visible.insert(MicroThumbPack::IdentityHash(key.substr(0, key.rfind(L'\n'))));
+        }
+        lock.unlock();
+        std::lock_guard atlas_lock(atlas_mutex_);
+        if (micro_atlas_) micro_atlas_->Trim(visible, memory_pressure);
     }
     return freed;
 }
