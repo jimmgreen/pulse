@@ -195,6 +195,11 @@ inline constexpr SettingsRowIcon kSettingsRowIcons[] = {
     // 显示蓝牙设备: the Bluetooth rune
     {"bluetooth", 0x0A7CFF,
      "path d=\"M8 8.6 L15.4 15.2 L12 18.6 V5.4 L15.4 8.8 L8 15.4\""},
+    // 显示 2.4G 无线外设: wireless signal waves & receiver dot
+    {"wireless", 0x00B8B0,
+     "circle 12 16 1.4 fill=#FFFFFF\n"
+     "path d=\"M8.8 13.4 A4.5 4.5 0 0 1 15.2 13.4\"\n"
+     "path d=\"M6.2 10.8 A8.2 8.2 0 0 1 17.8 10.8\""},
     // 低电量提醒线: a nearly empty battery
     {"battery", 0xFF453A,
      "rect 4.8 8.5 12.4 7 r=1.8\nline 19.2 10.8 19.2 13.2\nrect 6.8 10.5 2.6 3 r=0.6 fill=#FFFFFF"},

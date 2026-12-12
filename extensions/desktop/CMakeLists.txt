@@ -115,6 +115,7 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/desktop_mount.cpp
     host/live_wallpaper_detector.cpp
     host/live/widget_live_extras.cpp
+    host/live/wireless_battery_provider.cpp
     host/live/dock_system_provider.cpp
     host/render/wallpaper_backdrop.cpp
     host/render/desktop_renderer.cpp
@@ -404,7 +405,7 @@ target_link_libraries(pulse_desktop_video_wallpaper_probe PRIVATE d3d11 dxgi dco
     oleaut32 user32)
 
 # Diagnostic: what the Dock's tray scan sees (run at the user's integrity level).
-add_executable(pulse_desktop_tray_probe EXCLUDE_FROM_ALL tests/tray_probe.cpp host/live/widget_live_extras.cpp)
+add_executable(pulse_desktop_tray_probe EXCLUDE_FROM_ALL tests/tray_probe.cpp host/live/widget_live_extras.cpp host/live/wireless_battery_provider.cpp)
 target_compile_features(pulse_desktop_tray_probe PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_tray_probe PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(pulse_desktop_tray_probe PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -644,3 +645,10 @@ target_compile_features(pulse_desktop_menu_material_retry_test PRIVATE cxx_std_2
 target_compile_options(pulse_desktop_menu_material_retry_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_include_directories(pulse_desktop_menu_material_retry_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../src")
 target_link_libraries(pulse_desktop_menu_material_retry_test PRIVATE pulse_desktop_mount_gfx)
+
+add_executable(pulse_desktop_wireless_battery_test tests/wireless_battery_test.cpp)
+target_compile_features(pulse_desktop_wireless_battery_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_wireless_battery_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_wireless_battery_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_wireless_battery_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
+target_link_libraries(pulse_desktop_wireless_battery_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_ipc)

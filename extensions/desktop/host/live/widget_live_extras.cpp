@@ -1,6 +1,7 @@
 // widget_live_extras.cpp - Live WinRT GSMTC media monitor, battery/Bluetooth power probe,
 // and exact countdown / calendar time-progress calculator.
 #include "host/live/widget_live_extras.h"
+#include "host/live/wireless_battery_provider.h"
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -83,6 +84,7 @@ uint8_t ClassifyBluetoothDevice(std::wstring_view name) noexcept {
     const std::wstring lo = ToLowerCopy(name);
     if (lo.find(L"airpod") != std::wstring::npos || lo.find(L"buds") != std::wstring::npos ||
         lo.find(L"headphone") != std::wstring::npos || lo.find(L"headset") != std::wstring::npos ||
+        lo.find(L"barracuda") != std::wstring::npos || lo.find(L"blackshark") != std::wstring::npos ||
         lo.find(L"wh-") != std::wstring::npos || lo.find(L"wf-") != std::wstring::npos ||
         lo.find(L"bose") != std::wstring::npos || lo.find(L"beats") != std::wstring::npos ||
         lo.find(L"ear") != std::wstring::npos || lo.find(L"耳机") != std::wstring::npos ||
@@ -91,7 +93,8 @@ uint8_t ClassifyBluetoothDevice(std::wstring_view name) noexcept {
     }
     if (lo.find(L"mouse") != std::wstring::npos || lo.find(L"鼠标") != std::wstring::npos ||
         lo.find(L"mx master") != std::wstring::npos || lo.find(L"anywhere") != std::wstring::npos ||
-        lo.find(L"viper") != std::wstring::npos || lo.find(L"g pro") != std::wstring::npos) {
+        lo.find(L"basilisk") != std::wstring::npos || lo.find(L"viper") != std::wstring::npos ||
+        lo.find(L"deathadder") != std::wstring::npos || lo.find(L"g pro") != std::wstring::npos) {
         return 2; // Mouse
     }
     if (lo.find(L"keyboard") != std::wstring::npos || lo.find(L"键盘") != std::wstring::npos ||
@@ -101,7 +104,8 @@ uint8_t ClassifyBluetoothDevice(std::wstring_view name) noexcept {
     }
     if (lo.find(L"xbox") != std::wstring::npos || lo.find(L"controller") != std::wstring::npos ||
         lo.find(L"dualsense") != std::wstring::npos || lo.find(L"dualshock") != std::wstring::npos ||
-        lo.find(L"手柄") != std::wstring::npos) {
+        lo.find(L"flydigi") != std::wstring::npos || lo.find(L"vader") != std::wstring::npos ||
+        lo.find(L"apex") != std::wstring::npos || lo.find(L"手柄") != std::wstring::npos) {
         return 4; // Gamepad
     }
     return 0;
@@ -164,7 +168,7 @@ std::vector<BatteryDeviceInfo> QueryBluetoothBatteries() {
     std::unordered_set<std::wstring> seen_names;
     SP_DEVINFO_DATA dev{};
     dev.cbSize = sizeof(dev);
-    for (DWORD idx = 0; fn_enum(hdev, idx, &dev) && out.size() < 4; ++idx) {
+    for (DWORD idx = 0; fn_enum(hdev, idx, &dev) && out.size() < 8; ++idx) {
         DEVPROPTYPE pt = 0;
         BYTE pct = 0;
         if (!fn_prop(hdev, &dev, &kBtBatteryKey, &pt, &pct, sizeof(pct), nullptr, 0)) continue;
@@ -197,6 +201,9 @@ std::vector<BatteryDeviceInfo> QueryBluetoothBatteries() {
         info.name = std::move(clean_name);
         info.percent = static_cast<int>(pct);
         info.kind = ClassifyBluetoothDevice(info.name);
+        info.charging = false;
+        info.transport = BatteryTransport::Bluetooth;
+        info.device_id = L"bt:" + key;
         out.push_back(std::move(info));
     }
 
@@ -465,9 +472,11 @@ MediaSessionSnapshot MediaSessionMonitor::Snapshot() const {
 }
 
 // ---------------------------------------------------------------------------
-// Battery & Power Sampler
+// Battery & Power Sampler + Background Monitor
 // ---------------------------------------------------------------------------
-BatteryPowerSnapshot SampleBatteryPower(bool include_bluetooth) {
+BatteryPowerSnapshot SampleBatteryPower(bool include_bluetooth,
+                                        bool include_wireless_24g,
+                                        bool force_refresh_24g) {
     BatteryPowerSnapshot s{};
     s.valid = true;
     s.uptime_sec = GetTickCount64() / 1000ull;
@@ -486,10 +495,173 @@ BatteryPowerSnapshot SampleBatteryPower(bool include_bluetooth) {
         }
     }
 
-    if (include_bluetooth) {
-        s.bt_devices = QueryBluetoothBatteries();
+    std::vector<BatteryDeviceInfo> merged;
+    if (include_wireless_24g) {
+        merged = QueryWireless24GBatteries(force_refresh_24g);
     }
+    if (include_bluetooth) {
+        auto bt = QueryBluetoothBatteries();
+        for (auto& d : bt) {
+            const std::wstring lo = ToLowerCopy(d.name);
+            const bool dup = std::any_of(merged.begin(), merged.end(), [&](const BatteryDeviceInfo& existing) {
+                const std::wstring elo = ToLowerCopy(existing.name);
+                return elo == lo || (!elo.empty() && !lo.empty() &&
+                       (elo.find(lo) != std::wstring::npos || lo.find(elo) != std::wstring::npos));
+            });
+            if (!dup) merged.push_back(std::move(d));
+        }
+    }
+    if (merged.size() > 8) merged.resize(8);
+    s.bt_devices = std::move(merged);
     return s;
+}
+
+struct BatteryPowerMonitor::Impl {
+    HWND notify_hwnd = nullptr;
+    UINT notify_msg = 0;
+
+    mutable std::mutex mtx;
+    std::condition_variable cv;
+    bool stop = false;
+    bool enabled = false;
+    bool include_bt = true;
+    bool include_24g = true;
+    bool refresh_requested = false;
+    bool force_24g = false;
+    bool options_dirty = false;
+    BatteryPowerSnapshot latest{};
+    std::thread worker;
+
+    void RunLoop() noexcept {
+        uint64_t last_periph_ms = 0;
+        bool has_periph_poll = false;
+        std::vector<BatteryDeviceInfo> cached_periphs;
+
+        while (true) {
+            bool want_bt = true;
+            bool want_24g = true;
+            bool do_refresh = false;
+            bool do_force_24g = false;
+            bool opt_changed = false;
+            {
+                std::unique_lock<std::mutex> lk(mtx);
+                if (!enabled && !refresh_requested) {
+                    cv.wait(lk, [this] { return stop || enabled || refresh_requested; });
+                } else {
+                    cv.wait_for(lk, std::chrono::milliseconds(5000),
+                                [this] { return stop || refresh_requested || options_dirty; });
+                }
+                if (stop) break;
+                want_bt = include_bt;
+                want_24g = include_24g;
+                do_refresh = refresh_requested;
+                do_force_24g = force_24g;
+                opt_changed = options_dirty;
+                refresh_requested = false;
+                force_24g = false;
+                options_dirty = false;
+            }
+
+            const uint64_t now_ms = GetTickCount64();
+            const bool due_periph = !has_periph_poll || do_refresh || opt_changed ||
+                                    (now_ms - last_periph_ms >= 15000);
+            BatteryPowerSnapshot snap = SampleBatteryPower(due_periph && want_bt,
+                                                           due_periph && want_24g,
+                                                           do_force_24g);
+            if (due_periph) {
+                cached_periphs = snap.bt_devices;
+                last_periph_ms = now_ms;
+                has_periph_poll = true;
+            } else {
+                snap.bt_devices.clear();
+                for (const auto& d : cached_periphs) {
+                    const bool is_bt = (d.transport == BatteryTransport::Bluetooth);
+                    if ((is_bt && want_bt) || (!is_bt && want_24g)) {
+                        snap.bt_devices.push_back(d);
+                    }
+                }
+            }
+
+            bool notify = false;
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                if (!(latest == snap)) {
+                    latest = std::move(snap);
+                    notify = true;
+                }
+            }
+            if (notify && notify_hwnd && notify_msg && IsWindow(notify_hwnd)) {
+                PostMessageW(notify_hwnd, notify_msg, 0, 0);
+            }
+        }
+    }
+};
+
+BatteryPowerMonitor::BatteryPowerMonitor() : impl_(std::make_unique<Impl>()) {}
+BatteryPowerMonitor::~BatteryPowerMonitor() { Stop(); }
+
+void BatteryPowerMonitor::Start(HWND notify_hwnd, UINT notify_msg) {
+    if (!impl_) return;
+    Stop();
+    impl_->notify_hwnd = notify_hwnd;
+    impl_->notify_msg = notify_msg;
+    impl_->stop = false;
+    impl_->worker = std::thread([this]() { impl_->RunLoop(); });
+}
+
+void BatteryPowerMonitor::Stop() noexcept {
+    if (!impl_) return;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mtx);
+        impl_->stop = true;
+    }
+    impl_->cv.notify_all();
+    if (impl_->worker.joinable()) impl_->worker.join();
+}
+
+void BatteryPowerMonitor::SetEnabled(bool enabled) noexcept {
+    if (!impl_) return;
+    bool wake = false;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mtx);
+        if (impl_->enabled != enabled) {
+            impl_->enabled = enabled;
+            if (enabled) impl_->refresh_requested = true;
+            wake = true;
+        }
+    }
+    if (wake) impl_->cv.notify_all();
+}
+
+void BatteryPowerMonitor::SetPeripheralOptions(bool include_bt, bool include_24g) noexcept {
+    if (!impl_) return;
+    bool wake = false;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mtx);
+        if (impl_->include_bt != include_bt || impl_->include_24g != include_24g) {
+            impl_->include_bt = include_bt;
+            impl_->include_24g = include_24g;
+            impl_->options_dirty = true;
+            wake = true;
+        }
+    }
+    if (wake) impl_->cv.notify_all();
+}
+
+void BatteryPowerMonitor::RequestRefresh(bool force_24g) noexcept {
+    if (!impl_) return;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mtx);
+        impl_->refresh_requested = true;
+        if (force_24g) impl_->force_24g = true;
+    }
+    impl_->cv.notify_all();
+}
+
+BatteryPowerSnapshot BatteryPowerMonitor::Snapshot() const {
+    if (!impl_) return {};
+    std::lock_guard<std::mutex> lk(impl_->mtx);
+    return impl_->latest;
 }
 
 // ---------------------------------------------------------------------------

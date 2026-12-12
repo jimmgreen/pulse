@@ -167,6 +167,7 @@ std::vector<std::pair<std::string, std::string>> WidgetUiStates(const WidgetPref
     }
     case 6:
         out.emplace_back("w_bt", tf(w.battery_bluetooth));
+        out.emplace_back("w_24g", tf(w.battery_wireless_24g));
         out.emplace_back("w_low", w.battery_low_pct <= 10 ? "0" : w.battery_low_pct <= 15 ? "1" : w.battery_low_pct <= 20 ? "2" : "3");
         break;
     default:
@@ -235,6 +236,8 @@ bool ApplyWidgetUiState(std::string_view k, std::string_view v, WidgetPrefs& w, 
         w.chime = on;
     } else if (k == "w_bt" && is_bool) {
         w.battery_bluetooth = on;
+    } else if (k == "w_24g" && is_bool) {
+        w.battery_wireless_24g = on;
     } else if (k == "w_low" && n >= 0 && n <= 3) {
         w.battery_low_pct = static_cast<uint8_t>(n == 0 ? 10 : n == 1 ? 15 : n == 2 ? 20 : 30);
     } else if (k == "w_cover" && is_bool) {
@@ -1273,6 +1276,8 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
         break;
     case 6:
         per_widget.push_back(srow("w-bt", "bluetooth", "显示蓝牙设备", "耳机、鼠标、键盘等会报告电量的设备", {make_switch("w-bt-sw", "w_bt")}));
+        per_widget.push_back(srow("w-24g", "wireless", "显示 2.4G 无线外设", "雷蛇、飞智等 2.4G 接收器鼠标、耳机和手柄",
+                                  {make_switch("w-24g-sw", "w_24g")}));
         per_widget.push_back(srow("w-low", "battery", "低电量提醒线", "低于这个电量时圆环变红",
                                   {make_slider("w-low-slider", "w_low", {"10%", "15%", "20%", "30%"}, 240)}));
         break;

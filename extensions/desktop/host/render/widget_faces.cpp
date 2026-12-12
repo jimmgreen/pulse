@@ -54,6 +54,9 @@ PULSE_ICON(kIcoMouse, {"M12 3.5a5.5 5.5 0 0 1 5.5 5.5v6a5.5 5.5 0 0 1-11 0V9A5.5
 PULSE_ICON(kIcoKeyboard, {"M4.5 6.5h15a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z", false, 1.8f},
            {"M6 10h.01M9.3 10h.01M12.6 10h.01M15.9 10h.01M18 10h.01M8 14h8", false, 1.9f})
 PULSE_ICON(kIcoBluetooth, {"M7 7.5l10 9-5 4.5V3l5 4.5-10 9", false, 1.8f})
+PULSE_ICON(kIcoGamepad, {"M6.5 8.5h11a3.5 3.5 0 0 1 3.4 2.7l.9 4.3a2.4 2.4 0 0 1-4.1 2.1l-2.1-2.1h-7.2l-2.1 2.1a2.4 2.4 0 0 1-4.1-2.1l.9-4.3A3.5 3.5 0 0 1 6.5 8.5z", false, 1.7f},
+           {"M8.5 11v3M7 12.5h3", false, 1.7f},
+           {"M15.5 11.4h.01M17.1 12.8h.01", false, 2.0f})
 PULSE_ICON(kIcoPlug, {"M9 3v4.5M15 3v4.5M6.5 7.5h11v3.5a5.5 5.5 0 0 1-11 0V7.5zM12 16.5V21", false, 1.8f})
 PULSE_ICON(kIcoBolt, {"M13.2 2.5 5.4 13.1h5.6l-1.2 8.4 7.8-10.6H12l1.2-8.4z", true, 0})
 PULSE_ICON(kIcoCheck, {"M6 12.5l4 4 8-9", false, 2.4f})
@@ -905,15 +908,26 @@ private:
     struct Device { const IconDef* icon; std::wstring name; int pct; bool charging; bool ac; };
     std::vector<Device> Devices() {
         const auto& B = live_.battery;
-        std::vector<Device> out;
-        if (B.has_battery) out.push_back({&kIcoLaptop, L"这台电脑", B.battery_pct, B.charging, false});
-        else out.push_back({&kIcoPlug, L"交流电源", -1, false, true});
-        if (set_.widgets.battery_bluetooth) {
-            for (const auto& d : B.bt_devices) {
-                const IconDef* ic = d.kind == 1 ? &kIcoPhones : d.kind == 2 ? &kIcoMouse : d.kind == 3 ? &kIcoKeyboard : &kIcoBluetooth;
-                out.push_back({ic, d.name, d.percent, false, false});
+        std::vector<Device> periphs;
+        for (const auto& d : B.bt_devices) {
+            const bool is_bt = (d.transport == live::BatteryTransport::Bluetooth);
+            if ((is_bt && !set_.widgets.battery_bluetooth) || (!is_bt && !set_.widgets.battery_wireless_24g)) {
+                continue;
             }
+            const IconDef* ic = d.kind == 1 ? &kIcoPhones
+                              : d.kind == 2 ? &kIcoMouse
+                              : d.kind == 3 ? &kIcoKeyboard
+                              : d.kind == 4 ? &kIcoGamepad
+                                            : &kIcoBluetooth;
+            periphs.push_back({ic, d.name, d.percent, d.charging, false});
         }
+        std::vector<Device> out;
+        if (B.has_battery) {
+            out.push_back({&kIcoLaptop, L"这台电脑", B.battery_pct, B.charging, false});
+        } else if (periphs.empty()) {
+            out.push_back({&kIcoPlug, L"交流电源", -1, false, true});
+        }
+        for (auto& p : periphs) out.push_back(std::move(p));
         return out;
     }
     uint32_t BatteryColor(const Device& d) const {
@@ -935,8 +949,17 @@ private:
             if (d.ac) return std::wstring(L"电源");
             return std::to_wstring(std::max(0, d.pct)) + L"%";
         };
+        // On desktop PCs with wireless peripherals, 1x1 and 2x1 hero slot prioritizes the lowest-battery device.
+        auto hero_index = [&]() -> size_t {
+            if (B.has_battery || devs.size() <= 1) return 0;
+            size_t best = 0;
+            for (size_t i = 1; i < devs.size(); ++i) {
+                if (!devs[i].ac && (devs[best].ac || devs[i].pct < devs[best].pct)) best = i;
+            }
+            return best;
+        };
         if (cols_ == 1) {
-            const auto& d = devs.front();
+            const auto& d = devs[hero_index()];
             if (d.ac) {
                 Icon(kIcoPlug, Box(L0 + 13.0f, T0 + 13.0f, 26.0f), ink_.pri);
                 Body(L"交流电源", L0, rc_.bottom - pad_ - 15.0f, w_ - pad_ * 2.0f);
@@ -955,7 +978,8 @@ private:
             return;
         }
         if (rows_ == 1) {
-            const auto& d = devs.front();
+            const size_t hi = hero_index();
+            const auto& d = devs[hi];
             ring_dev(d, L0 + 32.0f, cy, 30.0f);
             const float x = L0 + 76.0f;
             if (d.ac) {
@@ -963,8 +987,8 @@ private:
                 Caption(B.power_plan, x, cy + 14.0f, Rr - x);
             } else {
                 Hero(pct_text(d), 32.0f, x, cy + 6.0f, Rr - x);
-                std::wstring sub = d.charging ? L"正在充电" : L"";
-                if (!d.charging && B.remaining_min > 0) {
+                std::wstring sub = d.charging ? L"正在充电" : (!B.has_battery ? d.name : L"");
+                if (B.has_battery && !d.charging && B.remaining_min > 0) {
                     wchar_t b[48]{};
                     std::swprintf(b, 48, L"剩余 %d 小时 %d 分", B.remaining_min / 60, B.remaining_min % 60);
                     sub = b;
@@ -972,11 +996,15 @@ private:
                 Caption(sub, x, cy + 22.0f, Rr - x);
             }
             if (cols_ >= 4 && devs.size() > 1) {
+                std::vector<const Device*> rest;
+                for (size_t i = 0; i < devs.size(); ++i) {
+                    if (i != hi) rest.push_back(&devs[i]);
+                }
                 const float rx0 = rc_.left + w_ * 0.5f;
-                const size_t n = std::min<size_t>(devs.size() - 1, 3);
+                const size_t n = std::min<size_t>(rest.size(), 3);
                 const float colw = (Rr - rx0) / static_cast<float>(n);
                 for (size_t i = 0; i < n; ++i) {
-                    const auto& e = devs[i + 1];
+                    const auto& e = *rest[i];
                     const float ex = rx0 + colw * (static_cast<float>(i) + 0.5f);
                     ring_dev(e, ex, cy - 9.0f, 21.0f);
                     Caption(pct_text(e), ex, cy + 32.0f, colw, Align::Center, ink_.pri);
@@ -1010,12 +1038,13 @@ private:
             if (y + row_h > rc_.bottom - pad_ - 18.0f) break;
             const float ry = y + row_h * 0.5f;
             Icon(*d.icon, Box(L0 + 10.0f, ry, 20.0f), ink_.pri);
-            Body(d.name, L0 + 32.0f, ry + 5.0f, 90.0f);
+            Body(d.name, L0 + 32.0f, ry + 5.0f, 114.0f);
             if (d.ac) {
-                Caption(B.power_plan, L0 + 130.0f, ry + 4.0f, Rr - L0 - 130.0f);
+                Caption(B.power_plan, L0 + 150.0f, ry + 4.0f, Rr - L0 - 150.0f);
             } else {
-                Bar(L0 + 130.0f, ry - 3.0f, Rr - L0 - 130.0f - 52.0f, 6.0f, d.pct / 100.0f, BatteryColor(d));
-                Body(pct_text(d), Rr, ry + 5.0f, 50.0f, Align::Right);
+                Bar(L0 + 150.0f, ry - 3.0f, Rr - L0 - 150.0f - 54.0f, 6.0f, d.pct / 100.0f, BatteryColor(d));
+                const std::wstring val = d.charging ? (L"⚡" + pct_text(d)) : pct_text(d);
+                Body(val, Rr, ry + 5.0f, 52.0f, Align::Right);
             }
             y += row_h;
         }

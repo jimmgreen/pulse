@@ -228,7 +228,7 @@ void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapsh
         break;
     }
     case DockPanelKind::Bluetooth: {
-        const int n = std::max(1, static_cast<int>(std::min<size_t>(snap.bt_devices.size(), 6)));
+        const int n = std::max(1, static_cast<int>(std::min<size_t>(snap.bt_devices.size(), 8)));
         out_h = 56 + n * 42 + 46;
         break;
     }
@@ -838,15 +838,15 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
     }
 
     case DockPanelKind::Bluetooth: {
-        text(L"蓝牙", fmt_body_semi_.Get(), 16.0f, 14.0f, 140.0f, 36.0f, pri);
-        text(snap.bt_enabled ? L"已开启" : L"未开启", fmt_small_right_.Get(), 140.0f, 16.0f, w - 16.0f, 34.0f,
+        text(L"蓝牙与外设", fmt_body_semi_.Get(), 16.0f, 14.0f, 140.0f, 36.0f, pri);
+        text(snap.bt_enabled ? L"已开启" : L"蓝牙未开启", fmt_small_right_.Get(), 140.0f, 16.0f, w - 16.0f, 34.0f,
              snap.bt_enabled ? accent_argb_ : sec);
         hline(44.0f);
 
         float y = 52.0f;
-        const size_t n = std::min<size_t>(snap.bt_devices.size(), 6);
+        const size_t n = std::min<size_t>(snap.bt_devices.size(), 8);
         if (n == 0) {
-            centered(L"暂无已配对的蓝牙设备", fmt_small_.Get(), 16.0f, y + 8.0f, w - 16.0f, y + 34.0f, sec);
+            centered(L"暂无已连接的蓝牙或 2.4G 设备", fmt_small_.Get(), 16.0f, y + 8.0f, w - 16.0f, y + 34.0f, sec);
         } else {
             for (size_t i = 0; i < n; ++i) {
                 const auto& d = snap.bt_devices[i];
@@ -854,15 +854,21 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
                 if (d.connected) {
                     dc->FillRoundedRectangle(D2D1::RoundedRect(r, 9.0f, 9.0f), Brush(dc, chip_bg));
                 }
-                const wchar_t* badge = (d.kind == 1) ? L"耳" : (d.kind == 2) ? L"鼠" : (d.kind == 3) ? L"键" : L"蓝";
+                const wchar_t* badge = (d.kind == 1) ? L"耳" : (d.kind == 2) ? L"鼠" : (d.kind == 3) ? L"键" : (d.kind == 4) ? L"柄" : L"蓝";
                 dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 16.0f, oy + y + 7.0f, ox + 40.0f, oy + y + 31.0f), 7.0f, 7.0f),
                                          Brush(dc, d.connected ? accent_argb_ : chip_bg, d.connected ? 0.24f : 1.0f));
                 centered(badge, fmt_small_.Get(), 16.0f, y + 10.0f, 40.0f, y + 29.0f, d.connected ? accent_argb_ : sec);
-                text(d.name, fmt_body_.Get(), 48.0f, y + 4.0f, w - 68.0f, y + 22.0f, pri);
-                text(d.connected ? L"已连接" : L"已配对", fmt_small_.Get(), 48.0f, y + 21.0f, w - 68.0f, y + 37.0f, sec);
+                text(d.name, fmt_body_.Get(), 48.0f, y + 4.0f, w - 72.0f, y + 22.0f, pri);
+                const wchar_t* sub = (d.transport == live::BatteryTransport::Wireless24G)
+                    ? (d.charging ? L"2.4G · 充电中" : L"2.4G · 已连接")
+                    : (d.charging ? L"蓝牙 · 充电中" : (d.connected ? L"已连接" : L"已配对"));
+                text(sub, fmt_small_.Get(), 48.0f, y + 21.0f, w - 72.0f, y + 37.0f, sec);
                 if (d.battery_pct >= 0) {
-                    const uint32_t bc = (d.battery_pct <= static_cast<int>(dock_panel_battery_low_pct_)) ? 0xFFFF453Au : pri;
-                    text(std::to_wstring(d.battery_pct) + L"%", fmt_small_right_.Get(), w - 64.0f, y + 11.0f, w - 16.0f, y + 29.0f, bc);
+                    const uint32_t bc = d.charging ? 0xFF30D158u
+                                      : ((d.battery_pct <= static_cast<int>(dock_panel_battery_low_pct_)) ? 0xFFFF453Au : pri);
+                    const std::wstring pct_s = d.charging ? (L"⚡" + std::to_wstring(d.battery_pct) + L"%")
+                                                          : (std::to_wstring(d.battery_pct) + L"%");
+                    text(pct_s, fmt_small_right_.Get(), w - 72.0f, y + 11.0f, w - 16.0f, y + 29.0f, bc);
                 }
                 y += 42.0f;
             }

@@ -74,7 +74,11 @@ bool DesktopOverlayController::OpenWidgetDetail(const RECT& anchor_screen_rc, co
     if (detail_.kind == model::TileKind::System) { w = 348; h = 412; }
     if (detail_.kind == model::TileKind::Clock) { w = 336; h = 300; }
     if (detail_.kind == model::TileKind::Countdown) { w = 348; h = 360; }
-    if (detail_.kind == model::TileKind::Battery) { w = 348; h = 356; }
+    if (detail_.kind == model::TileKind::Battery) {
+        const size_t n_bat = std::clamp<size_t>(detail_.battery.bt_devices.size(), 1, 6);
+        w = 348;
+        h = 162 + static_cast<int>(n_bat) * 44 + 62;
+    }
     if (detail_.kind == model::TileKind::DiskRing) {
         w = 336;
         h = 70 + 54 * static_cast<int>(std::clamp<size_t>(detail_.drives.size(), 1, 6)) + 56;
@@ -553,18 +557,22 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
         text(pc_title, fmt_body_semi_.Get(), 96.0f, 62.0f, w - 28.0f, 84.0f, pri);
         text(up_buf, fmt_small_.Get(), 96.0f, 86.0f, w - 28.0f, 108.0f, sec);
 
-        text(L"已连接的蓝牙设备电量", fmt_small_.Get(), 20.0f, 138.0f, w - 20.0f, 156.0f, sec);
+        text(L"已连接的无线外设电量", fmt_small_.Get(), 20.0f, 138.0f, w - 20.0f, 156.0f, sec);
         float ry = 162.0f;
         if (bt.bt_devices.empty()) {
             const D2D1_RECT_F empty_rc = D2D1::RectF(ox + 18.0f, oy + ry, ox + w - 18.0f, oy + ry + 52.0f);
             render::DrawTahoeGlassCard(dc, Brush(dc, 0xFFFFFFFFu), empty_rc, 10.0f, dark_mode_);
-            text(L"未检测到上报电量的蓝牙外设", fmt_small_.Get(), 30.0f, ry + 16.0f, w - 30.0f, ry + 36.0f, sec);
+            text(L"未检测到上报电量的蓝牙或 2.4G 外设", fmt_small_.Get(), 30.0f, ry + 16.0f, w - 30.0f, ry + 36.0f, sec);
         } else {
-            for (size_t i = 0; i < bt.bt_devices.size() && i < 3; ++i) {
+            for (size_t i = 0; i < bt.bt_devices.size() && i < 6 && ry + 36.0f <= h - 54.0f; ++i) {
                 const auto& d = bt.bt_devices[i];
-                const uint32_t dc_col = d.percent < 20 ? col_low : (d.percent < 35 ? col_warn : col_ok);
-                text(d.name, fmt_body_.Get(), 20.0f, ry, w - 76.0f, ry + 20.0f, pri);
-                text(std::to_wstring(d.percent) + L"%", fmt_small_right_.Get(), w - 74.0f, ry + 1.0f, w - 20.0f, ry + 19.0f, dc_col);
+                const uint32_t dc_col = d.charging ? col_ok : (d.percent < 20 ? col_low : (d.percent < 35 ? col_warn : col_ok));
+                std::wstring right_lbl;
+                if (d.transport == live::BatteryTransport::Wireless24G) right_lbl += L"2.4G · ";
+                if (d.charging) right_lbl += L"⚡";
+                right_lbl += std::to_wstring(d.percent) + L"%";
+                text(d.name, fmt_body_.Get(), 20.0f, ry, w - 118.0f, ry + 20.0f, pri);
+                text(right_lbl, fmt_small_right_.Get(), w - 116.0f, ry + 1.0f, w - 20.0f, ry + 19.0f, dc_col);
                 const float bx0 = ox + 20.0f, bx1 = ox + w - 20.0f;
                 dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 24.0f, bx1, oy + ry + 30.0f), 3.0f, 3.0f), Brush(dc, track));
                 const float fill = bx0 + (bx1 - bx0) * std::clamp(static_cast<float>(d.percent) / 100.0f, 0.0f, 1.0f);

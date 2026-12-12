@@ -71,6 +71,8 @@ struct DockBluetoothDevice {
     uint8_t kind = 0;          // 0=generic, 1=audio/headset, 2=mouse, 3=keyboard, 4=controller
     bool connected = false;
     uint64_t address = 0;
+    bool charging = false;
+    BatteryTransport transport = BatteryTransport::Bluetooth;
     bool operator==(const DockBluetoothDevice&) const noexcept = default;
 };
 
@@ -172,6 +174,7 @@ public:
     void Stop() noexcept;
     void SetEnabled(bool enabled) noexcept;
     void SetClock24h(bool clock_24h) noexcept;
+    void SetPeripheralOptions(bool include_bt, bool include_24g) noexcept;
     void SetPinnedTrayKeys(const std::vector<std::wstring>& keys);
     void SetForegroundHint(HWND hwnd) noexcept;
     void RequestRefresh(bool include_slow = true) noexcept;

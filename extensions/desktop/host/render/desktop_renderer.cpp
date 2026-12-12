@@ -8473,13 +8473,16 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
 
         if (tile.size.cols == 2) {
             if (!snap.bt_devices.empty()) {
-                // Apple Batteries 2x2 multi-ring layout (PC + up to 3 Bluetooth peripherals)
+                // Apple Batteries 2x2 multi-ring layout (PC when on battery + up to 4 peripherals on desktop AC)
                 struct Slot { std::wstring name; int p; uint32_t c; };
                 std::vector<Slot> slots;
-                slots.push_back({L"本机", pct, col_bat});
+                if (snap.has_battery) {
+                    slots.push_back({L"本机", pct, col_bat});
+                }
                 for (size_t i = 0; i < snap.bt_devices.size() && slots.size() < 4; ++i) {
                     const auto& d = snap.bt_devices[i];
-                    const uint32_t dc = d.percent <= 20 ? col_red : (d.percent <= 40 ? col_disk : col_cpu);
+                    const uint32_t dc = d.charging ? col_mem
+                                      : (d.percent <= 20 ? col_red : (d.percent <= 40 ? col_disk : col_cpu));
                     slots.push_back({d.name, std::clamp(d.percent, 0, 100), dc});
                 }
                 for (size_t si = 0; si < slots.size(); ++si) {
@@ -8535,7 +8538,7 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
 
         const D2D1_RECT_F right_card = D2D1::RectF(split_x + 8.0f, rect.top + 14.0f, rect.right - 14.0f, rect.bottom - 14.0f);
         DrawTahoeGlassCard(d2d_dc_.Get(), Brush(0xFFFFFFFFu), right_card, 14.0f, dark);
-        draw_text(snap.bt_devices.empty() ? L"电源与外设" : L"蓝牙设备电量", fmt_tile_hdr_.Get(),
+        draw_text(snap.bt_devices.empty() ? L"电源与外设" : L"外设设备电量", fmt_tile_hdr_.Get(),
                   D2D1::RectF(right_card.left + 12.0f, right_card.top + 10.0f, right_card.right - 40.0f, right_card.top + 28.0f), text_pri);
         if (!snap.bt_devices.empty()) {
             const size_t n = std::min<size_t>(snap.bt_devices.size(), 3u);
@@ -8543,11 +8546,11 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
             for (size_t di = 0; di < n; ++di) {
                 const auto& d = snap.bt_devices[di];
                 const float ry = right_card.top + 36.0f + static_cast<float>(di) * rh_item;
-                const uint32_t dc = d.percent <= 20 ? col_red : (d.percent <= 40 ? col_disk : col_mem);
+                const uint32_t dc = d.charging ? col_mem : (d.percent <= 20 ? col_red : (d.percent <= 40 ? col_disk : col_mem));
                 draw_text(d.name, fmt_caption_.Get(),
                           D2D1::RectF(right_card.left + 12.0f, ry, right_card.right - 52.0f, ry + 18.0f), text_pri);
-                draw_text(std::to_wstring(d.percent) + L"%", fmt_clock_num_.Get(),
-                          D2D1::RectF(right_card.right - 50.0f, ry, right_card.right - 12.0f, ry + 18.0f), dc, 1.0f, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                draw_text((d.charging ? L"⚡" : L"") + std::to_wstring(d.percent) + L"%", fmt_clock_num_.Get(),
+                          D2D1::RectF(right_card.right - 56.0f, ry, right_card.right - 12.0f, ry + 18.0f), dc, 1.0f, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 const D2D1_RECT_F bar = D2D1::RectF(right_card.left + 12.0f, ry + 22.0f, right_card.right - 12.0f, ry + 28.0f);
                 d2d_dc_->FillRoundedRectangle(D2D1::RoundedRect(bar, 3.0f, 3.0f), Brush(dark ? 0x1EFFFFFFu : 0x14000000u));
                 const float fw = std::max(6.0f, (bar.right - bar.left) * std::clamp(static_cast<float>(d.percent) / 100.0f, 0.0f, 1.0f));
@@ -8557,7 +8560,7 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
             const std::pair<const wchar_t*, std::wstring> rows[3] = {
                 {L"电源计划", snap.power_plan.empty() ? L"平衡" : snap.power_plan},
                 {L"供电状态", snap.power_saver ? L"节电模式已开启" : (snap.ac_online ? L"交流电源供电" : L"电池供电中")},
-                {L"蓝牙外设", L"未检测到上报电量的设备"},
+                {L"无线外设", L"未检测到上报电量的设备"},
             };
             for (int ri = 0; ri < 3; ++ri) {
                 const float ry = right_card.top + 42.0f + ri * 42.0f;
