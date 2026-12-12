@@ -1763,7 +1763,8 @@ bool ParseSonixHfdInfoResponse(const uint8_t* raw, size_t len,
     if (level == 0 || level > 100) return false;
 
     out_pct = static_cast<int>(level);
-    out_charging = (p[26] == 0x02);
+    // Live-verified on Sonix/HFD (0C45:FEFE): p[26] = 0x00 discharging, 0x01 charging, 0x02 full/charging.
+    out_charging = (p[26] == 0x01 || p[26] == 0x02);
     if (out_inner_vid) *out_inner_vid = static_cast<uint16_t>((static_cast<uint16_t>(p[11]) << 8) | p[12]);
     if (out_inner_pid) *out_inner_pid = static_cast<uint16_t>((static_cast<uint16_t>(p[13]) << 8) | p[14]);
     return true;

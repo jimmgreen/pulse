@@ -153,27 +153,31 @@ void TestSonixHfdKeyboardProtocol() {
     Check(req[0] == 0x00 && req[1] == 0xAA && req[2] == 0x10 && req[3] == 0x18 && req[32] == 0xD2,
           "Sonix/HFD AA 10 18 request header and checksum");
 
-    // Live verified 1stPlayer NEO180 (0C45:FEFE) response: 74% (0x4A), internal ID 0C45:0C06
-    const uint8_t live_rx[33] = {
+    // Live verified 1stPlayer NEO180 (0C45:FEFE) response while charging: 75% (0x4B), p[26]=0x01 charging, internal ID 0C45:0C06
+    const uint8_t live_chg_rx[33] = {
         0x00, 0x55, 0x10, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00,
         0x0C, 0x45, 0x0C, 0x06, 0x80, 0x13, 0x01, 0xFF, 0xFF, 0x08, 0x00, 0x27,
-        0x00, 0x02, 0x4A, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00
+        0x00, 0x02, 0x4B, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00
     };
     int pct = -1;
-    bool chg = true;
+    bool chg = false;
     uint16_t ivid = 0, ipid = 0;
-    Check(ParseSonixHfdInfoResponse(live_rx, sizeof(live_rx), pct, chg, &ivid, &ipid) &&
-              pct == 74 && !chg && ivid == 0x0C45 && ipid == 0x0C06,
-          "Sonix/HFD live NEO180 response parses 74% discharging and internal ID 0C45:0C06");
+    Check(ParseSonixHfdInfoResponse(live_chg_rx, sizeof(live_chg_rx), pct, chg, &ivid, &ipid) &&
+              pct == 75 && chg && ivid == 0x0C45 && ipid == 0x0C06,
+          "Sonix/HFD live NEO180 response parses 75% charging (p[26]=0x01) and internal ID 0C45:0C06");
 
-    uint8_t chg_rx[33]{};
-    std::memcpy(chg_rx, live_rx, sizeof(live_rx));
-    chg_rx[27] = 0x02;
-    Check(ParseSonixHfdInfoResponse(chg_rx, sizeof(chg_rx), pct, chg) && pct == 74 && chg,
+    uint8_t disch_rx[33]{};
+    std::memcpy(disch_rx, live_chg_rx, sizeof(live_chg_rx));
+    disch_rx[27] = 0x00; // live-verified unplugged state
+    Check(ParseSonixHfdInfoResponse(disch_rx, sizeof(disch_rx), pct, chg) && pct == 75 && !chg,
+          "Sonix/HFD status=0x00 parses as discharging");
+
+    disch_rx[27] = 0x02; // full/charging on other firmware revisions
+    Check(ParseSonixHfdInfoResponse(disch_rx, sizeof(disch_rx), pct, chg) && pct == 75 && chg,
           "Sonix/HFD status=0x02 parses as charging");
 
-    chg_rx[26] = 0x00;
-    Check(!ParseSonixHfdInfoResponse(chg_rx, sizeof(chg_rx), pct, chg),
+    disch_rx[26] = 0x00;
+    Check(!ParseSonixHfdInfoResponse(disch_rx, sizeof(disch_rx), pct, chg),
           "Sonix/HFD level=0 rejected as sleeping/offline");
 
     uint8_t nat_req[33]{};
