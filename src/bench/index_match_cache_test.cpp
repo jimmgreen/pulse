@@ -1,4 +1,5 @@
 #include "../index/index_engine.h"
+#include <shlwapi.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -6,11 +7,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <new>
+#include <numeric>
+#include <random>
 #include <string_view>
 
 namespace {
 thread_local bool count_allocations = false;
 thread_local size_t allocation_calls = 0, allocation_bytes = 0;
+std::atomic<bool> measuring_scan{false};
+std::atomic<size_t> large_scan_bytes{0};
 int failures = 0;
 void Check(bool ok, const char* label) {
     std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
@@ -63,6 +68,15 @@ struct EngineTestAccess {
         return engine.cache_set_.ids.size() * sizeof(int32_t) + engine.cache_set_.bits.size() * sizeof(uint64_t);
     }
     static bool Dense(const Engine& engine) { return engine.cache_set_.dense; }
+    static int32_t Resolve(const Engine& engine, const std::wstring& path) {
+        return engine.ResolvePathLocked(path);
+    }
+    static bool Trim(Engine& engine) {
+        engine.last_search_tick_ = GetTickCount64() - 31000;
+        engine.TrimIdleMemory();
+        return !engine.cache_epoch_ && !engine.cache_set_.ids.capacity() && !engine.cache_set_.bits.capacity() &&
+               !engine.cache_order_.capacity() && !engine.cache_parents_.capacity();
+    }
     static void MoveFirstToHidden(Engine& engine, int hidden) {
         const auto node = engine.NodeAt(2);
         const std::wstring name(engine.NameOf(2));
@@ -120,6 +134,37 @@ void Regression(Engine& engine, int files) {
         }
     }
     Check(slices, "Index ascending/descending pages equal independent full-order slices including SIZE_MAX offset");
+    if (files > 16384 && slices) {
+        bool deep = true;
+        std::vector<size_t> order(full_result.hits.size());
+        // The generated names have a fixed-width increasing number. Every third
+        // name has a shorter Chinese suffix and ranks ahead of the longer ones.
+        for (auto sort : {ResultSort::Index, ResultSort::Size, ResultSort::Mtime}) {
+            std::iota(order.begin(), order.end(), size_t{0});
+            const auto key = [&](size_t i) {
+                if (sort == ResultSort::Index) return uint64_t(i % 3 != 0);
+                return sort == ResultSort::Size ? full_result.hits[i].size : full_result.hits[i].mtime;
+            };
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return key(a) < key(b); });
+            for (bool reverse : {false, true}) {
+                if (reverse) std::reverse(order.begin(), order.end());
+                for (int pos : {8189, 8192, files / 2 - 4, files / 2 + 1, files - 44, files - 1}) {
+                    Query page = q;
+                    page.rank = sort == ResultSort::Index;
+                    page.sort = sort;
+                    page.sort_desc = reverse;
+                    page.offset = static_cast<size_t>(pos);
+                    SearchResult expected;
+                    expected.total = order.size();
+                    for (size_t i = page.offset; i < order.size() && expected.hits.size() < page.limit; ++i)
+                        expected.hits.push_back(full_result.hits[order[i]]);
+                    deep &= Same(engine.Search(page), expected);
+                }
+                if (sort == ResultSort::Index) break;
+            }
+        }
+        Check(deep, "deep pages equal stable independent ranks and numeric sorts on both sides of half");
+    }
     bool pages = true;
     for (auto sort : {ResultSort::Index, ResultSort::Name, ResultSort::Size, ResultSort::Mtime}) {
         for (bool descending : {false, true}) {
@@ -170,6 +215,8 @@ uint64_t Hash(const SearchResult& result) {
     for (const auto& hit : result.hits) for (wchar_t ch : hit.path) hash = (hash ^ ch) * 1099511628211ull;
     return hash;
 }
+#include "index_search_properties.inl"
+
 void Performance(Engine& engine, int files) {
     for (const auto* mode : {"count", "index", "index_desc", "name", "rank"}) {
         Query q; q.needle = L"match"; q.rank = std::string_view(mode) == "rank";
@@ -199,6 +246,8 @@ void Performance(Engine& engine, int files) {
 }
 }
 void* operator new(size_t bytes) {
+    if (bytes >= 32768 && measuring_scan.load(std::memory_order_relaxed))
+        large_scan_bytes.fetch_add(bytes, std::memory_order_relaxed);
     if (count_allocations) { ++allocation_calls; allocation_bytes += bytes; }
     if (void* p = std::malloc(bytes ? bytes : 1)) return p;
     throw std::bad_alloc();
@@ -211,15 +260,26 @@ void operator delete[](void* p, size_t) noexcept { std::free(p); }
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
     const bool perf = argc > 1 && std::string_view(argv[1]) == "--perf";
+    const bool matrix = argc > 1 && std::string_view(argv[1]) == "--matrix";
+    if (argc > 1 && std::string_view(argv[1]) == "--properties") {
+        SearchProperties();
+        std::printf("Failures: %d\n", failures);
+        return failures ? 1 : 0;
+    }
     const auto root = fs::absolute(fs::path(L"bench_data") /
         (L"match_cache_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64())));
     if (!fs::create_directory(root)) return 2;
-    for (int files : perf ? std::vector<int>{50000, 200000} : std::vector<int>{4096, 70000}) {
+    for (int files : matrix ? std::vector<int>{262144} :
+                     perf ? std::vector<int>{50000, 200000} : std::vector<int>{4096, 70000}) {
         pulse::index::Engine engine;
+        const auto start = std::chrono::steady_clock::now();
         const bool ready = pulse::index::EngineTestAccess::Fixture(engine, (root / (std::to_wstring(files) + L".bin")).wstring(), files);
+        if (matrix) std::printf("files=%d build_map_pinyin_ms=%.3f\n", files,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         Check(ready, "owned mapped index fixture ready with pinyin settled, no service");
         if (ready) {
-            if (perf) Performance(engine, files);
+            if (matrix) MeasureSearch(engine, files);
+            else if (perf) Performance(engine, files);
             else Regression(engine, files);
         }
     }

@@ -281,9 +281,6 @@ private:
         const DiskFrn* frns = nullptr;
         uint32_t nfrn = 0;
         const int32_t* child_order = nullptr;
-        const int32_t* name_order = nullptr;
-        const int32_t* size_order = nullptr;
-        const int32_t* mtime_order = nullptr;
         const uint32_t* prefix1_start = nullptr; // 65537 entries
         const int32_t* prefix1_ids = nullptr;
         bool prefix1_all_chars = false;
@@ -345,17 +342,25 @@ private:
         void Begin(int32_t n);
         void Add(int32_t i);
         template <class Fn>
-        void ForEach(Fn fn) const {
+        void Visit(Fn fn, bool reverse = false, size_t skip = 0) const {
             if (!dense) {
-                for (int32_t id : ids) fn(id);
+                for (size_t i = skip; i < ids.size(); ++i)
+                    if (!fn(ids[reverse ? ids.size() - 1 - i : i])) break;
                 return;
             }
-            for (size_t w = 0; w < bits.size(); ++w) {
+            for (size_t word = 0; word < bits.size(); ++word) {
+                const size_t w = reverse ? bits.size() - 1 - word : word;
                 uint64_t x = bits[w];
+                if (skip) {
+                    const size_t count = std::popcount(x);
+                    if (skip >= count) { skip -= count; continue; }
+                }
                 while (x) {
-                    const unsigned b = static_cast<unsigned>(std::countr_zero(x));
-                    fn(static_cast<int32_t>(w * 64 + b));
-                    x &= x - 1;
+                    const int b = reverse ? 63 - std::countl_zero(x) : std::countr_zero(x);
+                    if (skip) --skip;
+                    else if (!fn(static_cast<int32_t>(w * 64 + b))) return;
+                    if (reverse) x &= ~(uint64_t{1} << b);
+                    else x &= x - 1;
                 }
             }
         }
@@ -422,9 +427,6 @@ private:
                              bool folders_only, bool use_attrs,
                              const MatchSet& prev, MatchSet& out,
                              const std::atomic<uint32_t>* latest, uint32_t expected) const;
-    void SortIdsLocked(std::vector<int32_t>& ids, ResultSort sort, bool desc) const;
-    void PartialSortPage(std::vector<int32_t>& ids, size_t offset, size_t limit,
-                         ResultSort sort, bool desc) const;
 
     struct WalkWatch;
     struct WalkWatchIo {
@@ -606,6 +608,9 @@ private:
     mutable ResultSort cache_sort_ = ResultSort::Index;
     mutable bool cache_sort_desc_ = false;
     mutable MatchSet cache_set_;
+    // Both describe the unfiltered set. Never cache a caller's permission decisions.
+    mutable std::vector<int32_t> cache_order_;
+    mutable std::vector<int32_t> cache_parents_;
 };
 
 } // namespace pulse::index
