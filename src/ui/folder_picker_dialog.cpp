@@ -234,6 +234,7 @@ constexpr float kSidebarDip = 208.0f;
 // app::SidebarSectionId so the shared renderer sees familiar values.
 constexpr int kGroupQuick = 1;
 constexpr int kGroupDrives = 3;
+constexpr int kGroupCloud = 10;
 constexpr int kGroupPickerTray = 50;
 constexpr int kGroupAppCommon = 2;      // 「{程序} 常用」 (kPickerAppCommonSection)
 constexpr int kGroupProgramPlaces = 6;  // 程序提供的位置
@@ -241,7 +242,7 @@ constexpr int kGroupHiddenNotice = 60;  // header-less: 已隐藏 N 组 · 显�
 // The sections a header drag can move, in their built-in order, top to bottom.
 // The hidden-groups notice stays last; anything else keeps its built-in place.
 constexpr int kReorderableGroups[] = {kGroupAppCommon, kGroupPickerTray, kPickerFavoritesSection,
-                                      kPickerWorkspacesSection, kPickerNetworksSection, kGroupProgramPlaces, kGroupDrives};
+                                      kPickerWorkspacesSection, kPickerNetworksSection, kGroupProgramPlaces, kGroupCloud, kGroupDrives};
 constexpr UINT_PTR kCommonForgetTimer = 0x5053;
 
 std::wstring ToPickerExtendedPath(const std::wstring& path) {
@@ -2308,6 +2309,7 @@ private:
         else {
             pulse_places_.shared_available = false;
             pulse_places_.endpoint = nullptr;
+            pulse_places_.cloud.clear();
             if (saved_places_.valid() && saved_places_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
                 try {
                     auto saved = saved_places_.get();
@@ -3597,9 +3599,42 @@ private:
         return out;
     }
 
-    // Four groups in the order a choice is likely: this program's places, the staging
-    // tray, Pulse's favorites, This PC. A folder shows once among the groups that
-    // change; This PC is a fixed map and always complete.
+    const picker_places::Entry* CloudLocation(std::wstring_view folder) const {
+        if (pulse_places_.cloud.empty()) return nullptr;
+        // Match complete path components, preferring a nested account over its parent.
+        while (!folder.empty()) {
+            for (const auto& root : pulse_places_.cloud)
+                if (SamePickerPath(folder, root.path) && picker_places::detail::DiskPath(root.path)) return &root;
+            const auto end = folder.find_last_not_of(L"\\/");
+            if (end == folder.npos) break;
+            const auto sep = folder.find_last_of(L"\\/", end);
+            if (sep == folder.npos) break;
+            folder = folder.substr(0, sep + 1);
+        }
+        return nullptr;
+    }
+
+    void AppendCloudPlaces() {
+        if (pulse_places_.cloud.empty() || (spec_.native_options & FOS_HIDEPINNEDPLACES)) return;
+        SidebarGroup group;
+        group.id = kGroupCloud;
+        group.header = group.rail_header = l10n::Get(l10n::StringId::SidebarCloudDrives);
+        group.collapsed = collapsed_[CollapseSlot(kGroupCloud)];
+        // The main sidebar already discovered these directories off the UI thread.
+        // Never touch an online-only provider just to display its row.
+        for (const auto& entry : pulse_places_.cloud) {
+            if (!picker_places::detail::DiskPath(entry.path) ||
+                std::any_of(group.items.begin(), group.items.end(),
+                    [&](const auto& item) { return SamePickerPath(item.path, entry.path); })) continue;
+            auto item = PlaceItem({entry.label.empty() ? PickerLeafName(entry.path) : entry.label,
+                                   entry.path, L"\xE753"});
+            item.icon_color = HexColor(0x2B88D8);
+            item.ellipsize = true;
+            group.items.push_back(std::move(item));
+        }
+        if (!group.items.empty()) vm_.sidebar.push_back(std::move(group));
+    }
+
     void BuildSidebar() {
         vm_.sidebar.clear();
         if (navigation_root_.Active()) { navigation_root_.Append(vm_.sidebar); return; }
@@ -3659,6 +3694,7 @@ private:
                     caller.items.push_back(PlaceItem(place));
             vm_.sidebar.push_back(std::move(caller));
         }
+        AppendCloudPlaces();
         // 此电脑: the everyday folders (Pulse's quick-access pins, as in the main window,
         // plus any of 桌面/下载/文档/图片 they leave out), the drives, the network places.
         SidebarGroup pc;
@@ -3706,6 +3742,7 @@ private:
         vm_.sidebar.push_back(std::move(pc));
         ApplyGroupOrder();
         FilterPickerHiddenPlaces(vm_, HiddenPlacesOnly());
+        std::erase_if(vm_.sidebar, [](const auto& group) { return group.id == kGroupCloud && group.items.empty(); });
         int hidden_groups = 0;
         for (auto& group : vm_.sidebar) {
             group.hidden = GroupHidden(group.id);
@@ -3795,7 +3832,7 @@ private:
     }
 
     int CollapseSlot(int group_id) const {
-        return std::clamp(group_id - 1, 0, 8);
+        return std::clamp(group_id - 1, 0, static_cast<int>(std::size(collapsed_)) - 1);
     }
 
     void SyncEntryDecorations(const SaveTargetResult& target) {
@@ -3930,6 +3967,10 @@ private:
             const bool cloud = save_draft_result_ && save_draft_result_->attributes != INVALID_FILE_ATTRIBUTES &&
                 (save_draft_result_->attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN)) != 0;
             details.save_sync_text = l10n::Get(cloud ? l10n::StringId::PickerSaveDestCloud : l10n::StringId::PickerSaveDestLocal);
+            if (!cloud && !saving_to_tray_) {
+                if (const auto* root = CloudLocation(save_parent))
+                    details.save_sync_text = root->label.empty() ? l10n::Get(l10n::StringId::SidebarCloudDrives) : root->label;
+            }
             if (chrome_.overwrite_pending && !chrome_.notice.empty()) {
                 details.save_clash = true;
                 details.save_banner_text = chrome_.notice;
@@ -10856,7 +10897,7 @@ private:
     std::vector<PickerPlace> standard_places_;     // 此电脑's everyday folders (RefreshKnownPlaces)
     std::vector<PickerPlace> quick_access_icons_;  // main-window icons of pinned known folders
     std::vector<SidebarItem> drives_;
-    bool collapsed_[9] = {};
+    bool collapsed_[kGroupCloud] = {};
     std::unordered_set<std::wstring> folded_favorite_groups_;
     std::future<picker_places::Snapshot> saved_places_;
     PickerPlacesDrag places_drag_;

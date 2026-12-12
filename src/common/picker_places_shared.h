@@ -120,6 +120,8 @@ inline void ReadSharedVersion(Snapshot& snapshot, bool networks, const std::wstr
 inline void ReadShared(Snapshot& snapshot) {
     ReadSharedVersion(snapshot, true);
     if (!snapshot.shared_available) ReadSharedVersion(snapshot, false);
+    if (snapshot.shared_available && snapshot.endpoint_pid)
+        snapshot.cloud = detail::ReadMapping(detail::CloudName(), snapshot.endpoint_pid).folders;
 }
 struct AddStarredRequest { std::wstring path; uint32_t kind = 0; std::wstring group; };
 inline bool LiveEndpoint(const Snapshot& snapshot) {

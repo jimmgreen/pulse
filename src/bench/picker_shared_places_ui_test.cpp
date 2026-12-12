@@ -4,6 +4,7 @@
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
 #include <algorithm>
+#include <shobjidl.h>
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
@@ -141,7 +142,13 @@ bool Run(FolderPickerSpec spec, State& state, const std::function<bool(HWND, con
             try { driven = drive(window, done); } catch (...) { driven = false; }
             if (!capture.empty() && IsWindow(window)) {
                 SetPropW(window, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(capture.c_str()));
-                Send(window, WM_PAINT);
+                // A busy composition queue can defer WM_PAINT to the next frame.
+                Until([&] {
+                    if (!IsWindow(window)) return true;
+                    InvalidateRect(window, nullptr, FALSE);
+                    Send(window, WM_PAINT);
+                    return !GetPropW(window, L"Pulse.PickerTestSnapshot");
+                }, done);
                 RemovePropW(window, L"Pulse.PickerTestSnapshot");
             }
             if (IsWindow(window)) PostMessageW(window, WM_CLOSE, 0, 0);
@@ -186,6 +193,43 @@ int RunPickerSharedPlacesUiTest() {
         FolderPickerSpec spec;
         spec.pulse_painted_plain_child = true;
         spec.mode = PickerMode::File; spec.initial_path = source; spec.allow_multiselect = true;
+        const auto cloud = (fixture.root / L"Cloud sync").wstring();
+        fs::create_directories(cloud);
+        state.shared.cloud = {{cloud, L"OneDrive"}, {cloud + L"\\", L"Duplicate"}, {L"shell:invalid", L"Invalid"}};
+        for (auto mode : {PickerMode::File, PickerMode::Save}) {
+            auto picker = spec;
+            picker.mode = mode;
+            picker.allow_multiselect = false;
+            if (mode == PickerMode::Save) picker.filename = L"cloud-output.txt";
+            check(mode == PickerMode::File ? "open: cloud row navigates without accepting" :
+                "save: cloud navigation preserves the typed filename", Run(picker, state, [&](HWND window, const auto& done) {
+                POINT target{};
+                if (!Until([&] { return PointFor(window, PickerPlacesTestPoint::Kind::Sidebar, cloud, target); }, done))
+                    return false;
+                if (!Click(window, target) || !Until([&] {
+                    std::lock_guard lock(state.mutex);
+                    return SamePickerPath(state.dialog.folder, cloud);
+                }, done)) return false;
+                if (!Until([&] { return PointFor(window, PickerPlacesTestPoint::Kind::Sidebar, cloud, target); }, done))
+                    return false;
+                if (mode != PickerMode::Save) return true;
+                wchar_t name[128]{};
+                return Send(GetDlgItem(window, 102), WM_GETTEXT, 128, reinterpret_cast<LPARAM>(name)) &&
+                    std::wstring(name) == picker.filename && !fs::exists(fs::path(cloud) / picker.filename);
+            }));
+        }
+        auto restricted = spec;
+        restricted.native_options |= FOS_HIDEPINNEDPLACES;
+        check("cloud rows respect hidden pinned places", Run(restricted, state, [&](HWND window, const auto& done) {
+            POINT point{};
+            return Until([&] { return PointFor(window, PickerPlacesTestPoint::Kind::Row, alpha, point); }, done) &&
+                !PointFor(window, PickerPlacesTestPoint::Kind::Sidebar, cloud, point);
+        }));
+        state.shared.cloud.clear();
+        if (GetEnvironmentVariableW(L"PULSE_PICKER_CLOUD_ONLY", nullptr, 0)) {
+            CoUninitialize();
+            return failures ? 1 : 0;
+        }
         check("multiselect favorite drop adds references, repeated drop stays idempotent", Run(spec, state, [&](HWND window, const auto& done) {
             POINT a{}, b{}, favorite_header{};
             if (!Until([&] { return PointFor(window, PickerPlacesTestPoint::Kind::Row, alpha, a) &&

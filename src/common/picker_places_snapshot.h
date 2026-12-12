@@ -47,6 +47,7 @@ struct Snapshot {
     std::vector<Entry> folders;
     std::vector<Workspace> workspaces;
     std::vector<Entry> networks;
+    std::vector<Entry> cloud;
     std::vector<StarredItem> starred_items;
     std::vector<StarredGroup> starred_groups;
     HWND endpoint = nullptr;
@@ -120,23 +121,17 @@ inline bool Valid(const Payload& p) {
     return alive;
 }
 }
-inline void Publish(const Snapshot& snapshot) {
-    PublishTray(snapshot);
-    PublishSelection(snapshot);
-    PublishShared(snapshot);
-    PublishJumpPolicy(snapshot);
-    PublishArchiveRuntime(snapshot);
-    PublishSaveCapability(snapshot);
-    static detail::Writer writer;
+namespace detail {
+inline void PublishRows(Writer& writer, const std::wstring& current, const std::vector<Entry>& entries) {
     if (!writer.blob || !writer.mutex) return;
     // Allocate the bounded copy off the stack before taking the writer lock.
     auto p = std::make_unique<detail::Payload>();
     p->magic = detail::kMagic; p->version = 1; p->pid = GetCurrentProcessId(); p->timestamp = GetTickCount64();
-    if (snapshot.current.size() <= 1024) {
-        p->current_length = static_cast<DWORD>(snapshot.current.size());
-        std::memcpy(p->current, snapshot.current.data(), snapshot.current.size() * sizeof(wchar_t));
+    if (current.size() <= 1024) {
+        p->current_length = static_cast<DWORD>(current.size());
+        std::memcpy(p->current, current.data(), current.size() * sizeof(wchar_t));
     }
-    for (const auto& entry : snapshot.folders) {
+    for (const auto& entry : entries) {
         if (p->count == 96) break;
         if (entry.path.empty() || entry.path.size() > 1024 || entry.label.size() > 128) continue;
         auto& r = p->rows[p->count++];
@@ -154,8 +149,28 @@ inline void Publish(const Snapshot& snapshot) {
     InterlockedIncrement(&writer.blob->sequence);
     ReleaseMutex(writer.mutex);
 }
+// A separate list keeps v1 pins and v2/v3 places byte-compatible with older
+// picker hosts. Its rows never displace user favorites or network locations.
+inline std::wstring CloudName() {
+    const auto base = Name();
+    return base.empty() ? base : base + L".cloud.1";
+}
+}
+inline void Publish(const Snapshot& snapshot) {
+    PublishTray(snapshot);
+    PublishSelection(snapshot);
+    PublishShared(snapshot);
+    PublishJumpPolicy(snapshot);
+    PublishArchiveRuntime(snapshot);
+    PublishSaveCapability(snapshot);
+    static detail::Writer writer;
+    detail::PublishRows(writer, snapshot.current, snapshot.folders);
+    static std::unique_ptr<detail::Writer> cloud;
+    if (!cloud && !snapshot.cloud.empty()) cloud = std::make_unique<detail::Writer>(detail::CloudName());
+    if (cloud) detail::PublishRows(*cloud, {}, snapshot.cloud);
+}
 namespace detail {
-inline Snapshot ReadMapping(const std::wstring& name) {
+inline Snapshot ReadMapping(const std::wstring& name, DWORD publisher = 0) {
     Snapshot result;
     if (name.empty()) return result;
     HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
@@ -175,7 +190,7 @@ inline Snapshot ReadMapping(const std::wstring& name) {
         UnmapViewOfFile(blob);
     }
     CloseHandle(mapping);
-    if (!copied || !detail::Valid(*p)) return result;
+    if (!copied || (publisher && p->pid != publisher) || !detail::Valid(*p)) return result;
     result.current.assign(p->current, p->current_length);
     for (DWORD i = 0; i < p->count; ++i) {
         const auto& r = p->rows[i];

@@ -358,6 +358,8 @@ void PublishPickerPlaces(AppState& s, bool force) {
         snapshot.workspaces.push_back({w.root, w.name, w.color_rgb});
     for (const auto& entry : window->places.networks)
         snapshot.networks.push_back({entry.unc, entry.name});
+    for (const auto& entry : window->sidebar.cloud)
+        snapshot.cloud.push_back({entry.path, entry.label});
     for (const auto& entry : window->sidebar.system_networks)
         snapshot.networks.push_back({entry.path, entry.label});
     for (const auto& item : window->places.starred_items)

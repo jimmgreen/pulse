@@ -182,6 +182,17 @@ int wmain(int argc, wchar_t** argv) {
     ReadSharedVersion(loaded, true, network_name);
     check(loaded.shared_available && loaded.networks.size() == 1 && loaded.workspaces.size() == 1,
         "v3 isolated network and workspace mapping roundtrip");
+    const auto cloud_name = isolated_name + L".cloud";
+    detail::Writer cloud_writer(cloud_name);
+    detail::PublishRows(cloud_writer, {}, {{L"C:\\OneDrive", L"OneDrive"}, {L"D:\\同步空间", L"百度网盘"}});
+    const auto roots = detail::ReadMapping(cloud_name, loaded.endpoint_pid).folders;
+    check(roots.size() == 2 && roots[1].path == L"D:\\同步空间" && roots[1].label == L"百度网盘" &&
+          loaded.networks.size() == 1, "cloud paths and names survive without changing v3 network rows");
+    check(detail::ReadMapping(cloud_name, loaded.endpoint_pid + 1).folders.empty(),
+          "ignore cloud rows from a different publisher");
+    detail::PublishRows(cloud_writer, {}, {});
+    check(detail::ReadMapping(cloud_name, loaded.endpoint_pid).folders.empty(),
+          "last account removed clears the cloud mapping");
     PublishSharedVersion(published, network_writer, false);
     Snapshot legacy;
     ReadSharedVersion(legacy, false, network_name);
