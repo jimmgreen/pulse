@@ -1,6 +1,6 @@
 #include "../common/git_pack_abi.h"
 
-#ifdef PULSE_GIT_RUNNER_TEST_ONLY
+#if defined(PULSE_GIT_RUNNER_TEST_ONLY) || defined(PULSE_GIT_PACK_UI)
 #include "../app/git_pack_bridge.h"
 #endif
 
@@ -177,9 +177,9 @@ BOOL WINAPI PulseGitRunV1(const RequestV1* request, ReplyV1* reply) noexcept {
 
 } // namespace pulse::git_pack
 
-#ifdef PULSE_GIT_RUNNER_TEST_ONLY
-// Standalone engine tests exercise precisely the same ABI, without installing
-// a pack. Production targets always go through the verified loader instead.
+#if defined(PULSE_GIT_RUNNER_TEST_ONLY) || defined(PULSE_GIT_PACK_UI)
+// The DLL's own engines and standalone tests use this local entry point.
+// The host does not link this source and must use the verified loader.
 namespace pulse::app {
 GitRunResult RunGit(const std::wstring& cwd, const std::wstring& args, DWORD timeout_ms, bool merge_stderr) {
     return git_bridge::Invoke(git_pack::PulseGitRunV1, cwd, args, timeout_ms, merge_stderr);

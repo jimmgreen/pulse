@@ -38,6 +38,22 @@ int wmain(int argc, wchar_t** argv) {
     check(fs::is_regular_file(bin / file.name), "DLL sibling exists for no-fallback test");
     check(QueryGitPackState() == GitPackState::Missing && !RunGit(fixture.wstring(), L"--version", 3000, true).started,
           "a sibling DLL does not enable Git without the installed pack");
+    // A worktree marker is a file. The very same folder must only become
+    // discoverable when the real enhancement pack has been installed.
+    const auto worktree = fixture / L"worktree";
+    const auto child = worktree / L"folder";
+    fs::create_directories(child);
+    std::ofstream(worktree / L".git") << "gitdir: ../repository/.git\n";
+    const auto status_unavailable = [&] {
+        GitRepoStatus saved;
+        saved.root = L"prior root";
+        saved.branch = L"prior branch";
+        saved.changed = 17;
+        return FindGitRoot(child.wstring()).empty() &&
+               !ReadGitPackStatus(worktree.wstring(), 3000, saved) &&
+               saved.root == L"prior root" && saved.branch == L"prior branch" && saved.changed == 17;
+    };
+    check(status_unavailable(), "missing pack neither discovers a worktree nor replaces a status snapshot");
     std::ifstream asset(assets / file.download_name, std::ios::binary);
     const std::vector<char> bytes{std::istreambuf_iterator<char>(asset), std::istreambuf_iterator<char>()};
     if (bytes.size() != file.packed_size || bytes.size() > MAXDWORD) return 2;
@@ -75,6 +91,27 @@ int wmain(int argc, wchar_t** argv) {
     const auto status = RunGit(repo.wstring(), L"status --porcelain=v2 --branch -z", 8000, true);
     check(init.started && !init.exit_code && status.started && !status.exit_code &&
           status.out.find("? example.txt") != std::string::npos, "Git status works in a disposable repository");
+    check(FindGitRoot(child.wstring()) == worktree.wstring(), "discovery accepts a .git file in an ancestor");
+    const std::wstring folder_name = L"\u6837\u672c \u76ee\u5f55";
+    const auto nested = repo / folder_name;
+    fs::create_directory(nested);
+    std::ofstream(nested / L"first.txt") << "first\n";
+    std::ofstream(nested / L"second.txt") << "second\n";
+    check(FindGitRoot(nested.wstring() + L"\\") == repo.wstring(),
+          "module discovers the repository root from a Unicode child path");
+    GitRepoStatus snapshot;
+    check(ReadGitPackStatus(repo.wstring(), 8000, snapshot) && snapshot.root == repo.wstring() &&
+          !snapshot.branch.empty() && snapshot.changed == 2 && snapshot.files.contains(L"example.txt") &&
+          snapshot.untracked_dirs.contains(folder_name) &&
+          GitMarkFor(snapshot, folder_name + L"\\first.txt", false) == ui::GitMark::Added,
+          "status callbacks preserve branch, files and a collapsed untracked directory");
+    const auto add = RunGit(nested.wstring(), L"add -- first.txt second.txt", 8000, true);
+    check(add.started && !add.timed_out && !add.exit_code &&
+          ReadGitPackStatus(repo.wstring(), 8000, snapshot) && snapshot.changed == 3 &&
+          snapshot.untracked_dirs.empty() && snapshot.files.contains(folder_name + L"\\first.txt") &&
+          GitMarkFor(snapshot, folder_name, true) == ui::GitMark::Added &&
+          GitDirChangeCount(snapshot, folder_name) == 2,
+          "new status replaces the prior projection and aggregates staged files by directory");
 
     std::shared_ptr<void> first, second;
     check(LocateGitPackLibrary(&first) == library.wstring() && first, "get pinned module lease");
@@ -87,6 +124,7 @@ int wmain(int argc, wchar_t** argv) {
     first.reset();
     check(RemoveGitPack(error) && !GitPackReady() && fs::is_regular_file(repo / L"example.txt"),
           "removal disables Git without altering repository");
+    check(status_unavailable(), "removal turns off repository discovery and status immediately");
 
     PackInstallProgress again;
     check(InstallPack(release, expected_root, again, error, local_asset) == PackInstallOutcome::Installed,
@@ -103,10 +141,12 @@ int wmain(int argc, wchar_t** argv) {
     check(QueryGitPackState() == GitPackState::Damaged &&
           !RunGit(repo.wstring(), L"status", 3000, true).started,
           "equal-length damaged package is never loaded");
+    check(status_unavailable(), "damaged pack cannot answer repository discovery or status");
     if (!WriteUtf8FileAtomic(manifest.wstring(), L"{\"version\":\"0.0.1\",\"dir\":\"0.0.1\"}\n")) return 2;
     ForgetVerifiedGitPack();
     check(QueryGitPackState() == GitPackState::Outdated && GitPackInstalledVersion() == L"0.0.1",
           "a different installed version is identified without loading it");
+    check(status_unavailable(), "version mismatch cannot answer repository discovery or status");
     std::printf("GIT_PACK_RESULT passed=%u failed=%u\n", passed, failed);
     return failed ? 1 : 0;
 }

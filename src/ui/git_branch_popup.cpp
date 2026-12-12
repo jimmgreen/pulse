@@ -4,6 +4,9 @@
 #include "../app/git_terms.h"
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
+#ifdef PULSE_GIT_PACK_UI
+#include "../common/git_pack_ui_abi.h"
+#endif
 #include "edit_host.h"
 #include "typography.h"
 #include "window_helpers.h"
@@ -75,6 +78,10 @@ GitBranchPopup::~GitBranchPopup() {
         DestroyWindow(hwnd_);
     }
     hwnd_ = nullptr;
+#ifdef PULSE_GIT_PACK_UI
+    // The last live instance releases the class before the DLL can unload.
+    UnregisterClassW(kBranchPopupClass, git_pack::UiInstance());
+#endif
     if (edit_font_) DeleteObject(edit_font_);
     if (edit_brush_) DeleteObject(edit_brush_);
 }
@@ -89,17 +96,23 @@ Theme GitBranchPopup::CurrentTheme() const {
 
 bool GitBranchPopup::EnsureWindow(HWND owner) {
     if (hwnd_) return true;
-    static bool registered = false;
-    HINSTANCE instance = GetModuleHandleW(nullptr);
-    if (!registered) {
+#ifdef PULSE_GIT_PACK_UI
+    const HINSTANCE instance = git_pack::UiInstance();
+#else
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+#endif
+    {
         WNDCLASSEXW wc{sizeof(wc)};
         wc.style = CS_DBLCLKS;
         wc.lpfnWndProc = &GitBranchPopup::WndProc;
         wc.hInstance = instance;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kBranchPopupClass;
-        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-        registered = true;
+        if (!RegisterClassExW(&wc)) {
+            if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS ||
+                !GetClassInfoExW(instance, kBranchPopupClass, &wc) || wc.lpfnWndProc != &GitBranchPopup::WndProc)
+                return false;
+        }
     }
     CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, kBranchPopupClass, L"",
                     WS_POPUP | WS_CLIPCHILDREN, 0, 0, 100, 100, owner, nullptr, instance, this);
@@ -924,6 +937,9 @@ LRESULT CALLBACK GitBranchPopup::EditProc(HWND hwnd, UINT msg, WPARAM wparam, LP
 }
 
 LRESULT CALLBACK GitBranchPopup::WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+#ifdef PULSE_GIT_PACK_UI
+    git_pack::UiDispatch dispatch;
+#endif
     GitBranchPopup* self = nullptr;
     if (message == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);

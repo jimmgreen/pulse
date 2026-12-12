@@ -29,8 +29,12 @@ struct GitRepoStatus {
     std::unordered_set<std::wstring> untracked_dirs;
 };
 
-// Parses `git status --porcelain=v2 --branch -z`. False when the text has no
-// branch header (not status output).
+// The installed module owns the status command, parser and repository discovery.
+// Failed reads leave the caller's snapshot untouched.
+bool ReadGitPackStatus(const std::wstring& root, DWORD timeout_ms, GitRepoStatus& status);
+std::wstring FindGitRoot(const std::wstring& path);
+
+// Engine-only entry for the Git pack and its directly linked parser tests.
 bool ParseGitStatusV2(std::string_view out, GitRepoStatus& status);
 ui::GitMark StrongerGitMark(ui::GitMark a, ui::GitMark b);
 // The mark of a row whose root-relative lowercase path is `rel`.

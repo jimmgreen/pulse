@@ -27,6 +27,7 @@
 #include "../common/json_utils.h"
 #include "../common/utf8_file.h"
 #include "git_ui.h"
+#include "git_pack.h"
 #include "mtime_hint_prefs.h"
 #include "tag_ads_sync.h"
 #include "tag_query.h"
@@ -7597,6 +7598,13 @@ int UiModeIndex(const app::AppPrefs& p) {
 
 // 状态栏项目 (status_items.h): the glyph and name of a built-in item, as the
 // status bar menu and 编辑布局 › 状态栏 show it.
+// Filter at presentation time only: a removed pack keeps its position and
+// visibility preference in the saved layout, including imported layouts.
+bool StatusItemAvailable(size_t item) {
+    return item < app::kStatusItemIds.size() &&
+           (app::kStatusItemIds[item] != L"git" || app::GitPackReady());
+}
+
 const wchar_t* StatusItemGlyph(int item) {
     static constexpr const wchar_t* kGlyphs[] = {L"\xE99A", L"\xE8FD", L"\xF003", L"\xE8B3", L"\xE7A7"};
     static_assert(std::size(kGlyphs) == app::kStatusItemIds.size());
@@ -7690,7 +7698,7 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     // 状态栏: the built-in items switched off, in the bar's order.
     const uint32_t status_hidden = app::StatusItemsHiddenMask(p.ui_status_items);
     for (size_t k = 0; k < app::kStatusItemIds.size(); ++k)
-        if ((status_hidden >> k) & 1u)
+        if (((status_hidden >> k) & 1u) && StatusItemAvailable(k))
             st.spare_status.push_back({static_cast<int>(k), std::wstring(StatusItemGlyph(static_cast<int>(k))),
                                        StatusItemName(static_cast<int>(k))});
     // 侧边栏分组: the hidden groups, in the sidebar's display order. 收藏夹 is not
@@ -8684,7 +8692,7 @@ void ShowLayoutSidebarSection(AppState& s, int section) {
 }
 
 void ToggleStatusItem(AppState& s, int item) {
-    if (item < 0 || static_cast<size_t>(item) >= app::kStatusItemIds.size()) return;
+    if (item < 0 || !StatusItemAvailable(static_cast<size_t>(item))) return;
     s.appPrefs.ui_status_items = app::WithStatusItemsHidden(
         s.appPrefs.ui_status_items, app::StatusItemsHiddenMask(s.appPrefs.ui_status_items) ^ (1u << item));
     CommitUiLayout(s, app::SettingsEffect::None);
@@ -8703,6 +8711,7 @@ void ShowStatusBarMenu(AppState& s, POINT screen_pt) {
     const uint32_t hidden = app::StatusItemsHiddenMask(s.appPrefs.ui_status_items);
     std::vector<ui::FluentMenuItem> items;
     for (size_t k = 0; k < app::kStatusItemIds.size(); ++k) {
+        if (!StatusItemAvailable(k)) continue;
         ui::FluentMenuItem item;
         item.command = kItemBase + static_cast<int>(k);
         item.text = StatusItemName(static_cast<int>(k));

@@ -1,4 +1,7 @@
 #include "../common/windows_compat.h"
+#ifdef PULSE_GIT_PACK_UI
+#include "../common/git_pack_ui_abi.h"
+#endif
 #include "confirm_dialog.h"
 
 #include "confirm_dialog_view.h"
@@ -59,7 +62,16 @@ public:
                / 96.0f;
 
         WNDCLASSEXW wc{ sizeof(wc) };
+#ifdef PULSE_GIT_PACK_UI
+        // The host has a class with the same name but a different window
+        // procedure and CRT. Never use it with this DLL's ConfirmWindow.
+        wc.hInstance = git_pack::UiInstance();
+        struct ReleaseClass {
+            ~ReleaseClass() { UnregisterClassW(kConfirmClass, git_pack::UiInstance()); }
+        } release_class;
+#else
         wc.hInstance = GetModuleHandleW(nullptr);
+#endif
         wc.lpfnWndProc = WndProc;
         wc.lpszClassName = kConfirmClass;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);

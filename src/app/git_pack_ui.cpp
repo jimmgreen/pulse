@@ -92,7 +92,9 @@ void OfferRemoval(AppState& s) {
     if (ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor) != ui::ConfirmChoice::Confirm ||
         owner || app::QueryGitPackState() != state) return;
     DWORD error = ERROR_SUCCESS;
-    const bool removed = app::RemoveGitPack(error);
+    const bool closed = CloseGitFeatureWindows(s);
+    if (!closed) error = ERROR_BUSY;
+    const bool removed = closed && app::RemoveGitPack(error);
     diagnostics::runtime::Event("git_pack_removed", {{"ok", static_cast<uint64_t>(removed)}, {"error", error}});
     if (!removed) {
         const bool busy = error == ERROR_BUSY || error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION;

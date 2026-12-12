@@ -1,4 +1,8 @@
 #include "local_menu_glass_link.h"
+#ifdef PULSE_GIT_PACK_HOST
+#include "../app/app_model.h"
+#include "../app/git_pack.h"
+#endif
 #include "glass_adaptive_ink.h"
 #include "window_live_glass.h"
 #include "view_zoom.h"
@@ -3337,7 +3341,8 @@ private:
     }
 
     void StartGitRootProbe(const std::wstring& dir) {
-        if (mode_ != PickerMode::Save) return;
+#ifdef PULSE_GIT_PACK_HOST
+        if (mode_ != PickerMode::Save || !app::GitPackReady()) return;
         if (SamePickerPath(dir, git_repo_dir_)) return;
         git_repo_dir_ = dir;
         git_repo_root_.clear();
@@ -3347,25 +3352,18 @@ private:
         try {
             std::thread([target, dir, gen] {
                 std::wstring found;
-                try {
-                    std::filesystem::path cur(dir);
-                    for (int depth = 0; depth < 24 && !cur.empty(); ++depth) {
-                        std::error_code ec;
-                        if (std::filesystem::exists(cur / L".git", ec)) {
-                            found = cur.wstring();
-                            break;
-                        }
-                        const auto parent = cur.parent_path();
-                        if (parent == cur) break;
-                        cur = parent;
-                    }
-                } catch (...) { }
+                try { found = app::FindGitRoot(dir); } catch (...) { }
                 auto* payload = new (std::nothrow) std::wstring(std::move(found));
                 if (!payload || !PostMessageW(target, kGitRootMessage, static_cast<WPARAM>(gen), reinterpret_cast<LPARAM>(payload))) {
                     delete payload;
                 }
             }).detach();
         } catch (...) { }
+#else
+        // A third-party picker process has no Git provider. Do not load a
+        // package or probe for repository metadata inside that process.
+        (void)dir;
+#endif
     }
 
     void AppendPickerTray() {
@@ -6272,12 +6270,14 @@ private:
                     chrome_.save_original_location.active = SamePickerPath(orig_dir, current_);
                 }
             }
-            if (!git_repo_root_.empty()) {
+#ifdef PULSE_GIT_PACK_HOST
+            if (app::GitPackReady() && !git_repo_root_.empty()) {
                 chrome_.save_repo_root.label = PickerLeafName(git_repo_root_);
                 chrome_.save_repo_root.source = l10n::Get(l10n::StringId::PickerRepoRoot);
                 chrome_.save_repo_root.path = git_repo_root_;
                 chrome_.save_repo_root.active = SamePickerPath(git_repo_root_, current_);
             }
+#endif
         }
         chrome_.show_tray_remove = TrayConsumeAvailable() && (HasSelectedTrayItem() || (!BasketEnabled() && HasCompatibleTrayItem()));
         chrome_.tray_remove_checked = (picker_flags_ & picker_layout::kFlagRemoveTrayAfterOpen) != 0;

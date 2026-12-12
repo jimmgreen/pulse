@@ -925,29 +925,6 @@ void ApplySplitRatios(SplitContainer& node, const std::vector<float>& ratios) {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-static std::wstring ParentDir(std::wstring path) {
-    while (path.size() > 1 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
-    const auto pos = path.find_last_of(L"\\/");
-    if (pos == std::wstring::npos || pos < 2) return {};
-    return path.substr(0, pos);
-}
-
-static std::wstring FindGitRootImpl(std::wstring path) {
-    if (path.starts_with(L"\\\\?\\UNC\\")) path = L"\\\\" + path.substr(8);
-    else if (path.starts_with(L"\\\\?\\")) path = path.substr(4);
-    for (int i = 0; i < 12 && !path.empty(); ++i) {
-        if (pulse::path::Exists(path + L"\\.git")) return path;
-        std::wstring parent = ParentDir(path);
-        if (parent.empty() || parent == path) break;
-        path = std::move(parent);
-    }
-    return {};
-}
-
-std::wstring FindGitRoot(const std::wstring& path) {
-    return FindGitRootImpl(path);
-}
-
 std::wstring TabTitle(const std::wstring& path) {
     if (path.empty()) return l10n::Get(l10n::StringId::ThisPc);
     std::wstring kind, rest;

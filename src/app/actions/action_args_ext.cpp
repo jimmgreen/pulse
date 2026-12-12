@@ -115,15 +115,10 @@ std::wstring RepoRoot(AppState& s) {
 // The status now: git status run here (4 s at most: an explicit read the
 // card depends on), else the last answer the folder view has.
 std::shared_ptr<const GitRepoStatus> ReadStatus(const std::wstring& root) {
-    const GitRunResult run =
-        RunGit(root, L"--no-optional-locks status --porcelain=v2 --branch -z --untracked-files=normal", 4000, false);
-    if (run.started && !run.timed_out && run.exit_code == 0) {
-        auto status = std::make_shared<GitRepoStatus>();
-        status->root = root;
-        if (ParseGitStatusV2(run.out, *status)) {
-            StoreGitStatus(status);
-            return status;
-        }
+    auto status = std::make_shared<GitRepoStatus>();
+    if (ReadGitPackStatus(root, 4000, *status)) {
+        StoreGitStatus(status);
+        return status;
     }
     return GitStatusFor(root);
 }
@@ -182,7 +177,7 @@ json::Value StatusData(const std::wstring& root, const GitRepoStatus* st) {
 }
 
 ArgRun NotRepo() {
-    if (!GitPackReady()) return Fail("Git enhancement pack required", GitPackInstallHint());
+    if (!GitPackReady()) return Fail("action unavailable", {});
     return Fail("not in a Git repository: open a folder inside one first", Text(I::AiGitNotRepo));
 }
 

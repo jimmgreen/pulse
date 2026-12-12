@@ -152,34 +152,80 @@ int wmain() {
         legacy_compatible &= legacy.FromJson(LR"({"pulse_items":{"copy_path":false,"row_star":false}})") &&
             legacy.builtin_hidden == (app::BuiltinMenuBit(BuiltinMenuItem::CopyPath) | app::BuiltinMenuBit(BuiltinMenuItem::RowStar));
         check(legacy_compatible, "CMI-B11 original 22 numeric positions and JSON keys stay compatible");
+        // Validate the unfiltered definitions, not a projection of the
+        // settings menu for whatever optional packs are currently installed.
+        const auto definitions = [](app::BuiltinMenuSurface surface) {
+            const auto raw = app::BuiltinMenuSurfaceRows(surface);
+            app::BuiltinMenuOrder out;
+            for (size_t k = 0; k < raw.count; ++k) {
+                const auto& row = raw.rows[k];
+                if (row.fixed == app::BuiltinFixedRow::None && row.item < BuiltinMenuItem::Count)
+                    out.push_back(row.item);
+            }
+            return out;
+        };
+        // These two stable preference keys now belong to toolbar/keyboard
+        // commands only. The item menu uses CopyToWindow and MoveToWindow.
+        const auto retired = [](BuiltinMenuItem item) {
+            return item == BuiltinMenuItem::CopyToTarget || item == BuiltinMenuItem::MoveToTarget;
+        };
         int coverage[app::kBuiltinMenuItemCount]{};
         bool unique_surfaces = true;
         for (int i = 0; i < static_cast<int>(app::BuiltinMenuSurface::Count); ++i) {
             const auto surface = static_cast<app::BuiltinMenuSurface>(i);
             uint64_t seen = 0;
-            for (const auto item : app::BuiltinMenuDefaultOrder(surface)) {
+            const auto declared = definitions(surface);
+            unique_surfaces &= declared == app::BuiltinMenuDefaultOrder(surface);
+            for (const auto item : declared) {
                 const auto bit = app::BuiltinMenuBit(item);
                 unique_surfaces &= (seen & bit) == 0;
                 seen |= bit;
                 ++coverage[static_cast<int>(item)];
             }
         }
-        for (int i = 0; i < app::kBuiltinMenuItemCount; ++i)
-            unique_surfaces &= coverage[i] == (app::BuiltinMenuShared(static_cast<BuiltinMenuItem>(i)) ? 2 : 1);
+        for (int i = 0; i < app::kBuiltinMenuItemCount; ++i) {
+            const auto item = static_cast<BuiltinMenuItem>(i);
+            unique_surfaces &= coverage[i] == (retired(item) ? 0 : app::BuiltinMenuShared(item) ? 2 : 1);
+        }
+        check(app::BuiltinMenuKey(BuiltinMenuItem::CopyToTarget) == L"copy_to_target" &&
+              app::BuiltinMenuKey(BuiltinMenuItem::MoveToTarget) == L"move_to_target" &&
+              coverage[static_cast<int>(BuiltinMenuItem::CopyToWindow)] == 1 &&
+              coverage[static_cast<int>(BuiltinMenuItem::MoveToWindow)] == 1,
+              "CMI-B12a target shortcuts keep their keys and replacement flyouts have exactly one surface");
         check(unique_surfaces && app::BuiltinMenuShared(BuiltinMenuItem::MapNetworkDrive),
             "CMI-B12 every setting has unique surface coverage; map drive is shared");
-        const auto item_surface = app::BuiltinMenuDefaultOrder(app::BuiltinMenuSurface::Item);
-        const auto background_surface = app::BuiltinMenuDefaultOrder(app::BuiltinMenuSurface::Background);
+        const auto item_surface = definitions(app::BuiltinMenuSurface::Item);
+        const auto background_surface = definitions(app::BuiltinMenuSurface::Background);
         bool new_surfaces = true;
         for (int i = 22; i < app::kBuiltinMenuItemCount; ++i) {
             const auto item = static_cast<BuiltinMenuItem>(i);
             const bool background = item == BuiltinMenuItem::FindDuplicates || item == BuiltinMenuItem::AiOrganizeHere ||
                 item == BuiltinMenuItem::NewTemplates || item == BuiltinMenuItem::Git || item == BuiltinMenuItem::ConnectServer;
-            const bool shared = item == BuiltinMenuItem::MapNetworkDrive;
-            new_surfaces &= (std::find(item_surface.begin(), item_surface.end(), item) != item_surface.end()) == !background;
+            const bool shared = item == BuiltinMenuItem::MapNetworkDrive ||
+                item == BuiltinMenuItem::OpenNativeExplorer || item == BuiltinMenuItem::OpenInOtherPane;
+            new_surfaces &= app::BuiltinMenuShared(item) == shared;
+            new_surfaces &= (std::find(item_surface.begin(), item_surface.end(), item) != item_surface.end()) == (!background && !retired(item));
             new_surfaces &= (std::find(background_surface.begin(), background_surface.end(), item) != background_surface.end()) == (background || shared);
         }
         check(new_surfaces, "CMI-B13 each added setting belongs to its actual menu surface");
+        {
+            // This standalone client has no Git pack. Presentation must not
+            // expose the row, even when the user's saved order put it first.
+            constexpr auto bg = app::BuiltinMenuSurface::Background;
+            const app::BuiltinMenuOrder saved{BuiltinMenuItem::Git, BuiltinMenuItem::QuickAccess};
+            const auto normalized = app::NormalizeBuiltinMenuOrder(bg, saved);
+            const auto git_at = std::find(normalized.begin(), normalized.end(), BuiltinMenuItem::Git);
+            const auto next_at = std::find(normalized.begin(), normalized.end(), BuiltinMenuItem::QuickAccess);
+            check(git_at < next_at && next_at != normalized.end(), "CMI-G01 stored Git order survives without the pack");
+            for (const auto& order : {app::BuiltinMenuOrder{}, saved}) {
+                const auto settings_rows = app::BuiltinMenuOrderedRows(bg, order);
+                const auto preview_rows = app::BuiltinMenuVisibleRows(bg, 0, order);
+                check(settings_rows.size() + 1 == app::BuiltinMenuSurfaceRows(bg).count &&
+                      std::none_of(settings_rows.begin(), settings_rows.end(), [](const auto& r) { return r.item == BuiltinMenuItem::Git; }) &&
+                      std::none_of(preview_rows.begin(), preview_rows.end(), [](const auto& r) { return r.row.item == BuiltinMenuItem::Git; }),
+                      "CMI-G02 settings and preview omit only the unavailable Git row");
+            }
+        }
         bool old_orders_kept = true;
         for (int surface = 0; surface < static_cast<int>(app::BuiltinMenuSurface::Count); ++surface) {
             const auto kind = static_cast<app::BuiltinMenuSurface>(surface);

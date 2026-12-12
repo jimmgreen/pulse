@@ -206,10 +206,13 @@ std::wstring ProjectSearchRoot(AppState& s) {
         return s.places.workspaces[static_cast<size_t>(s.places.active_workspace)].root;
     }
     app::Tab* tab = ActiveTab(s);
-    if (!tab) return L"";
-    std::wstring git = app::FindGitRoot(tab->current_path);
-    if (!git.empty()) return git;
-    return fs::IsVirtualPath(tab->current_path) ? L"" : tab->current_path;
+    if (!tab || fs::IsVirtualPath(tab->current_path)) return L"";
+    if (app::GitPackReady()) {
+        if (!tab->git_root.empty()) return tab->git_root;
+        std::wstring git = app::FindGitRoot(tab->current_path);
+        if (!git.empty()) return git;
+    }
+    return tab->current_path;
 }
 
 static void RestoreWorkspace(AppState& s, int index, bool new_tab) {

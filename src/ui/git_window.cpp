@@ -1,6 +1,8 @@
 #include "git_window.h"
 
-#include "../app/git_pack.h"
+#ifdef PULSE_GIT_PACK_UI
+#include "../common/git_pack_ui_abi.h"
+#endif
 #include "../app/git_terms.h"
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
@@ -191,6 +193,10 @@ GitWindow::~GitWindow() {
         DestroyWindow(hwnd_);
     }
     hwnd_ = nullptr;
+#ifdef PULSE_GIT_PACK_UI
+    // The last live instance releases the class before the DLL can unload.
+    UnregisterClassW(kClassName, git_pack::UiInstance());
+#endif
     if (edit_font_) DeleteObject(edit_font_);
     if (edit_brush_) DeleteObject(edit_brush_);
 }
@@ -232,17 +238,23 @@ void GitWindow::EnsureHatch() {
 
 bool GitWindow::EnsureWindow(HWND owner) {
     if (hwnd_) return true;
-    static bool registered = false;
-    HINSTANCE instance = GetModuleHandleW(nullptr);
-    if (!registered) {
+#ifdef PULSE_GIT_PACK_UI
+    const HINSTANCE instance = git_pack::UiInstance();
+#else
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+#endif
+    {
         WNDCLASSEXW wc{sizeof(wc)};
         wc.style = CS_DBLCLKS;
         wc.lpfnWndProc = &GitWindow::WndProc;
         wc.hInstance = instance;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kClassName;
-        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-        registered = true;
+        if (!RegisterClassExW(&wc)) {
+            if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS ||
+                !GetClassInfoExW(instance, kClassName, &wc) || wc.lpfnWndProc != &GitWindow::WndProc)
+                return false;
+        }
     }
     const UINT dpi = owner ? pulse::compat::WindowDpi(owner) : 96u;
     MONITORINFO mi{sizeof(mi)};
@@ -503,19 +515,15 @@ bool GitWindow::StartOp(OpRequest request) {
         else queued_op_ = std::make_unique<OpRequest>(std::move(request));
         return false;
     }
-    // Pin the verified pack for the full operation, not just individual git
-    // processes. Conflict resolution and recycling untracked paths also write
-    // files directly. A queued request must reacquire its lease at dispatch.
-    std::shared_ptr<void> pack_lease;
-    if (app::LocateGitPackLibrary(&pack_lease).empty() || !pack_lease) return false;
+    // The host pins the verified pack for the entire UI session. This includes
+    // direct file writes, queued operations and all their worker threads.
     JoinOp();
     op_busy_ = true;
     const uint64_t generation = ++op_generation_;
     const HWND target = hwnd_;
     const std::wstring root = root_;
     const bool need_identity = identity_.name.empty();
-    op_thread_ = std::thread([this, target, generation, root, need_identity, request = std::move(request),
-                              pack_lease = std::move(pack_lease)]() {
+    op_thread_ = std::thread([this, target, generation, root, need_identity, request = std::move(request)]() {
         auto res = std::make_unique<OpResult>();
         res->generation = generation;
         res->kind = request.kind;
@@ -1299,9 +1307,8 @@ void GitWindow::PromptStashPush() {
     StartOp(std::move(req));
 }
 
-void GitWindow::PromptSwitchBranch(const std::wstring& branch, int dirty_count) {
-    if (op_busy_) return;
-    bool auto_stash = false;
+bool GitBranchPrompts::Switch(const std::wstring& branch, int dirty_count, bool& auto_stash) const {
+    auto_stash = false;
     if (dirty_count > 0) {
         ConfirmDialogSpec spec;
         spec.title = GitFmt(Str(Sid::GitSwitchDirtyTitle), L"{branch}", branch);
@@ -1312,10 +1319,16 @@ void GitWindow::PromptSwitchBranch(const std::wstring& branch, int dirty_count) 
         spec.tone = ConfirmTone::Question;
         spec.default_choice = ConfirmChoice::Confirm;
         spec.note = L"git stash push -u && git switch " + branch;
-        const ConfirmChoice choice = ShowConfirmDialogEx(hwnd_, spec, dark_, accent_);
-        if (choice == ConfirmChoice::Cancel) return;
+        const ConfirmChoice choice = ShowConfirmDialogEx(owner, spec, dark, accent);
+        if (choice == ConfirmChoice::Cancel) return false;
         auto_stash = (choice == ConfirmChoice::Confirm);
     }
+    return true;
+}
+
+void GitWindow::PromptSwitchBranch(const std::wstring& branch, int dirty_count) {
+    bool auto_stash = false;
+    if (op_busy_ || !GitBranchPrompts{hwnd_, dark_, accent_}.Switch(branch, dirty_count, auto_stash)) return;
     OpRequest req;
     req.kind = OpKind::SwitchBranch;
     req.arg1 = branch;
@@ -1323,8 +1336,7 @@ void GitWindow::PromptSwitchBranch(const std::wstring& branch, int dirty_count) 
     StartOp(std::move(req));
 }
 
-void GitWindow::PromptMergeBranch(const std::wstring& branch) {
-    if (op_busy_) return;
+bool GitBranchPrompts::Merge(const std::wstring& branch) const {
     ConfirmDialogSpec spec;
     spec.title = GitFmt(Str(Sid::GitMergeConfirmTitle), L"{branch}", branch);
     spec.message = Str(Sid::GitMergeConfirmMsg);
@@ -1332,15 +1344,18 @@ void GitWindow::PromptMergeBranch(const std::wstring& branch) {
     spec.cancel_text = Str(Sid::Cancel);
     spec.tone = ConfirmTone::Question;
     spec.note = L"git merge " + branch;
-    if (ShowConfirmDialogEx(hwnd_, spec, dark_, accent_) != ConfirmChoice::Confirm) return;
+    return ShowConfirmDialogEx(owner, spec, dark, accent) == ConfirmChoice::Confirm;
+}
+
+void GitWindow::PromptMergeBranch(const std::wstring& branch) {
+    if (op_busy_ || !GitBranchPrompts{hwnd_, dark_, accent_}.Merge(branch)) return;
     OpRequest req;
     req.kind = OpKind::MergeBranch;
     req.arg1 = branch;
     StartOp(std::move(req));
 }
 
-void GitWindow::PromptDropStash(const std::wstring& ref, const std::wstring& message) {
-    if (op_busy_) return;
+bool GitBranchPrompts::Drop(const std::wstring& ref, const std::wstring& message) const {
     ConfirmDialogSpec spec;
     spec.title = GitFmt(Str(Sid::GitStashDropTitle), L"{name}", message.empty() ? ref : message);
     spec.message = Str(Sid::GitStashDropMsg);
@@ -1350,7 +1365,11 @@ void GitWindow::PromptDropStash(const std::wstring& ref, const std::wstring& mes
     spec.tone = ConfirmTone::Danger;
     spec.default_choice = ConfirmChoice::Cancel;
     spec.note = L"git stash drop " + ref;
-    if (ShowConfirmDialogEx(hwnd_, spec, dark_, accent_) != ConfirmChoice::Confirm) return;
+    return ShowConfirmDialogEx(owner, spec, dark, accent) == ConfirmChoice::Confirm;
+}
+
+void GitWindow::PromptDropStash(const std::wstring& ref, const std::wstring& message) {
+    if (op_busy_ || !GitBranchPrompts{hwnd_, dark_, accent_}.Drop(ref, message)) return;
     OpRequest req;
     req.kind = OpKind::StashDrop;
     req.arg1 = ref;
@@ -3047,6 +3066,9 @@ LRESULT CALLBACK GitWindow::SubEditProc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
 }
 
 LRESULT CALLBACK GitWindow::WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+#ifdef PULSE_GIT_PACK_UI
+    git_pack::UiDispatch dispatch;
+#endif
     GitWindow* self = nullptr;
     if (message == WM_NCCREATE) {
         auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);

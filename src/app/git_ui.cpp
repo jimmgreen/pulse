@@ -6,11 +6,13 @@
 #include "git_conflict.h"
 #include "git_history.h"
 #include "git_pack.h"
+#include "git_pack_ui_bridge.h"
+#include "app_commands.h"
+#include "../ui/typography.h"
 #include "git_row_lookup.h"
 #include "git_status.h"
 #include "git_terms.h"
 #include "../common/localization.h"
-#include "../ui/confirm_dialog.h"
 #include "../ui/fluent_menu.h"
 
 #include <algorithm>
@@ -27,12 +29,7 @@ namespace {
 using Sid = l10n::StringId;
 using ui::GitMark;
 
-enum class GitJobKind {
-    Status, Pull, Push, Sync, Fetch,
-    SwitchBranch, CheckoutRemote, CreateBranch, MergeBranch,
-    StashApply, StashDrop,
-    FileSummary, QuickStage, QuickUnstage, QuickDiscard, QuickRestore
-};
+using GitJobKind = git_pack::Command;
 
 struct GitJob {
     uint64_t pack_generation = 0;
@@ -42,7 +39,7 @@ struct GitJob {
     std::wstring arg1;
     std::wstring arg2;
     std::shared_ptr<app::GitRepoStatus> status;
-    app::GitRunResult run;
+    DWORD language = 0;
     app::GitRemoteOpResult remote_op;
     app::GitOpResult op;
     app::GitFileSummary summary;
@@ -62,6 +59,7 @@ std::unique_ptr<GitJob> NewGitJob(GitJobKind kind, const std::wstring& root) {
     if (app::LocateGitPackLibrary(&job->pack_lease).empty() || !job->pack_lease) return {};
     job->pack_generation = pack_generation;
     job->kind = kind;
+    job->language = static_cast<DWORD>(l10n::effective_language());
     job->root = root;
     return job;
 }
@@ -161,16 +159,8 @@ void RequestStatus(AppState& s, const std::wstring& root) {
     state.status_running = true;
     std::thread([hwnd = s.hwnd, root, job = std::move(pending)]() mutable {
         const ULONGLONG start = GetTickCount64();
-        // --no-optional-locks: never rewrite .git/index, which would wake the
-        // folder watcher and ask again forever.
-        job->run = app::RunGit(root,
-            L"--no-optional-locks status --porcelain=v2 --branch -z --untracked-files=normal", 60000, false);
-        if (job->run.started && !job->run.timed_out && job->run.exit_code == 0) {
-            auto status = std::make_shared<app::GitRepoStatus>();
-            status->root = root;
-            if (app::ParseGitStatusV2(job->run.out, *status)) job->status = std::move(status);
-        }
-        job->run.out.clear();
+        auto status = std::make_shared<app::GitRepoStatus>();
+        if (app::ReadGitPackStatus(root, 60000, *status)) job->status = std::move(status);
         job->ms = GetTickCount64() - start;
         Post(hwnd, std::move(job));
     }).detach();
@@ -191,6 +181,49 @@ bool BeginBusyOp(AppState& s, GitRootState& state, GitJobKind kind) {
     return true;
 }
 
+void RunPackJob(GitJob& job, const std::wstring& arg1, const std::wstring& arg2, bool flag) {
+    const git_pack::CommandRequestV1 request{sizeof(request), job.kind, job.root.c_str(),
+        arg1.c_str(), arg2.c_str(), flag ? TRUE : FALSE, job.language};
+    const git_pack::CommandSinkV1 sink{sizeof(sink), &job,
+        [](void* context, const git_pack::CommandReplyV1* reply) noexcept -> BOOL {
+            if (!reply || reply->size != sizeof(*reply)) return FALSE;
+            auto& j = *static_cast<GitJob*>(context);
+            try {
+                j.op = {reply->ok != FALSE, reply->git_missing != FALSE, reply->message};
+                j.remote_op = {reply->ok != FALSE, reply->git_missing != FALSE, reply->conflicts != FALSE,
+                    reply->rejected != FALSE, reply->divergent != FALSE, reply->message, reply->summary};
+                j.summary.valid = reply->summary_valid != FALSE;
+                j.summary.staged = reply->staged != FALSE;
+                j.summary.unstaged = reply->unstaged != FALSE;
+                j.summary.untracked = reply->untracked != FALSE;
+                j.summary.is_binary = reply->binary != FALSE;
+                j.summary.added = reply->added;
+                j.summary.deleted = reply->deleted;
+                j.summary.first_hunk_line = reply->first_hunk_line;
+                j.has_head = reply->has_head != FALSE;
+                return TRUE;
+            } catch (...) { return FALSE; }
+        },
+        [](void* context, wchar_t sign, int line, const wchar_t* text) noexcept -> BOOL {
+            try {
+                static_cast<GitJob*>(context)->summary.preview_lines.push_back({sign, line, text});
+                return TRUE;
+            } catch (...) { return FALSE; }
+        },
+        [](void* context, const wchar_t* hash, const wchar_t* subject, const wchar_t* author,
+           const wchar_t* time) noexcept -> BOOL {
+            try {
+                static_cast<GitJob*>(context)->summary.history.push_back({hash, subject, author, time});
+                return TRUE;
+            } catch (...) { return FALSE; }
+        }};
+    if (!app::InvokeGitFeatureCommand(request, sink)) {
+        job.op = {};
+        job.remote_op = {};
+        job.summary = {};
+    }
+}
+
 void StartRemoteOp(AppState& s, GitJobKind kind, const std::wstring& root) {
     auto pending = NewGitJob(kind, root);
     if (!pending) return;
@@ -207,22 +240,7 @@ void StartRemoteOp(AppState& s, GitJobKind kind, const std::wstring& root) {
         status ? app::GitBranchLabel(*status) : std::wstring(), {}, {}, 120000);
     std::thread([hwnd = s.hwnd, root, kind, set_upstream, branch, job = std::move(pending)]() mutable {
         const ULONGLONG start = GetTickCount64();
-        switch (kind) {
-        case GitJobKind::Pull:
-            job->remote_op = app::GitPull(root);
-            break;
-        case GitJobKind::Push:
-            job->remote_op = app::GitPush(root, set_upstream, branch);
-            break;
-        case GitJobKind::Sync:
-            job->remote_op = app::GitSync(root, branch, set_upstream);
-            break;
-        case GitJobKind::Fetch:
-            job->remote_op = app::GitFetch(root);
-            break;
-        default:
-            break;
-        }
+        RunPackJob(*job, branch, {}, set_upstream);
         job->ms = GetTickCount64() - start;
         Post(hwnd, std::move(job));
     }).detach();
@@ -238,47 +256,7 @@ void StartBranchOrStashOp(AppState& s, GitJobKind kind, const std::wstring& root
         job->arg1 = arg1;
         job->arg2 = arg2;
         const ULONGLONG start = GetTickCount64();
-        switch (kind) {
-        case GitJobKind::SwitchBranch:
-            job->op = app::GitSwitchBranch(root, arg1, flag1);
-            break;
-        case GitJobKind::CheckoutRemote:
-            job->op = app::GitCheckoutRemoteBranch(root, arg1);
-            break;
-        case GitJobKind::CreateBranch:
-            job->op = app::GitCreateBranch(root, arg1, arg2);
-            break;
-        case GitJobKind::MergeBranch:
-            job->remote_op = app::GitMergeBranch(root, arg1);
-            job->op.ok = job->remote_op.ok;
-            job->op.git_missing = job->remote_op.git_missing;
-            job->op.message = job->remote_op.message;
-            break;
-        case GitJobKind::StashApply:
-            job->remote_op = app::GitStashApply(root, arg1);
-            job->op.ok = job->remote_op.ok;
-            job->op.git_missing = job->remote_op.git_missing;
-            job->op.message = job->remote_op.message;
-            break;
-        case GitJobKind::StashDrop:
-            job->op = app::GitStashDrop(root, arg1);
-            break;
-        case GitJobKind::QuickStage:
-            job->op = app::GitStagePaths(root, {arg1});
-            break;
-        case GitJobKind::QuickUnstage:
-            job->op = app::GitUnstagePaths(root, {arg1}, flag1);
-            break;
-        case GitJobKind::QuickDiscard:
-            if (flag1) job->op = app::GitRecycleUntracked(root, {arg1});
-            else job->op = app::GitDiscardPaths(root, {arg1});
-            break;
-        case GitJobKind::QuickRestore:
-            job->op = app::GitRestoreFileFromCommit(root, arg1, arg2, true);
-            break;
-        default:
-            break;
-        }
+        RunPackJob(*job, arg1, arg2, flag1);
         job->ms = GetTickCount64() - start;
         Post(hwnd, std::move(job));
     }).detach();
@@ -324,79 +302,86 @@ std::vector<ui::FluentMenuItem> GitRows(const AppState& s, const std::wstring& r
     return rows;
 }
 
-void OpenBranchPopup(AppState& s, const std::wstring& root, POINT screen_pt, bool open_above) {
-    if (root.empty() || !app::GitPackReady()) return;
-    if (!s.gitBranchPopup) {
-        s.gitBranchPopup = std::make_unique<ui::GitBranchPopup>();
-    }
-    ui::GitBranchPopupCallbacks cb;
-    cb.on_sync = [&s, root] { StartRemoteOp(s, GitJobKind::Sync, root); };
-    cb.on_pull = [&s, root] { StartRemoteOp(s, GitJobKind::Pull, root); };
-    cb.on_push = [&s, root] { StartRemoteOp(s, GitJobKind::Push, root); };
-    cb.on_fetch = [&s, root] { StartRemoteOp(s, GitJobKind::Fetch, root); };
-    cb.on_switch_branch = [&s, root](const std::wstring& branch, int dirty) {
-        bool auto_stash = false;
-        if (dirty > 0) {
-            ui::ConfirmDialogSpec spec;
-            spec.title = app::GitFmt(l10n::Get(Sid::GitSwitchDirtyTitle), L"{branch}", branch);
-            spec.message = app::GitFmtCount(l10n::Get(Sid::GitSwitchDirtyMsg), dirty);
-            spec.confirm_text = l10n::Get(Sid::GitSwitchStashOpt);
-            spec.secondary_text = l10n::Get(Sid::GitSwitchCarryOpt);
-            spec.cancel_text = l10n::Get(Sid::Cancel);
-            spec.tone = ui::ConfirmTone::Question;
-            spec.default_choice = ui::ConfirmChoice::Confirm;
-            spec.note = L"git stash push -u && git switch " + branch;
-            const ui::ConfirmChoice ch = ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor);
-            if (ch == ui::ConfirmChoice::Cancel) return;
-            auto_stash = (ch == ui::ConfirmChoice::Confirm);
+void WINAPI GitUiNotify(void* user, git_pack::UiAction action, const wchar_t* root,
+                        const wchar_t* arg1, const wchar_t* arg2, int value) noexcept {
+    try {
+        if (!user) return;
+        auto& s = *static_cast<AppState*>(user);
+        const std::wstring repo = root ? root : L"", first = arg1 ? arg1 : L"", second = arg2 ? arg2 : L"";
+        using A = git_pack::UiAction;
+        switch (action) {
+        case A::Changed: HandleGitCommand(s, kCmdGitRefresh, repo); break;
+        case A::Reveal: {
+            const std::wstring normalized = fs::NormalizePath(first);
+            if (normalized.empty()) return;
+            const std::filesystem::path path(normalized);
+            const auto parent = path.parent_path().wstring(), name = path.filename().wstring();
+            if (!parent.empty()) NavigateTo(s, parent);
+            if (auto* tab = ActiveTab(s); tab && !name.empty()) SelectNameInTab(s, *tab, name);
+            if (s.hwnd && IsWindow(s.hwnd)) SetForegroundWindow(s.hwnd);
+            break;
         }
-        StartBranchOrStashOp(s, GitJobKind::SwitchBranch, root, branch, {}, auto_stash);
-    };
-    cb.on_checkout_remote = [&s, root](const std::wstring& remote_ref) {
-        StartBranchOrStashOp(s, GitJobKind::CheckoutRemote, root, remote_ref, {}, false);
-    };
-    cb.on_create_branch = [&s, root](const std::wstring& new_name) {
-        StartBranchOrStashOp(s, GitJobKind::CreateBranch, root, new_name, {}, false);
-    };
-    cb.on_merge_branch = [&s, root](const std::wstring& branch) {
-        ui::ConfirmDialogSpec spec;
-        spec.title = app::GitFmt(l10n::Get(Sid::GitMergeConfirmTitle), L"{branch}", branch);
-        spec.message = l10n::Get(Sid::GitMergeConfirmMsg);
-        spec.confirm_text = l10n::Get(Sid::GitMergeBtn);
-        spec.cancel_text = l10n::Get(Sid::Cancel);
-        spec.tone = ui::ConfirmTone::Question;
-        spec.note = L"git merge " + branch;
-        if (ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor) != ui::ConfirmChoice::Confirm) return;
-        StartBranchOrStashOp(s, GitJobKind::MergeBranch, root, branch, {}, false);
-    };
-    cb.on_stash_apply = [&s, root](const std::wstring& ref) {
-        StartBranchOrStashOp(s, GitJobKind::StashApply, root, ref, {}, false);
-    };
-    cb.on_stash_drop = [&s, root](const std::wstring& ref, const std::wstring& msg) {
-        ui::ConfirmDialogSpec spec;
-        spec.title = app::GitFmt(l10n::Get(Sid::GitStashDropTitle), L"{name}", msg.empty() ? ref : msg);
-        spec.message = l10n::Get(Sid::GitStashDropMsg);
-        spec.confirm_text = l10n::Get(Sid::GitStashDropBtn);
-        spec.cancel_text = l10n::Get(Sid::Cancel);
-        spec.danger = true;
-        spec.tone = ui::ConfirmTone::Danger;
-        spec.default_choice = ui::ConfirmChoice::Cancel;
-        spec.note = L"git stash drop " + ref;
-        if (ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor) != ui::ConfirmChoice::Confirm) return;
-        StartBranchOrStashOp(s, GitJobKind::StashDrop, root, ref, {}, false);
-    };
-    cb.on_open_history = [&s, root] {
-        OpenGitSourceControlTab(s, root, 1, {});
-    };
-    s.gitBranchPopup->Show(s.hwnd, root, screen_pt, open_above, s.darkMode, s.accentColor,
-                          s.appPrefs.git_plain_terms, std::move(cb));
+        case A::Terms:
+            s.appPrefs.git_plain_terms = value != 0;
+            s.appPrefs.SaveAsync();
+            InvalidateRect(s.hwnd, nullptr, FALSE);
+            break;
+        case A::Sync: StartRemoteOp(s, GitJobKind::Sync, repo); break;
+        case A::Pull: StartRemoteOp(s, GitJobKind::Pull, repo); break;
+        case A::Push: StartRemoteOp(s, GitJobKind::Push, repo); break;
+        case A::Fetch: StartRemoteOp(s, GitJobKind::Fetch, repo); break;
+        case A::SwitchBranch: StartBranchOrStashOp(s, GitJobKind::SwitchBranch, repo, first, {}, value != 0); break;
+        case A::CheckoutRemote: StartBranchOrStashOp(s, GitJobKind::CheckoutRemote, repo, first, {}, false); break;
+        case A::CreateBranch: StartBranchOrStashOp(s, GitJobKind::CreateBranch, repo, first, second, false); break;
+        case A::MergeBranch: StartBranchOrStashOp(s, GitJobKind::MergeBranch, repo, first, {}, false); break;
+        case A::StashApply: StartBranchOrStashOp(s, GitJobKind::StashApply, repo, first, {}, false); break;
+        case A::StashDrop: StartBranchOrStashOp(s, GitJobKind::StashDrop, repo, first, {}, false); break;
+        case A::OpenHistory: OpenGitSourceControlTab(s, repo, 1, {}); break;
+        }
+    } catch (...) {
+        // Never unwind across the dynamically loaded component boundary.
+    }
+}
+
+std::shared_ptr<app::GitFeatureUi> GitUiFor(AppState& s) {
+    return std::static_pointer_cast<app::GitFeatureUi>(s.gitFeatureUi);
+}
+
+void PresentGitWindow(AppState& s, const std::wstring& root, const std::wstring& focus,
+                      int tab, POINT anchor, bool above, bool branches) {
+    if (root.empty() || !app::GitPackReady()) return;
+    auto component = GitUiFor(s);
+    if (!component) {
+        component = app::GitFeatureUi::Create(GitUiNotify, &s);
+        if (!component) return;
+        s.gitFeatureUi = component;
+    }
+    const auto* palette = ui::ActiveThemePalette();
+    const git_pack::UiShowV1 request{sizeof(request), s.hwnd, root.c_str(), focus.c_str(), anchor,
+        s.accentColor, static_cast<DWORD>(l10n::effective_language()), tab, s.darkMode ? TRUE : FALSE,
+        s.appPrefs.git_plain_terms ? TRUE : FALSE, above ? TRUE : FALSE, ui::typography::UiFontScalePercent(),
+        static_cast<int>(ui::typography::CurrentTextRenderMode()),
+        palette ? static_cast<DWORD>(palette->light.size()) : DWORD{0},
+        palette ? palette->light_set.data() : nullptr, palette ? palette->dark_set.data() : nullptr,
+        palette ? palette->light.data() : nullptr, palette ? palette->dark.data() : nullptr};
+    component->Show(request, branches);
+}
+
+void OpenBranchPopup(AppState& s, const std::wstring& root, POINT screen_pt, bool open_above) {
+    PresentGitWindow(s, root, {}, 0, screen_pt, open_above, true);
 }
 
 }  // namespace
 
-std::wstring GitPackInstallHint() {
-    return std::wstring(l10n::Get(Sid::StoreTitle).c_str()) + L" \u203A " +
-           l10n::Get(Sid::StoreTabDiscover).c_str() + L" \u203A Git \u00B7 " + l10n::Get(Sid::GitScTitle).c_str();
+bool CloseGitFeatureWindows(AppState& s) {
+    bool busy = false;
+    app::ForEachWindowSharingCore(s, [&](AppState& window) {
+        const auto component = GitUiFor(window);
+        if (component && component->Busy()) busy = true;
+    });
+    if (busy) return false;
+    app::ForEachWindowSharingCore(s, [](AppState& window) { window.gitFeatureUi.reset(); });
+    return true;
 }
 
 void RefreshGitPackUi(AppState& s) {
@@ -409,10 +394,8 @@ void RefreshGitPackUi(AppState& s) {
     const bool ready = app::GitPackReady();
     std::unordered_set<std::wstring> refresh;
     app::ForEachWindowSharingCore(s, [&](AppState& window) {
-        if (!ready) {
-            if (window.gitBranchPopup) window.gitBranchPopup->Hide();
-            if (window.gitWindow && window.gitWindow->visible()) window.gitWindow->Close();
-        }
+        if (!ready) window.gitFeatureUi.reset();
+        RefreshLayoutSurfaces(window);
         ForEachPane(window, [&](app::Pane& pane) {
             auto& tab = pane.view;
             tab.git_root.clear();
@@ -544,39 +527,13 @@ void OpenGitSourceControl(AppState& s, const std::wstring& root) {
 void OpenGitSourceControlTab(AppState& s, const std::wstring& root, int tab_index,
                              const std::wstring& focus_full_or_rel_path) {
     if (root.empty() || !app::GitPackReady()) return;
-    if (!s.gitWindow) {
-        s.gitWindow = std::make_unique<ui::GitWindow>();
-        s.gitWindow->SetOnChanged([&s](const std::wstring& changed) {
-            HandleGitCommand(s, kCmdGitRefresh, changed);
-        });
-        s.gitWindow->SetOnTermsChanged([&s](bool plain) {
-            s.appPrefs.git_plain_terms = plain;
-            s.appPrefs.SaveAsync();
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-        });
-        s.gitWindow->SetOnRevealFile([&s](const std::wstring& full_path) {
-            const std::wstring normalized = fs::NormalizePath(full_path);
-            if (normalized.empty()) return;
-            std::filesystem::path p(normalized);
-            const std::wstring parent = p.parent_path().wstring();
-            const std::wstring name = p.filename().wstring();
-            if (!parent.empty()) NavigateTo(s, parent);
-            if (auto* tab = ActiveTab(s); tab && !name.empty()) SelectNameInTab(s, *tab, name);
-            if (s.hwnd && IsWindow(s.hwnd)) SetForegroundWindow(s.hwnd);
-        });
-    }
-
     std::wstring rel_focus = focus_full_or_rel_path;
     std::wstring unused_lower, rel_slash;
     if (ExtractRelativeGitPath(root, focus_full_or_rel_path, unused_lower, rel_slash)) {
         rel_focus = rel_slash;
     }
 
-    const ui::GitViewTab initial_tab = tab_index == 1 ? ui::GitViewTab::History
-                                     : tab_index == 2 ? ui::GitViewTab::Conflict
-                                     : ui::GitViewTab::Changes;
-    s.gitWindow->Show(s.hwnd, root, s.darkMode, s.accentColor,
-                      s.appPrefs.git_plain_terms, initial_tab, rel_focus);
+    PresentGitWindow(s, root, rel_focus, tab_index, {}, false, false);
 }
 
 bool ShowGitProjectMenu(AppState& s, const std::wstring& path, POINT screen_pt) {
@@ -656,8 +613,7 @@ void FillGitDetails(AppState& s, const app::Tab& tab, ui::DetailsPanelView& dv) 
     std::thread([hwnd, root, rel_slash, rev, job = std::move(pending)]() mutable {
         job->arg1 = rel_slash;
         job->summary_rev = rev;
-        job->summary = app::GitReadFileSummary(root, rel_slash);
-        job->has_head = !app::GitHeadId(root).empty();
+        RunPackJob(*job, rel_slash, {}, false);
         Post(hwnd, std::move(job));
     }).detach();
 }
@@ -691,21 +647,11 @@ void GitDetailsDiscard(AppState& s, const std::wstring& root, const std::wstring
         const auto fit = st->files.find(rel_lower);
         if (fit != st->files.end() && fit->second == GitMark::Added) untracked = true;
     }
-    const bool plain = s.appPrefs.git_plain_terms;
-    ui::ConfirmDialogSpec spec;
-    const size_t slash = rel_slash.find_last_of(L'/');
-    const std::wstring name = slash == std::wstring::npos ? rel_slash : rel_slash.substr(slash + 1);
-    spec.title = app::GitFmt(l10n::Get(Sid::GitScDiscardTitleOne), L"{name}", name);
-    spec.message = l10n::Get(untracked ? Sid::GitScDiscardUntracked : Sid::GitScDiscardMsg);
-    spec.confirm_text = app::GitStr(plain, untracked ? Sid::GitDeleteUntrackedPlain : Sid::GitDiscardPlain,
-                                    untracked ? Sid::GitDeleteUntrackedGit : Sid::GitScDiscard);
-    spec.cancel_text = l10n::Get(Sid::Cancel);
-    spec.danger = true;
-    spec.tone = ui::ConfirmTone::Danger;
-    spec.default_choice = ui::ConfirmChoice::Cancel;
-    spec.note = app::GitFmt(l10n::Get(Sid::GitScDiscardCmd), L"{cmd}",
-                            untracked ? l10n::Get(Sid::GitScRecycleCmd) : (L"git checkout -- " + rel_slash));
-    if (ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor) != ui::ConfirmChoice::Confirm) return;
+    const git_pack::ConfirmRequestV1 request{sizeof(request), git_pack::ConfirmKind::Discard, s.hwnd,
+        s.accentColor.r, s.accentColor.g, s.accentColor.b, s.accentColor.a,
+        static_cast<DWORD>(l10n::effective_language()), s.darkMode ? TRUE : FALSE,
+        s.appPrefs.git_plain_terms ? TRUE : FALSE, untracked ? TRUE : FALSE, rel_slash.c_str(), nullptr};
+    if (!app::ConfirmGitFeatureCommand(request)) return;
     StartBranchOrStashOp(s, GitJobKind::QuickDiscard, root, rel_slash, {}, untracked);
 }
 
@@ -721,20 +667,11 @@ void GitDetailsRestoreCommit(AppState& s, const std::wstring& root, const std::w
     }
     // Confirmation pumps messages; pack removal or a status refresh can clear the cache.
     const auto entry = it->second.summary.history[static_cast<size_t>(history_index)];
-    const bool plain = s.appPrefs.git_plain_terms;
-    const size_t slash = rel_slash.find_last_of(L'/');
-    const std::wstring name = slash == std::wstring::npos ? rel_slash : rel_slash.substr(slash + 1);
-
-    ui::ConfirmDialogSpec spec;
-    spec.title = app::GitFmt(app::GitFmt(l10n::Get(Sid::GitHistRestoreConfirmTitle), L"{name}", name),
-                             L"{hash}", entry.hash.substr(0, 7));
-    spec.message = l10n::Get(Sid::GitHistRestoreConfirmMsg);
-    spec.confirm_text = app::GitStr(plain, Sid::GitHistRestoreFilePlain, Sid::GitHistRestoreFileGit);
-    spec.cancel_text = l10n::Get(Sid::Cancel);
-    spec.tone = ui::ConfirmTone::Info;
-    spec.note = app::GitFmt(l10n::Get(Sid::GitCmdDetailsSummary), L"{cmd}",
-                            L"git checkout " + entry.hash.substr(0, 7) + L" -- " + rel_slash);
-    if (ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor) != ui::ConfirmChoice::Confirm) return;
+    const git_pack::ConfirmRequestV1 request{sizeof(request), git_pack::ConfirmKind::Restore, s.hwnd,
+        s.accentColor.r, s.accentColor.g, s.accentColor.b, s.accentColor.a,
+        static_cast<DWORD>(l10n::effective_language()), s.darkMode ? TRUE : FALSE,
+        s.appPrefs.git_plain_terms ? TRUE : FALSE, FALSE, rel_slash.c_str(), entry.hash.c_str()};
+    if (!app::ConfirmGitFeatureCommand(request)) return;
     StartBranchOrStashOp(s, GitJobKind::QuickRestore, root, entry.hash, rel_slash, true);
 }
 
@@ -852,9 +789,7 @@ void ReceiveGitResult(AppState& s, LPARAM lparam) {
         }
     }
 
-    if (s.gitWindow && s.gitWindow->visible() && _wcsicmp(s.gitWindow->root().c_str(), job->root.c_str()) == 0) {
-        s.gitWindow->RefreshAsync();
-    }
+    if (const auto component = GitUiFor(s)) component->Refresh(job->root.c_str());
     state.last_done = 0;
     RequestStatus(s, job->root);
     InvalidateRect(s.hwnd, nullptr, FALSE);

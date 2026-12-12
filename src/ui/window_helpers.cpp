@@ -122,14 +122,17 @@ int ShadowSpread(UINT dpi) { return MulDiv(20, static_cast<int>(dpi), 96); }
 int ShadowDrop(UINT dpi) { return MulDiv(4, static_cast<int>(dpi), 96); }
 
 HWND CreateShadowWindow(HWND dialog) {
-    static const ATOM atom = [] {
+    // The host and optional windows share this DefWindowProc-only class.
+    static const bool registered = [] {
         WNDCLASSEXW cls{ sizeof(cls) };
         cls.lpfnWndProc = DefWindowProcW;
         cls.hInstance = GetModuleHandleW(nullptr);
         cls.lpszClassName = kShadowClass;
-        return RegisterClassExW(&cls);
+        if (RegisterClassExW(&cls)) return true;
+        return GetLastError() == ERROR_CLASS_ALREADY_EXISTS &&
+               GetClassInfoExW(cls.hInstance, kShadowClass, &cls) && cls.lpfnWndProc == DefWindowProcW;
     }();
-    if (!atom) return nullptr;
+    if (!registered) return nullptr;
     // Owned like the dialog, so raising the owner keeps the two together.
     const DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
         static_cast<DWORD>(GetWindowLongPtrW(dialog, GWL_EXSTYLE) & WS_EX_TOPMOST);

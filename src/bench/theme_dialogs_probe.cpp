@@ -4,7 +4,7 @@
 //     PULSE_TEST_DATA_DIR    fixture and output folder (required)
 //     PULSE_TEST_FRAME_DUMP  where frames land (Compositor::SetFrameDumpTag); defaults to the data folder
 //     PULSE_TEST_THEME_PACK  a manifest.json; its first theme is captured after Pulse's own colors
-//     PULSE_TEST_GIT_ROOT    optional: a disposable repository for the Git window
+//     PULSE_TEST_GIT_ROOT    optional: disposable repository and a matching installed Git pack
 //
 // Runs on a private desktop: every dialog is real, opened through its public
 // entry point, rendered once settled and closed with WM_CLOSE (Cancel).
@@ -12,11 +12,13 @@
 #include "../common/localization.h"
 #include "../app/extensions/manifest.h"
 #include "../app/theme_packs.h"
+#include "../app/git_pack.h"
+#include "../app/git_pack_ui_bridge.h"
 #include "../ui/ui_compositor.h"
 #include "../ui/confirm_dialog.h"
 #include "../ui/file_operation_dialog.h"
 #include "../ui/fluent_menu.h"
-#include "../ui/git_window.h"
+#include "../ui/typography.h"
 #include "../ui/shortcut_help.h"
 #include "../ui/text_diff_window.h"
 #include <objbase.h>
@@ -32,6 +34,8 @@ using namespace pulse;
 using namespace pulse::ui;
 
 HWND g_owner = nullptr;
+
+void WINAPI IgnoreGitEvent(void*, git_pack::UiAction, const wchar_t*, const wchar_t*, const wchar_t*, int) noexcept {}
 
 BOOL CALLBACK CloseOne(HWND hwnd, LPARAM) {
     if (hwnd != g_owner && IsWindowVisible(hwnd)) PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -157,9 +161,27 @@ bool RunScenes(const std::filesystem::path& root, const std::wstring& prefix, D2
     diff.Close();
     const std::wstring git_root = Env(L"PULSE_TEST_GIT_ROOT");
     if (!git_root.empty()) {
-        GitWindow git;
-        scene(L"git", 2500, [&] { git.Show(g_owner, git_root, dark, accent); });
-        git.Close();
+        const auto state = app::QueryGitPackState();
+        if (state != app::GitPackState::Ready) {
+            fprintf(log, "scene %lsgit skipped: no verified Git pack (state=%u)\n",
+                    prefix.c_str(), static_cast<unsigned>(state));
+        } else {
+            // The DLL has its own compositor. Exercise the actual package but
+            // never count a host frame or an old PNG as the Git window.
+            const auto git = app::GitFeatureUi::Create(IgnoreGitEvent, nullptr);
+            const auto* palette = ActiveThemePalette();
+            const git_pack::UiShowV1 request{sizeof(request), g_owner, git_root.c_str(), L"", {}, accent,
+                static_cast<DWORD>(l10n::effective_language()), 0, TRUE, FALSE, FALSE,
+                typography::UiFontScalePercent(), static_cast<int>(typography::CurrentTextRenderMode()),
+                palette ? static_cast<DWORD>(palette->light.size()) : DWORD{0},
+                palette ? palette->light_set.data() : nullptr, palette ? palette->dark_set.data() : nullptr,
+                palette ? palette->light.data() : nullptr, palette ? palette->dark.data() : nullptr};
+            const bool opened = git && git->Show(request, false);
+            fprintf(log, "scene %lsgit opened=%d screenshot=unavailable (separate pack compositor)\n",
+                    prefix.c_str(), opened ? 1 : 0);
+            if (!opened) return false;
+            Pump(2500);
+        }
     }
     // Menus render through their own surfaces: SaveDebugSnapshot draws the real menu.
     Compositor compositor;

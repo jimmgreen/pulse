@@ -22,7 +22,7 @@ constexpr int kCmdGitHistory = 38106;
 
 // One transition per shared core, on the UI thread after the pack cache changed.
 void RefreshGitPackUi(AppState& s);
-std::wstring GitPackInstallHint();
+bool CloseGitFeatureWindows(AppState& s);
 
 // Marks the rows of a folder inside a repository, and asks git again when
 // the listing changed or the last answer is old.

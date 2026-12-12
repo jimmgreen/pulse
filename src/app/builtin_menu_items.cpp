@@ -1,4 +1,7 @@
 #include "builtin_menu_items.h"
+#if defined(PULSE_GIT_PACK_HOST)
+#include "git_pack.h"
+#endif
 
 #include "../common/localization.h"
 #include "../ui/command_icons.h"
@@ -215,18 +218,31 @@ BuiltinMenuOrder NormalizeBuiltinMenuOrder(BuiltinMenuSurface surface, const Bui
 std::vector<BuiltinMenuRow> BuiltinMenuOrderedRows(BuiltinMenuSurface surface, const BuiltinMenuOrder& order) {
     const auto rows = BuiltinMenuSurfaceRows(surface);
     std::vector<BuiltinMenuRow> out(rows.rows, rows.rows + rows.count);
-    if (order.empty()) return out;
-    const auto items = NormalizeBuiltinMenuOrder(surface, order);
-    size_t next = 0;
-    for (auto& slot : out) {
-        if (slot.fixed != F::None || slot.item >= B::Count || next >= items.size()) continue;
-        const B item = items[next++];
-        for (size_t i = 0; i < rows.count; ++i) {
-            if (rows.rows[i].item != item || rows.rows[i].fixed != F::None) continue;
-            const bool separator = slot.separator_after;
-            slot = rows.rows[i];
-            slot.separator_after = separator;
-            break;
+    if (!order.empty()) {
+        const auto items = NormalizeBuiltinMenuOrder(surface, order);
+        size_t next = 0;
+        for (auto& slot : out) {
+            if (slot.fixed != F::None || slot.item >= B::Count || next >= items.size()) continue;
+            const B item = items[next++];
+            for (size_t i = 0; i < rows.count; ++i) {
+                if (rows.rows[i].item != item || rows.rows[i].fixed != F::None) continue;
+                const bool separator = slot.separator_after;
+                slot = rows.rows[i];
+                slot.separator_after = separator;
+                break;
+            }
+        }
+    }
+    // Filter only the presentation, not the stable key table or the saved
+    // order. The settings counter, preview, layout and hit tests share it.
+    if (surface == BuiltinMenuSurface::Background) {
+#if defined(PULSE_GIT_PACK_HOST)
+        if (GitPackReady()) return out;
+#endif
+        const auto git = std::find_if(out.begin(), out.end(), [](const auto& row) { return row.item == B::Git; });
+        if (git != out.end()) {
+            if (git != out.begin() && git->separator_after) std::prev(git)->separator_after = true;
+            out.erase(git);
         }
     }
     return out;

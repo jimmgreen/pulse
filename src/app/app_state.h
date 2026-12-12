@@ -20,7 +20,7 @@
 #include "file_click_gesture.h"
 #include "button_press.h"
 #include "../ui/text_diff_window.h"
-#include "../ui/git_window.h"
+
 #include "../ui/layout_panel.h"
 #include "../ui/bloom_accent_picker.h"
 #include "../fs/fs_enum.h"
@@ -881,8 +881,7 @@ struct AppState : AppCoreOwner {
     std::shared_ptr<TrayCompareJob> trayCmpJob; // on-demand byte comparison
     std::shared_ptr<TrayTextProbe> trayTextProbe; // text/binary probe for "view diff"
     std::unique_ptr<ui::TextDiffWindow> textDiff; // stand-alone text compare window
-    std::unique_ptr<ui::GitWindow> gitWindow;     // Source Control window (git_ui.cpp)
-    std::unique_ptr<ui::GitBranchPopup> gitBranchPopup; // Shared Branch & Sync popover (git_ui.cpp)
+    std::shared_ptr<void> gitFeatureUi; // Optional Git package owns the opaque UI session.
     std::unique_ptr<ui::LayoutPanel> layoutPanel;      // 界面 quick panel (app_commands.cpp)
     std::unique_ptr<ui::LayoutPanel> layoutSheet;      // 编辑布局 sheet (the same class, sheet mode)
     std::unique_ptr<ui::LayoutPanel> themePanel;       // 主题 flyout (the same class, theme mode; theme_panel_host.h)

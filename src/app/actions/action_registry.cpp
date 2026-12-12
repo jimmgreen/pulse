@@ -572,7 +572,6 @@ constexpr const wchar_t* kNoKey = nullptr;
 void FillGit(AppState& s, ActionView& v) {
     if (!GitPackReady()) {
         v.enabled = false;
-        v.why = GitPackInstallHint();
         return;
     }
     const Tab* tab = ActiveTab(s);
@@ -1081,6 +1080,9 @@ std::vector<ActionView> ListActions(AppState& s) {
     for (int i = 0; i < kDefCount; ++i) {
         const Def& d = kDefs[i];
         if (d.command == CmdAiOrganizeHere && !AiAssistantEnabled(s)) continue;
+        // Omit absent capabilities from palette, AI and MCP discovery. Keep
+        // original indices intact: RunAction rechecks FillGit for stale rows.
+        if (d.id.starts_with("git.") && !GitPackReady()) continue;
         ActionView v;
         v.index = i;
         v.id = d.id;
