@@ -113,7 +113,13 @@ private:
     struct Drawing {
         std::wstring kind, value;
         std::array<size_t, 4> from{}, to{};
-        std::array<unsigned, 4> relative{0, 0, 1000000, 1000000};
+        std::array<int, 4> relative{0, 0, 1000000, 1000000};
+        std::vector<std::array<int, 3>> rotations; // outermost first, about anchor-relative centers
+        struct PathCommand {
+            wchar_t op;
+            std::array<int, 6> args;
+        };
+        std::vector<PathCommand> path;
         unsigned shape_flags = 0, line_width = 0;
         bool two = false, bold = false;
         unsigned fill = 0, stroke = 0, ink = 0, point100 = 1100;
@@ -164,6 +170,7 @@ private:
         std::vector<uint8_t> col_types;                // inferred per column (ColumnType)
         uint32_t next_chunk = 1;
         bool stream_exhausted = false;
+        bool pending_rows = false, stream_clipped = false;
     };
     struct Geometry {
         D2D1_RECT_F grid{}, body{}, tabs{};
@@ -198,6 +205,7 @@ private:
                                                          float width, float height,
                                                          ID2D1DeviceContext* target = nullptr) const;
     float Estimate(const std::wstring& text) const;
+    D2D1_RECT_F DrawingAnchor(const Sheet& sheet, const Drawing& item) const;
     D2D1_RECT_F DrawingBounds(const Sheet& sheet, const Drawing& item) const;
     void DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Geometry& geometry,
                      const Theme& theme, const ImageDrawer& draw_image, float sx, float sy,

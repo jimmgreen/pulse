@@ -16,6 +16,7 @@
 #include "office_doc_model.h"
 #include "doc_payload.h"
 #include "compound_file.h"
+#include "legacy_word_images.h"
 #include "preview_codec_utils.h"
 #include <filter.h>
 #include <filterr.h>
@@ -41,6 +42,7 @@ constexpr size_t kMaxTableRows = 8;
 constexpr size_t kMaxChars = 60000;        // text scanned for the first blocks
 constexpr size_t kDocumentChars = 2u << 20;
 constexpr size_t kDocumentBlocks = 32768;
+constexpr size_t kDocumentPictures = 400;
 constexpr size_t kDocumentRows = 32768;
 constexpr size_t kWordStreamBytes = 64u << 20;
 constexpr size_t kTableStreamBytes = 32u << 20;
@@ -498,11 +500,13 @@ public:
     bool Full() const { return model_.blocks.size() >= max_blocks_; }
     bool Truncated() const { return truncated_; }
 
-    void Paragraph(const std::wstring& text, float points, bool bold, int align) {
+    void Paragraph(const std::wstring& text, float points, bool bold, int align,
+                   const std::vector<uint32_t>& pictures = {}) {
         CloseTable();
         if (Full()) { truncated_ = true; return; }
         DocBlock block;
         block.text = Trim(text);
+        block.picture_offsets = pictures;
         block.points = (std::clamp)(points, 4.0f, 200.0f);
         block.bold = bold;
         block.align = static_cast<DocAlign>(align);
@@ -510,12 +514,14 @@ public:
     }
 
     // Text of a paragraph inside a table cell (more may follow in the cell).
-    void CellText(const std::wstring& text) {
+    void CellText(const std::wstring& text, const std::vector<uint32_t>& pictures = {}) {
         in_table_ = true;
         const std::wstring trimmed = Trim(text);
         if (trimmed.empty()) return;
         if (!cell_.empty()) cell_ += L' ';
         cell_ += trimmed;
+        if (!pictures.empty() && table_.rows.size() < max_rows_)
+            table_.picture_offsets.insert(table_.picture_offsets.end(), pictures.begin(), pictures.end());
     }
     void EndCell() {
         in_table_ = true;
@@ -1151,6 +1157,12 @@ bool ReadHtmlDocModel(const std::wstring& path, DocModel& model, std::wstring* e
 WordFileFormat SniffWordFile_UnusedRemovedPlaceholder();
 
 bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring* error, bool* truncated) {
+    return ReadDocBinaryModel(path, model, error, truncated, nullptr);
+}
+
+bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring* error, bool* truncated,
+                        CompoundFile::StreamIndex* data) {
+    if (data) *data = {};
     if (truncated) *truncated = false;
     model = DocModel{};
     CompoundFile cfb;
@@ -1203,6 +1215,8 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
     BlockBuilder out(model, truncated ? kDocumentBlocks : kMaxBlocks, truncated ? kDocumentRows : kMaxTableRows);
     if (truncated) *truncated = text.size() < ccp_text;
     std::wstring paragraph;
+    std::vector<uint32_t> pictures;
+    size_t picture_count = 0;
     std::vector<std::pair<size_t, const Run*>> char_runs;
     std::vector<bool> field_code;       // per open field: still in its code part
     auto in_field_code = [&] {
@@ -1218,9 +1232,25 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
         if (!mark && in_field_code()) continue;
         if (!mark) {
             wchar_t shown = ch;
-            if (ch == 0x0B || ch == 0x09 || ch == 0x0E) shown = L' ';
+            if (ch == 0x01) {
+                if (!data || !truncated) continue;
+                if (IsCurrentRequestCancelled()) return false;
+                if (picture_count++ >= kDocumentPictures) { *truncated = true; continue; }
+                // sprmCPicLocation is a byte offset into Data, including zero. When
+                // sprmCFObj is set the same operand is an object id, not a PICF.
+                int32_t offset = -1;
+                bool object = false;
+                if (const Run* pic = chpx.Find(c.fc)) {
+                    ForEachSprm(chpx.Data(*pic), pic->size, [&](const Sprm& sprm) {
+                        if (sprm.code == 0x6A03 && sprm.size == 4) offset = sprm.Long();
+                        else if (sprm.code == 0x0856 && sprm.Byte()) object = true;
+                    });
+                }
+                if (offset < 0 || object) { *truncated = true; continue; }
+                pictures.push_back(static_cast<uint32_t>(offset));
+            } else if (ch == 0x0B || ch == 0x09 || ch == 0x0E) shown = L' ';
             else if (ch == 0x1E) shown = L'-';
-            else if (ch < 0x20) continue;              // pictures, objects, notes, optional hyphens
+            else if (ch < 0x20) continue;              // objects, notes, optional hyphens
             const Run* run = char_runs.empty() ? nullptr : char_runs.back().second;
             if (!run || c.fc < run->fc_begin || c.fc >= run->fc_end) {
                 run = chpx.Find(c.fc);
@@ -1251,19 +1281,19 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
         if (in_table) {
             if (itap > 1) {
                 // Nested table: its cells read as text of the outer cell.
-                if (!inner_row_end) out.CellText(paragraph);
+                if (!inner_row_end) out.CellText(paragraph, pictures);
             } else if (row_end) {
                 out.EndRow();
             } else if (ch == 0x07) {
-                out.CellText(paragraph);
+                out.CellText(paragraph, pictures);
                 out.EndCell();
             } else {
-                out.CellText(paragraph);
+                out.CellText(paragraph, pictures);
             }
         } else {
             if (align < 0) align = styles.Resolve(istd, [](const DocStyle& s) { return s.align; }, 0);
             const auto before = model.blocks.size();
-            out.Paragraph(paragraph, 10.0f, false, align);
+            out.Paragraph(paragraph, 10.0f, false, align, pictures);
             if (model.blocks.size() > before && !model.blocks.back().table) {
                 auto& block = model.blocks.back();
                 block.break_after = ch == 0x0c;
@@ -1300,14 +1330,19 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
                 }
             }
         }
+        pictures.clear();
         paragraph.clear();
         char_runs.clear();
         if (!truncated && ch == 0x0C && !model.blocks.empty()) break;   // first page only
     }
-    if (!paragraph.empty()) out.Paragraph(paragraph, 10.5f, false, 0);
+    if (!paragraph.empty()) out.Paragraph(paragraph, 10.5f, false, 0, pictures);
     out.Finish();
     if (truncated) *truncated = *truncated || out.Truncated();
     if (model.blocks.empty()) { SetError(error, L"doc-empty"); return false; }
+    if (data && picture_count && !cfb.IndexRootStream(L"Data", 1u << 30, *data, IsCurrentRequestCancelled)) {
+        if (IsCurrentRequestCancelled()) return false;
+        if (truncated) *truncated = true;
+    }
     return true;
 }
 

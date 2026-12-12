@@ -2,6 +2,8 @@
 // never resolves a relationship outside the current workbook package.
 #pragma once
 
+#include "xlsx_shape_paths.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -17,8 +19,9 @@ namespace pulse::preview::xlsx {
 
 struct Graphic {
     std::array<unsigned, 4> from{}, to{}; // col, row, colOff, rowOff
-    static constexpr std::array<unsigned, 4> full{0, 0, 1000000, 1000000};
-    std::array<unsigned, 4> box = full; // millionths of the outer anchor
+    static constexpr std::array<int, 4> full{0, 0, 1000000, 1000000};
+    std::array<int, 4> box = full; // signed millionths of the outer anchor
+    std::wstring rotations, path;
     unsigned flags = 0, line_width = 0; // flips, start/end arrows, width in EMUs
     bool two = false, bold = false;
     std::wstring kind, text;
@@ -78,12 +81,15 @@ inline std::wstring DrawingGeometry(std::string_view name) {
 struct GroupSpace {
     double left = 0, top = 0, right = 1, bottom = 1;
     double x = 0, y = 0, width = 0, height = 0;
+    std::wstring rotations;
+    bool valid = true;
 };
 
 struct DrawingTransform {
     double x = 0, y = 0, width = 0, height = 0;
     double origin_x = 0, origin_y = 0, span_x = 0, span_y = 0;
     bool flip_x = false, flip_y = false, valid = true;
+    int angle = 0;
 
     double Coordinate(std::string_view value) {
         if (value.empty()) return 0;
@@ -100,10 +106,7 @@ struct DrawingTransform {
         using K = typename Reader::Kind;
         flip_x = xform.Attr("flipH") == "1" || xform.Attr("flipH") == "true";
         flip_y = xform.Attr("flipV") == "1" || xform.Attr("flipV") == "true";
-        if (std::abs(Coordinate(xform.Attr("rot"))) == 10800000.0) {
-            flip_x = !flip_x;
-            flip_y = !flip_y;
-        }
+        angle = static_cast<int>(std::fmod(Coordinate(xform.Attr("rot")), 21600000.0));
         if (xform.self_closing()) return;
         for (auto k = xform.Next(); k != K::End && !done(); k = xform.Next()) {
             const auto n = xform.name();
@@ -128,6 +131,18 @@ struct DrawingTransform {
         } else {
             if (anchor.flags & 1u) std::swap(box.left, box.right);
             if (anchor.flags & 2u) std::swap(box.top, box.bottom);
+        }
+        // The outer anchor is a coordinate system, not a clipping rectangle.
+        for (const double v : {box.left, box.top, box.right, box.bottom})
+            if (!std::isfinite(v) || std::abs(v) > 64) { box.valid = false; return box; }
+        if (parent) box.rotations = parent->rotations;
+        if (angle) {
+            // Moving a reflection through a rotation reverses the angle.
+            const bool reflected = (box.left > box.right) != (box.top > box.bottom);
+            if (!box.rotations.empty()) box.rotations += L' ';
+            box.rotations += std::to_wstring(std::lround((box.left + box.right) * 500000.0)) + L' ' +
+                             std::to_wstring(std::lround((box.top + box.bottom) * 500000.0)) + L' ' +
+                             std::to_wstring(reflected ? -angle : angle);
         }
         if (flip_x) std::swap(box.left, box.right);
         if (flip_y) std::swap(box.top, box.bottom);
@@ -165,10 +180,10 @@ void ReadDrawingObject(Reader& x, const Graphic& anchor, const std::vector<unsig
             if (n == tag) {
                 if (g.kind.empty() || !transform.valid) return;
                 if (IsConnector(g.kind) && no_line) return;
-                const auto box = transform.Place(parent, anchor);
-                const auto fraction = [](double v) {
-                    return static_cast<unsigned>(std::lround(std::clamp(v, 0.0, 1.0) * 1000000.0));
-                };
+                auto box = transform.Place(parent, anchor);
+                if (!box.valid) return;
+                g.rotations = std::move(box.rotations);
+                const auto fraction = [](double v) { return static_cast<int>(std::lround(v * 1000000.0)); };
                 g.box = {fraction(box.left), fraction(box.top), fraction(box.right), fraction(box.bottom)};
                 if (g.box[0] > g.box[2]) { std::swap(g.box[0], g.box[2]); g.flags |= 1u; }
                 if (g.box[1] > g.box[3]) { std::swap(g.box[1], g.box[3]); g.flags |= 2u; }
@@ -192,7 +207,7 @@ void ReadDrawingObject(Reader& x, const Graphic& anchor, const std::vector<unsig
             else if (tag == "grpSp") {
                 if (!DrawingObject(n)) continue;
                 const auto box = transform.Place(parent, anchor);
-                if (!transform.valid || box.width <= 0 || box.height <= 0) x.SkipElement();
+                if (!transform.valid || !box.valid || box.width <= 0 || box.height <= 0) x.SkipElement();
                 else ReadDrawingObject(x, anchor, theme, &box, depth + 1, emit, done);
             } else if (tag == "graphicFrame") {
                 if (n == "graphicData" && !x.self_closing()) {
@@ -205,6 +220,11 @@ void ReadDrawingObject(Reader& x, const Graphic& anchor, const std::vector<unsig
                 }
             } else if (n == "blip" && !x.Attr("embed").empty() && x.Attr("embed").size() <= 256) {
                 g.image = x.Attr("embed");
+            } else if (n == "custGeom" && g.kind != L"pic") {
+                const double w = transform.width > 0 || anchor.two ? transform.width : anchor.to[2];
+                const double h = transform.height > 0 || anchor.two ? transform.height : anchor.to[3];
+                g.path = ReadShapePath(x, w, h, done);
+                if (!g.path.empty()) g.kind = L"custom";
             } else if (n == "prstGeom" && g.kind != L"pic") {
                 const auto kind = x.Attr("prst");
                 g.kind = DrawingGeometry(kind);

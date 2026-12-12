@@ -1,6 +1,7 @@
 // table_view.cpp — see table_view.h.
 #include "table_view.h"
 #include "office_shapes.h"
+#include "table_shapes.h"
 #include "typography.h"
 #include "../common/localization.h"
 #include "../common/worksheet_drawings.h"
@@ -208,12 +209,32 @@ bool TableView::SetPayload(const std::wstring& payload) {
 // Y defines a workbook XF, B assigns a horizontal run, D sets a row height.
 // U applies font overrides to a UTF-16 range. Rows are local to each batch.
 void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
-    if (!sheet.xlsx) return;
+    if (!sheet.xlsx && line[0] != L'M') return;
     const auto fields = Split(line.substr(2), L'\t');
     const auto argb = [](std::wstring_view v) {
         return IsHex8(v) ? static_cast<unsigned>(std::wcstoul(std::wstring(v).c_str(), nullptr, 16)) : 0u;
     };
-    if (line[0] == L'I' && fields.size() == 5) {
+    if (line[0] == L'V' && fields.size() == 3) {
+        const size_t row = ToSize(fields[0]), col = ToSize(fields[1]);
+        if (base > sheet.cells.size() || row >= sheet.cells.size() - base || col >= sheet.cols) return;
+        auto& text = sheet.cells[base + row][col];
+        if (!text.starts_with(L'=')) return;
+        text = Unescape(fields[2], nullptr);
+        NormalizeCell(text, true, sheet.multiline);
+        if (LooksNumeric(text)) sheet.flags[base + row][col] |= kNumeric;
+    } else if (line[0] == L'M' && fields.size() == 4) {
+        // A merge crossing a packet boundary is announced once its last row
+        // arrives. Its anchor can already have measured text in a narrower cell.
+        const size_t r0 = ToSize(fields[0]), c0 = ToSize(fields[1]), r1 = ToSize(fields[2]), c1 = ToSize(fields[3]);
+        if (r0 > r1 || c0 > c1 || r1 >= sheet.cells.size() || c1 >= sheet.cols ||
+            (r0 == r1 && c0 == c1) || sheet.merges.size() >= 2048u) return;
+        sheet.merges.push_back({r0, c0, r1, c1});
+        if (base && c0 != c1) {
+            if (r0 < kMeasureRows) sheet.measured_scale = 0;
+            if (r0 < sheet.row_y.size()) sheet.row_y.resize(r0 + 1);
+            if (r0 < sheet.measure_wrap.size()) sheet.measure_wrap.resize(r0);
+        }
+    } else if (line[0] == L'I' && fields.size() == 5) {
         // Icons, like J records, can arrive in a later row packet.
         if (sheet.icons.size() >= 32768 || fields[2].size() > 32 || fields[3].size() != 1 ||
             (fields[4] != L"0" && fields[4] != L"1")) return;
@@ -248,24 +269,11 @@ void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
         const size_t start = ToSize(fields[6]), end = ToSize(fields[7]);
         if (bar && start <= 1000 && end <= 1000 && sheet.bars.size() < 32768)
             sheet.bars[{r, c}] = {bar, static_cast<float>(start) / 1000.0f, static_cast<float>(end) / 1000.0f};
-    } else if (line[0] == L'G' && (fields.size() == 17 || fields.size() == 23) &&
+    } else if (line[0] == L'G' && (fields.size() == 17 || fields.size() == 23 || fields.size() == 25) &&
                sheet.drawings.size() < preview::kSheetDrawingLimit) {
         Drawing item;
         item.kind = fields[0];
-        if (fields.size() == 23) {
-            for (size_t i = 17; i < 23; ++i) {
-                const auto v = fields[i];
-                if (v.empty() || v.size() > 9 || v.find_first_not_of(L"0123456789") != v.npos) return;
-                const auto value = static_cast<unsigned>(ToSize(v));
-                if (i < 21) {
-                    if (value > 1000000) return;
-                    item.relative[i - 17] = value;
-                } else if (i == 21) item.shape_flags = value;
-                else item.line_width = value;
-            }
-            if (item.relative[0] > item.relative[2] || item.relative[1] > item.relative[3] ||
-                item.shape_flags > 15 || item.line_width > 20116800) return;
-        }
+        if (!table_shapes::ReadGeometry(item, fields)) return;
         if (item.kind == L"defer") {
             const auto token = fields[16];
             if (token.size() != 5 || token.find_first_not_of(L"0123456789") != token.npos) return;
@@ -273,7 +281,7 @@ void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
             if (item.deferred < preview::kDrawingChunkBase ||
                 item.deferred - preview::kDrawingChunkBase >= preview::kSheetDrawingLimit / preview::kDrawingBatch)
                 return;
-        } else if (item.kind != L"pic" && !office::Shape(item.kind)) return;
+        } else if (item.kind != L"pic" && item.kind != L"custom" && !office::Shape(item.kind)) return;
         item.two = fields[5] != L"-";
         for (size_t i = 0; i < 4; ++i) {
             item.from[i] = ToSize(fields[i + 1]);
@@ -449,19 +457,9 @@ bool TableView::SetPayloadImpl(const std::wstring& payload,
                     sheet.flags[r][c] = static_cast<uint8_t>((sheet.flags[r][c] & ~kAlignMask) | (a << kAlignShift));
                 }
             }
-        } else if (!sheets.empty() && (line[0] == L'Y' || line[0] == L'B' || line[0] == L'D' ||
-                   line[0] == L'U' || line[0] == L'J' || line[0] == L'I' || line[0] == L'G')) {
+        } else if (!sheets.empty() && (line[0] == L'V' || line[0] == L'Y' || line[0] == L'B' || line[0] == L'D' ||
+                   line[0] == L'U' || line[0] == L'J' || line[0] == L'I' || line[0] == L'G' || line[0] == L'M')) {
             ReadFormat(sheets.back(), line, 0);
-        } else if (line[0] == L'M' && !sheets.empty()) {
-            const auto f = Split(line.substr(2), L'\t');
-            if (f.size() == 4) {
-                auto& sheet = sheets.back();
-                const size_t r0 = ToSize(f[0]), c0 = ToSize(f[1]), r1 = ToSize(f[2]), c1 = ToSize(f[3]);
-                if (r0 <= r1 && c0 <= c1 && r1 < sheet.cells.size() && c1 < sheet.cols &&
-                    (r1 > r0 || c1 > c0) && sheet.merges.size() < 2048u) {
-                    sheet.merges.push_back({r0, c0, r1, c1});
-                }
-            }
         } else if (line[0] == L'C' && !sheets.empty()) {
             const auto f = Split(line.substr(2), L'\t');
             if (f.size() == 2) {
@@ -476,6 +474,9 @@ bool TableView::SetPayloadImpl(const std::wstring& payload,
             const auto f = Split(line.substr(2), L'\t');
             if (f.size() >= 1) sheets.back().frozen_rows = (std::min)(ToSize(f[0]), size_t{16});
             if (f.size() >= 2) sheets.back().frozen_cols = (std::min)(ToSize(f[1]), size_t{8});
+        } else if (!sheets.empty() && line == L"Q\trows") {
+            auto& sheet = sheets.back();
+            sheet.pending_rows = sheet.xlsx && sheet.truncated && !sheet.cells.empty();
         } else if (line[0] == L'W') {
             const auto f = Split(line.substr(2), L'\t');
             if (f.size() >= 2) { total_sheets = ToSize(f[0]); loaded_sheets = ToSize(f[1]); }
@@ -575,10 +576,11 @@ std::vector<std::wstring> TableView::StatusParts(uint32_t encoding) const {
     if (!s) return parts;
     const bool zh = Zh();
     const auto shape = [&] {
-        const std::wstring rows = Grouped(BodyRows()), cols = Grouped(s->cols);
+        const std::wstring rows = Grouped(BodyRows()) + (s->pending_rows ? L"+" : L"");
+        const std::wstring cols = Grouped(s->cols);
         std::wstring size = zh ? rows + pulse::l10n::Cn(L" \x884C \x00D7 ") + cols + pulse::l10n::Cn(L" \x5217")
                                : rows + L" rows \x00D7 " + cols + L" columns";
-        if (s->truncated) size = zh ? pulse::l10n::Cn(L"\x524D ") + size + pulse::l10n::Cn(L"\xFF08\x5DF2\x622A\x65AD\xFF09")
+        if (s->truncated && !s->pending_rows) size = zh ? pulse::l10n::Cn(L"\x524D ") + size + pulse::l10n::Cn(L"\xFF08\x5DF2\x622A\x65AD\xFF09")
                                     : L"first " + size + L" (truncated)";
         if (s->drawings_incomplete) size += pulse::l10n::Get(pulse::l10n::StringId::Incomplete).c_str();
         return size;
@@ -731,6 +733,10 @@ void TableView::EnsureWidths(Sheet& s) {
         const auto& row = s.cells[r];
         for (size_t c = 0; c < s.cols && c < row.size(); ++c) {
             if (row[c].empty()) continue;
+            // A long note should not widen a column that has an explicit
+            // Excel width. Allow numbers and dates to grow so they remain legible.
+            if (s.xlsx && c < s.hint_col_chars.size() && s.hint_col_chars[c] > 0.f &&
+                CellType(row[c], s.flags[r][c]) == kTypeText) continue;
             float w = Estimate(row[c]);
             const auto* format = FormatAt(s, r, c);
             const auto runs = RunsAt(s, r, c);
@@ -889,7 +895,7 @@ void TableView::EnsureRowHeights(Sheet& s) {
         for (size_t i = r + 1; i < s.row_y.size(); ++i) s.row_y[i] += delta;
 }
 
-D2D1_RECT_F TableView::DrawingBounds(const Sheet& sheet, const Drawing& item) const {
+D2D1_RECT_F TableView::DrawingAnchor(const Sheet& sheet, const Drawing& item) const {
     // DrawingML offsets and one-cell extents are EMUs (9525 per DIP).
     const auto x = [&](size_t col) {
         const size_t ready = sheet.col_x.empty() ? 0 : sheet.col_x.size() - 1;
@@ -901,9 +907,11 @@ D2D1_RECT_F TableView::DrawingBounds(const Sheet& sheet, const Drawing& item) co
     const float top = RowTop(sheet, item.from[1]) + pixels(item.from[3]);
     const float right = (item.two ? x(item.to[0]) : left) + pixels(item.to[2]);
     const float bottom = (item.two ? RowTop(sheet, item.to[1]) : top) + pixels(item.to[3]);
-    const auto& part = item.relative;
-    return R(left + (right - left) * part[0] / 1000000.f, top + (bottom - top) * part[1] / 1000000.f,
-             left + (right - left) * part[2] / 1000000.f, top + (bottom - top) * part[3] / 1000000.f);
+    return R(left, top, right, bottom);
+}
+
+D2D1_RECT_F TableView::DrawingBounds(const Sheet& sheet, const Drawing& item) const {
+    return table_shapes::Place(DrawingAnchor(sheet, item), item).bounds;
 }
 
 void TableView::DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Geometry& geometry,
@@ -912,10 +920,14 @@ void TableView::DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Ge
     const float dx = geometry.body.left - sx, dy = geometry.body.top - sy;
     auto* ink = brush_.Get();
     for (const auto& item : sheet.drawings) {
-        const auto bounds = DrawingBounds(sheet, item);
-        const auto box = R(bounds.left + dx, bounds.top + dy, bounds.right + dx, bounds.bottom + dy);
-        if (box.right < clip.left || box.left >= clip.right || box.bottom < clip.top || box.top >= clip.bottom ||
-            box.left > box.right || box.top > box.bottom) continue;
+        const auto anchor = DrawingAnchor(sheet, item);
+        const auto placed = table_shapes::Place(R(anchor.left + dx, anchor.top + dy,
+                                                  anchor.right + dx, anchor.bottom + dy), item);
+        const auto& bounds = placed.bounds;
+        const auto& box = placed.box;
+        if (bounds.right < clip.left || bounds.left >= clip.right || bounds.bottom < clip.top ||
+            bounds.top >= clip.bottom || box.left > box.right || box.top > box.bottom) continue;
+        table_shapes::Transform rotation(dc, placed.rotation);
         if (item.deferred) {
             // Reserve the exact anchor while the host prepares the image.
             ink->SetColor(WithAlpha(theme.text, .04f));
@@ -931,6 +943,7 @@ void TableView::DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Ge
             continue;
         }
         if (item.kind == L"pic") {
+            table_shapes::Transform mirror(dc, placed.mirror);
             if (draw_image && box.right > box.left && box.bottom > box.top)
                 draw_image(item.value, box, item.size, item.modified);
             continue;
@@ -940,8 +953,11 @@ void TableView::DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Ge
                             connector ? 1.5f : 1.f;
         const auto stroke = item.stroke ? HexColor(item.stroke & 0xffffffu) :
             connector || (!item.fill && item.value.empty()) ? theme.text : D2D1_COLOR_F{};
-        office::DrawShape(dc, ink, item.kind, box, item.shape_flags, weight * scale_,
-                          item.fill ? HexColor(item.fill & 0xffffffu) : D2D1_COLOR_F{}, stroke);
+        const auto fill = item.fill ? HexColor(item.fill & 0xffffffu) : D2D1_COLOR_F{};
+        if (item.kind == L"custom") {
+            table_shapes::Transform mirror(dc, placed.mirror);
+            table_shapes::DrawPath(dc, ink, item.path, box, weight * scale_, fill, stroke);
+        } else office::DrawShape(dc, ink, item.kind, box, item.shape_flags, weight * scale_, fill, stroke);
         if (connector) continue;
         const float w = box.right - box.left, h = box.bottom - box.top;
         if (w < 1 || h < 1) continue;
@@ -1369,7 +1385,8 @@ void TableView::DrawGrid(ID2D1DeviceContext* dc, const Sheet& s, const Geometry&
     const float end_y = g.body.top + g.content_h - 48.0f * k - sy;
     if (body_rows > 0 && end_y < g.body.bottom) {
         wchar_t line[160];
-        swprintf_s(line, pulse::l10n::Get(s.truncated ? pulse::l10n::StringId::PreviewTablePartialRows
+        if (s.pending_rows) wcscpy_s(line, pulse::l10n::Get(pulse::l10n::StringId::LoadingEllipsis).c_str());
+        else swprintf_s(line, pulse::l10n::Get(s.truncated ? pulse::l10n::StringId::PreviewTablePartialRows
                                                       : pulse::l10n::StringId::PreviewTableAllRows).c_str(),
                    Grouped(body_rows).c_str());
         b->SetColor(dim);
@@ -1494,7 +1511,7 @@ float TableView::DrawTabsIn(ID2D1DeviceContext* dc, IDWriteFactory2* factory, co
         (zh ? L" 表 · 已读取 " : L" sheets · read ") + std::to_wstring(loaded_sheets_);
     if (sheets_.size() < total_sheets_)
         size += zh ? L" · 列表已截断（容量上限）" : L" · list capped (size limit)";
-    if (s.truncated || s.drawings_incomplete) size += pulse::l10n::Get(pulse::l10n::StringId::Incomplete).c_str();
+    if ((s.truncated && !s.pending_rows) || s.drawings_incomplete) size += pulse::l10n::Get(pulse::l10n::StringId::Incomplete).c_str();
     WrlPtr<IDWriteTextLayout> size_layout;
     const float status_width = (std::max)(1.0f, (tabs.right - tabs.left - 100.0f * k) * 0.55f);
     factory->CreateTextLayout(size.data(), static_cast<UINT32>(size.size()), small_.Get(), status_width, 30.0f * k, &size_layout);
@@ -1746,7 +1763,12 @@ bool TableView::NeedsStreamChunk(uint32_t& sheet_index, uint32_t& chunk_index) n
     Sheet* s = Current();
     if (!s || awaiting_sheet_) return false;
     s->requested_drawing = 0;
-    const bool rows = s->truncated && !s->stream_exhausted && !s->cells.empty() && s->cells.size() < 100000u &&
+    // A narrow worksheet can have the full Excel row count. Bound wide
+    // sheets by the actual rectangular allocation instead of a blanket cutoff.
+    const size_t max_rows = s->xlsx ? (std::min<size_t>)(1048576u, (32u << 20) / (std::max<size_t>)(s->cols, 1))
+                                    : 100000u;
+    if (s->cells.size() >= max_rows || s->next_chunk >= preview::kDrawingChunkBase) s->pending_rows = false;
+    const bool rows = s->truncated && !s->stream_exhausted && !s->cells.empty() && s->cells.size() < max_rows &&
         s->next_chunk && s->next_chunk < (s->xlsx ? preview::kDrawingChunkBase : 0xFFFFu) &&
         (s->detail.empty() || s->detail == L"comma" || s->detail == L"tab" ||
          s->detail == L"semicolon" || s->detail == L"pipe");
@@ -1784,6 +1806,7 @@ void TableView::FailStreamChunk(uint32_t sheet_index) noexcept {
     Sheet& s = sheets_[sheet_index];
     if (!s.requested_drawing) {
         s.stream_exhausted = true;
+        s.pending_rows = false;
         return;
     }
     const auto retry = GetTickCount64() + 2000;
@@ -1822,7 +1845,9 @@ bool TableView::AppendDrawingChunk(std::wstring_view payload) {
         if (item.deferred) return false;
         while (anchor != last && (item.from != anchor->from || item.to != anchor->to || item.two != anchor->two ||
                                   item.relative != anchor->relative || item.shape_flags != anchor->shape_flags ||
-                                  item.line_width != anchor->line_width))
+                                  item.line_width != anchor->line_width || item.rotations != anchor->rotations ||
+                                  (!anchor->path.empty() && (item.path.empty() || item.path.front().op != L'B' ||
+                                   item.path.front().args != anchor->path.front().args))))
             ++anchor;
         if (anchor == last) return false;
         ++anchor;
@@ -1866,6 +1891,8 @@ bool TableView::AppendChunkPayload(const std::wstring& payload) {
             if (target_sheet >= sheets_.size()) return false;
             Sheet& sheet = sheets_[target_sheet];
             if (sheet.requested_drawing || chunk_index != sheet.next_chunk) return false;
+            if (sheet.xlsx && (chunk_cols > 256 || sheet.cells.size() >= 1048576u ||
+                (chunk_cols && sheet.cells.size() > (32u << 20) / chunk_cols))) return false;
             if (chunk_cols > sheet.cols) {
                 sheet.cols = chunk_cols;
                 for (auto& r : sheet.cells) r.resize(sheet.cols);
@@ -1891,9 +1918,11 @@ bool TableView::AppendChunkPayload(const std::wstring& payload) {
             sheet.fills.emplace_back(sheet.cols, 0);
             sheet.cells.push_back(std::move(row));
             sheet.flags.push_back(std::move(flags));
-        } else if (got_header && (line[0] == L'Y' || line[0] == L'B' || line[0] == L'D' ||
-                   line[0] == L'U' || line[0] == L'J' || line[0] == L'I' || line[0] == L'G')) {
+        } else if (got_header && (line[0] == L'V' || line[0] == L'Y' || line[0] == L'B' || line[0] == L'D' ||
+                   line[0] == L'U' || line[0] == L'J' || line[0] == L'I' || line[0] == L'G' || line[0] == L'M')) {
             ReadFormat(sheets_[target_sheet], line, base_row);
+        } else if (got_header && line == L"Q\tcut") {
+            sheets_[target_sheet].stream_clipped = true;
         } else if (got_header && line[0] == L'F') {
             const auto f = Split(line.substr(2), L'\t');
             if (f.size() == 3 && IsHex8(f[2])) {
@@ -1930,7 +1959,8 @@ bool TableView::AppendChunkPayload(const std::wstring& payload) {
     if (!got_header) return false;
     Sheet& sheet = sheets_[target_sheet];
     sheet.next_chunk = chunk_index + 1;
-    sheet.truncated = has_more;
+    sheet.pending_rows = sheet.pending_rows && has_more && !sheet.stream_clipped;
+    sheet.truncated = has_more || sheet.stream_clipped;
     sheet.stream_exhausted = !has_more;
     const size_t body_rows = sheet.cells.size() - (sheet.header && !sheet.cells.empty() ? 1 : 0);
     const size_t digits = std::to_wstring((std::max)(body_rows, size_t{1})).size();

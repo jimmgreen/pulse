@@ -35,7 +35,6 @@
 
 namespace pulse::preview {
 namespace {
-constexpr size_t kMaxLegacySlides = 512;
 constexpr size_t kPartLimit = 16u << 20;
 constexpr size_t kMediaLimit = 32u << 20;
 constexpr size_t kTotalLimit = 128u << 20;
@@ -139,7 +138,13 @@ struct SlideTextRun {
     SlideTextStyle style;
 };
 
+struct SlideBullet {
+    std::wstring symbol, face;
+    bool specified = false;
+};
+
 struct SlidePara {
+    SlideBullet bullet;
     std::wstring text;
     uint8_t align = 0; // 0=inherit, 1=center, 2=right, 3=left
     uint8_t level = 0;
@@ -148,6 +153,7 @@ struct SlidePara {
 };
 
 struct SlideDefault {
+    SlideBullet bullet;
     SlideTextStyle style;
     uint8_t align = 0;
 };
@@ -188,6 +194,7 @@ struct SlideShape : SlideTextFrame, SlideFrame {
 };
 
 struct SlidePicture : SlideFrame {
+    uint32_t legacy_id = 0;
     std::wstring rel_id, placeholder;
     double inset_l = 0.0, inset_t = 0.0, inset_r = 0.0, inset_b = 0.0;
     // DrawingML srcRect in fractions of the original image, before stretching.
@@ -301,15 +308,14 @@ struct SlidePalette {
         return colors[slot - 1] != UINT32_MAX ? colors[slot - 1] : kThemeFallback[slot - 1];
     }
 };
+struct LegacyDeck;
 struct PptxSession {
     std::wstring path;
     PreviewFileStamp stamp{};
     double slide_w_pt = 720.0;
     double slide_h_pt = 540.0;
     std::vector<SlidePage> slides;
-    std::vector<Slide> legacy;
-    size_t PageCount() const { return legacy.empty() ? slides.size() : legacy.size(); }
-    SlidePage& Page(size_t i) { return legacy.empty() ? slides[i] : static_cast<SlidePage&>(legacy[i]); }
+    std::shared_ptr<LegacyDeck> legacy;
     Slide drawing;
     uint32_t drawing_bytes = 0;
     bool drawing_partial = false, indexed = false;
@@ -529,9 +535,19 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
         else if (para.align == 2) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
         Line line;
         line.offset = y;
-        const UINT32 length = static_cast<UINT32>(para.text.size());
+        // Decorate only the visual text. Search stays verbatim and its run
+        // offsets still refer to the unprefixed paragraph.
+        std::wstring decorated;
+        if (!para.bullet.symbol.empty()) decorated = para.bullet.symbol + L"\u2002" + para.text;
+        const auto& text = decorated.empty() ? para.text : decorated;
+        const auto range_of = [&](const SlideTextRun& run) {
+            auto range = run.range;
+            range.startPosition += static_cast<UINT32>(text.size() - para.text.size());
+            return range;
+        };
+        const UINT32 length = static_cast<UINT32>(text.size());
         const float available = height - y;
-        if (FAILED(SlideDWrite()->CreateTextLayout(para.text.c_str(), length, fmt.Get(), width,
+        if (FAILED(SlideDWrite()->CreateTextLayout(text.c_str(), length, fmt.Get(), width,
                                                    available, &line.layout)) ||
             FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(base.has_color ? palette.Resolve(base.rgb) : fallback), &line.ink)))
             continue;
@@ -564,15 +580,19 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
             };
             const UINT32 end = range.startPosition + range.length;
             for (UINT32 i = range.startPosition; i < end;) {
-                if (!east_asian(para.text[i])) { ++i; continue; }
+                if (!east_asian(text[i])) { ++i; continue; }
                 const UINT32 start = i++;
-                while (i < end && east_asian(para.text[i])) ++i;
+                while (i < end && east_asian(text[i])) ++i;
                 layout->SetFontFamilyName(family, {start, i - start});
             }
         };
         if (base.underline || base.strike || !base.latin.empty() || !base.east_asian.empty())
             apply_style(base, {0, length});
-        for (const auto& run : para.runs) apply_style(run.style, run.range);
+        for (const auto& run : para.runs) apply_style(run.style, range_of(run));
+        if (!decorated.empty()) {
+            const auto* face = palette.Family(para.bullet.face, base.script);
+            if (*face) line.layout->SetFontFamilyName(face, {0, static_cast<UINT32>(para.bullet.symbol.size())});
+        }
         DWRITE_TEXT_METRICS metrics{};
         if (FAILED(line.layout->GetMetrics(&metrics))) continue;
         if (auto_fit) {
@@ -580,14 +600,17 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
             for (int step = 0; step < 10 && (metrics.height > available || metrics.width > width); ++step) {
                 if (IsCurrentRequestCancelled()) return;
                 size = (std::max)(1.f, size * .84f);
-                if (FAILED(line.layout->SetFontSize(size, {0, length})) ||
-                    FAILED(line.layout->GetMetrics(&metrics)) || size == 1.f) break;
+                if (FAILED(line.layout->SetFontSize(size, {0, length}))) break;
+                for (const auto& run : para.runs)
+                    if (run.style.points)
+                        line.layout->SetFontSize((std::max)(1.f, font_size(run.style) * size / px), range_of(run));
+                if (FAILED(line.layout->GetMetrics(&metrics)) || size == 1.f) break;
             }
         } else if (frame.paragraphs.size() == 1 && metrics.height > available * 1.08f) {
             const float fit = (std::max)(0.62f, std::sqrt(available / metrics.height));
             line.layout->SetFontSize(px * fit, {0, length});
             for (const auto& run : para.runs)
-                line.layout->SetFontSize((run.style.points ? font_size(run.style) : px) * fit, run.range);
+                line.layout->SetFontSize((run.style.points ? font_size(run.style) : px) * fit, range_of(run));
             line.layout->GetMetrics(&metrics);
         }
         bottom = y + metrics.height;
@@ -981,17 +1004,21 @@ bool Rels(const std::vector<uint8_t>& bytes, std::map<std::wstring, Rel>& rels) 
 }
 
 ComPtr<ID2D1Bitmap> DecodeSlidePicture(IWICImagingFactory* wic, ID2D1RenderTarget* rt,
-                                      std::vector<uint8_t>& bytes) {
+                                      std::vector<uint8_t>& bytes, bool legacy) {
     // The WIC stream borrows the member until CreateBitmapFromWicBitmap copies the pixels.
     ComPtr<IWICStream> stream;
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICFormatConverter> converter;
     ComPtr<ID2D1Bitmap> bitmap;
+    UINT width = 0, height = 0;
     if (bytes.empty() || FAILED(wic->CreateStream(&stream)) ||
         FAILED(stream->InitializeFromMemory(bytes.data(), static_cast<DWORD>(bytes.size()))) ||
         FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
-        FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateFormatConverter(&converter)) ||
+        FAILED(decoder->GetFrame(0, &frame)) ||
+        (legacy && (FAILED(frame->GetSize(&width, &height)) || !width || !height ||
+                    width > 16384 || height > 16384 || uint64_t{width} * height > (64u << 20))) ||
+        FAILED(wic->CreateFormatConverter(&converter)) ||
         FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
                                      nullptr, 0.0, WICBitmapPaletteTypeCustom)) ||
         FAILED(rt->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &bitmap)))
@@ -1097,9 +1124,13 @@ bool SlideResources::Draw(const std::wstring& path, const SlidePicture& pic, IWI
     if (source.failed) return false;
     ComPtr<ID2D1Bitmap> bitmap = source.bitmap;
     if (!bitmap) {
-        if (!source.bytes.empty() || ReadZipEntry(path, parts[i], kMediaLimit, source.bytes, nullptr))
-            bitmap = DecodeSlidePicture(wic, rt, source.bytes);
-        std::vector<uint8_t>{}.swap(source.bytes);
+        const bool legacy = pic.legacy_id != 0;
+        if (!source.bytes.empty() || (!legacy && i < parts.size() &&
+            ReadZipEntry(path, parts[i], kMediaLimit, source.bytes, nullptr)))
+            bitmap = DecodeSlidePicture(wic, rt, source.bytes, legacy);
+        // A second placement may need to decode the same blip again when the
+        // bitmap exceeds the per-target cache. It is not a ZIP member.
+        if (!legacy || source.uses <= 1) std::vector<uint8_t>{}.swap(source.bytes);
         if (!bitmap) {
             source.failed = true;
             return false;
@@ -1439,6 +1470,8 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                      } else if (n == L"p" && (in_sp || in_tc)) {
                          cur_para = SlidePara{};
                          have_para = !empty;
+                     } else if (have_para && n.starts_with(L"bu")) {
+                         ReadBullet(r, n, cur_para.bullet);
                      } else if (n == L"pPr" && have_para) {
                          cur_para.align = ParagraphAlignment(r);
                          const auto level = Attr(r, L"lvl");
@@ -1641,6 +1674,7 @@ bool Record(const std::vector<uint8_t>& s, size_t at, size_t end, Rec& r) {
 std::wstring AtomText(const std::vector<uint8_t>& s, const Rec& r, size_t& budget, bool& cut) {
     std::wstring out;
     for (size_t p = r.body; p < r.end; p += r.type == 4000 ? 2 : 1) {
+        if (((p - r.body) & 16383) == 0 && IsCurrentRequestCancelled()) return {};
         wchar_t c = r.type == 4000 ? static_cast<wchar_t>(CfbU16(s, p)) : static_cast<wchar_t>(s[p]);
         if (c == L'\r' || c == 11) c = L'\n';
         if (c) {
@@ -1656,6 +1690,7 @@ std::wstring AtomText(const std::vector<uint8_t>& s, const Rec& r, size_t& budge
 }
 
 #include "presentation_legacy.h"
+#include "presentation_legacy_images.h"
 
 bool WalkText(const std::vector<uint8_t>& s, size_t at, size_t end, Slide& slide, bool& cut, size_t& budget,
               size_t& nodes, LegacyShapeText& shapes, unsigned depth = 0, LegacyShapeText::Frame* frame = nullptr) {
@@ -1682,20 +1717,87 @@ bool WalkText(const std::vector<uint8_t>& s, size_t at, size_t end, Slide& slide
             LegacyShapeText::Frame child;
             child.first = slide.text.size();
             const bool shape = r.type == 0xF004;
+            if (r.type == 0xF003) shapes.groups.emplace_back();
             if (!WalkText(s, r.body, r.end, slide, cut, budget, nodes, shapes, depth + 1,
                           shape ? &child : frame)) return false;
+            if (r.type == 0xF003) shapes.groups.pop_back();
             if (shape) shapes.Add(s, child, slide, budget, cut);
         }
         if (r.type == 0xF00B || r.type == 0xF122) cut = true;
     }
     return true;
 }
+
+bool ReadLegacyPage(const LegacyDeck& deck, const LegacyDeck::Page& source, LegacyShapeText& shapes,
+                    Slide& page, size_t& nodes, size_t budget, bool& cut) {
+    const auto& s = deck.records;
+    size_t resolved_budget = budget;
+    if (!WalkText(s, source.slide.body, source.slide.end, page, cut, budget, nodes, shapes)) return false;
+    std::vector<std::wstring> list;
+    for (size_t pos = source.list_begin; pos < source.list_end;) {
+        if (++nodes > 1000000 || (nodes % 256 == 0 && IsCurrentRequestCancelled())) return false;
+        Rec r;
+        if (!Record(s, pos, source.list_end, r)) return false;
+        pos = r.end;
+        if (r.type == 3999) {
+            if (r.end - r.body < 4) return false;
+            list.emplace_back();
+        } else if (r.type == 4000 || r.type == 4008) {
+            if (list.empty() || (r.type == 4000 && (r.end - r.body) % 2)) return false;
+            list.back() += AtomText(s, r, budget, cut);
+        }
+    }
+    // Resolve the actual placeholder slots once. Some producers only store
+    // the text in SlideListWithText and supply no drawing at all.
+    for (const auto& [slot, index] : page.outline_refs) {
+        if (index >= list.size()) return false;
+        size_t length = (std::min)(resolved_budget, list[index].size());
+        if (length < list[index].size()) {
+            cut = true;
+            if (length && list[index][length - 1] >= 0xD800 && list[index][length - 1] <= 0xDBFF) --length;
+        }
+        page.text[slot] = list[index].substr(0, length);
+        resolved_budget -= length;
+    }
+    if (page.text.empty()) page.text = std::move(list);
+    else if (page.text.size() == shapes.added) {
+        for (auto& text : list) page.text.push_back(std::move(text));
+    }
+    shapes.Finish(s, page);
+    return !IsCurrentRequestCancelled();
+}
+
+bool PrepareLegacySlide(PptxSession& session, size_t index, SlideResources& resources, bool& partial) {
+    auto& deck = *session.legacy;
+    partial = session.cut;
+    if (deck.current != index || session.drawing.layers.empty()) {
+        LegacyShapeText shapes;
+        shapes.width = session.slide_w_pt;
+        shapes.height = session.slide_h_pt;
+        shapes.fonts = deck.fonts;
+        Slide page;
+        size_t nodes = 0;
+        if (!ReadLegacyPage(deck, deck.pages[index], shapes, page, nodes, ipc::kPreviewMaxTableChars, partial) ||
+            !page.legacy_canvas) return false;
+        session.drawing = std::move(page);
+        deck.current = index;
+    }
+    const auto& page = session.drawing;
+    resources.paper = page.bg_rgb;
+    resources.painted = !page.shapes.empty();
+    for (auto layer : page.layers) resources.layers.push_back({&page, layer});
+    deck.images.Prepare(deck.records, session.path, page, resources);
+    return !IsCurrentRequestCancelled();
+}
+
 bool Ppt(PptxSession& session) {
-    auto& slides = session.legacy;
+    session.legacy = std::make_shared<LegacyDeck>();
+    auto& deck = *session.legacy;
     auto& cut = session.cut;
     CompoundFile cfb;
     if (!cfb.Open(session.path)) return false;
-    std::vector<uint8_t> s, current;
+    auto& s = deck.records;
+    std::vector<uint8_t> current;
     if (!cfb.ReadStream(L"Current User", 4096, current) || current.size() < 28 ||
         CfbU16(current, 2) != 4086 || CfbU32(current, 12) != 0xE391C05F ||
         !cfb.ReadStream(L"PowerPoint Document", kTotalLimit, s))
@@ -1706,7 +1808,7 @@ bool Ppt(PptxSession& session) {
     uint32_t edit = CfbU32(current, 16), doc_id = 0;
     size_t persist_entries = 0;
     while (edit) {
-        if (!edits.insert(edit).second || edits.size() > 4096) return false;
+        if (IsCurrentRequestCancelled() || !edits.insert(edit).second || edits.size() > 4096) return false;
         Rec e;
         if (!Record(s, edit, s.size(), e) || e.type != 4085 || e.end - e.body < 28) return false;
         if (e.end - e.body >= 32 && CfbU32(s, e.body + 28) != 0) return false;
@@ -1716,7 +1818,7 @@ bool Ppt(PptxSession& session) {
             return false;
         size_t pos = p.body;
         while (pos < p.end) {
-            if (p.end - pos < 4) return false;
+            if (p.end - pos < 4 || IsCurrentRequestCancelled()) return false;
             uint32_t bits = CfbU32(s, pos), id = bits & 0xFFFFF, count = bits >> 20;
             pos += 4;
             if (!count || count > (p.end - pos) / 4 || count > 0x100000u - id ||
@@ -1733,8 +1835,7 @@ bool Ppt(PptxSession& session) {
     if (doc == persist.end() || !Record(s, doc->second, s.size(), d) || d.type != 1000) return false;
     LegacyShapeText shapes;
     bool found_list = false;
-    size_t budget = ipc::kPreviewMaxTableChars, nodes = 0;
-    size_t resolved_budget = ipc::kPreviewMaxTableChars;
+    size_t nodes = 0;
     for (size_t pos = d.body; pos < d.end;) {
         Rec list;
         if (!Record(s, pos, d.end, list)) return false;
@@ -1747,69 +1848,67 @@ bool Ppt(PptxSession& session) {
             }
         }
         if (list.type == 1010 && !found_list) shapes.Environment(s, list);
+        if (list.type == 1035) deck.images.Index(s, list, cfb);
         if (list.type != 4080 || list.instance != 0) continue;
         if (found_list) return false;
         found_list = true;
-        Slide* active = nullptr;
-        std::vector<std::wstring> list_texts;
-        auto finish_slide = [&]() {
-            if (!active) return true;
-            // Do not append a second copy of placeholder text. Resolve only the
-            // actual OutlineTextRefAtom slots, or use the list for list-only files.
-            for (const auto& [slot, index] : active->outline_refs) {
-                if (index >= list_texts.size()) return false;
-                const size_t length = (std::min)(resolved_budget, list_texts[index].size());
-                active->text[slot] = list_texts[index].substr(0, length);
-                resolved_budget -= length;
-                if (length < list_texts[index].size()) cut = true;
-            }
-            if (active->text.empty()) active->text = std::move(list_texts);
-            else if (active->text.size() == shapes.added) {
-                for (auto& text : list_texts) active->text.push_back(std::move(text));
-            }
-            shapes.Finish(s, *active);
-            list_texts.clear();
-            return !IsCurrentRequestCancelled();
-        };
+        LegacyDeck::Page* active = nullptr;
         for (size_t p = list.body; p < list.end;) {
-            if (++nodes > 1000000 || ((nodes % 256) == 0 && IsCurrentRequestCancelled())) return false;
+            if (++nodes > 1000000 || (nodes % 256 == 0 && IsCurrentRequestCancelled())) return false;
             Rec r;
             if (!Record(s, p, list.end, r)) return false;
+            const size_t start = p;
             p = r.end;
-            if (r.type == 1011) {
-                if (r.end - r.body < 16) return false;
-                if (!finish_slide()) return false;
-                ++session.total;
-                active = nullptr;
-                if (slides.size() >= kMaxLegacySlides) {
-                    cut = true;
-                    continue;
-                }
-                auto entry = persist.find(CfbU32(s, r.body));
-                Rec slide;
-                if (entry == persist.end() || !Record(s, entry->second, s.size(), slide) ||
-                    slide.type != 1006)
-                    return false;
-                slides.emplace_back();
-                active = &slides.back();
-                if (!WalkText(s, slide.body, slide.end, *active, cut, budget, nodes, shapes)) return false;
-            } else if (active && r.type == 3999) {
-                if (r.end - r.body < 4) return false;
-                list_texts.emplace_back();
-            } else if (active && (r.type == 4000 || r.type == 4008)) {
-                if (r.type == 4000 && (r.end - r.body) % 2) return false;
-                auto text = AtomText(s, r, budget, cut);
-                if (list_texts.empty()) return false;
-                list_texts.back() += text;
-            }
+            if (r.type != 1011) continue;
+            if (r.end - r.body < 16) return false;
+            if (active) active->list_end = start;
+            active = nullptr;
+            ++session.total;
+            if (deck.pages.size() >= kPresentationPages) { cut = true; continue; }
+            const auto entry = persist.find(CfbU32(s, r.body));
+            Rec slide;
+            if (entry == persist.end() || !Record(s, entry->second, s.size(), slide) || slide.type != 1006)
+                return false;
+            deck.pages.push_back({slide, r.end, list.end});
+            active = &deck.pages.back();
         }
-        if (!finish_slide()) return false;
     }
-    session.layout_bytes = (8192 - shapes.shapes_left) * sizeof(SlideShape) +
-                           (16384 - shapes.paragraphs_left) * sizeof(SlidePara) +
-                           (shapes.style_bytes - (kTotalLimit - (4u << 20)));
-    return found_list && !slides.empty();
+    if (!found_list || deck.pages.empty()) return false;
+    deck.fonts = shapes.fonts;
+    session.slides.reserve(deck.pages.size());
+    size_t room = size_t{2} * ipc::kPreviewMaxTableChars;
+    const size_t reserve = room / (2 * deck.pages.size());
+    // Keep only the compact directory and search labels. A page requested at
+    // any resolution gets its own full text and shape budget, independent of
+    // what was retained for search on the earlier pages.
+    for (size_t i = 0; i < deck.pages.size(); ++i) {
+        if (IsCurrentRequestCancelled()) return false;
+        const size_t rest = (deck.pages.size() - i - 1) * reserve;
+        const size_t quota = (std::min)(size_t{ipc::kPreviewMaxTableChars}, room - rest);
+        Slide page;
+        shapes.shapes_left = 256;
+        shapes.paragraphs_left = 16384;
+        if (!ReadLegacyPage(deck, deck.pages[i], shapes, page, nodes, quota, cut)) return false;
+        auto& target = session.slides.emplace_back();
+        target.legacy_canvas = page.legacy_canvas;
+        SlideTextIndex text{target.text, quota};
+        for (const auto& line : page.text) {
+            text.paragraph = false;
+            text.Append(line);
+            if (text.clipped) { cut = true; break; }
+        }
+        room -= quota - text.remaining;
+        if (!i && page.legacy_canvas) {
+            session.drawing = std::move(page);
+            deck.current = i;
+        }
+    }
+    session.layout_bytes = deck.pages.size() * sizeof(LegacyDeck::Page) +
+                           deck.images.entries.size() * sizeof(LegacyImages::Blip) +
+                           static_cast<size_t>(deck.images.pictures.Size() / 128);
+    return true;
 }
+
 bool LoadPresentation(const std::wstring& path, const PreviewFileStamp& stamp, PptxSession& session) {
     File file;
     uint8_t magic[8]{};
@@ -1830,15 +1929,15 @@ bool MakePresentationDocument(const std::wstring& path, std::wstring& payload, u
     truncated = false;
     if (!SelectPresentation(path, ReadPreviewFileStamp(path))) return false;
     auto& session = g_pptx_session;
-    if (!session.legacy.empty()) {
-        auto& first = session.legacy.front();
+    if (session.legacy) {
+        auto& first = session.slides.front();
         truncated = session.cut;
         if (first.legacy_canvas && !RenderPresentationSlide(session, 0, kSlideBaseEdge)) {
             first.rendered_image.clear();
             truncated = true;
         }
         bytes_read = session.read;
-        return WritePresentation(session.legacy, false, session.total, payload, truncated);
+        return WritePresentation(session.slides, false, session.total, payload, truncated);
     }
     size_t total = 0;
     return Pptx(session, total, bytes_read, truncated) &&
@@ -1855,7 +1954,7 @@ bool MakePresentationSlideCanvas(const std::wstring& path, uint32_t token,
     if (!stamp.valid) return false;
     if (!SelectPresentation(path, stamp)) return false;
     if (!RenderPresentationSlide(g_pptx_session, slide_index, tier ? tier : kSlideBaseEdge)) return false;
-    image_path_out = g_pptx_session.Page(slide_index).rendered_image;
+    image_path_out = g_pptx_session.slides[slide_index].rendered_image;
     return !image_path_out.empty();
 }
 } // namespace pulse::preview

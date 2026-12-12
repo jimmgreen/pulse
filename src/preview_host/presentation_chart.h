@@ -292,7 +292,7 @@ struct DataLabel {
 
 struct Series {
     size_t order = 0, axis = 0;
-    bool line = false, markers = true;
+    bool line = false, markers = true, named = false;
     std::wstring name;
     uint32_t color = 0;
     std::map<size_t, uint32_t> point_colors;
@@ -431,6 +431,7 @@ inline bool ReadSeries(const Node& plot, Model& model, size_t axis, size_t& coun
         series.order = model.series.size();
         if (ser[L"order"] && !Index(ser[L"order"].value, series.order, 65535)) return false;
         series.name = Caption(ser[L"tx"]);
+        series.named = !series.name.empty();
         if (series.name.empty()) series.name = std::to_wstring(model.series.size() + 1);
         series.color = kPalette[(begin ? model.series.size() : series.order) % std::size(kPalette)];
         if (model.hole_size && model.vary_colors) series.color = kPalette[0];
@@ -1050,17 +1051,25 @@ class Painter {
                        std::abs(dx) * half_h + std::abs(dy) * half_w;
             }
         };
-        const bool label_lines = std::any_of(m.series.begin(), m.series.end(), [](const Series& s) {
-            return s.line && (s.label.value || s.label.category || !s.point_labels.empty());
+        const bool has_labels = std::any_of(m.series.begin(), m.series.end(), [](const Series& s) {
+            return s.label.value || s.label.category || (s.named && s.label.series_name) || !s.point_labels.empty();
         });
+        struct BarLabel { size_t series, point; float at, end, from; uint32_t rgb; };
+        std::vector<BarLabel> bars;
         std::vector<Stroke> strokes;
+        size_t measures_left = 256;
         size_t checks_left = kMaxPoints * kMaxPoints;
         auto annotate = [&](const Series& series, size_t i, float at, float end, float from, uint32_t rgb) {
             if (labels.size() >= 256) return;
             const auto point = series.point_labels.find(i);
             const auto& options = point == series.point_labels.end() ? series.label : point->second;
-            if (!options.value && !options.category) return;
-            std::wstring text = options.category ? m.categories[i] : std::wstring{};
+            const bool named = options.series_name && series.named;
+            if (!options.value && !options.category && !named) return;
+            std::wstring text = named ? series.name : std::wstring{};
+            if (options.category && !m.categories[i].empty()) {
+                if (!text.empty()) text.push_back(L' ');
+                text += m.categories[i];
+            }
             if (options.value) {
                 if (!text.empty()) text.push_back(L' ');
                 const double raw = series.raw_values.empty() ? series.values[i] : series.raw_values[i];
@@ -1069,8 +1078,29 @@ class Painter {
             if (text.empty() || text.size() > 32) return;
             float w = 0.3f * font;
             for (wchar_t c : text) w += (c < 128 ? 0.7f : 1.05f) * font;
-            const float h = 1.45f * font;
-            float x = horizontal ? end : at, y = horizontal ? at : end;
+            float h = 1.45f * font;
+            // The conservative ASCII estimate often rejects a series name
+            // and value that actually fit side by side in a clustered column.
+            if (!series.line && !horizontal && w > bar) {
+                auto measure = [&] {
+                    if (!measures_left || IsCurrentRequestCancelled()) return false;
+                    --measures_left;
+                    ComPtr<IDWriteTextLayout> layout;
+                    DWRITE_TEXT_METRICS metrics{};
+                    if (FAILED(dw->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                               normal.Get(), 64 * font, 4 * font, &layout)) ||
+                        FAILED(layout->GetMetrics(&metrics))) return false;
+                    w = metrics.width + .3f * font;
+                    h = (std::max)(h, metrics.height + .1f * font);
+                    return w <= bar;
+                };
+                if (!measure()) {
+                    if (!named || text.size() <= series.name.size()) return;
+                    text[series.name.size()] = L'\n';
+                    if (!measure()) return;
+                }
+            }
+            const float x = horizontal ? end : at, y = horizontal ? at : end;
             uint32_t ink = 0x273649;
             auto place = [&](float cx, float cy) {
                 const auto rect = D2D1::RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
@@ -1079,7 +1109,7 @@ class Painter {
                 for (const auto& prev : labels)
                     if (prev.box.left < rect.right && prev.box.right > rect.left &&
                         prev.box.top < rect.bottom && prev.box.bottom > rect.top) return false;
-                if (series.line) {
+                if (!strokes.empty()) {
                     const float pad = 0.38f * font;
                     for (const auto& stroke : strokes) {
                         if (!checks_left) return false;
@@ -1103,12 +1133,11 @@ class Painter {
                 const float needed = horizontal ? w : h;
                 if ((horizontal ? h : w) > bar) return;
                 const float outside = end + (end > from ? 1.0f : -1.0f) * (needed * 0.5f + font * 0.2f);
-                const bool inside = stacked || outside - needed / 2 < (horizontal ? area.left : area.top) ||
-                                    outside + needed / 2 > (horizontal ? area.right : area.bottom);
-                if (inside && extent < needed) return;
-                if (inside && 3 * (rgb >> 16) + 6 * ((rgb >> 8) & 255u) + (rgb & 255u) < 1450u) ink = 0xFFFFFF;
-                (horizontal ? x : y) = inside ? (from + end) * 0.5f : outside;
-                place(x, y);
+                const auto along = [&](float pos) { return horizontal ? place(pos, at) : place(at, pos); };
+                if (!stacked && along(outside)) return;
+                if (extent < needed) return;
+                if (3 * (rgb >> 16) + 6 * ((rgb >> 8) & 255u) + (rgb & 255u) < 1450u) ink = 0xFFFFFF;
+                along((from + end) * 0.5f);
             }
         };
         for (size_t j = 0; j < m.series.size(); ++j) {
@@ -1138,7 +1167,7 @@ class Painter {
                     if (segment) rt->DrawLine(a, b, Ink(series.color), font * 0.18f);
                     if (point && series.markers && (slot >= font * 0.5f || !connected))
                         rt->FillEllipse(D2D1::Ellipse(current, font * 0.23f, font * 0.23f), Ink(rgb));
-                    if (label_lines && (segment || point))
+                    if (has_labels && (segment || point))
                         strokes.push_back({segment ? a : current, segment ? b : current, j, point ? i : count});
                     previous = top;
                     prev = current;
@@ -1150,12 +1179,18 @@ class Painter {
                     if (value != 0)
                         rt->FillRectangle(horizontal ? D2D1::RectF(a, start, b, start + bar) :
                                                        D2D1::RectF(start, a, start + bar, b), Ink(rgb));
-                    if (axis.Contains(top) && (a < b || value == 0))
-                        annotate(series, i, start + bar * 0.5f, end, from, rgb);
+                    if (has_labels && axis.Contains(top) && (a < b || value == 0))
+                        bars.push_back({j, i, start + bar * 0.5f, end, from, rgb});
                 }
             }
         }
-        // Resolve labels only after all series and their gaps have been drawn.
+        // A line in a combination chart can cross a column's outside label.
+        // Keep the original label order but wait until all strokes are known.
+        for (const auto& b : bars) {
+            if (IsCurrentRequestCancelled()) return false;
+            if (labels.size() >= 256) break;
+            annotate(m.series[b.series], b.point, b.at, b.end, b.from, b.rgb);
+        }
         for (const auto& stroke : strokes) {
             if (IsCurrentRequestCancelled()) return false;
             if (!checks_left || labels.size() >= 256) break;

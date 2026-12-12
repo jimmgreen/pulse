@@ -398,19 +398,27 @@ struct Predicate {
 
     std::optional<bool> Test(FormulaContext& context, const Region& origin,
                              unsigned row, unsigned col) const {
+        return Test(context, origin, row, col, [&](const Operand& term) {
+            return term.Resolve(context, origin, row, col);
+        });
+    }
+
+    template<class Numeric>
+    std::optional<bool> Test(FormulaContext& context, const Region& origin,
+                             unsigned row, unsigned col, const Numeric& numeric) const {
         const auto& history = context.history;
         if (!terms.empty()) {
             bool answer = op == "AND";
             for (const auto& term : terms) {
-                const auto v = term.Test(context, origin, row, col);
+                const auto v = term.Test(context, origin, row, col, numeric);
                 if (!v) return {};
                 if (op == "NOT") return !*v;
                 answer = op == "AND" ? answer && *v : answer || *v;
             }
             return answer;
         }
-        const auto a = left.Resolve(context, origin, row, col);
-        const auto b = right.Resolve(context, origin, row, col);
+        const auto a = numeric(left);
+        const auto b = numeric(right);
         if (!a || !b) {
             if (a || b || (op != "=" && op != "<>")) return {};
             const auto lhs = left.ResolveText(history, origin, row, col);

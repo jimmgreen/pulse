@@ -212,7 +212,12 @@ private:
         size_t first = SIZE_MAX, end = 0;
     };
     std::vector<PageBand> page_bands_;
-    void PaginateWord(float& bottom, float scale);
+    struct ColumnRule { float x, top, bottom; };
+    struct WordBound { float top, bottom; };
+    std::vector<ColumnRule> column_rules_;
+    // Reading order can return to the top of a page in the next column.
+    std::vector<WordBound> word_bounds_;
+    void PaginateWord(float& bottom, float scale, float width);
     float WordSourceY(float y) const;
     bool WindowWordLayout() const noexcept;
     void PrepareWordViewport(size_t target = SIZE_MAX);

@@ -81,6 +81,45 @@ struct Page {
     // for default, first and even pages. Bits 6 and 7 enable first/even pages.
     int type = 0, flags = 0;
     std::optional<int> number_start;
+    int columns = 1, gutter = 720;
+    bool separator = false;
+    std::wstring widths, spaces;
+
+    void ReadColumns(auto& xml) {
+        const int count = Twips(xml.Attr(L"num")).value_or(0);
+        const auto sep = xml.Attr(L"sep");
+        const auto equal = xml.Attr(L"equalWidth");
+        separator = sep == L"1" || sep == L"true" || sep == L"on";
+        gutter = Twips(xml.Attr(L"space")).value_or(720);
+        widths.clear();
+        spaces.clear();
+        bool custom = equal != L"1" && equal != L"true" && equal != L"on";
+        int explicit_count = 0;
+        int gaps[12]{};
+        if (!xml.self_closing()) {
+            const auto depth = xml.depth();
+            for (XmlPull::Kind k; (k = xml.Next()) != XmlPull::Eof && xml.depth() >= depth;) {
+                if (k != XmlPull::Open) continue;
+                if (xml.name() == L"col" && ++explicit_count <= 12) {
+                    const int gap = Twips(xml.Attr(L"space")).value_or(gutter);
+                    if (explicit_count == 1) gutter = gap;
+                    gaps[explicit_count - 1] = gap;
+                    const int size = Twips(xml.Attr(L"w")).value_or(0);
+                    if (!size) custom = false;
+                    if (!widths.empty()) widths += L',';
+                    widths += std::to_wstring(size);
+                }
+                xml.SkipElement();
+            }
+        }
+        columns = std::clamp(count ? count : explicit_count, 1, 12);
+        if (custom && columns > 1 && explicit_count == columns) {
+            for (int i = 0; i < columns; ++i) {
+                if (i) spaces += L',';
+                spaces += std::to_wstring(i + 1 < columns ? gaps[i] : 0);
+            }
+        } else widths.clear();
+    }
 
     bool Read(const auto& x) {
         if (x.name() == L"type") {
@@ -121,6 +160,12 @@ struct Page {
         Field(out, footer);
         Field(out, flags);
         Field(out, number_start);
+        if (columns > 1) {
+            Field(out, columns);
+            Field(out, gutter);
+            Field(out, separator ? 1 : 0);
+            if (!widths.empty()) out += L'\t' + widths + L'\t' + spaces;
+        }
         out += L'\n';
         return out;
     }
@@ -175,6 +220,7 @@ struct Drawing {
     std::wstring side, dist_l, dist_t, dist_r, dist_b, fill, stroke, weight;
     std::wstring vertical, inset_l, inset_t, inset_r, inset_b, behind;
     std::wstring percent_w, percent_h, relative_w, relative_h, geometry;
+    std::wstring alignments;
     bool simple = false;
 
     void VmlWrap(std::wstring_view value) {
@@ -243,7 +289,7 @@ struct Drawing {
     std::wstring Record() const {
         const std::wstring_view extra[] = {
             side, dist_l, dist_t, dist_r, dist_b, fill, stroke, weight, vertical,
-            inset_l, inset_t, inset_r, inset_b, behind, percent_w, percent_h, relative_w, relative_h, geometry
+            inset_l, inset_t, inset_r, inset_b, behind, percent_w, percent_h, relative_w, relative_h, geometry, alignments
         };
         size_t count = std::size(extra);
         while (count && extra[count - 1].empty()) --count;

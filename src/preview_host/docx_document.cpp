@@ -766,6 +766,7 @@ struct ParagraphPart {
     std::vector<Piece> pieces;
     std::vector<Picture> pictures;
     std::vector<Callout> callouts;
+    bool column_after = false;
 };
 struct Para : ParagraphPart {
     Style style;
@@ -777,8 +778,12 @@ struct Para : ParagraphPart {
     bool deferred_style = false;
     std::vector<ParagraphPart> previous_pages;
 
-    void BreakPage() {
-        if (!previous_pages.empty() && pieces.empty() && pictures.empty() && callouts.empty()) return;
+    void BreakPage(bool column = false) {
+        if (!previous_pages.empty() && pieces.empty() && pictures.empty() && callouts.empty()) {
+            if (!column) previous_pages.back().column_after = false;
+            return;
+        }
+        column_after = column;
         previous_pages.push_back(std::exchange(static_cast<ParagraphPart&>(*this), {}));
     }
 
@@ -975,8 +980,9 @@ public:
                 continue;
             }
             if (!leaves_.empty()) {
-                if (leaves_.front().page_break) {
-                    pending_page_ = true;
+                if (leaves_.front().page_break || leaves_.front().column_break) {
+                    pending_page_ |= leaves_.front().page_break;
+                    pending_column_ |= leaves_.front().column_break;
                     leaves_.pop_front();
                 } else {
                     EmitLeaf(out);
@@ -1023,6 +1029,7 @@ public:
                 if (!saw_document_ || x_.failed() || IsCurrentRequestCancelled()) return false;
                 if (owner_ && !part_closed_) return false;
                 pending_page_ = false;
+                pending_column_ = false;
                 if (next_note_ == note_order_.size()) {
                     if (section_footer_.empty()) break;
                     block = std::exchange(section_footer_, {});
@@ -1094,14 +1101,14 @@ public:
                 out.str().insert(0, SectionAnchor(section_));
                 need_anchor_ = false;
             }
-            if (pending_page_ && emitted_body_) {
+            if ((pending_page_ && emitted_body_) || (pending_column_ && !pending_page_)) {
                 DocPayload page(64);
                 page.str().clear();
-                page.Begin(L'r', L"page");
+                page.Begin(L'r', pending_page_ ? L"page" : L"column");
                 page.End(true);
-                if (starts_section) {
+                if (pending_page_ && starts_section) {
                     ++section_start_;
-                } else {
+                } else if (pending_page_) {
                     // Section properties are at the *end* of a section. Keep
                     // only enough insertion points for first, even and default
                     // margins, using the same anchors as late section headers.
@@ -1117,6 +1124,7 @@ public:
                 out.str().insert(0, page.str());
             }
             pending_page_ = false;
+            pending_column_ = false;
             emitted_body_ = true;
         }
         block.swap(out.str());
@@ -1257,7 +1265,8 @@ private:
         page_layout_.type = 0;
         page_layout_.flags = 0;
         page_layout_.number_start.reset();
-        layout_specified_ = false;
+        layout_specified_ = page_layout_.columns > 1;
+        page_layout_.columns = 1;
         bool closed = x_.self_closing();
         while (!closed) {
             const auto k = x_.Next();
@@ -1268,6 +1277,11 @@ private:
                 break;
             }
             if (k != XmlPull::Open) continue;
+            if (n == L"cols") {
+                page_layout_.ReadColumns(x_);
+                layout_specified_ |= page_layout_.columns > 1;
+                continue;
+            }
             if (page_layout_.Read(x_)) layout_specified_ = true;
             if (n == L"titlePg") title_page = title_page || On(x_);
             else if (n == L"type") next_page = x_.Attr(L"val") == L"nextPage";
@@ -1450,7 +1464,9 @@ private:
                     if (run.hidden || formula) continue;
                     if (p.pageable) p.BreakPage();
                     else if (p.in_cell) p.cell_page = true;
-                } else if (type != L"column") AddText(p, L"\n", run);
+                } else if (type == L"column" && p.pageable) {
+                    if (!run.hidden && !formula) p.BreakPage(true);
+                } else AddText(p, L"\n", run);
             } else if (n == L"cr") {
                 AddText(p, L"\n", run);
             } else if (n == L"noBreakHyphen") {
@@ -1480,6 +1496,8 @@ private:
         auto outer_link = std::exchange(link_, {});
         std::optional<size_t> index;
         size_t breaks = 0;
+        std::wstring alignment;
+        bool mixed = false;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close && x_.depth() < level) break;
@@ -1489,6 +1507,17 @@ private:
                 ParseParagraph(inner);
                 if (index) ++breaks;
                 if (inner.size()) {
+                    if (frame && alignment.size() < 256) {
+                        const auto value = static_cast<wchar_t>(L'0' + inner.style.alignment);
+                        mixed |= !alignment.empty() && value != alignment.front();
+                        if (breaks > 1) alignment.append((std::min)(breaks - 1, 255 - alignment.size()), L'0');
+                        alignment += value;
+                        for (const auto& piece : inner.pieces) {
+                            if (alignment.size() >= 256) break;
+                            const auto lines = static_cast<size_t>(std::count(piece.text.begin(), piece.text.end(), L'\n'));
+                            alignment.append((std::min)(lines, 256 - alignment.size()), value);
+                        }
+                    }
                     if (!index) {
                         index = owner.callouts.size();
                         auto& box = owner.callouts.emplace_back();
@@ -1512,6 +1541,13 @@ private:
         }
         link_ = std::move(outer_link);
         --text_box_depth_;
+        if (frame) {
+            frame->alignments.clear();
+            if (mixed) for (wchar_t code : alignment) {
+                if (!frame->alignments.empty()) frame->alignments += L',';
+                frame->alignments += code;
+            }
+        }
         return index;
     }
 
@@ -1614,6 +1650,7 @@ private:
                 drawing.stroke.clear();
                 drawing.weight.clear();
                 drawing.geometry.clear();
+                drawing.alignments.clear();
                 drawing.vertical.clear();
                 drawing.inset_l.clear();
                 drawing.inset_t.clear();
@@ -1828,14 +1865,16 @@ private:
         int alignment = 0;
         uint32_t background = kDocNoColor;
         std::wstring width_emu;
-        bool page_break = false;
+        bool page_break = false, column_break = false;
         docx_layout::Paragraph layout;
         std::wstring placement;
     };
 
-    void QueuePageBreak() {
-        if (leaves_.empty() || !leaves_.back().page_break)
-            leaves_.emplace_back().page_break = true;
+    void QueuePageBreak(bool column = false) {
+        if (leaves_.empty() || (!leaves_.back().page_break && !leaves_.back().column_break))
+            leaves_.emplace_back();
+        if (column) leaves_.back().column_break = true;
+        else leaves_.back().page_break = true;
     }
 
     void QueuePictures(std::vector<Picture>& pictures, int quote, int indent, int alignment = 0) {
@@ -1903,7 +1942,7 @@ private:
         for (auto& previous : p.previous_pages) {
             if (IsCurrentRequestCancelled()) return;
             queue_part(previous, false);
-            QueuePageBreak();
+            QueuePageBreak(previous.column_after);
         }
         queue_part(p, true);
         if (p.page_after) QueuePageBreak();
@@ -2164,6 +2203,7 @@ private:
             leading_headers_ = leading_headers_ && meta.header;
             meta.header = leading_headers_ && !owner_;
         }
+        if (!table_rows_seen_) repeat_table_header_ = !row_metadata_.empty() && row_metadata_.front().header;
         if (!table_rows_seen_ && !row_metadata_.empty() && (pending_page_ || !emitted_body_))
             row_metadata_.front().page = false;
         if (!table_rules_.regions.empty()) FormatTableRows();
@@ -2178,14 +2218,15 @@ private:
         constexpr size_t kRowReserve = 64 * kMaxColumns + 32;
         // Exporters seed auto-fit tables with equal placeholder grid widths.
         // Leave those columns to the reader's content-based measurement.
-        const bool continue_merge = (next_row_ || table_rows_seen_ > rows_.size()) && next_row_ < rows_.size() &&
-            std::any_of(rows_[next_row_].begin(), rows_[next_row_].end(),
-                        [](const Cell& cell) { return cell.vertical_merge == 2; });
+        // Batch boundaries do not terminate a Word table's leading repeat rows.
+        const bool continuation = (next_row_ || table_rows_seen_ > rows_.size()) && next_row_ < rows_.size() &&
+            (repeat_table_header_ || std::any_of(rows_[next_row_].begin(), rows_[next_row_].end(),
+                                 [](const Cell& cell) { return cell.vertical_merge == 2; }));
         if (preserve_grid_ || std::any_of(table_grid_.begin(), table_grid_.end(),
                 [this](int width) { return width != table_grid_.front(); }))
-            out.TableBegin(table_columns_, 0, 0, table_grid_, continue_merge);
+            out.TableBegin(table_columns_, 0, 0, table_grid_, continuation);
         else
-            out.TableBegin(table_columns_);
+            out.TableBegin(table_columns_, 0, 0, {}, continuation);
         while (next_row_ < rows_.size() && out.str().size() < kDocxPayloadChars / 2) {
             if (out.full() || IsCurrentRequestCancelled()) return;
             const auto meta = std::exchange(row_metadata_[next_row_], RowMetadata{});
@@ -2231,7 +2272,7 @@ private:
     uint32_t section_ = 1;
     bool end_section_ = false, need_anchor_ = false;
     bool in_body_ = false, part_closed_ = false;
-    bool pending_page_ = false, emitted_body_ = false;
+    bool pending_page_ = false, pending_column_ = false, emitted_body_ = false;
     size_t margin_images_left_ = 8, margin_bytes_left_ = 24u * 1024u * 1024u;
     DocumentXml x_;
     std::deque<Leaf> leaves_;
@@ -2244,7 +2285,7 @@ private:
     TableStyle table_rules_;
     std::vector<std::vector<Cell>> rows_;
     std::vector<RowMetadata> row_metadata_;
-    bool leading_headers_ = true;
+    bool leading_headers_ = true, repeat_table_header_ = false;
     size_t next_row_ = 0;
     bool table_header_ = false;
     bool note_rule_ = false;

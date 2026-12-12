@@ -268,6 +268,8 @@ void MarkdownView::Clear() {
     received_header_ = false;
     section_starts_.clear();
     page_bands_.clear();
+    column_rules_.clear();
+    word_bounds_.clear();
     pending_body_anchor_ = 0;
     next_stream_chunk_ = 1;
 }
@@ -302,11 +304,13 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
     base_dir_ = slash == std::wstring::npos ? std::wstring() : file_path.substr(0, slash);
 
     const std::wstring_view all(Payload());
-    // DOCX writes its word count after the body. Identify the format before
-    // decoding the first table, just as we can on continuation requests.
+    // Word stores its count after the body. Identify both formats before
+    // reading image extents and table properties.
     const size_t last_record = all.rfind(L'\n', all.find_last_not_of(L"\r\n"));
     if (last_record != std::wstring_view::npos && all.substr(last_record).starts_with(L"\nM\tdocx\t"))
         format_ = L"docx";
+    else if (last_record != std::wstring_view::npos && all.substr(last_record).starts_with(L"\nM\tdoc\t"))
+        format_ = L"doc";
     size_t pos = all.find(L'\n') + 1;
     int table = -1, row = -1, col = 0;
     MathBudget math;
@@ -318,7 +322,8 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         pos = end + 1;
         if (line.empty()) continue;
         const auto f = Split(line, L'\t');
-        if (format_ == L"docx" && f[0] == L"L" && table < 0) {
+        if (f[0] == L"L" && table < 0 && (format_ == L"docx" ||
+            (format_ == L"doc" && f.size() >= 4 && f[1] == L"float"))) {
             properties.Read(f);
         } else if (f[0] == L"A" && f.size() == 3 && f[1] == L"section" && table < 0) {
             const auto id = ToU32(f[2]);
@@ -465,7 +470,8 @@ void MarkdownView::BeginTable(const std::vector<std::wstring_view>& f, int& tabl
     }
     if (format_ == L"docx" && f.size() > 5 && f[5] == L"v" && !blocks_.empty() && blocks_.back().table >= 0) {
         auto& previous = tables_[blocks_.back().table];
-        if (previous.columns == t.columns && previous.grid == t.grid && !previous.merge_roots.empty()) {
+        if (previous.columns == t.columns && previous.grid == t.grid &&
+            (previous.header_rows || !previous.merge_roots.empty())) {
             table = blocks_.back().table;
             row = previous.rows - 1;
             previous.h = 0;  // The old last row may now be part of a taller cell.
@@ -507,6 +513,7 @@ void MarkdownView::Table::PositionRows(const std::vector<Block>& blocks, float s
     if ((!page_breaks.empty() || next_room > 0) && header_rows < rows &&
         (continuation.empty() || !continuation[header_rows])) {
         for (int r = 0; r < header_rows; ++r) header_height += row_h[r];
+        if (next_room > 0 && header_height + row_h[header_rows] > next_room) header_height = 0;
     }
     size_t next = 0;
     h = 0.f;
@@ -751,14 +758,15 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
             }
             properties = {};
             table = -1;
-        } else if (format_ == L"docx" && f[0] == L"L" && table < 0) {
+        } else if (f[0] == L"L" && table < 0 && (format_ == L"docx" ||
+                   (format_ == L"doc" && f.size() >= 4 && f[1] == L"float"))) {
             properties.Read(f);
         } else if (format_ == L"docx" && f[0] == L"A" && f.size() == 3 && f[1] == L"section" && table < 0) {
             const auto id = ToU32(f[2]);
             if (id >= 2 && (section_starts_.empty() || id > section_starts_.back().first))
                 section_starts_.emplace_back(id, blocks_.size());
-        } else if (!has_more && format_ == L"docx" && f.size() >= 3 &&
-                   f[0] == L"M" && f[1] == L"docx") {
+        } else if (!has_more && (format_ == L"docx" || format_ == L"doc") && f.size() >= 3 &&
+                   f[0] == L"M" && f[1] == format_) {
             // The host only knows the total after reading the final block.
             words_ = ToU32(f[2]);
         } else if (f[0] == L"T" && f.size() >= 4) {
@@ -1081,6 +1089,8 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
             layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, spacing, natural * .78f + (spacing - natural) * .5f);
         }
     }
+    if (b.word && b.word->drawing.frame && b.table < 0 && !b.image)
+        b.word->drawing.frame->AlignLines(layout.Get(), width);
     return layout;
 }
 
@@ -1099,8 +1109,10 @@ void MarkdownView::PrepareWordViewport(size_t target) {
     if (!WindowWordLayout() || !factory_ || relayout_) return;
     const float height = (std::max)(80.0f * scale_, view_.bottom - view_.top);
     const bool at_end = target == SIZE_MAX && scroll_ > 0 && scroll_ + height >= doc_height_ - 0.5f;
-    const auto first = std::lower_bound(blocks_.begin(), blocks_.end(), scroll_,
-        [this](const Block& b, float y) { return RowBottom(b) < y; });
+    const auto first = word_bounds_.empty() ? std::lower_bound(blocks_.begin(), blocks_.end(), scroll_,
+        [this](const Block& b, float y) { return RowBottom(b) < y; }) :
+        blocks_.begin() + (std::lower_bound(word_bounds_.begin(), word_bounds_.end(), scroll_,
+            [](const WordBound& b, float y) { return b.bottom < y; }) - word_bounds_.begin());
     const size_t anchor = target != SIZE_MAX ? target : at_end ? blocks_.size() - 1 :
         (std::min)(static_cast<size_t>(first - blocks_.begin()), blocks_.size() - 1);
     const float offset = target == SIZE_MAX ? scroll_ - blocks_[anchor].box_top : 0;
@@ -1141,6 +1153,22 @@ void MarkdownView::PrepareWordViewport(size_t target) {
     // A repeated footer can be visible long before the source paragraph
     // enters the viewport. Only shape the sources of nearby copies.
     const float nearby = blocks_[anchor].box_top;
+    // A later column can intersect the viewport even after several screens'
+    // worth of earlier-column paragraphs in document order.
+    const auto measure_columns = [&](float center) {
+        bool changed = false;
+        const auto begin = std::lower_bound(word_bounds_.begin(), word_bounds_.end(), center - height,
+            [](const WordBound& b, float y) { return b.bottom < y; });
+        for (auto it = begin; it != word_bounds_.end() && it->top <= center + height * 2; ++it) {
+            auto& b = blocks_[it - word_bounds_.begin()];
+            if (b.box_bottom < center - height || b.box_top > center + height * 2) continue;
+            const float old = b.h;
+            measure(b);
+            changed |= b.h != old;
+        }
+        return changed;
+    };
+    if (!word_bounds_.empty()) measure_columns(target == SIZE_MAX ? scroll_ : nearby);
     const auto band = std::lower_bound(page_bands_.begin(), page_bands_.end(), nearby - height,
         [](const PageBand& a, float y) { return a.bottom < y; });
     for (auto it = band; it != page_bands_.end() && it->top <= nearby + height * 2; ++it) {
@@ -1149,12 +1177,18 @@ void MarkdownView::PrepareWordViewport(size_t target) {
     if (!measured) return;
     // Returning to an evicted paragraph restores its DirectWrite layout,
     // but its measured height is still valid at this width and scale.
-    if (height_changed) Layout(factory_, layout_width_, layout_scale_);
+    if (height_changed) {
+        Layout(factory_, layout_width_, layout_scale_);
+        // The first measured column can move the beginning of the next
+        // column. Measure that newly visible range once, never the full file.
+        if (!word_bounds_.empty() && measure_columns(target == SIZE_MAX ? scroll_ : blocks_[anchor].box_top))
+            Layout(factory_, layout_width_, layout_scale_);
+    }
     if (height_changed && target == SIZE_MAX) {
         scroll_ = at_end ? doc_height_ : blocks_[anchor].box_top + within;
         ClampScroll();
     }
-    const float center = blocks_[anchor].box_top;
+    const float center = !word_bounds_.empty() && target == SIZE_MAX ? scroll_ : blocks_[anchor].box_top;
     for (auto& b : blocks_) {
         if (b.table < 0 && (!b.word || b.word->margin == word::Margin::Body) &&
             (b.kind == L'p' || b.kind == L'h') && (b.box_bottom < center - height * 5 || b.box_top > center + height * 5))
@@ -1175,12 +1209,17 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
     for (size_t i = 0; i < blocks_.size(); ++i) {
         Block& b = blocks_[i];
         if (b.word && b.word->paper.defined) paper = b.word->paper;
-        const float body_width = paper.BodyWidth(W, s);
+        const float page_width = paper.BodyWidth(W, s);
+        const auto columns = paper.TextColumns(page_width, s);
+        const bool in_columns = columns.count > 1 && b.table < 0 &&
+            (!b.word || b.word->margin == word::Margin::Body) && !(b.kind == L'r' && b.arg == L"page");
+        const float body_width = in_columns ? columns.Width(b.word ? b.word->measured_column : -1) : page_width;
         const bool floating = b.word && b.word->drawing.floating;
         auto* frame = b.word ? b.word->drawing.frame.get() : nullptr;
         const bool textbox = frame && !b.image && b.table < 0;
-        const float indent = b.indent * 26.0f * s + (floating ? 0.f : b.quote * 18.0f * s);
-        const float side = (W - body_width) * .5f;
+        const float base_indent = b.indent * 26.0f * s + (floating ? 0.f : b.quote * 18.0f * s);
+        const float indent = in_columns ? (std::min)(base_indent, columns.width - 40.f * s) : base_indent;
+        const float side = (W - page_width) * .5f;
         const float margin = side + std::clamp((paper.left - paper.right) * s / 30.f, -side, side);
         b.flow_bottom = 0;
         if (flow.bottom > 0 && (y >= flow.bottom || floating || frame || b.table >= 0 ||
@@ -1385,6 +1424,12 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             if (b.word) b.word->line_ends.clear();
         }
         if (b.kind == L'r') {
+            if (format_ == L"docx" && b.arg == L"column" && in_columns) {
+                b.box_top = b.box_bottom = b.y = y;
+                b.h = 0;
+                prev = nullptr;
+                continue;
+            }
             const bool page = (format_ == L"docx" || format_ == L"doc") && b.arg == L"page";
             b.y = y + (page ? 12.0f : 8.0f) * s;
             b.h = (page ? 14.0f : 2.0f) * s;
@@ -1394,12 +1439,16 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             b.y = y;
             if (b.word && b.word->drawing.width > 0 && b.word->drawing.height > 0) {
                 const auto& shape = b.word->drawing;
-                b.image_aspect = static_cast<float>(shape.height) / shape.width;
+                float aspect = static_cast<float>(shape.height) / shape.width;
                 if (frame && (frame->pct_width || frame->pct_height)) {
-                    b.image_aspect = frame->Height(paper.BodyHeight(s), s, paper.height, shape.height) / b.w;
+                    aspect = frame->Height(paper.BodyHeight(s), s, paper.height, shape.height) / b.w;
                 }
-                b.h = (std::min)(b.w * b.image_aspect, paper.BodyHeight(s));
-                b.w = b.h / b.image_aspect;
+                // A binary Word placement can stretch the same picture to
+                // several different shapes. Cache its pixel ratio separately
+                // from the placement dimensions used by this layout pass.
+                if (format_ != L"doc") b.image_aspect = aspect;
+                b.h = (std::min)(b.w * aspect, paper.BodyHeight(s));
+                b.w = b.h / aspect;
                 const float free = (std::max)(0.f, body_width - indent - b.w);
                 if (b.alignment == 1) b.x += free * .5f;
                 else if (b.alignment == 2) b.x += free;
@@ -1411,7 +1460,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 const bool slide = Presentation() && i == 0;
                 float max_height = 520.0f * s;
                 if (slide) max_height = (std::max)(160.0f * s, view_.bottom - view_.top - 44.0f * s);
-                else if (format_ == L"docx") {
+                else if (format_ == L"docx" || format_ == L"doc") {
                     max_height = (std::max)(max_height, avail * 1.5f);
                     // DrawingML extents are in EMUs (914400 per inch).
                     const uint32_t cx = ToU32(b.arg);
@@ -1504,7 +1553,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
         prev = &b;
     }
     y = (std::max)(y, flow.bottom);
-    if (format_ == L"docx") PaginateWord(y, s);
+    if (format_ == L"docx") PaginateWord(y, s, W);
     footer_y_ = -1.0f;
     if (!sections_.empty() && section_ + 1 < SectionCount()) {
         footer_y_ = y + 8.0f * s;
@@ -1519,10 +1568,12 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
 
 // Retain the original block and DirectWrite text offsets. Page bands add
 // vertical space only, including when a paragraph crosses several pages.
-void MarkdownView::PaginateWord(float& bottom, float s) {
+void MarkdownView::PaginateWord(float& bottom, float s, float width) {
     using word::Margin;
     using word::Variant;
     page_bands_.clear();
+    word_bounds_.clear();
+    column_rules_.clear();
     if (blocks_.empty()) return;
     const float gap = 14.f * s, pad = 6.f * s;
     float shift = 0, page_top = blocks_.front().box_top;
@@ -1533,6 +1584,7 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
     };
     Source headers[3]{}, footers[3]{};
     size_t number = 1;
+    bool multiple_columns = false;
     const auto role = [](const Block& b) { return b.word ? b.word->margin : Margin::Body; };
     const auto hard = [](const Block& b) { return b.kind == L'r' && b.arg == L"page"; };
     for (size_t start = 0, end = 0; start < blocks_.size(); start = end) {
@@ -1541,6 +1593,48 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
         end = start + 1;
         while (end < blocks_.size() && !(blocks_[end].word && blocks_[end].word->paper.defined)) ++end;
         const float capacity = paper.BodyHeight(s);
+        const float body_width = paper.BodyWidth(width, s);
+        const auto columns = paper.TextColumns(body_width, s);
+        multiple_columns |= columns.count > 1;
+        const float side = (width - body_width) * .5f;
+        const float margin = side + std::clamp((paper.left - paper.right) * s / 30.f, -side, side);
+        int column = 0;
+        float origin_y = -1, deepest = 0, tail = 0, balance = 0;
+        bool pending_column = false;
+        const auto column_break = [](const Block& b) { return b.kind == L'r' && b.arg == L"column"; };
+        if (columns.count > 1) {
+            // Balance a short uninterrupted section. Explicit breaks and
+            // spanning objects retain the positions chosen by the author.
+            size_t first = end, last = end;
+            for (size_t j = start; j < end; ++j) {
+                const auto& b = blocks_[j];
+                if (role(b) != Margin::Body) continue;
+                if (b.table >= 0 || b.image || b.kind == L'r' || (b.word && b.word->drawing.frame)) {
+                    first = end;
+                    break;
+                }
+                if (first == end) first = j;
+                last = j;
+            }
+            if (first < end && last - first + 1 >= static_cast<size_t>(columns.count))
+                balance = (blocks_[last].box_bottom - blocks_[first].box_top) / columns.count;
+        }
+        const auto finish_columns = [&] {
+            if (columns.rule && deepest > origin_y && origin_y >= 0)
+                for (int k = 1; k <= column; ++k)
+                    column_rules_.push_back({margin + columns.Divider(k), origin_y, deepest});
+            pending_column = false;
+            origin_y = -1;
+            deepest = tail = 0;
+            column = 0;
+        };
+        const auto span_columns = [&] {
+            if (origin_y < 0) return;
+            // A short last column must not pull the footer or a full-width
+            // table up through the preceding, taller columns.
+            shift += (std::max)(0.f, deepest - tail);
+            finish_columns();
+        };
         if (paper.page_number >= 0) number = static_cast<size_t>(paper.page_number);
         for (int k = 0; k < 3; ++k) {
             if (!(paper.flags & (1 << (k * 2)))) headers[k] = {};
@@ -1568,7 +1662,8 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
             if (part.end) page_bands_.push_back({y, y + part.height, part.first, part.end});
         };
         auto turn = [&](float at) {
-            float y = at;
+            float y = (std::max)(at, deepest);
+            finish_columns();
             const auto& footer = source(footers, page);
             if (footer.end) {
                 add(y + pad, footer);
@@ -1589,7 +1684,19 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
         }
         for (size_t i = start; i < end; ++i) {
             Block& b = blocks_[i];
-            if (b.word) b.word->splits.clear();
+            if (b.word) {
+                b.word->splits.clear();
+                b.word->column_slices = false;
+            }
+            const bool body = role(b) == Margin::Body;
+            const bool column_body = columns.count > 1 && body && b.table < 0 && !hard(b);
+            if (!column_body) span_columns();
+            else if (column_break(b)) {
+                if (origin_y < 0) origin_y = b.box_top + shift;
+                pending_column = true;
+                b.y = b.box_top = b.box_bottom = b.y + shift;
+                continue;
+            }
             if (hard(b)) {
                 // A saved break already supplies the separator. Word stores
                 // running margins once, sometimes at the far end of a section.
@@ -1610,7 +1717,6 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
                 }
                 continue;
             }
-            const bool body = role(b) == Margin::Body;
             if (b.table >= 0) {
                 auto& t = tables_[b.table];
                 if (t.cells.empty() || t.cells.front() != static_cast<int>(i) || t.row_h.empty()) continue;
@@ -1622,7 +1728,10 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
                     if (t.y + shift + minimum > limit() && t.y + shift > page_top + pad && minimum < capacity)
                         shift += turn(t.y + shift);
                     const float top = t.y + shift;
-                    const float room = capacity - space(source(headers, page + 1)) - space(source(footers, page + 1));
+                    const auto available = [&](size_t n) {
+                        return capacity - space(source(headers, n)) - space(source(footers, n));
+                    };
+                    const float room = (std::min)(available(page + 1), available(page + 2));
                     t.PositionRows(blocks_, s, limit() - top, room);
                     float extra = 0;
                     size_t split = 0;
@@ -1648,7 +1757,8 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
                 continue;
             }
             float top = b.box_top + shift;
-            const float height = b.box_bottom - b.box_top;
+            float height = b.box_bottom - b.box_top;
+            float height_delta = 0;
             if (b.word && b.word->drawing.floating) {
                 const auto& d = b.word->drawing;
                 const float room = (std::max)(0.f, limit() - page_top - height);
@@ -1665,15 +1775,59 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
             float keep = height;
             for (size_t k = i; k + 1 < end && k < i + 32 && blocks_[k].word && blocks_[k].word->keep_next; ++k) {
                 const auto& next = blocks_[k + 1];
-                if (role(next) != Margin::Body || hard(next)) break;
+                if (role(next) != Margin::Body || hard(next) || column_break(next)) break;
                 keep = RowBottom(next) - b.box_top;
                 if (next.table >= 0 || keep > capacity) break;
+            }
+            if (column_body) {
+                if (origin_y < 0) origin_y = top;
+                const float need = keep <= capacity ? (std::max)(keep, height) : height;
+                const bool another = column + 1 < columns.count;
+                const float end_y = balance && another ? (std::min)(limit(), origin_y + balance) : limit();
+                if (pending_column || (top > origin_y + pad && top + need > end_y + .5f && need <= capacity)) {
+                    if (another && (pending_column || origin_y + need <= limit() + .5f)) {
+                        ++column;
+                        shift += origin_y - top;
+                    } else {
+                        shift += turn(top);
+                        origin_y = b.box_top + shift;
+                    }
+                    top = b.box_top + shift;
+                    pending_column = false;
+                }
+                if (columns.grid && !b.image && !b.flow_bottom && (b.kind == L'p' || b.kind == L'h') &&
+                    !(b.word && (b.word->drawing.frame || b.word->drawing.floating))) {
+                    // Ordinary paragraphs use the exact destination width.
+                    // A paragraph spanning unequal columns keeps one shaped
+                    // text stream at their shared safe width.
+                    if (!b.word) b.word = std::make_shared<word::Properties>();
+                    const auto fit = [&](int index) {
+                        const float room = (std::max)(40.f * s, columns.Width(index) - (b.x - margin));
+                        b.word->measured_column = index;
+                        if (std::abs(room - b.w) < .1f) return;
+                        const float old = b.h;
+                        b.w = room;
+                        b.word->line_ends.clear();
+                        if (b.layout && factory_) b.layout = MakeLayout(factory_, b, room);
+                        DWRITE_TEXT_METRICS m{};
+                        if (b.layout && SUCCEEDED(b.layout->GetMetrics(&m))) b.h = (std::max)(1.f, m.height);
+                        else b.h = (std::max)(1.f, std::ceil(static_cast<float>(b.text.size()) * 8.f * s / room)) * 20.f * s;
+                        height_delta += b.h - old;
+                        height += b.h - old;
+                        keep += b.h - old;
+                        b.box_bottom += b.h - old;
+                    };
+                    fit(column);
+                    if (top + height > limit() + .5f) fit(-1);
+                }
             }
             if (body && top + keep > limit() + .5f && keep <= capacity && top > page_top + pad &&
                 (keep > height || b.image || (b.word && (b.word->keep_lines || b.word->drawing.frame)))) {
                 shift += turn(top);
                 top = b.box_top + shift;
             }
+            int first_column = column;
+            float first_slice_top = top, last_slice_bottom = 0;
             if (body && top + height > limit() + .5f && !b.image && !(b.word && b.word->drawing.frame)) {
                 // Cache natural line ends for viewport eviction. Do not shape
                 // the rest of a long document just to estimate page positions.
@@ -1699,14 +1853,35 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
                         if (b.word->widow && ends.size() - cut == 1 && cut > begin) --cut;
                         if (b.word->widow && cut == begin + 1) cut = begin;
                         if (cut == begin && !begin && top > page_top + space(source(headers, page)) + pad) {
-                            shift += turn(top);
+                            if (column_body && column + 1 < columns.count && origin_y >= 0 && top > origin_y + pad) {
+                                ++column;
+                                shift += origin_y - top;
+                            } else {
+                                shift += turn(top);
+                                if (column_body) origin_y = b.box_top + shift;
+                            }
                             top = b.box_top + shift;
+                            first_slice_top = top;
+                            first_column = column;
                             continue;
                         }
                         cut = (std::max)(cut, begin + 1);
                         if (cut >= ends.size()) break;
-                        pushed += turn(top + ends[cut - 1] + pushed);
-                        b.word->splits.push_back({ends[cut - 1], pushed});
+                        const float offset = ends[cut - 1], at = top + offset + pushed;
+                        if (column_body) {
+                            b.word->column_slices = true;
+                            deepest = (std::max)(deepest, at);
+                            last_slice_bottom = (std::max)(last_slice_bottom, at);
+                            if (column + 1 < columns.count && origin_y >= 0) {
+                                ++column;
+                                pushed = origin_y - top - offset;
+                            } else {
+                                pushed += turn(at);
+                                origin_y = top + offset + pushed;
+                            }
+                            first_slice_top = (std::min)(first_slice_top, top + offset + pushed);
+                        } else pushed += turn(at);
+                        b.word->splits.push_back({offset, pushed, columns.Offset(column) - columns.Offset(first_column)});
                         begin = cut;
                     }
                 } else if (height < capacity && top > page_top + space(source(headers, page)) + pad) {
@@ -1718,10 +1893,38 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
             if (b.flow_bottom > 0) b.flow_bottom += shift;
             if (b.word && !b.word->splits.empty()) shift += b.word->splits.back().shift;
             b.box_bottom += shift;
+            if (column_body) {
+                if (origin_y < 0) origin_y = (std::max)(page_top, b.box_top);
+                const bool slices = b.word && b.word->column_slices;
+                const float dx = columns.Offset(slices ? first_column : column);
+                b.x += dx;
+                if (b.word && b.word->drawing.frame) b.word->drawing.frame->x += dx;
+                tail = b.box_bottom;
+                deepest = (std::max)(deepest, tail);
+                if (slices) {
+                    b.box_top = (std::min)(b.box_top, first_slice_top);
+                    b.box_bottom = (std::max)(b.box_bottom, last_slice_bottom);
+                }
+            }
+            shift += height_delta;
         }
+        span_columns();
         number += page + 1;
     }
     bottom += shift;
+    if (multiple_columns) {
+        // Prefix maxima and suffix minima keep viewport seeks logarithmic
+        // without reordering the source blocks used by copy, links and find.
+        word_bounds_.resize(blocks_.size());
+        float high = 0, low = bottom;
+        for (size_t i = 0; i < blocks_.size(); ++i) {
+            high = (std::max)(high, RowBottom(blocks_[i]));
+            word_bounds_[i].bottom = high;
+            const auto j = blocks_.size() - 1 - i;
+            low = (std::min)(low, blocks_[j].box_top);
+            word_bounds_[j].top = low;
+        }
+    }
 }
 
 float MarkdownView::WordSourceY(float y) const {
@@ -1930,15 +2133,7 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
     }
 
     const auto paint_text = [&](const Block& b, float bx, float by, bool first_slice, bool last_slice) {
-        if (b.word && b.word->drawing.frame && b.table < 0) {
-            const auto& f = *b.word->drawing.frame;
-            const auto stroke = DocumentRgb(f.stroke);
-            const auto frame_box = R(bx - f.inset, by - b.y + b.box_top, bx - f.inset + f.width, by - b.y + b.box_bottom);
-            office::DrawShape(dc, brush_.Get(), office::Shape(f.kind) ? std::wstring_view(f.kind) : L"rect",
-                              frame_box, 0, std::clamp(f.stroke_width / 9525.f, .25f, 64.f) * s,
-                              b.fill == UINT32_MAX ? D2D1_COLOR_F{} : HexColor(b.fill),
-                              stroke == UINT32_MAX || !f.stroke_width ? D2D1_COLOR_F{} : HexColor(stroke));
-        } else if (b.fill != UINT32_MAX && b.table < 0) {
+        if (b.fill != UINT32_MAX && b.table < 0 && !(b.word && b.word->drawing.frame)) {
             brush_->SetColor(HexColor(b.fill));
             dc->FillRectangle(R(bx, by, bx + b.w, by + b.h), brush_.Get());
         }
@@ -2103,7 +2298,36 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
                         }
                     }
                 }
-                if (r != PreviewDrawResult::Bitmap)
+                const bool doc_extent = format_ == L"doc" && b.word &&
+                    b.word->drawing.width > 0 && b.word->drawing.height > 0;
+                if (doc_extent) {
+                    if (b.image_aspect <= 0) {
+                        // Probe the cached bitmap invisibly once, so the first
+                        // visible frame already has the document's aspect.
+                        r = draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size, pixels);
+                        if (r == PreviewDrawResult::Bitmap && dec_w && dec_h)
+                            b.image_aspect = static_cast<float>(dec_h) / dec_w;
+                    }
+                    if (b.image_aspect > 0) {
+                        // The shared cache aspect-fits its destination. Give
+                        // it a native-ratio rectangle and map both axes to
+                        // Word's explicit extent, preserving the caller's DPI.
+                        const float w = (std::max)({1.f, b.w, 1.f / b.image_aspect});
+                        const float h = w * b.image_aspect;
+                        dest = R(0, 0, w, h);
+                        D2D1::Matrix3x2F previous;
+                        dc->GetTransform(&previous);
+                        dc->SetTransform(D2D1::Matrix3x2F::Scale(b.w / w, b.h / h) *
+                                         D2D1::Matrix3x2F::Translation(bx, by) * previous);
+                        r = draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size, pixels);
+                        dc->SetTransform(previous);
+                        if (r == PreviewDrawResult::Bitmap && dec_w && dec_h) {
+                            const float ratio = static_cast<float>(dec_h) / dec_w;
+                            repaint |= b.image_aspect != ratio;
+                            b.image_aspect = ratio;
+                        }
+                    }
+                } else if (r != PreviewDrawResult::Bitmap)
                     r = draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size, pixels);
                 if (!src_w || !src_h) { src_w = dec_w; src_h = dec_h; }
                 if (r == PreviewDrawResult::Bitmap && src_w && src_h) {
@@ -2150,27 +2374,47 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
             continue;
         }
         if (!b.layout) continue;
+        if (b.word && b.word->drawing.frame && b.table < 0) {
+            const auto& f = *b.word->drawing.frame;
+            const auto stroke = DocumentRgb(f.stroke);
+            const auto frame_box = R(bx - f.inset, oy + b.box_top, bx - f.inset + f.width, oy + b.box_bottom);
+            office::DrawShape(dc, brush_.Get(), office::Shape(f.kind) ? std::wstring_view(f.kind) : L"rect",
+                              frame_box, 0, std::clamp(f.stroke_width / 9525.f, .25f, 64.f) * s,
+                              b.fill == UINT32_MAX ? D2D1_COLOR_F{} : HexColor(b.fill),
+                              stroke == UINT32_MAX || !f.stroke_width ? D2D1_COLOR_F{} : HexColor(stroke));
+            if (!f.lines.empty()) {
+                for (const auto& slice : f.lines) {
+                    if (by + slice.bottom < rect.top || by + slice.top > rect.bottom) continue;
+                    dc->PushAxisAlignedClip(R(rect.left, by + slice.top, rect.right, by + slice.bottom),
+                                            D2D1_ANTIALIAS_MODE_ALIASED);
+                    paint_text(b, bx + slice.dx, by, slice.top == 0, slice.bottom >= b.h);
+                    dc->PopAxisAlignedClip();
+                }
+                continue;
+            }
+        }
         if (!b.word || b.word->splits.empty()) {
             paint_text(b, bx, by, true, true);
         } else {
             // Paint the same shaped layout in page slices. Its clusters,
             // inline objects, links and selection offsets remain untouched.
             const auto& parts = b.word->splits;
-            float offset = 0, shift = 0;
+            float offset = 0, shift = 0, dx = 0;
             for (size_t n = 0; n <= parts.size(); ++n) {
                 const bool last = n == parts.size();
                 const float bottom = last ? b.h : parts[n].offset;
                 const float y = by + shift;
-                if (y + offset > rect.bottom) break;
-                if (y + bottom >= rect.top) {
+                if (y + offset > rect.bottom && !b.word->column_slices) break;
+                if (y + offset <= rect.bottom && y + bottom >= rect.top) {
                     dc->PushAxisAlignedClip(R(rect.left, y + offset, rect.right, y + bottom + (last ? 8.f * s : 0)),
                                             D2D1_ANTIALIAS_MODE_ALIASED);
-                    paint_text(b, bx, y, n == 0, last);
+                    paint_text(b, bx + dx, y, n == 0, last);
                     dc->PopAxisAlignedClip();
                 }
                 if (!last) {
                     offset = bottom;
                     shift = parts[n].shift;
+                    dx = parts[n].dx;
                 }
             }
         }
@@ -2229,15 +2473,30 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
     // interval for all cells in a row. Seek straight to the visible rows.
     auto first_visible = blocks_.begin(), last_visible = blocks_.end();
     if (WindowWordLayout()) {
-        first_visible = std::lower_bound(blocks_.begin(), blocks_.end(), top_doc,
-            [this](const Block& b, float y) { return RowBottom(b) < y; });
-        last_visible = std::upper_bound(first_visible, blocks_.end(), bottom_doc,
-            [](float y, const Block& b) { return y < b.box_top; });
+        if (!word_bounds_.empty()) {
+            const auto first = std::lower_bound(word_bounds_.begin(), word_bounds_.end(), top_doc,
+                [](const WordBound& b, float y) { return b.bottom < y; });
+            const auto last = std::upper_bound(first, word_bounds_.end(), bottom_doc,
+                [](float y, const WordBound& b) { return y < b.top; });
+            first_visible += first - word_bounds_.begin();
+            last_visible = blocks_.begin() + (last - word_bounds_.begin());
+        } else {
+            first_visible = std::lower_bound(blocks_.begin(), blocks_.end(), top_doc,
+                [this](const Block& b, float y) { return RowBottom(b) < y; });
+            last_visible = std::upper_bound(first_visible, blocks_.end(), bottom_doc,
+                [](float y, const Block& b) { return y < b.box_top; });
+        }
         // A preceding anchor may still paint text in a visible continuation.
         if (first_visible != last_visible && first_visible->table >= 0) {
             const auto& t = tables_[first_visible->table];
             if (t.vertical && !t.cells.empty()) first_visible = blocks_.begin() + t.cells.front();
         }
+    }
+    for (const auto& rule : column_rules_) {
+        if (rule.bottom < top_doc || rule.top > bottom_doc) continue;
+        brush_->SetColor(line);
+        dc->DrawLine(D2D1::Point2F(origin_x_ + rule.x, oy + rule.top),
+                     D2D1::Point2F(origin_x_ + rule.x, oy + rule.bottom), brush_.Get(), (std::max)(1.f, s));
     }
     repaint |= PaintBlocks(dc, theme, dark, images, generation, sel_start, sel_end, matches,
                            first_visible - blocks_.begin(), last_visible - blocks_.begin(), oy, top_doc, bottom_doc);
@@ -2451,10 +2710,13 @@ int MarkdownView::BlockAt(float x, float& doc_y) const {
     for (size_t i = 0; i < blocks_.size(); ++i) {
         const Block& b = blocks_[i];
         if (!b.row_span || (b.table >= 0 && b.box_bottom <= b.box_top)) continue;
+        if (b.kind == L'r' && b.arg == L"column" && !b.h) continue;
         const float top = b.table >= 0 ? b.box_top : b.y;
         const float bottom = b.table >= 0 || (b.word && !b.word->splits.empty()) ? b.box_bottom : b.y + b.h;
         float dy = doc_y < top ? top - doc_y : doc_y > bottom ? doc_y - bottom : 0.0f;
-        if (b.word && b.word->drawing.floating && b.word->drawing.frame) {
+        if (b.word && b.word->column_slices) {
+            dy = b.word->LocalPoint(x - origin_x_ - b.x, doc_y - b.y, b.w, b.h).distance;
+        } else if (b.word && b.word->drawing.floating && b.word->drawing.frame) {
             const auto& f = *b.word->drawing.frame;
             const float left = origin_x_ + f.x, right = left + f.width;
             dy += x < left ? left - x : x > right ? x - right : 0.0f;
@@ -2462,6 +2724,9 @@ int MarkdownView::BlockAt(float x, float& doc_y) const {
             const auto& t = tables_[b.table];
             const float left = origin_x_ + t.x + t.col_x[b.col], right = left + t.CellWidth(b);
             dy += x < left ? left - x : x > right ? x - right : 0.0f;
+        } else if (!word_bounds_.empty()) {
+            const float left = origin_x_ + b.x, right = left + b.w;
+            dy += x < left ? left - x : x > right ? x - right : 0.f;
         }
         if (dy < best_distance) { best_distance = dy; best = static_cast<int>(i); }
         if (dy == 0.0f && b.table < 0) break;
@@ -2482,8 +2747,9 @@ bool MarkdownView::HitTest(float x, float y, uint32_t& offset) const {
     }
     BOOL trailing = FALSE, inside = FALSE;
     DWRITE_HIT_TEST_METRICS m{};
-    if (FAILED(b.layout->HitTestPoint(x - (origin_x_ + b.x),
-            b.word ? b.word->LocalY(doc_y - b.y) : doc_y - b.y, &trailing, &inside, &m))) return true;
+    const float tx = x - origin_x_ - b.x, ty = doc_y - b.y;
+    const auto point = b.word ? b.word->LocalPoint(tx, ty, b.w, b.h) : word::Properties::Point{tx, ty, 0};
+    if (FAILED(b.layout->HitTestPoint(point.x, point.y, &trailing, &inside, &m))) return true;
     const uint32_t trailing_length = m.length;
     offset += (std::min)(m.textPosition + (trailing ? trailing_length : 0u), static_cast<uint32_t>(b.text.size()));
     return true;
@@ -2495,11 +2761,12 @@ std::wstring MarkdownView::LinkAt(float x, float y) const {
     const int index = BlockAt(x, doc_y);
     if (index < 0) return {};
     const Block& b = blocks_[index];
-    if (!b.layout || doc_y < b.y || doc_y > b.box_bottom) return {};
+    if (!b.layout || doc_y < b.box_top || doc_y > b.box_bottom) return {};
     BOOL trailing = FALSE, inside = FALSE;
     DWRITE_HIT_TEST_METRICS m{};
-    if (FAILED(b.layout->HitTestPoint(x - (origin_x_ + b.x),
-            b.word ? b.word->LocalY(doc_y - b.y) : doc_y - b.y, &trailing, &inside, &m)) || !inside)
+    const float tx = x - origin_x_ - b.x, ty = doc_y - b.y;
+    const auto point = b.word ? b.word->LocalPoint(tx, ty, b.w, b.h) : word::Properties::Point{tx, ty, 0};
+    if (point.distance > 0 || FAILED(b.layout->HitTestPoint(point.x, point.y, &trailing, &inside, &m)) || !inside)
         return {};
     for (const Run& run : b.runs)
         if ((run.flags & kLink) && m.textPosition >= run.start && m.textPosition < run.start + run.length)
@@ -2552,7 +2819,12 @@ void MarkdownView::Reveal(uint32_t offset) {
         FLOAT px = 0, py = 0;
         DWRITE_HIT_TEST_METRICS m{};
         const uint32_t local = (std::min)(offset - b.plain_start, static_cast<uint32_t>(b.text.size()));
-        if (SUCCEEDED(b.layout->HitTestTextPosition(local, FALSE, &px, &py, &m))) { y = b.y + (b.word ? b.word->TextY(py) : py); h = m.height; x += px; hit_width = m.width; }
+        if (SUCCEEDED(b.layout->HitTestTextPosition(local, FALSE, &px, &py, &m))) {
+            y = b.y + (b.word ? b.word->TextY(py) : py);
+            h = m.height;
+            x += px + (b.word ? b.word->TextX(py) : 0.f);
+            hit_width = m.width;
+        }
     }
     // A table lookup must expose the cell, not merely the first matched glyph.
     // Oversized cells still use the caret range so their text remains traversable.

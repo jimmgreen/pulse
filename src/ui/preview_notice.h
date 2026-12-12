@@ -60,8 +60,13 @@ inline std::wstring PreviewNotice(const std::wstring& error, const std::wstring&
         // The Office footer already identifies reading mode. A conversion
         // alone says nothing about omitted pages or an exceeded size limit.
         if (integrity.reason == IntegrityReason::ReadingConversion) return {};
-        if (integrity.reason == IntegrityReason::OnDemand)
+        if (integrity.reason == IntegrityReason::OnDemand) {
+            // If only rows are pending, the current sheet already shows its
+            // loaded row count and acquires the next packet while scrolling.
+            if (integrity.unit == preview::IntegrityUnit::Sheets && integrity.total &&
+                integrity.loaded == integrity.total) return {};
             return Get(StringId::WorksheetsLoadOnDemandWhenSelected).c_str();
+        }
         if (integrity.reason == IntegrityReason::IncompleteDirectory)
             return Get(StringId::TheDirectoryIsIncompleteSearchCoversLoadedEntriesOnly).c_str();
         if (integrity.reason == IntegrityReason::ReadFailure)

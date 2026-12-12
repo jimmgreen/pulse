@@ -17,6 +17,22 @@ uint8_t ParagraphAlignment(IXmlReader* r) {
     return value == L"ctr" ? 1 : value == L"r" ? 2 : value == L"l" ? 3 : 0;
 }
 
+void ReadBullet(IXmlReader* r, std::wstring_view name, SlideBullet& bullet) {
+    if (name == L"buFont") {
+        auto face = Attr(r, L"typeface");
+        if (ValidTypeface(face)) bullet.face = std::move(face);
+    } else if (name == L"buChar") {
+        bullet.specified = true;
+        auto symbol = Attr(r, L"char");
+        if (symbol.size() == 1 || (symbol.size() == 2 && symbol[0] >= 0xD800 && symbol[0] <= 0xDBFF &&
+                                   symbol[1] >= 0xDC00 && symbol[1] <= 0xDFFF)) bullet.symbol = std::move(symbol);
+    } else if (name == L"buNone" || name == L"buAutoNum" || name == L"buBlip") {
+        // Another bullet kind also cancels an inherited glyph.
+        bullet.specified = true;
+        bullet.symbol.clear();
+    }
+}
+
 // Read only list-level defaults. Master and layout placeholder sample text
 // belongs to the editor, never to a slide's content or search index.
 struct SlideDefaultsReader {
@@ -46,6 +62,8 @@ struct SlideDefaultsReader {
                          name[3] >= L'1' && name[3] <= L'9')
                     level = &(*levels)[static_cast<uint8_t>(name[3] - L'1')];
                 if (level) level->align = ParagraphAlignment(r);
+            } else if (level && depth == base + 2 && name.starts_with(L"bu")) {
+                ReadBullet(r, name, level->bullet);
             } else if (level && depth == base + 2 && name == L"defRPr") {
                 run = true;
                 ReadStyleAttributes(r, level->style);
@@ -79,6 +97,11 @@ void ApplyLevels(SlideShape& shape, const SlideLevels& levels) {
             if (it == levels.end()) continue;
             const auto& from = it->second;
             if (!para.align) para.align = from.align;
+            if (!para.bullet.specified && from.bullet.specified) {
+                para.bullet.specified = true;
+                para.bullet.symbol = from.bullet.symbol;
+            }
+            if (para.bullet.face.empty()) para.bullet.face = from.bullet.face;
             auto& to = para.style;
             const auto& style = from.style;
             if (!to.points) to.points = style.points;

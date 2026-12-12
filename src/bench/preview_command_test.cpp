@@ -72,6 +72,13 @@ int main() {
     check(PreviewNotice(L"office-reading", {}, office).empty() && PreviewNotice({}, {}, office).empty() &&
           !PreviewNotice(L"docx-reading", {}, office).empty(),
           "Office reading mode never fabricates a size limit or removes the specific Word advisory");
+    auto rows = office;
+    rows.reason = pulse::preview::IntegrityReason::OnDemand;
+    rows.unit = pulse::preview::IntegrityUnit::Sheets;
+    rows.total = rows.loaded = 1;
+    check(PreviewNotice({}, {}, rows).empty(), "pending rows do not claim that the preview was clipped");
+    rows.total = 2;
+    check(!PreviewNotice({}, {}, rows).empty(), "additional worksheets keep their on-demand notice");
     office.reason = pulse::preview::IntegrityReason::Limit;
     const auto limited = PreviewNotice({}, {}, office);
     office.reason = pulse::preview::IntegrityReason::ReadFailure;

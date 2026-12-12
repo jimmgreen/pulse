@@ -36,6 +36,14 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
     const auto para = [](const std::string& s) { return "<w:p><w:r><w:t>" + s + "</w:t></w:r></w:p>"; };
     Result first, next, last;
     const auto doc = dir / L"pages.docx";
+    Write(doc, word("<w:p><w:r><w:t>ColumnOne</w:t><w:br w:type=\"column\"/>"
+                    "<w:t>ColumnTwo</w:t></w:r></w:p><w:sectPr><w:cols w:equalWidth=\"0\" w:sep=\"1\">"
+                    "<w:col w:w=\"3000\" w:space=\"600\"/><w:col w:w=\"6000\"/></w:cols></w:sectPr>"));
+    Check(request(doc, first) && first.text.find(L"\t2\t600\t1\t3000,6000\t600,0\n") != std::wstring::npos &&
+          first.text.find(L"ColumnOne") < first.text.find(L"ColumnTwo") &&
+          first.text.find(L"ColumnTwo") != std::wstring::npos &&
+          first.text.find(L"\tcolumn\t") != std::wstring::npos,
+          "DOCX explicit break preserves both runs, unequal column widths, spacing and separator");
     std::string body;
     for (unsigned n = 1; n <= 551; ++n) {
         body += para("Token" + std::to_string(n) + ".");
@@ -608,6 +616,42 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"J\t1\t1\tFF338877\t") != std::wstring::npos &&
           first.text.find(L"J\t2\t1\t") == std::wstring::npos && first.text.find(L"J\t3\t1\t") == std::wstring::npos,
           "XLSX range rules preserve mixed references and never infer values for uncalculated or error cells");
+    const auto computed = dir / L"computed.xlsx";
+    Write(computed, ZipEntries({
+        {"xl/workbook.xml", R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Numbers" sheetId="1" r:id="rId1"/></sheets></workbook>)"},
+        {"xl/_rels/workbook.xml.rels", R"(<Relationships><Relationship Id="rId1"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+            Target="worksheets/sheet1.xml"/></Relationships>)"},
+        {"xl/worksheets/sheet1.xml", R"(<worksheet><sheetData>
+            <row r="1"><c r="A1"><v>4</v></c><c r="B1"><f t="shared" si="0" ref="B1:B2">A1*2</f></c>
+            <c r="C1"><f>SUM(A1:A2)</f></c><c r="D1"><f>IF(C1&gt;5,"OK","No")</f></c>
+            <c r="E1"><f>1+1</f><v>77</v></c><c r="F1"><f>ROUND(1.005,2)</f></c></row>
+            <row r="2"><c r="A2"><v>3</v></c><c r="B2"><f t="shared" si="0"/></c>
+            <c r="C2"><f>SUM(B1:B2)</f></c><c r="D2"><f>1/0</f></c><c r="E2"><f>SUM(A2:D2)</f></c>
+            <c r="F2"><f>[Other.xlsx]Sheet1!A1</f></c><c r="G2"><f>G2+1</f></c></row>
+            <row r="3"><c r="A3" t="inlineStr"><is><t>)" + std::string(32762, 'v') + R"(TailZ</t></is></c></row>
+            <row r="1002"><c r="A1002"><f>C2+1</f></c></row>
+            </sheetData><mergeCells><mergeCell ref="D999:E1002"/></mergeCells></worksheet>)"}}));
+    Check(request(computed, first) && first.text.find(L"=A2*2") != std::wstring::npos &&
+          first.text.find(L"\nV\t0\t1\t8\n") != std::wstring::npos &&
+          first.text.find(L"\nV\t0\t2\t7\n") != std::wstring::npos &&
+          first.text.find(L"\nV\t0\t3\tOK\n") != std::wstring::npos &&
+          first.text.find(L"\nV\t0\t5\t1.01\n") != std::wstring::npos &&
+          first.text.find(L"\nV\t1\t1\t6\n") != std::wstring::npos &&
+          first.text.find(L"\nV\t1\t2\t14\n") != std::wstring::npos &&
+          first.text.find(std::wstring(32762, L'v') + L"TailZ") != std::wstring::npos,
+          "XLSX keeps full text and resolves shared, forward and dependent local values");
+    Check(first.text.find(L"\t77\t") != std::wstring::npos && first.text.find(L"\nV\t0\t4\t") == std::wstring::npos &&
+          first.text.find(L"=1/0\t=SUM(A2:D2)\t=[Other.xlsx]Sheet1!A1\t=G2+1") != std::wstring::npos &&
+          first.text.find(L"\nV\t1\t3\t") == std::wstring::npos && first.text.find(L"\nV\t1\t4\t") == std::wstring::npos &&
+          first.text.find(L"\nV\t1\t5\t") == std::wstring::npos && first.text.find(L"\nV\t1\t6\t") == std::wstring::npos,
+          "XLSX preserves cached values and never guesses results for errors, external links or cycles");
+    Check(request(computed, next, ipc::PackStreamSheetChunk(0, 1), true) &&
+          next.text.find(L"\nV\t1\t0\t15\n") != std::wstring::npos &&
+          next.text.find(L"\nM\t998\t3\t1001\t4\n") != std::wstring::npos,
+          "XLSX continuation resolves prior values and emits a cross-packet absolute merge");
+
     const auto sales = dir / L"sales.xlsx";
     const auto sales_chart = [](const std::string& range, unsigned copies = 1) {
         std::string anchors, relationships;
@@ -655,8 +699,14 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
         return ZipEntries(charts);
     };
     Write(sales, sales_chart("'Sales'!$A$1:$A$2"));
-    Check(request(sales, first) && first.text.find(L"G\tpic\t2\t0\t") != std::wstring::npos &&
-          request(sales, next) && next.text == first.text,
+    const bool opened = request(sales, first);
+    const bool reopened = request(sales, next);
+    const bool chart_ready = opened && first.text.find(L"G\tpic\t2\t0\t") != std::wstring::npos;
+    if (!chart_ready || !reopened || next.text != first.text)
+        std::printf("local chart loaded=%d picture=%d reopened=%d equal=%d sizes=%zu,%zu deferred=%d\n",
+                    opened, chart_ready, reopened, first.text == next.text, first.text.size(), next.text.size(),
+                    first.text.find(L"G\tdefer\t") != std::wstring::npos);
+    Check(chart_ready && reopened && next.text == first.text,
           "XLSX chart without cached points reads the local range and preserves its anchor on reopen");
     const auto cross_chart = dir / L"hidden-source.xlsx";
     Write(cross_chart, sales_chart("'West &amp; East'!$B$1200:$B$1201", 11));

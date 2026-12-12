@@ -14,7 +14,10 @@
 //       eight hexadecimal digits, separate from cell text. Older readers ignore it.
 //   K\t<row>\t<column>\t<ARGB> optional explicit cell text color (XLSX font color).
 //   A\t<row>\t<column>\t<1|2|3> optional cell horizontal alignment (1=left, 2=center, 3=right).
-//   M\t<r0>\t<c0>\t<r1>\t<c1>  optional merged cell range, zero-based inclusive.
+//   M\t<r0>\t<c0>\t<r1>\t<c1>  optional merged cell range, absolute zero-based inclusive.
+//   Q\trows   selected worksheet has more retrievable rows, no actual clipping.
+//   Q\tcut    worksheet continuation lost content to a preview limit.
+//   V\t<row>\t<column>\t<result>  display value for a locally solved formula in R, row relative to batch.
 //   C\t<column>\t<tenths>       optional Excel column width in tenths of a character.
 //   Z\t<frozen_rows>\t<frozen_cols> optional frozen pane split count.
 //   G\t<kind>\t<from x4>\t<to x4>\t<fill>\t<stroke>\t<ink>\t<size>\t<bold>\t<bytes>\t<mtime>\t<value>
@@ -35,6 +38,7 @@
 #include <string>
 
 #include "../ipc/preview_protocol.h"
+#include "office_sheet_model.h"
 
 namespace pulse::preview {
 
@@ -44,7 +48,7 @@ bool ReadTextFile(const std::wstring& path, size_t max_bytes, std::wstring& text
                   uint32_t& bytes_read, ipc::PreviewTextEncoding& encoding);
 
 bool IsTableExtension(std::wstring_view extension);
-bool IsSpreadsheetExtension(std::wstring_view extension);  // .xlsx / .xlsm
+bool IsSpreadsheetExtension(std::wstring_view extension);  // .xlsx / .xlsm / .xls / .et
 bool IsOdsExtension(std::wstring_view extension);        // .ods
 
 bool MakeCsvTable(const std::wstring& path, std::wstring_view extension, std::wstring& payload,
@@ -60,8 +64,21 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
 // active streaming XLSX session, emitting PULSETBLCHUNK\t1. Drawing tokens
 // (>= kDrawingChunkBase) return PULSEDRAW\t1 followed by H\t<sheet>\t<token>
 // and the group's G records, independently of row paging.
-bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+bool MakeOoxmlTableChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                         bool& truncated, uint32_t sheet_index, uint32_t chunk_index);
+// The provider accepts both BIFF and ZIP workbooks under the same .et
+// extension. Keep the same sheet/chunk token when decoding a continuation.
+inline bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                               bool& truncated, uint32_t sheet_index, uint32_t chunk_index) {
+    const auto dot = path.find_last_of(L'.');
+    if (dot != std::wstring::npos) {
+        const wchar_t* ext = path.c_str() + dot;
+        if (!_wcsicmp(ext, L".xls")) return MakeXlsTableChunk(path, payload, bytes_read, truncated, sheet_index, chunk_index);
+        if (!_wcsicmp(ext, L".et") && MakeXlsTableChunk(path, payload, bytes_read, truncated, sheet_index, chunk_index))
+            return true;
+    }
+    return MakeOoxmlTableChunk(path, payload, bytes_read, truncated, sheet_index, chunk_index);
+}
 bool MakeOdsTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                   uint32_t sheet_index = 0);
 

@@ -99,6 +99,45 @@ struct TableViewTestAccess {
                close(bounds.left, 50) && close(bounds.top, 60) &&
                close(bounds.right, 250) && close(bounds.bottom, 140);
     }
+    static bool DrawingGeometry(const TableView& table) {
+        const auto* sheet = table.Current();
+        if (!sheet || sheet->drawings.size() != 13) return false;
+        const auto& curve = sheet->drawings.front();
+        const auto bounds = table.DrawingBounds(*sheet, curve);
+        return curve.rotations.size() == 2 && curve.rotations.front()[2] == -900000 &&
+               curve.rotations.back()[2] == 1800000 && curve.path.size() >= 3 && curve.value == L"Review" &&
+               bounds.right - bounds.left > 200.f * table.scale_ &&
+               bounds.bottom - bounds.top > 110.f * table.scale_;
+    }
+    static bool WorkbookTail(TableView& table, bool binary, bool late) {
+        const auto* sheet = table.Current();
+        if (!sheet || sheet->pending_rows || sheet->truncated || sheet->merges.size() != 1) return false;
+        const auto& cells = sheet->cells;
+        const auto& merge = sheet->merges[0];
+        if (binary) {
+            if (cells.size() != 28401 || sheet->cols != 10 || cells[4050][8] != L"CrossPage" ||
+                cells.back()[7] != L"LastRow28401" || !cells.back()[8].ends_with(L"长尾完整") ||
+                merge.r0 != 4050 || merge.r1 != 4200 || merge.c0 != 8 || merge.c1 != 9) return false;
+        } else if (late) {
+            if (cells.size() != 100002 || sheet->cols != 3 || cells.back()[1] != L"13" ||
+                cells.back()[2] != L"EndAfter100k" || merge.r0 != 99999 || merge.r1 != 100000) return false;
+        } else {
+            if (cells.size() != 1002 || sheet->cols != 7 || cells[1][2] != L"14.00" ||
+                cells[1][4] != L"In stock" || cells[1][5] != L"14.00%" || cells[1][6] != L"12" ||
+                cells[5][0] != L"=1/0" || cells[5][1] != L"=B6+1" || cells[5][2] != L"=SUM(A6:B6)" ||
+                cells[5][6] != L"77" || cells[6][2] != L"42" || cells[8][0].size() != 32767 ||
+                !cells[8][0].ends_with(L"LongZ") || cells.back()[2] != L"148" || cells.back()[3] != L"LastCell" ||
+                merge.r0 != 998 || merge.r1 != 1001 || merge.c0 != 4 || merge.c1 != 5) return false;
+        }
+        const int row = static_cast<int>(cells.size() - 1);
+        const int col = binary ? 7 : late ? 2 : 3;
+        table.EnsureVisible(row, col);
+        const auto g = table.Measure();
+        const float x = g.body.left + sheet->col_x[col] - sheet->sx + 2.f;
+        const float y = g.body.top + table.RowTop(*sheet, row) - sheet->sy + 2.f;
+        int r = -1, c = -1;
+        return x < g.body.right && y < g.body.bottom && table.CellAt(x, y, r, c, false) && r == row && c == col;
+    }
     static bool LegacySheet(const TableView& table) {
         const auto* s = table.Current();
         if (!s || !s->xlsx || s->cells.size() < 3 || s->cells[2].size() != 4 || s->merges.size() != 1 ||
@@ -130,10 +169,14 @@ struct TableViewTestAccess {
         int r = -1, c = -1;
         return x < g.body.right && y < g.body.bottom && table.CellAt(x, y, r, c, false) && r == row && c == col;
     }
-    static bool RangeRules(const TableView& table) {
+    static void OpenReport(TableView& table) { table.SwitchSheet(1); }
+    static bool RangeRules(const TableView& table, bool unresolved) {
         const auto* s = table.Current();
-        if (!s || s->cells.size() < 7) return false;
-        constexpr unsigned columns[]{0, 0xe8, 0xc0, 0x3f8, 0x338, 0x200, 0};
+        if (!s || s->cells.size() < 7 || s->cells[5].size() < 10 ||
+            s->cells[5][1] != (unresolved ? L"=NA()" : L"4")) return false;
+        // B6 is either unknown or 2+2. A calculated 4 makes the sum 104,
+        // the mean > 30 and all seven conditions true, including COUNT.
+        const unsigned columns[]{0, 0xe8, 0xc0, 0x3f8, 0x338, unresolved ? 0x200u : 0x3f8u, 0};
         for (size_t row = 1; row < std::size(columns); ++row) {
             for (size_t col = 3; col < 10; ++col) {
                 const bool on = row < s->fills.size() && col < s->fills[row].size() &&
@@ -465,7 +508,8 @@ int wmain(int argc, wchar_t** argv) {
     const bool many = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-many";
     const bool deferred = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-range";
     const bool charts = deferred || many || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-charts");
-    const bool sheet = charts || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-pictures");
+    const bool drawing97 = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-drawing97";
+    const bool sheet = drawing97 || charts || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-pictures");
     const bool header = argc == 6 && std::wstring_view(argv[2]) == L"--header-stream";
     const bool sections = argc == 5 && std::wstring_view(argv[2]) == L"--section-stream";
     const bool icons = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-icons";
@@ -473,10 +517,15 @@ int wmain(int argc, wchar_t** argv) {
     const bool extended = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-extended";
     const bool objects = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-objects";
     const bool legacy = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-legacy";
-    const bool aggregate = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-aggregates";
+    const bool unresolved = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-unresolved";
+    const bool aggregate = unresolved || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-aggregates");
     const bool sparse = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-sparse";
     const bool long_biff = sparse || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-dense");
-    const bool rules = long_biff || objects || legacy || aggregate || extended || freeze || icons ||
+    const bool geometry = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-geometry";
+    const bool paged_biff = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-paged-biff";
+    const bool late_cells = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-late-cells";
+    const bool streamed = paged_biff || late_cells || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-calcs");
+    const bool rules = streamed || geometry || long_biff || objects || legacy || aggregate || extended || freeze || icons ||
                        (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules");
     const bool margins = argc == 5 && std::wstring_view(argv[2]) == L"--word-margin-pages";
     const bool read_tail = sections || header || margins || (argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream");
@@ -516,7 +565,8 @@ int wmain(int argc, wchar_t** argv) {
             const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                 ipc::kPreviewRequestFlagRichText) && !first.response.status &&
                 table.SetPayload(first.text) && table.IsSpreadsheet();
-            if (long_biff || objects || legacy || aggregate) check(ready, "formatted workbook loads via the preview process");
+            if (streamed || geometry || long_biff || objects || legacy || aggregate)
+                check(ready, "formatted workbook loads via the preview process");
             else if (extended) check(ready && ui::TableViewTestAccess::ExtendedIcons(table) &&
                                 first.text.find(L"J\t3\t7\tFFACE3CA") != std::wstring::npos &&
                                 first.text.find(L"J\t4\t7\t") == std::wstring::npos,
@@ -539,18 +589,41 @@ int wmain(int argc, wchar_t** argv) {
                 return SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / name);
             };
             check(ready && draw_rules(false, L"rules-first.png"), "first viewport paints before any continuation");
-            if (long_biff) {
+            if (streamed) {
+                const uint32_t chunks = paged_biff ? 6 : late_cells ? 100 : 1;
+                bool ok = ready && first.text.find(L"\nQ\trows\n") != std::wstring::npos;
+                for (uint32_t i = 1; ok && i <= chunks; ++i) {
+                    second = {};
+                    if (late_cells && i == 100) {
+                        uint32_t tab = 99, chunk = 0;
+                        ok = draw_rules(false, L"before-scroll.png") && table.Scroll(-1e8f, false) &&
+                             table.NeedsStreamChunk(tab, chunk) && tab == 0 && chunk == i;
+                    }
+                    ok = ok && host.Request(path, second, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                        ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk,
+                        ipc::PackStreamSheetChunk(0, i)) && !second.response.status &&
+                        table.AppendChunkPayload(second.text) && !table.AppendChunkPayload(second.text);
+                }
+                check(ok, "workbook continuation is sequential and rejects stale packets");
+                for (bool dark : {false, true}) {
+                    check(ok && draw_rules(dark, dark ? L"rules-dark.png" : L"rules-light.png") &&
+                          ui::TableViewTestAccess::WorkbookTail(table, paged_biff, late_cells) &&
+                          draw_rules(dark, dark ? L"end-dark.png" : L"end-light.png"),
+                          "streamed workbook keeps values, formatting, merge and last cell hit target");
+                }
+            } else if (long_biff) {
                 for (bool dark : {false, true}) {
                     check(draw_rules(dark, dark ? L"rules-dark.png" : L"rules-light.png") &&
                           ui::TableViewTestAccess::LastBiffRow(table, sparse) &&
                           draw_rules(dark, dark ? L"end-dark.png" : L"end-light.png"),
                           "BIFF sheet reveals and hit-tests its actual last row at both scales");
                 }
-            } else if (objects || legacy || aggregate) {
+            } else if (geometry || objects || legacy || aggregate) {
                 const auto intact = [&] {
+                    if (geometry) return ui::TableViewTestAccess::DrawingGeometry(table);
                     if (objects) return ui::TableViewTestAccess::DrawingGroup(table);
                     if (legacy) return ui::TableViewTestAccess::LegacySheet(table);
-                    return ui::TableViewTestAccess::RangeRules(table);
+                    return ui::TableViewTestAccess::RangeRules(table, unresolved);
                 };
                 check(intact(), "sheet geometry, number formats or range-dependent fills match fixture");
                 check(draw_rules(true, L"rules-dark.png") && intact(), "workbook survives DPI and theme switch");
@@ -586,8 +659,14 @@ int wmain(int argc, wchar_t** argv) {
             const bool ready = host.Request(std::filesystem::absolute(argv[3]).wstring(), first,
                 MAXDWORD, 1024, ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagRichText) &&
                 !first.response.status && table.SetPayload(first.text) && table.IsSpreadsheet();
-            check(ready && first.text.find(L"\nG\t") != std::wstring::npos &&
-                  first.text.find(L"\nJ\t") != std::wstring::npos, "worksheet contains drawings and conditional styles");
+            if (drawing97)
+                check(ready && first.text.find(L"\nG\tpic\t0\t1\t") != std::wstring::npos &&
+                      first.text.find(L".png\n") != std::wstring::npos &&
+                      table.PlainText().find(L"CoverPicture") != std::wstring::npos,
+                      "binary workbook first sheet has the embedded cover image");
+            else
+                check(ready && first.text.find(L"\nG\t") != std::wstring::npos &&
+                      first.text.find(L"\nJ\t") != std::wstring::npos, "worksheet contains drawings and conditional styles");
             ui::ThumbnailCache images(64ull * 1024 * 1024, 48);
             images.SetQuickLookContent(true);
             images.SetDeviceContext(dc);
@@ -641,6 +720,19 @@ int wmain(int argc, wchar_t** argv) {
             for (const bool dark : {false, true}) {
                 check(draw_sheet(dark, charts ? 2 : 1, dark ? L"sheet-dark.png" : L"sheet.png"),
                       "worksheet image loaded via the Quick Look thumbnail queue and drawn to the device");
+            }
+            if (drawing97) {
+                ui::TableViewTestAccess::OpenReport(table);
+                pulse_test::Result report;
+                uint32_t index = 0;
+                check(table.TakePendingSheetRequest(index) && index == 1 &&
+                      host.Request(std::filesystem::absolute(argv[3]).wstring(), report, MAXDWORD, 1024,
+                                   ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagRichText, index) &&
+                      !report.response.status && report.text.find(L"\nG\tpic\t1\t2\t") != std::wstring::npos &&
+                      report.text.find(L"\nG\tpic\t2\t12\t") != std::wstring::npos &&
+                      report.text.find(L".jpg\n") != std::wstring::npos && table.SetPayload(report.text) &&
+                      table.SelectedSheetIndex() == 1 && table.PlainText().find(L"FirstTail") != std::wstring::npos &&
+                      draw_sheet(false, 2, L"report.png"), "second binary sheet resolves PNG and JPEG anchors");
             }
             if (deferred) {
                 pulse_test::Result bottom;
@@ -713,7 +805,8 @@ int wmain(int argc, wchar_t** argv) {
             const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                 ipc::kPreviewRequestFlagRichText) && !first.response.status && view.SetPayload(first.text, path);
             const double payload_ms = elapsed();
-            check(ready && view.DocFormat() == (ppt97 ? L"ppt" : L"pptx"), "presentation opens with first canvas");
+            const bool binary = ppt97 || std::filesystem::path(path).extension() == L".ppt";
+            check(ready && view.DocFormat() == (binary ? L"ppt" : L"pptx"), "presentation opens with first canvas");
             const int page = tail_slide ? 619 : ppt97_next ? 1 : 0;
             if (ppt97) {
                 const auto text = view.PlainText();
@@ -737,6 +830,10 @@ int wmain(int argc, wchar_t** argv) {
                 pulse_test::Result base;
                 int requested = -1;
                 const auto original = view.PlainText();
+                if (binary)
+                    check(original.find(L"Page0513Tail") != std::wstring::npos &&
+                          original.find(L"Page0620Tail") != std::wstring::npos,
+                          "binary presentation retains searchable text past page 512");
                 check(view.SectionCount() == 620 && view.ShowSection(page) &&
                       view.NeedsSectionCanvas(requested) && requested == page &&
                       host.Request(path, base, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,

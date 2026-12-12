@@ -1,6 +1,7 @@
 #pragma once
 
 #include "word_floating.h"
+#include "word_columns.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -16,6 +17,13 @@ struct Paper {
     int start = 0;
     bool defined = false;
     int flags = 0, page_number = -1;
+    int columns = 1, gutter = 720;
+    bool separator = false;
+    std::shared_ptr<const ColumnGrid> grid;
+
+    Columns TextColumns(float body, float scale) const {
+        return Columns(body, scale, columns, gutter, separator, grid.get());
+    }
 
     float BodyWidth(float available, float scale) const {
         if (width <= 0) return available;
@@ -43,6 +51,7 @@ struct Drawing {
 struct Split {
     float offset;  // DirectWrite y at the first line on the next page
     float shift;   // accumulated space inserted before that line
+    float dx = 0;  // column origin relative to the first slice
 };
 
 struct Properties {
@@ -54,6 +63,8 @@ struct Properties {
     bool keep_next = false, keep_lines = false, widow = true;
     std::vector<float> line_ends;
     std::vector<Split> splits;
+    int measured_column = -1;
+    bool column_slices = false;
 
     float TextY(float y) const {
         for (auto it = splits.rbegin(); it != splits.rend(); ++it)
@@ -64,6 +75,30 @@ struct Properties {
         for (auto it = splits.rbegin(); it != splits.rend(); ++it)
             if (y >= it->offset + it->shift) return y - it->shift;
         return y;
+    }
+    float TextX(float y) const {
+        if (drawing.frame) return drawing.frame->LineX(y);
+        if (column_slices) for (auto it = splits.rbegin(); it != splits.rend(); ++it)
+            if (y >= it->offset) return it->dx;
+        return 0;
+    }
+
+    struct Point { float x, y, distance; };
+    Point LocalPoint(float x, float y, float width, float height) const {
+        if (!column_slices) return {x - TextX(y), LocalY(y), 0};
+        Point nearest{0, 0, 1e10f};
+        float top = 0, dy = 0, dx = 0;
+        for (size_t i = 0; i <= splits.size(); ++i) {
+            const float bottom = i < splits.size() ? splits[i].offset : height;
+            const float tx = x - dx, ty = y - dy;
+            const float distance = (std::max)({0.f, -tx, tx - width}) + (std::max)({0.f, top - ty, ty - bottom});
+            if (distance < nearest.distance) nearest = {tx, ty, distance};
+            if (!distance || i == splits.size()) break;
+            top = bottom;
+            dy = splits[i].shift;
+            dx = splits[i].dx;
+        }
+        return nearest;
     }
 };
 
@@ -86,6 +121,10 @@ public:
                  vertical(f[7]), Number(f[9], 0, 5), true};
             if (f.size() > 12) p.flags = Number(f[12], 0, 255);
             if (f.size() > 13) p.page_number = Number(f[13]);
+            if (f.size() > 14) p.columns = Number(f[14], 1, 12);
+            if (f.size() > 15) p.gutter = Number(f[15], 720);
+            if (f.size() > 16) p.separator = f[16] == L"1";
+            if (f.size() > 18) p.grid = ColumnGrid::Read(p.columns, f[17], f[18]);
         } else if (f[1] == L"para" && f.size() >= 7) {
             auto& p = Ensure();
             const int flags = Number(f[2], 4, 7);
@@ -96,10 +135,12 @@ public:
             p.after = Number(f[4]);
             p.line = Number(f[5], 0);
             p.rule = Number(f[6], 0, 2);
-        } else if (f[1] == L"float" && f.size() >= 11) {
+        } else if (f[1] == L"float" && f.size() >= 4) {
             auto& d = Ensure().drawing;
             d.width = Number(f[2], 0, 100000000);
             d.height = Number(f[3], 0, 100000000);
+            // Legacy Word embeds supply only the inline image extent.
+            if (f.size() < 11) return;
             d.x = Signed(f[4]);
             d.y = Signed(f[5]);
             d.page_x = f[6] == L"page";
@@ -108,13 +149,13 @@ public:
             d.horizontal = Alignment(f[8]);
             d.vertical = Alignment(f[9]);
             d.floating = f[10] != L"inline";
-            if (f.size() > 11) {
+            if (f.size() > 11 || f[10] == L"wrapSquare" || f[10] == L"wrapThrough" || f[10] == L"wrapTight") {
                 const auto at = [&](size_t i) { return i < f.size() ? f[i] : std::wstring_view{}; };
                 const auto emu = [&](size_t i, int fallback = 0) { return Number(at(i), fallback, 100000000); };
                 auto& frame = *(d.frame = std::make_shared<Frame>());
                 if (f[10] == L"wrapSquare" || f[10] == L"wrapTight" || f[10] == L"wrapThrough") {
-                    frame.wrap = f[11] == L"left" ? Frame::Wrap::Left :
-                                 f[11] == L"right" ? Frame::Wrap::Right : Frame::Wrap::Either;
+                    frame.wrap = at(11) == L"left" ? Frame::Wrap::Left :
+                                 at(11) == L"right" ? Frame::Wrap::Right : Frame::Wrap::Either;
                 } else if (f[10] == L"wrapNone" && at(24) == L"1") frame.wrap = Frame::Wrap::Behind;
                 frame.left = emu(12);
                 frame.top = emu(13);
@@ -133,6 +174,7 @@ public:
                 frame.page_width = at(27) == L"page";
                 frame.page_height = at(28) == L"page";
                 frame.kind = at(29).substr(0, 24);
+                frame.Paragraphs(at(30));
             }
         }
     }

@@ -10,6 +10,7 @@ struct Node {
     size_t ordinal = 0, level = 0;
     bool attached = false, placeholder = false;
     std::vector<size_t> children;
+    std::vector<SlideTextRun> runs;
     SlideBox box;
 };
 
@@ -32,14 +33,23 @@ struct Model {
         return name == L"schemeClr" && ParseSchemeRgb(Attr(r, L"val"), color);
     }
 
-    bool Parse(const std::vector<uint8_t>& bytes) {
+    bool Parse(const std::vector<uint8_t>& bytes, bool formatting = false) {
         std::vector<std::wstring> path;
         Node* node = nullptr;
         bool root = false, document = false;
-        size_t chars = 0;
+        size_t chars = 0, run_start = 0, style_count = 0;
+        SlideTextStyle style;
         auto under = [&](std::wstring_view name) { return !path.empty() && path.back() == name; };
         if (!Xml(bytes, [&](IXmlReader* r, XmlNodeType type, std::wstring_view name) {
             if (type == XmlNodeType_EndElement) {
+                if (formatting && node && (name == L"r" || name == L"fld") && path.size() == 6 &&
+                    node->text.size() > run_start && style != SlideTextStyle{}) {
+                    if (style_count < 4096 && node->runs.size() < 256) {
+                        ++style_count;
+                        node->runs.push_back({{static_cast<UINT32>(run_start),
+                                               static_cast<UINT32>(node->text.size() - run_start)}, std::move(style)});
+                    } else clipped = true;
+                }
                 if (name == L"pt" && path.size() == 3) { node = nullptr; document = false; }
                 if (!path.empty()) path.pop_back();
                 return;
@@ -83,6 +93,16 @@ struct Model {
                     if (layout_id.size() > 512) { layout_id.clear(); clipped = true; }
                 }
                 if (node) node->placeholder = XmlTrue(Attr(r, L"phldr"));
+            } else if (formatting && node && path.size() == 5 && (name == L"r" || name == L"fld")) {
+                style = {};
+                run_start = node->text.size();
+            } else if (formatting && node && path.size() == 6 && name == L"rPr") {
+                ReadStyleAttributes(r, style);
+            } else if (formatting && node && path.size() == 7 && under(L"rPr") && (name == L"latin" || name == L"ea")) {
+                auto face = Attr(r, L"typeface");
+                if (ValidTypeface(face)) (name == L"latin" ? style.latin : style.east_asian) = std::move(face);
+            } else if (formatting && node && path.size() == 8 && path[6] == L"rPr" && under(L"solidFill")) {
+                if (Color(r, name, style.rgb)) style.has_color = true;
             } else if (node && under(L"solidFill") && path.size() == 5 && path[3] == L"spPr") {
                 Color(r, name, node->color);
             } else if (node && (name == L"p" || name == L"br") && !node->text.empty() &&
@@ -300,7 +320,7 @@ struct Model {
         ParseSchemeRgb(L"accent1", accent);
         for (size_t j = 0; j < order.size(); ++j) {
             if (IsCurrentRequestCancelled()) return false;
-            const auto& n = nodes[order[j]];
+            auto& n = nodes[order[j]];
             const auto fill = n.color != UINT32_MAX ? n.color : colors.empty() ? accent : colors[j % colors.size()];
             auto& card = shape(matrix ? SlideGeometry::Rectangle : SlideGeometry::Rounded, n.box, fill);
             card.anchor = 1;
@@ -308,8 +328,11 @@ struct Model {
             auto& p = card.paragraphs.emplace_back();
             p.text = n.text;
             p.align = 1;
-            p.style.points = (std::clamp)(height * n.box.h * .36, 6., 24.);
-            p.style.bold = connected && !n.level ? 1 : 0;
+            if (n.runs.size() == 1 && !n.runs.front().range.startPosition &&
+                n.runs.front().range.length == p.text.size()) p.style = std::move(n.runs.front().style);
+            else p.runs = std::move(n.runs);
+            if (!p.style.points) p.style.points = (std::clamp)(height * n.box.h * .36, 6., 24.);
+            if (p.style.bold < 0) p.style.bold = connected && !n.level ? 1 : 0;
         }
         return true;
     }

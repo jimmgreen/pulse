@@ -2,6 +2,7 @@
 #pragma once
 
 #include <windows.h>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,8 @@ struct DocBlock {
     std::vector<std::vector<std::wstring>> rows;     // table: first rows, cell texts
     std::vector<DocSpan> spans;
     bool break_after = false;
+    // Binary Word full previews only. One Data offset per 0x01 in text or row-major cells.
+    std::vector<uint32_t> picture_offsets;
 };
 
 // Page geometry of the first section (points) and its first blocks.

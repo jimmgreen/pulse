@@ -1,5 +1,5 @@
-// Bounded arithmetic for conditional formats. Compile once per rule and
-// evaluate only literals and numeric values already decoded from the sheet.
+// Bounded numeric expressions shared by cells and conditional formats.
+// The caller supplies a local-only resolver for references and ranges.
 #pragma once
 
 #include <array>
@@ -98,9 +98,13 @@ struct ConditionalFormula {
             if (word == "COUNT") return Aggregate(text, 'C');
             if (word == "ROW" || word == "COLUMN")
                 return Take(text, L')') && Emit(word == "ROW" ? 'r' : 'c');
-            if (word != "MOD" || !Parse(text, depth + 1) || !Take(text, L',') ||
-                !Parse(text, depth + 1) || !Take(text, L')')) return false;
-            return Emit('m');
+            const char unary = word == "ABS" ? 'a' : word == "INT" ? 'i' : word == "SQRT" ? 'q' :
+                               word == "SIGN" ? 's' : 0;
+            if (unary) return Parse(text, depth + 1) && Take(text, L')') && Emit(unary);
+            const char binary = word == "MOD" ? 'm' : word == "POWER" ? '^' : word == "ROUND" ? 'R' :
+                                word == "ROUNDUP" ? 'U' : word == "ROUNDDOWN" ? 'D' : 0;
+            return binary && Parse(text, depth + 1) && Take(text, L',') &&
+                   Parse(text, depth + 1) && Take(text, L')') && Emit(binary);
         }
         return Emit('v') && code.back().atom.Parse(word);
     }
@@ -108,7 +112,13 @@ struct ConditionalFormula {
     bool Product(std::wstring_view& text, unsigned depth) {
         char op = 0;
         for (;;) {
-            if (!Primary(text, depth) || (Take(text, L'%') && !Emit('%')) || (op && !Emit(op))) return false;
+            bool exponent = false;
+            do {
+                if (!Primary(text, depth) || (Take(text, L'%') && !Emit('%')) ||
+                    (exponent && !Emit('^'))) return false;
+                exponent = true;
+            } while (Take(text, L'^'));
+            if (op && !Emit(op)) return false;
             if (Take(text, L'*')) op = '*';
             else if (Take(text, L'/')) op = '/';
             else return true;
@@ -142,10 +152,15 @@ struct ConditionalFormula {
                 stack[count++] = *value;
             } else if (op == 'r' || op == 'c') {
                 stack[count++] = static_cast<double>(op == 'r' ? row : col) + 1.0;
-            } else if (op == '~' || op == '%') {
+            } else if (op == '~' || op == '%' || op == 'a' || op == 'i' || op == 'q' || op == 's') {
                 if (!count) return {};
                 auto& a = stack[count - 1];
-                a = op == '~' ? -a : a / 100.0;
+                if (op == '~') a = -a;
+                else if (op == '%') a /= 100.0;
+                else if (op == 'a') a = std::abs(a);
+                else if (op == 'i') a = std::floor(a);
+                else if (op == 'q') a = std::sqrt(a);
+                else a = (a > 0.0) - (a < 0.0);
             } else {
                 if (count < 2) return {};
                 const auto b = stack[--count];
@@ -153,7 +168,22 @@ struct ConditionalFormula {
                 if (op == '+') a += b;
                 else if (op == '-') a -= b;
                 else if (op == '*') a *= b;
-                else if (!b) return {};
+                else if (op == '^') {
+                    if (!a && !b) return {};
+                    a = std::pow(a, b);
+                } else if (op == 'R' || op == 'U' || op == 'D') {
+                    if (b != std::trunc(b) || std::abs(b) > 15) return {};
+                    const double scale = std::pow(10.0, b);
+                    const double v = std::abs(a) * scale;
+                    if (!std::isfinite(v)) return {};
+                    // Remove binary rounding noise around decimal halves and whole numbers.
+                    if (v < 1e15) {
+                        const double close = std::round(v * 2.0) * 0.5;
+                        const double x = std::abs(close - v) <= v * 3e-16 ? close : v;
+                        const double rounded = op == 'R' ? std::round(x) : op == 'U' ? std::ceil(x) : std::floor(x);
+                        a = std::copysign(rounded / scale, a);
+                    }
+                } else if (!b) return {};
                 else if (op == '/') a /= b;
                 else if (op == 'm') {
                     a = std::fmod(a, b);

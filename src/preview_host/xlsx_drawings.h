@@ -234,9 +234,20 @@ inline void AppendGraphicRecord(std::wstring& record, const Graphic& g, std::wst
                static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(modified));
     record += tail;
     escape(record, text);
-    if (g.box != Graphic::full || g.flags || g.line_width) {
+    const bool extended = !g.rotations.empty() || !g.path.empty() ||
+        g.box[0] < 0 || g.box[1] < 0 || g.box[2] > 1000000 || g.box[3] > 1000000;
+    if (g.box != Graphic::full || g.flags || g.line_width || extended) {
         for (const auto v : g.box) record += L'\t' + std::to_wstring(v);
         record += L'\t' + std::to_wstring(g.flags) + L'\t' + std::to_wstring(g.line_width);
+    }
+    if (extended) {
+        record += L'\t';
+        record += g.rotations.empty() ? L"-" : g.rotations;
+        record += L'\t';
+        // Deferred geometry needs only its overflow bounds for viewport queries.
+        if (kind == L"custom") record += g.path;
+        else if (kind == L"defer" && g.path.starts_with(L"B ")) record.append(g.path, 0, g.path.find(L" P "));
+        else record += L'-';
     }
     record += L'\n';
 }

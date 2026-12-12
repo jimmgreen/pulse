@@ -136,7 +136,7 @@ bool ReadDiagram(PptxSession& session, const Slide& source, const SlideDiagram& 
     };
     const auto data = LinkedPart(rels, source.part_w, L"/diagramData", frame.rel_id);
     diagram_preview::Model model;
-    if (!read(data) || !model.Parse(bytes)) return false;
+    if (!read(data) || !model.Parse(bytes, true)) return false;
     const auto data_rels = ReadPartRels(session.path, data);
     diagram.part_w = LinkedPart(data_rels, data, L"/diagramDrawing", model.drawing_id);
     if (diagram.part_w.empty() && !model.drawing_id.empty())

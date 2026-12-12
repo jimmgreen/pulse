@@ -3,12 +3,15 @@
 // The Word reader extends doc_payload.h with optional tab-separated layout
 // records. They introduce no characters and never split a table row.
 //   L page    width height left top right bottom section type header footer flags start
+//             [columns columnGap separator [columnWidths columnGaps]]
 //   L margin  header|footer first|even|default   ...   L margin end
 //   L para    flags before after line rule
 //   L float   cx cy x y relH relV alignH alignV wrap [wrapText distL distT
 //             distR distB fill stroke strokeWidth anchor lIns tIns rIns bIns
-//             behindDoc pctWidth pctHeight relativeWidth relativeHeight geometry]
+//             behindDoc pctWidth pctHeight relativeWidth relativeHeight geometry
+//             paragraphAlignments]
 // Page geometry and paragraph distances are twips. Empty means unspecified.
+// Unequal columns carry comma-separated widths and following gaps in twips.
 // Section type 0/1/2/3/4/5 = unspecified/continuous/nextPage/evenPage/oddPage/
 // nextColumn. The page flags retain previous header/footer pairs (default,
 // first, even, in bits 0..5) and enable first/even variants (bits 6 and 7).
@@ -19,7 +22,9 @@
 // Drawing dimensions, offsets, distances, stroke and insets use EMUs. Fill
 // and stroke are RRGGBB or "none". Percentages are in 1/1000 percent. Only
 // trailing empty fields of the optional suffix are omitted. One B paragraph
-// contains a textbox's rich lines. Para/float apply to the next B.
+// contains a textbox's rich lines. Mixed alignments use a comma-separated
+// list in logical line order. Para/float apply to the next B. B r column
+// advances to the next column. T's continuation flag also retains repeat rows.
 // M docx carries the final word count, or zero while streaming.
 #pragma once
 

@@ -2,7 +2,7 @@
 
 // Included inside presentation_document.cpp. The ordered directory and search
 // text outlive the visual tree, which is materialized for just one page.
-constexpr size_t kPptxPages = 16384;
+constexpr size_t kPresentationPages = 16384;
 constexpr size_t kParagraphCost = std::wstring_view(L"B\tp\t\t0\t0\t\t\t\n").size();
 
 bool LoadPptxSession(const std::wstring& path, const PreviewFileStamp& stamp, PptxSession& session) {
@@ -42,7 +42,7 @@ bool LoadPptxSession(const std::wstring& path, const PreviewFileStamp& stamp, Pp
             if (depth == 1) in_list = name == L"sldIdLst" && !empty;
             if (depth == 2 && in_list && name == L"sldId") {
                 ++session.total;
-                if (ids.size() < kPptxPages) ids.push_back(RelIdAttr(r));
+                if (ids.size() < kPresentationPages) ids.push_back(RelIdAttr(r));
                 else session.cut = true;
             }
             if (!empty) ++depth;
@@ -86,10 +86,12 @@ bool LoadSlideDrawing(PptxSession& session, const SlidePage& page) {
     return true;
 }
 
+bool PrepareLegacySlide(PptxSession& session, size_t index, SlideResources& resources, bool& partial);
+
 bool RenderPresentationSlide(PptxSession& session, size_t index, UINT edge, bool* missing_content_out = nullptr) {
-    if (IsCurrentRequestCancelled() || index >= session.PageCount()) return false;
-    auto& slide = session.Page(index);
-    const bool legacy = !session.legacy.empty();
+    if (IsCurrentRequestCancelled() || index >= session.slides.size()) return false;
+    auto& slide = session.slides[index];
+    const bool legacy = session.legacy != nullptr;
     if (legacy && !slide.legacy_canvas) return false;
     if (!slide.rendered_image.empty() && slide.rendered_edge >= edge) {
         WIN32_FILE_ATTRIBUTE_DATA data{};
@@ -116,12 +118,7 @@ bool RenderPresentationSlide(PptxSession& session, size_t index, UINT edge, bool
     std::vector<unsigned char> png;
     SlideResources resources;
     if (legacy) {
-        const auto& page = session.legacy[index];
-        if (page.layers.empty()) return false;
-        missing_content = session.cut;
-        resources.paper = page.bg_rgb;
-        resources.painted = true;
-        for (auto layer : page.layers) resources.layers.push_back({&page, layer});
+        if (!PrepareLegacySlide(session, index, resources, missing_content)) return false;
     } else {
         if (!LoadSlideDrawing(session, slide)) return false;
         missing_content = session.drawing_partial;
@@ -148,7 +145,7 @@ bool LoadPresentation(const std::wstring& path, const PreviewFileStamp& stamp, P
 bool SelectPresentation(const std::wstring& path, const PreviewFileStamp& stamp) {
     auto& active = g_pptx_session;
     if (!stamp.valid || IsCurrentRequestCancelled()) return false;
-    if (active.path == path && active.stamp == stamp && active.PageCount()) return true;
+    if (active.path == path && active.stamp == stamp && !active.slides.empty()) return true;
     static std::deque<PptxSession> recent;
     PptxSession found;
     for (auto it = recent.begin(); it != recent.end(); ++it) {
@@ -157,14 +154,14 @@ bool SelectPresentation(const std::wstring& path, const PreviewFileStamp& stamp)
         recent.erase(it);
         break;
     }
-    if (active.path != path && active.stamp.valid && active.PageCount() && active.PageCount() <= 2048 &&
+    if (active.path != path && active.stamp.valid && !active.slides.empty() && active.slides.size() <= 2048 &&
         active.read <= (8u << 20) && active.layout_bytes <= (4u << 20)) {
         if (recent.size() >= 3) recent.pop_back();
         active.drawing = {};
         recent.push_front(std::move(active));
     }
     active = std::move(found);
-    if (active.PageCount()) return true;
+    if (!active.slides.empty()) return true;
     if (!LoadPresentation(path, stamp, active)) {
         active = {};
         return false;

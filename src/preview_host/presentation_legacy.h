@@ -11,22 +11,29 @@ struct LegacyShapeText {
     std::map<uint16_t, std::wstring> fonts;
 
     struct Frame {
-        Rec primary, tertiary, anchor, style;
+        Rec primary, tertiary, anchor, style, child_space;
+        SlideBox box;
+        uint32_t flags = 0;
         size_t first = 0, last = 0;
         uint16_t kind = 0;
         uint32_t text_type = 4;
         std::unique_ptr<SlideShape> imported;
 
         void Observe(const std::vector<uint8_t>& s, const Rec& r) {
-            if (r.type == 0xF00A) kind = r.instance;
+            if (r.type == 0xF009) child_space = r;
+            if (r.type == 0xF00A) {
+                kind = r.instance;
+                if (r.end - r.body >= 8) flags = CfbU32(s, r.body + 4);
+            }
             if (r.type == 0xF00B) primary = r;
             if (r.type == 0xF122) tertiary = r;
-            if (r.type == 0xF010) anchor = r;
+            if (r.type == 0xF010 || r.type == 0xF00F) anchor = r;
             if (r.type == 4001) style = r;
             if (r.type == 3999 && r.end - r.body >= 4) text_type = CfbU32(s, r.body);
         }
     };
     std::vector<Frame> frames;
+    std::vector<SlideGroup> groups;
 
     void Environment(const std::vector<uint8_t>& s, const Rec& env) {
         for (size_t i = env.body, n = 0; i < env.end && n < 256; ++n) {
@@ -160,12 +167,62 @@ struct LegacyShapeText {
         }
     }
 
+    // Client anchors are in eighths of a point, top first. Child anchors
+    // and the group's coordinate rectangle are in the same local space, left first.
+    SlideBox Coordinates(const std::vector<uint8_t>& s, const Rec& a) const {
+        const size_t length = a.end - a.body;
+        const bool client = a.type == 0xF010;
+        if (!width || !height || (length != 16 && !(client && length == 8))) return {};
+        const auto coord = [&](size_t i) -> double {
+            return length == 8 ? static_cast<int16_t>(CfbU16(s, a.body + i * 2)) :
+                                 static_cast<int32_t>(CfbU32(s, a.body + i * 4));
+        };
+        const double x = coord(client ? 1 : 0), y = coord(client ? 0 : 1);
+        const double unit = client ? 8.0 : 12700.0;
+        return {x / (width * unit), y / (height * unit), (coord(2) - x) / (width * unit),
+                (coord(3) - y) / (height * unit)};
+    }
+
     void Add(const std::vector<uint8_t>& s, Frame& frame, Slide& slide, size_t& budget, bool& cut) {
         const size_t cost = static_cast<size_t>(frame.primary.instance) + frame.tertiary.instance;
         if (cost > properties_left) { cut = true; return; }
         properties_left -= cost;
+        auto& box = frame.box;
+        box = Coordinates(s, frame.anchor);
+        box.flip_h = (frame.flags & 0x40) != 0;
+        box.flip_v = (frame.flags & 0x80) != 0;
+        const auto& t = frame.primary;
+        if (!t.container && t.instance <= (t.end - t.body) / 6) {
+            for (size_t j = 0; j < t.instance; ++j) {
+                const size_t off = t.body + j * 6;
+                if (CfbU16(s, off) == 4) box.degrees = static_cast<int32_t>(CfbU32(s, off + 2)) / 65536.;
+            }
+        }
+        if (width && height) box.Orient(width / height);
+        if (frame.child_space.type) {
+            if (groups.empty() || (frame.flags & 4)) return; // the drawing's root group
+            auto& group = groups.back();
+            group.child = Coordinates(s, frame.child_space);
+            group.outer = box;
+            group.hidden = !(group.child.w > 0 && group.child.h > 0 && box.w > 0 && box.h > 0);
+            if (group.hidden) cut = true;
+            return;
+        }
         if (frame.first == slide.text.size()) Recover(s, frame, slide, budget, cut);
         if (!width || !height || (!frame.anchor.type && !frame.imported)) return;
+        if (frame.anchor.type == 0xF00F) {
+            if (groups.empty() || groups.back().child.w <= 0) return;
+            for (auto it = groups.rbegin(); it != groups.rend(); ++it) {
+                if (it->hidden) return;
+                it->Apply(box);
+            }
+            if (frame.imported) frame.imported->box = box;
+        }
+        if (frame.imported) box = frame.imported->box;
+        if (!box.Valid() || box.x >= 1 || box.y >= 1 || box.y + box.h <= 0) return;
+        const auto& m = box.transform;
+        if (!std::isfinite(m._11) || !std::isfinite(m._12) || !std::isfinite(m._21) ||
+            !std::isfinite(m._22) || !std::isfinite(m._31) || !std::isfinite(m._32)) return;
         if (!shapes_left || frames.size() >= 256) { cut = true; return; }
         --shapes_left;
         frame.last = slide.text.size();
@@ -176,31 +233,25 @@ struct LegacyShapeText {
         return ((color & 255u) << 16) | (color & 0xff00u) | ((color >> 16) & 255u);
     }
 
-    bool Place(const std::vector<uint8_t>& s, const Frame& frame, SlideShape& shape) const {
-        const auto& a = frame.anchor;
-        const auto length = a.end - a.body;
-        if (length != 8 && length != 16) return false;
-        const auto coord = [&](size_t i) -> double {
-            return length == 8 ? static_cast<int16_t>(CfbU16(s, a.body + i * 2)) :
-                                 static_cast<int32_t>(CfbU32(s, a.body + i * 4));
-        };
-        const double x = coord(1), y = coord(0);
-        shape.box = {x / (width * 8), y / (height * 8), (coord(2) - x) / (width * 8),
-                     (coord(3) - y) / (height * 8)};
-        if (!shape.box.Valid() || shape.box.x >= 1 || shape.box.y >= 1 || shape.box.y + shape.box.h <= 0)
-            return false;
-        // Preserve direct, solid OfficeArt colors only on recognized presets.
-        if (frame.kind != 1 && frame.kind != 2 && frame.kind != 3) return true;
+    void Place(const std::vector<uint8_t>& s, const Frame& frame, SlideShape& shape, Slide& slide) const {
+        shape.box = frame.box;
+        if (frame.kind != 1 && frame.kind != 2 && frame.kind != 3 && frame.kind != 75) return;
         shape.geometry = frame.kind == 3 ? SlideGeometry::Ellipse :
                          frame.kind == 2 ? SlideGeometry::Rounded : SlideGeometry::Rectangle;
+        SlidePicture pic;
         const auto& t = frame.primary;
-        if (t.container || t.instance > (t.end - t.body) / 6) return true;
+        if (t.container || t.instance > (t.end - t.body) / 6) return;
         bool fill = true, line = true, solid = true;
         for (size_t j = 0; j < t.instance; ++j) {
             const size_t off = t.body + j * 6;
             const auto v = CfbU32(s, off + 2);
             switch (CfbU16(s, off)) {
             case 0x87: if (v <= 5) shape.anchor = static_cast<uint8_t>(v % 3); break;
+            case 0x100: pic.top = static_cast<int32_t>(v) / 65536.; break;
+            case 0x101: pic.bottom = static_cast<int32_t>(v) / 65536.; break;
+            case 0x102: pic.left = static_cast<int32_t>(v) / 65536.; break;
+            case 0x103: pic.right = static_cast<int32_t>(v) / 65536.; break;
+            case 0x4104: pic.legacy_id = v; break;
             case 0x180: solid = !v; break;
             case 0x181: shape.has_fill = !(v >> 24); shape.fill_rgb = Rgb(v); break;
             case 0x1BF: if (v & 0x100000) fill = (v & 16) != 0; break;
@@ -209,9 +260,14 @@ struct LegacyShapeText {
             case 0x1FF: if (v & 0x80000) line = (v & 8) != 0; break;
             }
         }
-        shape.has_fill = shape.has_fill && fill && solid;
+        shape.has_fill = shape.has_fill && fill && solid && frame.kind != 75;
         shape.has_line = shape.has_line && line;
-        return true;
+        if (frame.kind == 75 && pic.legacy_id && slide.pictures.size() < 64 &&
+            pic.left + pic.right < 1 && pic.top + pic.bottom < 1) {
+            pic.box = shape.box;
+            slide.layers.push_back({SlideLayer::Picture, slide.pictures.size()});
+            slide.pictures.push_back(std::move(pic));
+        }
     }
 
     // A uniform paragraph has a paragraph run followed by a character run.
@@ -262,12 +318,12 @@ struct LegacyShapeText {
             if (IsCurrentRequestCancelled()) return;
             SlideShape shape;
             if (frame.imported) shape = std::move(*frame.imported);
-            else if (!Place(s, frame, shape)) continue;
+            else Place(s, frame, shape, slide);
             if (frame.last - frame.first > paragraphs_left) break;
             paragraphs_left -= frame.last - frame.first;
             shape.legacy_frame = true;
             for (size_t j = frame.first; j < frame.last; ++j) {
-                if (!HasVisibleText(slide.text[j])) continue;
+                if (covered[j] || !HasVisibleText(slide.text[j])) continue;
                 covered[j] = true;
                 if (frame.imported) continue;
                 auto& para = shape.paragraphs.emplace_back();
@@ -283,7 +339,7 @@ struct LegacyShapeText {
         slide.legacy_canvas = !slide.layers.empty();
         for (size_t j = 0; j < covered.size(); ++j)
             if (!covered[j] && HasVisibleText(slide.text[j])) { slide.legacy_canvas = false; break; }
-        if (!slide.legacy_canvas) { slide.layers.clear(); slide.shapes.clear(); }
+        if (!slide.legacy_canvas) { slide.layers.clear(); slide.shapes.clear(); slide.pictures.clear(); }
         frames.clear();
         added = 0;
     }

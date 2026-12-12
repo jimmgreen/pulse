@@ -79,6 +79,7 @@ bool ReadDrawingList(const std::wstring& path, const std::string& sheet, const s
         if (!inserted) it->second.part.clear();
     }
     const auto finished = [&] { return list.objects.size() >= kSheetDrawingLimit || done(); };
+    size_t path_chars = 0;
     const auto emit = [&](Graphic&& g) {
         if (finished() || g.kind.empty() || g.from[0] >= 16384 || g.from[1] >= 1048576 ||
             g.to[0] >= 16384 || g.to[1] >= 1048576 ||
@@ -91,6 +92,8 @@ bool ReadDrawingList(const std::wstring& path, const std::string& sheet, const s
                 return;
             g.image = found->second.part;
         }
+        if (g.path.size() > (4u << 20) - path_chars) return;
+        path_chars += g.path.size();
         list.objects.push_back(std::move(g));
     };
     Reader x(drawing);

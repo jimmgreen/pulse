@@ -28,6 +28,9 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
 bool MakeXlsTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                   uint32_t sheet_index = 0);
 
+bool MakeXlsTableChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                       bool& more, uint32_t sheet_index, uint32_t chunk);
+
 // Either format, by content (ZIP -> .xlsx reader, compound file -> BIFF).
 bool ReadSheetModel(const std::wstring& path, int rows, int cols, SheetModel& model, std::wstring* error);
 
