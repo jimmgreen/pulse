@@ -9,7 +9,10 @@
 #include <d2d1_1.h>
 #include <dwrite_2.h>
 #include <wrl/client.h>
+#include <array>
 #include <cstdint>
+#include <map>
+#include <span>
 #include <string>
 #include <memory>
 #include <vector>
@@ -88,12 +91,34 @@ public:
 private:
     friend struct TableViewTestAccess;
     friend struct QuickPreviewAuditTest;
+    struct CellFormat {
+        std::wstring face;
+        unsigned size = 0;  // tenths of a point
+        unsigned flags = 0, borders = 0;
+        std::array<unsigned, 4> colors{};
+    };
+    struct TextRun {
+        DWRITE_TEXT_RANGE range{};
+        unsigned size = 0, flags = 0, color = 0;
+        std::wstring face;
+    };
+    struct RowFormat {
+        std::vector<uint16_t> cells;  // sparse rows, style 0 is the workbook default
+        unsigned height = 0;          // tenths of a point
+    };
     struct Sheet {
         struct Merge {
             size_t r0 = 0, c0 = 0, r1 = 0, c1 = 0;
         };
         std::wstring name, detail;
         bool truncated = false, header = false;
+        bool xlsx = false, multiline = false;
+        std::map<uint16_t, CellFormat> formats;
+        std::map<std::pair<size_t, size_t>, std::vector<TextRun>> runs;
+        size_t run_count = 0;
+        std::vector<RowFormat> row_formats;
+        std::vector<float> row_y;       // variable-height XLSX rows, including trailing boundary
+        std::vector<bool> measure_wrap;
         size_t cols = 0;
         size_t frozen_rows = 0;
         std::vector<std::vector<std::wstring>> cells;  // display text, header row included
@@ -131,6 +156,16 @@ private:
     void BuildPlain();
     bool EnsureFormats(IDWriteFactory2* factory, float scale);
     void EnsureWidths(Sheet& sheet);
+    static void ReadFormat(Sheet& sheet, std::wstring_view line, size_t base);
+    static const CellFormat* FormatAt(const Sheet& sheet, size_t row, size_t col);
+    static std::span<const TextRun> RunsAt(const Sheet& sheet, size_t row, size_t col);
+    float FontSize(const CellFormat* format, std::span<const TextRun> runs = {}) const;
+    void EnsureRowHeights(Sheet& sheet);
+    float RowTop(const Sheet& sheet, size_t row) const;
+    size_t RowAt(const Sheet& sheet, float y) const;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> BodyLayout(const Sheet& sheet, size_t row, size_t col,
+                                                         float width, float height,
+                                                         ID2D1DeviceContext* target = nullptr) const;
     float Estimate(const std::wstring& text) const;
     Geometry Measure() const;
     void Clamp();

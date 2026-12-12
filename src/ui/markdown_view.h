@@ -11,7 +11,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <memory>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "FluentTokens.h"
@@ -110,12 +111,18 @@ public:
     std::wstring LinkAt(float x, float y) const;
 
 private:
-    struct Run { uint32_t start = 0, length = 0, flags = 0; std::wstring target; };
+    struct Run {
+        uint32_t start = 0, length = 0, flags = 0;
+        std::wstring target;
+        uint32_t ink = UINT32_MAX, highlight = UINT32_MAX, half_points = 0;
+        std::wstring family;
+    };
     struct Block {
         wchar_t kind = L'p';
         std::wstring arg, marker, text;
         std::vector<Run> runs;
         int quote = 0, indent = 0;
+        uint32_t alignment = 0, fill = UINT32_MAX;
         int table = -1, row = -1, col = -1;
         bool header = false;
         uint32_t plain_start = 0;
@@ -131,6 +138,7 @@ private:
         float x = 0, y = 0, w = 0, h = 0;      // text box
         float box_top = 0, box_bottom = 0;     // decoration extent (code, quote)
     };
+    static Block DecodeBlock(const std::vector<std::wstring_view>& fields);
     struct Table {
         int columns = 0, quote = 0, indent = 0;
         std::vector<int> cells;  // block indices, row-major
@@ -161,6 +169,8 @@ private:
     void ClampTocScroll();
 
     void Layout(IDWriteFactory2* factory, float width, float scale);
+    bool WindowWordLayout() const noexcept;
+    void PrepareWordViewport(size_t target = SIZE_MAX);
     float ContentWidth(float view_width) const noexcept;
     bool EnsureFormats(IDWriteFactory2* factory, float scale);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeLayout(IDWriteFactory2* factory, const Block& block,
@@ -248,6 +258,7 @@ private:
     ID2D1DeviceContext* brush_owner_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_, link_brush_, dim_brush_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> syntax_brushes_[16];
+    std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>> document_inks_;
     bool brushes_dark_ = false;
 };
 

@@ -3,10 +3,10 @@
 
 namespace pulse::preview {
 inline constexpr uint32_t kSlideBaseEdge = 960;
-// Keep the first slide and adjacent prefetch inexpensive. Only a displayed
-// slide may use a larger tier; even a square 2048 px target stays at 16 MiB.
+// Prefetch at the base size. Only visible slides request the larger tiers.
 inline constexpr uint32_t SlideCanvasTier(float edge) noexcept {
-    return edge <= 960.f ? kSlideBaseEdge : edge <= 1536.f ? 1536u : 2048u;
+    return edge <= 960.f ? kSlideBaseEdge : edge <= 1536.f ? 1536u :
+           edge <= 2048.f ? 2048u : edge <= 3072.f ? 3072u : 4096u;
 }
 inline constexpr uint32_t SlideCanvasToken(uint32_t index, uint32_t edge) noexcept {
     return ((edge == kSlideBaseEdge ? 0u : edge) << 16) | index;

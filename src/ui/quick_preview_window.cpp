@@ -3593,7 +3593,6 @@ void QuickPreviewWindow::Render() {
                        markdown_.DocFormat() == L"rtf" || markdown_.DocFormat() == L"odt" ||
                        markdown_.DocFormat() == L"eml") {
                 // Word / ODT / EML  |  约 1,240 字  |  38 KB
-                const bool zh = pulse::l10n::IsChinese();
                 std::vector<std::wstring> parts;
                 if (markdown_.DocFormat() == L"odt" || markdown_.DocFormat() == L"eml") {
                     parts.push_back(ExtensionLabel(item_.path));
@@ -3602,8 +3601,12 @@ void QuickPreviewWindow::Render() {
                     if (markdown_.DocFormat() != L"docx")
                         parts.push_back(pulse::l10n::Get(pulse::l10n::StringId::PreviewNativeContentMode));
                 }
-                const std::wstring words = GroupedNumber(markdown_.WordCount());
-                parts.push_back(zh ? pulse::l10n::Cn(L"\x7EA6 ") + words + pulse::l10n::Cn(L" \x5B57") : L"about " + words + L" words");
+                if (markdown_.WordCount() || markdown_.DocFormat() != L"docx" || !doc_truncated) {
+                    wchar_t words[96]{};
+                    swprintf_s(words, pulse::l10n::Get(pulse::l10n::StringId::PreviewAboutWords).c_str(),
+                               GroupedNumber(markdown_.WordCount()).c_str());
+                    parts.push_back(words);
+                }
                 std::wstring size = pulse::format::ByteSize(item_.size ? item_.size : bytes_read, true);
                 if (doc_truncated) size += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
                 parts.push_back(std::move(size));

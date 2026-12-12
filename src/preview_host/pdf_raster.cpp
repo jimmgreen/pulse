@@ -1,5 +1,6 @@
 // pdf_raster.cpp — see pdf_raster.h.
 #include "pdf_raster.h"
+#include "preview_file_stamp.h"
 #include "request_cancel.h"
 #include "../../third_party/pdfium/include/fpdfview.h"
 #include "../../third_party/pdfium/include/fpdf_progressive.h"
@@ -69,8 +70,7 @@ struct PdfApi {
     PDF_FN(FPDF_GetPageWidthF); PDF_FN(FPDF_GetPageHeightF);
     PDF_FN(FPDF_RenderPageBitmap); PDF_FN(FPDFBitmap_CreateEx);
     PDF_FN(FPDF_RenderPageBitmap_Start); PDF_FN(FPDF_RenderPage_Continue); PDF_FN(FPDF_RenderPage_Close);
-    PDF_FN(FPDFBitmap_FillRect); PDF_FN(FPDFBitmap_GetBuffer);
-    PDF_FN(FPDFBitmap_GetStride); PDF_FN(FPDFBitmap_Destroy);
+    PDF_FN(FPDFBitmap_Destroy);
     PDF_FN(FPDFText_LoadPage); PDF_FN(FPDFText_ClosePage);
     PDF_FN(FPDFText_CountChars); PDF_FN(FPDFText_GetText);
     PDF_FN(FPDFText_GetCharIndexFromTextIndex); PDF_FN(FPDFText_GetCharBox);
@@ -104,8 +104,7 @@ struct PdfApi {
         PDF_LOAD(FPDF_RenderPageBitmap); PDF_LOAD(FPDFBitmap_CreateEx);
         PDF_LOAD(FPDF_RenderPageBitmap_Start); PDF_LOAD(FPDF_RenderPage_Continue);
         PDF_LOAD(FPDF_RenderPage_Close);
-        PDF_LOAD(FPDFBitmap_FillRect); PDF_LOAD(FPDFBitmap_GetBuffer);
-        PDF_LOAD(FPDFBitmap_GetStride); PDF_LOAD(FPDFBitmap_Destroy);
+        PDF_LOAD(FPDFBitmap_Destroy);
 #undef PDF_LOAD
 #define PDF_OPT(name) name##_fn = reinterpret_cast<decltype(name##_fn)>(GetProcAddress(module, #name))
         PDF_OPT(FPDFText_LoadPage); PDF_OPT(FPDFText_ClosePage);
@@ -161,10 +160,15 @@ struct Reader {
     unsigned long offset = 0;
     DWORD available = 0;
     ThumbnailBudget* budget = nullptr;
+    bool failed = false;
 
     static int Read(void* context, unsigned long position, unsigned char* data,
                     unsigned long count) {
         auto& self = *static_cast<Reader*>(context);
+        // A partial read can leave PDFium with incomplete objects. Reopen the
+        // document on the next request, including after cooperative cancellation.
+        const bool previous_failure = self.failed;
+        self.failed = true;
         if (self.file == INVALID_HANDLE_VALUE) return 0;
         if (IsCurrentRequestCancelled()) return 0;
         if (self.budget && self.budget->Exceeded()) return 0;
@@ -191,15 +195,14 @@ struct Reader {
             position += n;
             data += n;
         }
+        self.failed = previous_failure;
         return 1;
     }
 };
 
 struct CachedPdfDoc {
     std::wstring path;
-    uint64_t file_size = 0;
-    uint32_t mtime_low = 0;
-    uint32_t mtime_high = 0;
+    PreviewFileStamp stamp;
     uint64_t last_used = 0;
     std::vector<unsigned char> mem_bytes;
     std::unique_ptr<Reader> reader;
@@ -222,13 +225,12 @@ struct PdfDocCache {
     uint64_t use_seq = 0;
     PdfCacheStats stats{};
 
-    std::shared_ptr<CachedPdfDoc> Find(const std::wstring& path, uint64_t file_size,
-                                       uint32_t mtime_low, uint32_t mtime_high,
+    std::shared_ptr<CachedPdfDoc> Find(const std::wstring& path, const PreviewFileStamp& stamp,
                                        bool mem_only) {
         std::lock_guard lock(mutex);
         for (const auto& entry : entries) {
-            if (entry->path == path && entry->file_size == file_size &&
-                entry->mtime_low == mtime_low && entry->mtime_high == mtime_high) {
+            if (entry->path == path && entry->stamp == stamp) {
+                if (entry->reader && entry->reader->failed) continue;
                 if (mem_only && entry->mem_bytes.empty()) continue;
                 entry->last_used = ++use_seq;
                 ++stats.hits;
@@ -298,17 +300,6 @@ struct ScopedReaderFile {
     }
 };
 
-bool QueryPdfStamp(const std::wstring& path, uint64_t& size_out,
-                   uint32_t& mtime_low_out, uint32_t& mtime_high_out) {
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
-    if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
-    size_out = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-    mtime_low_out = data.ftLastWriteTime.dwLowDateTime;
-    mtime_high_out = data.ftLastWriteTime.dwHighDateTime;
-    return true;
-}
-
 bool HasPdfHeaderMarker(const unsigned char* head, DWORD got) noexcept {
     if (got < 5) return false;
     for (DWORD i = 0; i + 5 <= got; ++i) {
@@ -325,7 +316,9 @@ void SetError(std::wstring* error, const wchar_t* text) {
 // open quickly because PDFium reads lazily, but the 32-bit FPDF_FILEACCESS
 // length caps what it can address.
 constexpr ULONGLONG kMaxPdfBytes = 1024ull * 1024 * 1024;
-constexpr ULONGLONG kMemDocMaxBytes = 32ull * 1024 * 1024;
+// Keep small documents in memory for repeated page requests. For scans and
+// larger reports, let PDFium fetch just the referenced ranges on first open.
+constexpr ULONGLONG kMemDocMaxBytes = 4ull * 1024 * 1024;
 constexpr UINT kMaxRenderEdge = 4096;
 
 struct UncachedDocOwner {
@@ -340,9 +333,10 @@ struct UncachedDocOwner {
 
 struct LoadedPdfSession {
     std::shared_ptr<CachedPdfDoc> cached_doc;
-    UncachedDocOwner uncached_doc_owner;
     std::unique_ptr<Reader> uncached_reader;
     ScopedReaderFile borrowed_file;
+    // Close uncached PDFium documents while their reader and file are alive.
+    UncachedDocOwner uncached_doc_owner;
     FPDF_DOCUMENT doc = nullptr;
     int pages = 0;
 };
@@ -351,75 +345,53 @@ template <typename CancelPred>
 bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
                        ThumbnailBudget& budget, PdfTrace& trace, CancelPred&& cancelled_or_budget,
                        LoadedPdfSession& sess, std::wstring* error) {
-    sess.uncached_doc_owner = UncachedDocOwner{&api, nullptr, &trace};
-    uint64_t stamp_size = 0;
-    uint32_t stamp_low = 0, stamp_high = 0;
-    const bool have_stamp = QueryPdfStamp(path, stamp_size, stamp_low, stamp_high);
-    if (have_stamp) {
-        sess.cached_doc = DocCache().Find(path, stamp_size, stamp_low, stamp_high, thumbnail);
-    }
-    if (sess.cached_doc) {
-        sess.doc = sess.cached_doc->doc;
-        sess.pages = sess.cached_doc->page_count;
-        if (!sess.cached_doc->reader && sess.cached_doc->mem_bytes.empty()) {
-            sess.doc = nullptr;
-        } else if (sess.cached_doc->reader) {
-            HANDLE f = CreateFileW(path.c_str(), GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
-            if (f == INVALID_HANDLE_VALUE) {
-                sess.cached_doc.reset();
-                sess.doc = nullptr;
-            } else {
-                sess.borrowed_file.owned_handle = f;
-                sess.borrowed_file.reader = sess.cached_doc->reader.get();
-                sess.borrowed_file.reader->file = f;
-                sess.borrowed_file.reader->offset = 0;
-                sess.borrowed_file.reader->available = 0;
-            }
-        }
-    }
-    if (sess.doc) return true;
-
+    sess.uncached_doc_owner.api = &api;
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
     if (file == INVALID_HANDLE_VALUE) { SetError(error, L"pdf-open-failed"); return false; }
+    sess.borrowed_file.owned_handle = file;
+    const auto stamp = ReadPreviewFileStamp(file);
+    if (stamp.valid) sess.cached_doc = DocCache().Find(path, stamp, thumbnail);
+    if (sess.cached_doc) {
+        sess.doc = sess.cached_doc->doc;
+        sess.pages = sess.cached_doc->page_count;
+        if (auto* reader = sess.cached_doc->reader.get()) {
+            sess.borrowed_file.reader = reader;
+            reader->file = file;
+            reader->available = 0;
+        }
+        return true;
+    }
+
     LARGE_INTEGER bytes{};
-    if (!GetFileSizeEx(file, &bytes) || bytes.QuadPart < 8) {
-        CloseHandle(file); SetError(error, L"pdf-open-failed"); return false;
+    if (stamp.valid) bytes.QuadPart = static_cast<LONGLONG>(stamp.size);
+    if ((!stamp.valid && !GetFileSizeEx(file, &bytes)) || bytes.QuadPart < 8) {
+        SetError(error, L"pdf-open-failed"); return false;
     }
     if (static_cast<ULONGLONG>(bytes.QuadPart) > kMaxPdfBytes) {
-        CloseHandle(file); SetError(error, L"pdf-too-large"); return false;
+        SetError(error, L"pdf-too-large"); return false;
     }
     unsigned char head[1024]{};
     DWORD got = 0;
     if (!ReadFile(file, head, sizeof(head), &got, nullptr) || got < 5) {
-        CloseHandle(file); SetError(error, L"pdf-open-failed"); return false;
+        SetError(error, L"pdf-open-failed"); return false;
     }
     if (!HasPdfHeaderMarker(head, got)) {
-        CloseHandle(file); SetError(error, L"pdf-not-pdf"); return false;
-    }
-    FILETIME ft_write{};
-    if (GetFileTime(file, nullptr, nullptr, &ft_write)) {
-        stamp_size = static_cast<uint64_t>(bytes.QuadPart);
-        stamp_low = ft_write.dwLowDateTime;
-        stamp_high = ft_write.dwHighDateTime;
+        SetError(error, L"pdf-not-pdf"); return false;
     }
 
     if (!thumbnail && static_cast<ULONGLONG>(bytes.QuadPart) <= kMemDocMaxBytes && api.FPDF_LoadMemDocument_fn) {
         auto entry = std::make_shared<CachedPdfDoc>();
         entry->api = &api;
         entry->path = path;
-        entry->file_size = static_cast<uint64_t>(bytes.QuadPart);
-        entry->mtime_low = stamp_low;
-        entry->mtime_high = stamp_high;
+        entry->stamp = stamp;
         entry->mem_bytes.resize(static_cast<size_t>(bytes.QuadPart));
-        LARGE_INTEGER zero{};
-        SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
-        size_t total_read = 0;
+        memcpy(entry->mem_bytes.data(), head, got);
+        size_t total_read = got;
         bool read_ok = true;
         while (total_read < entry->mem_bytes.size()) {
+            if (cancelled_or_budget()) return false;
             const DWORD chunk = static_cast<DWORD>((std::min<size_t>)(
                 1024u * 1024u, entry->mem_bytes.size() - total_read));
             DWORD n = 0;
@@ -428,7 +400,6 @@ bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
             }
             total_read += n;
         }
-        CloseHandle(file);
         if (!read_ok) { SetError(error, L"pdf-open-failed"); return false; }
         trace.Log("document_load_begin");
         entry->doc = api.FPDF_LoadMemDocument_fn(entry->mem_bytes.data(),
@@ -455,12 +426,11 @@ bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
         auto entry = std::make_shared<CachedPdfDoc>();
         entry->api = &api;
         entry->path = path;
-        entry->file_size = static_cast<uint64_t>(bytes.QuadPart);
-        entry->mtime_low = stamp_low;
-        entry->mtime_high = stamp_high;
+        entry->stamp = stamp;
+        // The file guard also touches this reader on early load errors.
+        sess.cached_doc = entry;
         entry->reader = std::make_unique<Reader>();
         entry->reader->size = static_cast<unsigned long>(bytes.QuadPart);
-        sess.borrowed_file.owned_handle = file;
         sess.borrowed_file.reader = entry->reader.get();
         sess.borrowed_file.reader->file = file;
         FPDF_FILEACCESS access{entry->reader->size, Reader::Read, entry->reader.get()};
@@ -479,15 +449,14 @@ bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
         if (sess.pages <= 0) { SetError(error, L"pdf-empty"); return false; }
         entry->page_count = sess.pages;
         sess.doc = entry->doc;
-        sess.cached_doc = entry;
         DocCache().Insert(std::move(entry));
         return true;
     }
 
+    sess.uncached_doc_owner.trace = &trace;
     sess.uncached_reader = std::make_unique<Reader>();
     sess.uncached_reader->size = static_cast<unsigned long>(bytes.QuadPart);
     sess.uncached_reader->budget = &budget;
-    sess.borrowed_file.owned_handle = file;
     sess.borrowed_file.reader = sess.uncached_reader.get();
     sess.borrowed_file.reader->file = file;
     FPDF_FILEACCESS access{sess.uncached_reader->size, Reader::Read, sess.uncached_reader.get()};
@@ -701,7 +670,12 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     const int bh = (std::max)(1, static_cast<int>(std::lround(page_h * scale)));
 
     trace.Log("bitmap_create_begin");
-    FPDF_BITMAP bitmap = api.FPDFBitmap_CreateEx_fn(bw, bh, FPDFBitmap_BGRA, nullptr, 0);
+    // Give PDFium the final BGRA storage, already filled with white paper.
+    // Keep it local until rendering completes: cancellation must never expose
+    // partial pixels or free the buffer while PDFium still references it.
+    const int pitch = bw * 4;
+    std::vector<unsigned char> rendered(static_cast<size_t>(pitch) * bh, 0xff);
+    FPDF_BITMAP bitmap = api.FPDFBitmap_CreateEx_fn(bw, bh, FPDFBitmap_BGRA, rendered.data(), pitch);
     trace.Log("bitmap_create_end");
     if (!bitmap) {
         SetError(error, L"pdf-render-failed");
@@ -712,9 +686,6 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
         ~BitmapOwner() { api.FPDFBitmap_Destroy_fn(b); trace.Log("bitmap_released"); }
     } bitmap_owner{api, bitmap, trace};
     if (cancelled_or_budget()) return false;
-    // Paper is white regardless of theme; PDF content assumes it. Every pixel
-    // stays opaque, so straight BGRA equals the premultiplied form WIC returns.
-    api.FPDFBitmap_FillRect_fn(bitmap, 0, 0, bw, bh, 0xFFFFFFFF);
     trace.Log("render_begin");
     {
         IFSDK_PAUSE pause{1, ThumbnailBudget::Pause, &budget};
@@ -736,29 +707,13 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     }
     trace.Log("render_end");
 
-    const auto* buffer = static_cast<const unsigned char*>(api.FPDFBitmap_GetBuffer_fn(bitmap));
-    const int src_stride = api.FPDFBitmap_GetStride_fn(bitmap);
-    if (!buffer || src_stride < bw * 4) {
-        SetError(error, L"pdf-render-failed");
-        return false;
-    }
+    // Retain the opaque output contract, including translucent annotations.
+    for (size_t a = 3; a < rendered.size(); a += 4) rendered[a] = 0xff;
+    if (cancelled_or_budget()) return false;
     width = static_cast<UINT>(bw);
     height = static_cast<UINT>(bh);
-    stride = width * 4;
-    pixels.resize(static_cast<size_t>(stride) * height);
-    if (src_stride == static_cast<int>(stride)) {
-        const uint32_t* s32 = reinterpret_cast<const uint32_t*>(buffer);
-        uint32_t* d32 = reinterpret_cast<uint32_t*>(pixels.data());
-        const size_t n = static_cast<size_t>(width) * height;
-        for (size_t i = 0; i < n; ++i) d32[i] = s32[i] | 0xFF000000u;
-    } else {
-        for (UINT y = 0; y < height; ++y) {
-            const uint32_t* s32 = reinterpret_cast<const uint32_t*>(buffer + static_cast<size_t>(src_stride) * y);
-            uint32_t* d32 = reinterpret_cast<uint32_t*>(pixels.data() + static_cast<size_t>(stride) * y);
-            for (UINT x = 0; x < width; ++x) d32[x] = s32[x] | 0xFF000000u;
-        }
-    }
-    if (cancelled_or_budget()) return false;
+    stride = static_cast<UINT>(pitch);
+    pixels.swap(rendered);
     if (page_count) *page_count = static_cast<UINT>(pages);
     return true;
 }
@@ -770,6 +725,7 @@ bool ExtractPdfTextPayload(const std::wstring& path, uint32_t token, std::wstrin
     ThumbnailBudget budget;
     PdfTrace trace;
     auto cancelled = []() { return IsCurrentRequestCancelled(); };
+    if (cancelled()) return false;
     LoadedPdfSession sess;
     std::wstring err;
     if (!AcquirePdfSession(api, path, false, budget, trace, cancelled, sess, &err) || !sess.doc || sess.pages <= 0) {
@@ -788,6 +744,7 @@ bool ExtractPdfTextPayload(const std::wstring& path, uint32_t token, std::wstrin
     if (!initial && !continuation) {
         const int idx = static_cast<int>((std::min)(token, static_cast<uint32_t>(sess.pages - 1)));
         out = ReadSinglePageText(api, sess.doc, idx);
+        if (cancelled()) { out.clear(); return false; }
         return true;
     }
 

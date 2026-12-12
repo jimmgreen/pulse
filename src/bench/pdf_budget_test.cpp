@@ -1,4 +1,5 @@
 #include "../preview_host/pdf_raster.h"
+#include "../preview_host/request_cancel.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -72,6 +73,61 @@ int wmain(int argc, wchar_t** argv) {
         Check(center + 3 < grid.pixels.size() && grid.pixels[center + (page ? 0 : 2)] > 240 &&
             grid.pixels[center + 1] < 20, "requested page has expected color");
     }
+    using namespace pulse::preview;
+    const auto render_file = [](const std::filesystem::path& file, UINT edge, UINT page, Raster& r) {
+        return RasterizePdfFile(file.wstring(), edge, r.pixels, r.width, r.height, r.stride,
+            r.source_width, r.source_height, &r.error, page, &r.pages, false);
+    };
+    Raster original;
+    Check(render_file(path, 2048, 0, original) && original.width == 2048 && original.height == 1024 &&
+          original.stride == 8192 && original.pixels.size() == 8192 * 1024,
+          "high resolution keeps full paper dimensions and stride");
+    bool opaque = !original.pixels.empty();
+    for (size_t i = 3; i < original.pixels.size(); i += 4) opaque &= original.pixels[i] == 255;
+    Check(opaque && original.pixels[0] == 255 && original.pixels[1] == 255 && original.pixels[2] == 255,
+          "direct PDFium output keeps opaque alpha and white margins");
+    Raster retry;
+    {
+        std::atomic<uint32_t> cancel{17};
+        RequestCancelScope stop(&cancel, 17);
+        std::wstring text = L"previous selection";
+        Check(!render_file(path, 2048, 0, retry) && retry.pixels.empty() && !retry.pages &&
+              retry.error == L"cancelled" && !ExtractPdfTextPayload(path.wstring(), 0, text) && text.empty(),
+              "cancelled raster and text do not publish stale output");
+    }
+    Check(render_file(path, 2048, 0, retry) && retry.pixels == original.pixels,
+          "retry after cancellation preserves high resolution pixels");
+
+    const auto large = directory / L"large.pdf";
+    // Pad between objects and the cross-reference table, leaving object offsets unchanged.
+    const std::string padding = "%" + std::string(5 * 1024 * 1024, ' ') + "\n";
+    std::string padded = pdf;
+    padded.replace(padded.rfind(std::to_string(xref)), std::to_string(xref).size(),
+                   std::to_string(xref + padding.size()));
+    padded.insert(xref, padding);
+    { std::ofstream file(large, std::ios::binary); file << padded; }
+    ClearPdfDocumentCache();
+    ResetPdfCacheStats();
+    Raster large_page;
+    Check(render_file(large, 2048, 0, large_page) && large_page.pixels == original.pixels,
+          "random-access and in-memory paths produce identical full resolution pixels");
+    Raster last;
+    Check(render_file(large, 513, 999, last) && last.pages == 2 && last.width == 513 &&
+          last.height == 257 && last.pixels[128 * last.stride + 256 * 4] > 240 &&
+          last.pixels[128 * last.stride + 256 * 4 + 2] < 20 && GetPdfCacheStats().hits == 1,
+          "large document reopens on the requested page and retains odd sizes");
+    const auto replacement = directory / L"replacement.pdf";
+    padded.replace(padded.find(red), red.size(), blue);
+    { std::ofstream file(replacement, std::ios::binary); file << padded; }
+    std::filesystem::last_write_time(replacement, std::filesystem::last_write_time(large));
+    const bool replaced = MoveFileExW(replacement.c_str(), large.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    Raster changed;
+    Check(replaced && render_file(large, 2048, 0, changed) && changed.pages == 2 &&
+          changed.pixels != original.pixels && GetPdfCacheStats().loads == 2,
+          "same-size atomic replacement with preserved timestamp invalidates the cached document");
+    ClearPdfDocumentCache();
+    std::filesystem::remove(replacement);
+    std::filesystem::remove(large);
     std::filesystem::remove(path);
     std::filesystem::remove(directory);
     return failures ? 1 : 0;

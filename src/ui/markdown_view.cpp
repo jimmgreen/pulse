@@ -72,6 +72,32 @@ std::wstring PercentDecode(std::wstring_view text) {
     return out;
 }
 
+uint32_t DocumentRgb(std::wstring_view s) {
+    if (s.size() != 6) return UINT32_MAX;
+    uint32_t rgb = 0;
+    for (wchar_t c : s) {
+        rgb <<= 4;
+        if (c >= L'0' && c <= L'9') rgb += c - L'0';
+        else if (c >= L'A' && c <= L'F') rgb += c - L'A' + 10;
+        else if (c >= L'a' && c <= L'f') rgb += c - L'a' + 10;
+        else return UINT32_MAX;
+    }
+    return rgb;
+}
+
+// An explicit paper/highlight color remains the same in both themes. Adapt
+// dark ink only when the theme has replaced the original white paper.
+uint32_t DocumentInk(uint32_t ink, uint32_t background, bool dark) {
+    const auto brightness = [](uint32_t rgb) {
+        return ((rgb >> 16) * 299u + ((rgb >> 8) & 255u) * 587u + (rgb & 255u) * 114u) / 1000u;
+    };
+    if (background != UINT32_MAX)
+        return ink != UINT32_MAX ? ink : brightness(background) < 132 ? 0xffffffu : 0x161616u;
+    if (!dark || ink == UINT32_MAX || brightness(ink) >= 145) return ink;
+    const auto lighten = [](uint32_t c) { return c + (255u - c) * 3u / 5u; };
+    return (lighten(ink >> 16) << 16) | (lighten((ink >> 8) & 255u) << 8) | lighten(ink & 255u);
+}
+
 uint32_t ToU32(std::wstring_view v) {
     uint32_t n = 0;
     for (wchar_t c : v) { if (c < L'0' || c > L'9') break; n = n * 10 + static_cast<uint32_t>(c - L'0'); }
@@ -152,6 +178,7 @@ void MarkdownView::Clear() {
     kernel_.clear();
     cells_ = 0;
     format_.clear();
+    document_inks_.clear();
     doc_title_.clear();
     doc_author_.clear();
     words_ = 0;
@@ -263,24 +290,8 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         } else if (f[0] == L"E") {
             table = -1;
         } else if (f[0] == L"B" && f.size() >= 8) {
-            Block b;
-            b.kind = f[1].empty() ? L'p' : f[1][0];
-            b.arg = Unescape(f[2]);
-            b.quote = static_cast<int>((std::min)(ToU32(f[3]), 16u));
-            b.indent = static_cast<int>((std::min)(ToU32(f[4]), 16u));
-            b.marker.assign(f[5]);
-            b.text = Unescape(f[6]);
-            for (const auto run_text : Split(f[7], L';')) {
-                if (run_text.empty()) continue;
-                const auto parts = Split(run_text, L',');
-                if (parts.size() < 3) continue;
-                Run run;
-                run.start = ToU32(parts[0]);
-                run.length = ToU32(parts[1]);
-                run.flags = ToU32(parts[2]);
-                if (parts.size() >= 4) run.target = PercentDecode(Unescape(parts[3]));
-                if (run.start > b.text.size()) continue;
-                run.length = (std::min)(run.length, static_cast<uint32_t>(b.text.size()) - run.start);
+            Block b = DecodeBlock(f);
+            for (Run& run : b.runs) {
                 if (run.flags & (kMath | kDisplayMath)) {
                     // Bound layout work across the document as well as inside each formula.
                     if (math_count >= 256 || run.length > 4096 || math_chars + run.length > 65536)
@@ -290,7 +301,6 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
                         math_chars += run.length;
                     }
                 }
-                b.runs.push_back(std::move(run));
             }
             if (b.kind == L't') {
                 if (table < 0 || row < 0) continue;
@@ -391,12 +401,42 @@ bool MarkdownView::ShowSection(int index, int block, bool at_end) {
     return true;
 }
 
+MarkdownView::Block MarkdownView::DecodeBlock(const std::vector<std::wstring_view>& f) {
+    Block b;
+    b.kind = f[1].empty() ? L'p' : f[1][0];
+    b.arg = Unescape(f[2]);
+    b.quote = static_cast<int>((std::min)(ToU32(f[3]), 16u));
+    b.indent = static_cast<int>((std::min)(ToU32(f[4]), 16u));
+    b.marker.assign(f[5]);
+    b.text = Unescape(f[6]);
+    if (f.size() > 8) b.alignment = ToU32(f[8]);
+    if (f.size() > 9) b.fill = DocumentRgb(f[9]);
+    for (const auto run_text : Split(f[7], L';')) {
+        if (run_text.empty()) continue;
+        const auto parts = Split(run_text, L',');
+        if (parts.size() < 3) continue;
+        Run run;
+        run.start = ToU32(parts[0]);
+        run.length = ToU32(parts[1]);
+        run.flags = ToU32(parts[2]);
+        if (parts.size() >= 4) run.target = PercentDecode(Unescape(parts[3]));
+        if (run.start > b.text.size()) continue;
+        run.length = (std::min)(run.length, static_cast<uint32_t>(b.text.size()) - run.start);
+        if (parts.size() > 4) run.ink = DocumentRgb(parts[4]);
+        if (parts.size() > 5) run.highlight = DocumentRgb(parts[5]);
+        if (parts.size() > 6) run.half_points = ToU32(parts[6]);
+        if (parts.size() > 7 && parts[7].size() <= 192) run.family = PercentDecode(Unescape(parts[7]));
+        b.runs.push_back(std::move(run));
+    }
+    return b;
+}
+
 uint32_t MarkdownView::VisibleSlideRefinement() const noexcept {
     if (format_ != L"pptx" || section_ < 0 || section_ >= SectionCount() || blocks_.empty()) return 0;
     const auto& slide = blocks_.front();
     if (!slide.image || slide.image_aspect <= 0 || slide.y + slide.h <= scroll_ ||
         slide.y >= scroll_ + view_.bottom - view_.top) return 0;
-    const uint32_t edge = preview::SlideCanvasTier((std::max)(slide.w, slide.h));
+    const uint32_t edge = preview::SlideCanvasTier((std::max)(slide.w, slide.h) * 1.25f);
     return edge > (std::max)(preview::kSlideBaseEdge, sections_[section_].refinement_edge) ? edge : 0;
 }
 
@@ -501,6 +541,10 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload) {
             got_header = true;
         } else if (!got_header) {
             continue;
+        } else if (!has_more && format_ == L"docx" && f.size() >= 3 &&
+                   f[0] == L"M" && f[1] == L"docx") {
+            // The host only knows the total after reading the final block.
+            words_ = ToU32(f[2]);
         } else if (f[0] == L"T" && f.size() >= 4) {
             Table t;
             t.columns = static_cast<int>((std::min)(ToU32(f[1]), 64u));
@@ -514,26 +558,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload) {
         } else if (f[0] == L"E") {
             table = -1;
         } else if (f[0] == L"B" && f.size() >= 8) {
-            Block b;
-            b.kind = f[1].empty() ? L'p' : f[1][0];
-            b.arg = Unescape(f[2]);
-            b.quote = static_cast<int>((std::min)(ToU32(f[3]), 16u));
-            b.indent = static_cast<int>((std::min)(ToU32(f[4]), 16u));
-            b.marker.assign(f[5]);
-            b.text = Unescape(f[6]);
-            for (const auto run_text : Split(f[7], L';')) {
-                if (run_text.empty()) continue;
-                const auto parts = Split(run_text, L',');
-                if (parts.size() < 3) continue;
-                Run run;
-                run.start = ToU32(parts[0]);
-                run.length = ToU32(parts[1]);
-                run.flags = ToU32(parts[2]);
-                if (parts.size() >= 4) run.target = PercentDecode(Unescape(parts[3]));
-                if (run.start > b.text.size()) continue;
-                run.length = (std::min)(run.length, static_cast<uint32_t>(b.text.size()) - run.start);
-                b.runs.push_back(std::move(run));
-            }
+            Block b = DecodeBlock(f);
             if (b.kind == L't') {
                 if (table < 0 || row < 0) continue;
                 b.table = table;
@@ -623,6 +648,7 @@ bool MarkdownView::EnsureFormats(IDWriteFactory2* factory, float scale) {
         serif_cjk_ = find({L"Noto Serif SC", L"Source Han Serif SC", L"思源宋体", L"SimSun"});
         serif_latin_ = find({L"Georgia", L"Cambria", L"Times New Roman"});
     }
+    layout_scale_ = 0;
     relayout_ = true;
     return true;
 }
@@ -631,6 +657,7 @@ void MarkdownView::EnsureBrushes(ID2D1DeviceContext* dc, bool dark) {
     if (brush_owner_ == dc && brush_ && brushes_dark_ == dark) return;
     brush_owner_ = dc;
     brushes_dark_ = dark;
+    document_inks_.clear();
     brush_.Reset(); link_brush_.Reset(); dim_brush_.Reset();
     for (auto& b : syntax_brushes_) b.Reset();
     dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &brush_);
@@ -638,6 +665,7 @@ void MarkdownView::EnsureBrushes(ID2D1DeviceContext* dc, bool dark) {
     dc->CreateSolidColorBrush(dark ? D2D1::ColorF(0xFFFFFF, 0.55f) : D2D1::ColorF(0x000000, 0.55f), &dim_brush_);
     for (size_t i = 1; i < static_cast<size_t>(SyntaxToken::Count) && i < std::size(syntax_brushes_); ++i)
         dc->CreateSolidColorBrush(D2D1::ColorF(SyntaxTokenRgb(static_cast<SyntaxToken>(i), dark)), &syntax_brushes_[i]);
+    layout_scale_ = 0;
     relayout_ = true;  // drawing effects hold brushes
 }
 
@@ -651,6 +679,12 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
                                          (std::max)(1.0f, width), 1.0e6f, &layout)) || !layout)
         return layout;
     layout->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    if (wrap) {
+        if (b.alignment == 1) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        else if (b.alignment == 2) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        else if (b.alignment == 3) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_JUSTIFIED);
+        else if (b.alignment == 4) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    }
     const DWRITE_TEXT_RANGE all{0, static_cast<UINT32>(b.text.size())};
     const float base = mono ? 13.0f * scale_ : 14.5f * scale_;
     if (b.kind == L'h') {
@@ -685,6 +719,9 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
         if (run.flags & kItalic) layout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
         if (run.flags & kStrike) layout->SetStrikethrough(TRUE, range);
         if (run.flags & kUnderline) layout->SetUnderline(TRUE, range);
+        if (run.half_points)
+            layout->SetFontSize(std::clamp(static_cast<float>(run.half_points) * (2.0f / 3.0f), 6.0f, 384.0f) * scale_, range);
+        if (!run.family.empty()) layout->SetFontFamilyName(run.family.c_str(), range);
         if ((run.flags & kCode) && !mono_family_.empty()) {
             layout->SetFontFamilyName(mono_family_.c_str(), range);
             FLOAT size = base;
@@ -694,6 +731,16 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
         if ((run.flags & kLink) && link_brush_) {
             layout->SetDrawingEffect(link_brush_.Get(), range);
             layout->SetUnderline(TRUE, range);
+        }
+        if (brush_owner_ && (run.ink != UINT32_MAX || run.highlight != UINT32_MAX)) {
+            const uint32_t rgb = DocumentInk(run.ink, run.highlight == UINT32_MAX ? b.fill : run.highlight, brushes_dark_);
+            auto it = document_inks_.find(rgb);
+            if (it == document_inks_.end() && document_inks_.size() < 1024) {
+                WrlPtr<ID2D1SolidColorBrush> ink;
+                if (SUCCEEDED(brush_owner_->CreateSolidColorBrush(HexColor(rgb), &ink)))
+                    it = document_inks_.emplace(rgb, std::move(ink)).first;
+            }
+            if (it != document_inks_.end()) layout->SetDrawingEffect(it->second.Get(), range);
         }
         if ((run.flags & kImage) && !b.image && dim_brush_) {
             layout->SetDrawingEffect(dim_brush_.Get(), range);
@@ -727,13 +774,66 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
 }
 
 float MarkdownView::ContentWidth(float view_width) const noexcept {
+    if (format_ == L"pptx") return (std::max)(40.0f * scale_, view_width - 56.0f * scale_);
     return (std::max)(40.0f * scale_, (std::min)(view_width - 56.0f * scale_, 880.0f * scale_));
+}
+
+bool MarkdownView::WindowWordLayout() const noexcept {
+    return format_ == L"docx" && sections_.empty() && blocks_.size() >= 64;
+}
+
+// Shape text only near the viewport. Keep measured heights when evicting old
+// layouts, and pin the reading position as offscreen estimates become exact.
+void MarkdownView::PrepareWordViewport(size_t target) {
+    if (!WindowWordLayout() || !factory_ || relayout_) return;
+    const float height = (std::max)(80.0f * scale_, view_.bottom - view_.top);
+    const bool at_end = target == SIZE_MAX && scroll_ > 0 && scroll_ + height >= doc_height_ - 0.5f;
+    const auto first = std::lower_bound(blocks_.begin(), blocks_.end(), scroll_,
+        [](const Block& b, float y) { return b.box_bottom < y; });
+    const size_t anchor = target != SIZE_MAX ? target : at_end ? blocks_.size() - 1 :
+        (std::min)(static_cast<size_t>(first - blocks_.begin()), blocks_.size() - 1);
+    const float offset = target == SIZE_MAX ? scroll_ - blocks_[anchor].box_top : 0;
+    bool changed = false;
+    const auto measure = [&](Block& b) {
+        if (b.table >= 0)
+            return b.col == 0 ? b.box_bottom - b.box_top : 0.f;
+        if (!b.layout && !b.image && (b.kind == L'p' || b.kind == L'h')) {
+            b.layout = MakeLayout(factory_, b, b.w);
+            DWRITE_TEXT_METRICS metrics{};
+            if (b.layout && SUCCEEDED(b.layout->GetMetrics(&metrics))) {
+                b.h = (std::max)(1.f, metrics.height);
+                changed = true;
+            }
+        }
+        return b.h;
+    };
+    size_t start = anchor, end = anchor + 1;
+    const float anchor_height = measure(blocks_[anchor]);
+    const float within = (std::min)(offset, (std::max)(0.f, anchor_height - 1.f));
+    float above = height * (at_end || target != SIZE_MAX ? 1.6f : 0.65f) + 64.f * scale_;
+    float below = height * 1.65f + 64.f * scale_ - anchor_height + within;
+    while (start && above > 0) above -= measure(blocks_[--start]);
+    while (end < blocks_.size() && below > 0) below -= measure(blocks_[end++]);
+    if (!changed) return;
+    Layout(factory_, layout_width_, layout_scale_);
+    if (target == SIZE_MAX) {
+        scroll_ = at_end ? doc_height_ : blocks_[anchor].box_top + within;
+        ClampScroll();
+    }
+    const float center = blocks_[anchor].box_top;
+    for (auto& b : blocks_) {
+        if (b.table < 0 && (b.kind == L'p' || b.kind == L'h') &&
+            (b.box_bottom < center - height * 5 || b.box_top > center + height * 5))
+            b.layout.Reset();
+    }
 }
 
 void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
     scale_ = scale;
     const float s = scale;
     const float W = ContentWidth(width);
+    const bool windowed = WindowWordLayout();
+    const bool reuse = windowed && layout_scale_ == scale && std::abs(layout_width_ - width) <= 0.5f;
     float y = 22.0f * s;
     const Block* prev = nullptr;
     for (size_t i = 0; i < blocks_.size(); ++i) {
@@ -744,6 +844,19 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             Table& t = tables_[b.table];
             if (t.cells.empty() || t.cells[0] != static_cast<int>(i)) continue;
             if (prev) y += 6.0f * s;
+            if (reuse && t.h > 0) {
+                const float shift = y - t.y;
+                t.y = y;
+                for (int cell : t.cells) {
+                    Block& c = blocks_[cell];
+                    c.y += shift;
+                    c.box_top += shift;
+                    c.box_bottom += shift;
+                }
+                y += t.h + 16.0f * s;
+                prev = &b;
+                continue;
+            }
             const float padx = 10.0f * s, pady = 6.0f * s;
             std::vector<float> natural(t.columns, 24.0f * s);
             for (int cell : t.cells) {
@@ -773,7 +886,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 DWRITE_TEXT_METRICS m{};
                 if (c.layout && SUCCEEDED(c.layout->GetMetrics(&m)))
                     t.row_h[c.row] = (std::max)(t.row_h[c.row], m.height + pady * 2.0f);
-                if (c.layout) {
+                if (c.layout && !c.alignment) {
                     const DWRITE_TEXT_ALIGNMENT align = c.arg == L"c" ? DWRITE_TEXT_ALIGNMENT_CENTER
                         : c.arg == L"r" ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
                     c.layout->SetTextAlignment(align);
@@ -804,7 +917,10 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
         }
         b.x = x0;
         b.w = avail;
-        b.layout.Reset();
+        if (!reuse) {
+            b.layout.Reset();
+            b.h = 0;
+        }
         if (b.kind == L'r') {
             b.y = y + 8.0f * s;
             b.h = 2.0f * s;
@@ -817,8 +933,19 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 b.h = 44.0f * s;
             } else if (b.image_aspect > 0.0f) {
                 b.w = avail;
-                b.h = (std::min)(b.w * b.image_aspect, 520.0f * s);
+                const bool slide = format_ == L"pptx" && i == 0;
+                float max_height = 520.0f * s;
+                if (slide) max_height = (std::max)(160.0f * s, view_.bottom - view_.top - 44.0f * s);
+                else if (format_ == L"docx") {
+                    max_height = (std::max)(max_height, avail * 1.5f);
+                    // DrawingML extents are in EMUs (914400 per inch).
+                    const uint32_t cx = ToU32(b.arg);
+                    if (cx) b.w = (std::min)(avail, (std::max)(1.f, cx / 9525.f * s));
+                }
+                b.h = (std::min)(b.w * b.image_aspect, max_height);
                 b.w = b.h / b.image_aspect;
+                if (slide || b.alignment == 1) b.x += (avail - b.w) * 0.5f;
+                else if (b.alignment == 2) b.x += avail - b.w;
             } else {
                 b.w = avail;
                 b.h = 160.0f * s;
@@ -848,11 +975,19 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             b.box_bottom = b.y + b.h + pad * 0.85f;
             y = b.box_bottom + 14.0f * s;
         } else {
-            b.layout = MakeLayout(factory, b, avail);
-            DWRITE_TEXT_METRICS m{};
-            if (b.layout) b.layout->GetMetrics(&m);
+            if (windowed && (b.kind == L'p' || b.kind == L'h')) {
+                if (b.h <= 0) {
+                    // This only contributes to the offscreen scrollbar extent.
+                    const float lines = std::ceil(static_cast<float>(b.text.size()) * 8.f * s / avail);
+                    b.h = (std::max)(1.f, lines) * 20.f * s;
+                }
+            } else {
+                b.layout = MakeLayout(factory, b, avail);
+                DWRITE_TEXT_METRICS m{};
+                if (b.layout) b.layout->GetMetrics(&m);
+                b.h = (std::max)(m.height, 1.0f);
+            }
             b.y = y;
-            b.h = (std::max)(m.height, 1.0f);
             b.box_top = b.y; b.box_bottom = b.y + b.h;
             y += b.h;
             if (b.kind == L'h') y += (ToU32(b.arg) <= 2 ? 16.0f : 8.0f) * s;  // room for the rule under h1/h2
@@ -944,6 +1079,7 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
                                 SearchHighlights matches) {
     if (rect.left != view_.left || rect.top != view_.top || rect.right != view_.right ||
         rect.bottom != view_.bottom || scale != layout_scale_) EndScrollbarDrag();
+    if (format_ == L"pptx" && rect.bottom - rect.top != view_.bottom - view_.top) relayout_ = true;
     view_ = rect;
     footer_rect_ = {};
     scale_ = scale;
@@ -967,6 +1103,7 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         if (pending_reveal_) { pending_reveal_ = false; Reveal(pending_offset_); }
     }
     ClampScroll();
+    PrepareWordViewport();
     const float s = scale;
     const float W = ContentWidth(width);
     origin_x_ = rect.left + (std::max)(28.0f * s, (width - W) * 0.5f) - scroll_x_;
@@ -1012,6 +1149,13 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         if (t.rows > 0 && !t.row_h.empty() && blocks_[t.cells[0]].header) {
             brush_->SetColor(subtle);
             dc->FillRectangle(R(tx, ty, tx + t.w, ty + t.row_h[0]), brush_.Get());
+        }
+        for (int index : t.cells) {
+            const auto& cell = blocks_[index];
+            if (cell.fill == UINT32_MAX || cell.box_bottom < top_doc || cell.box_top > bottom_doc) continue;
+            const float x = tx + t.col_x[cell.col], y = ty + t.row_y[cell.row];
+            brush_->SetColor(HexColor(cell.fill));
+            dc->FillRectangle(R(x, y, x + t.col_w[cell.col], y + t.row_h[cell.row]), brush_.Get());
         }
         brush_->SetColor(line);
         for (int r = 0; r <= t.rows; ++r) {
@@ -1068,8 +1212,10 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             const D2D1_RECT_F box = R(bx, by, bx + b.w, by + b.h);
             bool drawn = false;
             if (!b.image_path.empty() && images) {
-                const uint32_t pixels = ipc::BucketPreviewPixelSize(
-                    static_cast<uint32_t>((std::max)(b.w, b.h)));
+                const float extent = (std::max)(b.w, b.h);
+                const uint32_t pixels = format_ == L"pptx"
+                    ? preview::SlideCanvasTier(extent * 1.25f)
+                    : ipc::BucketPreviewPixelSize(static_cast<uint32_t>(extent));
                 uint32_t src_w = 0, src_h = 0, dec_w = 0, dec_h = 0;
                 const D2D1_RECT_F dest = b.image_aspect > 0.0f ? box : R(bx, by, bx + 1.0f, by + 1.0f);
                 auto draw_image = [&](const std::wstring& path, DWORD attrs, uint64_t modified, uint64_t bytes) {
@@ -1131,8 +1277,16 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             continue;
         }
         if (!b.layout) continue;
-        // Inline code chips.
+        if (b.fill != UINT32_MAX && b.table < 0) {
+            brush_->SetColor(HexColor(b.fill));
+            dc->FillRectangle(R(bx, by, bx + b.w, by + b.h), brush_.Get());
+        }
+        // Inline code chips and character highlights share text hit testing.
         for (const Run& run : b.runs) {
+            if (run.highlight != UINT32_MAX && run.length) {
+                const uint32_t start = b.plain_start + run.start;
+                DrawRanges(dc, b, bx, by, start, start + run.length, HexColor(run.highlight));
+            }
             if (!(run.flags & kCode) || !run.length) continue;
             UINT32 count = 0;
             b.layout->HitTestTextRange(run.start, run.length, 0, 0, nullptr, 0, &count);
@@ -1149,7 +1303,8 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             DrawRanges(dc, b, bx, by, h.start, h.start + h.length,
                        h.current ? HexColor(0xF59E0B, 0.75f) : HexColor(0xFACC15, dark ? 0.35f : 0.45f));
         DrawRanges(dc, b, bx, by, sel_start, sel_end, selection_color);
-        brush_->SetColor(b.quote > 0 ? theme.text_secondary : theme.text);
+        brush_->SetColor(b.fill != UINT32_MAX ? HexColor(DocumentInk(UINT32_MAX, b.fill, dark)) :
+                         b.quote > 0 ? theme.text_secondary : theme.text);
         const bool has_math = std::any_of(b.runs.begin(), b.runs.end(), [](const Run& run) {
             return (run.flags & (kMath | kDisplayMath)) != 0;
         });
@@ -1429,6 +1584,11 @@ bool MarkdownView::CurrentSectionHasContent() const noexcept {
 }
 
 void MarkdownView::Reveal(uint32_t offset) {
+    if (WindowWordLayout() && relayout_) {
+        pending_reveal_ = true;
+        pending_offset_ = offset;
+        return;
+    }
     if (!sections_.empty()) {
         // The offset may sit in another chapter: show it, reveal after layout.
         size_t lo = 0, hi = all_blocks_.size();
@@ -1450,6 +1610,7 @@ void MarkdownView::Reveal(uint32_t offset) {
     if (blocks_.empty()) return;
     size_t index = 0;
     for (size_t i = 0; i < blocks_.size(); ++i) if (blocks_[i].plain_start <= offset) index = i;
+    PrepareWordViewport(index);
     const Block& b = blocks_[index];
     float y = b.y, h = (std::max)(b.h, 20.0f * scale_);
     float x = b.x, hit_width = 1.0f;

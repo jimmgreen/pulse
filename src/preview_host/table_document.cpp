@@ -1,5 +1,7 @@
 // table_document.cpp — see table_document.h.
 #include "table_document.h"
+#include "preview_file_stamp.h"
+#include "request_cancel.h"
 #include "rich_preview_serialization.h"
 #include "xlsx_parts.h"
 #include "utf32_text.h"
@@ -63,6 +65,7 @@ struct SheetExtras {
     std::vector<MergeRange> merges;
     std::vector<std::pair<size_t, unsigned>> col_widths;  // col -> width in 0.1 chars
     std::vector<CellExtra> cell_attrs;
+    std::wstring xlsx_formats;  // Y format definitions, B cell ranges and D row heights
     size_t frozen_rows = 0, frozen_cols = 0;
 };
 inline size_t SafePrefix(std::wstring_view text, size_t limit) noexcept {
@@ -120,6 +123,7 @@ bool AppendSheet(std::wstring& out, const wchar_t* kind, std::wstring_view name,
         ++written;
     }
     if (extras && written > 0) {
+        body += extras->xlsx_formats;
         for (const auto& m : extras->merges) {
             if (m.r0 >= written || m.c0 >= columns) continue;
             const size_t r1 = (std::min)(m.r1, written - 1);
@@ -248,6 +252,11 @@ bool ReadPart(const std::wstring& path, std::string_view name, std::string& out,
 class XmlReader {
 public:
     explicit XmlReader(std::string_view xml) : s_(xml) {}
+    size_t position() const noexcept { return pos_; }
+    void Rebind(std::string_view xml, size_t pos) noexcept {
+        s_ = xml;
+        pos_ = pos;
+    }
     enum class Kind { Open, Close, Text, End };
     // Advances to the next element or text node. Self-closing elements report
     // Open with self_closing() true and no matching Close.
@@ -396,29 +405,45 @@ unsigned ToUnsigned(std::string_view s) {
     return v;
 }
 
-std::vector<std::wstring> ReadSharedStrings(std::string_view xml) {
-    std::vector<std::wstring> strings;
-    XmlReader x(xml);
-    std::wstring current;
-    bool in_si = false, in_t = false;
-    int skip_depth = 0;  // inside <rPh> / <phoneticPr>
-    for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
-        if (k == XmlReader::Kind::Open) {
-            if (x.name() == "si") { in_si = true; current.clear(); if (x.self_closing()) { strings.push_back({}); in_si = false; } }
-            else if (x.name() == "rPh") { if (!x.self_closing()) ++skip_depth; }
-            else if (x.name() == "t" && !x.self_closing()) in_t = true;
-        } else if (k == XmlReader::Kind::Close) {
-            if (x.name() == "si") { strings.push_back(std::move(current)); current.clear(); in_si = false; }
-            else if (x.name() == "rPh") { if (skip_depth) --skip_depth; }
-            else if (x.name() == "t") in_t = false;
-        } else if (k == XmlReader::Kind::Text && in_si && in_t && !skip_depth) {
-            current += x.Text();
-        }
+// Optional XLSX records supplement the existing fill, colour, alignment and
+// bold markers. Each batch defines only the styles it uses, with style 0
+// applying to cells without a B record. Sizes are in tenths of a point.
+constexpr size_t kXlsxStyleCount = 65536;
+struct XlsxBorder {
+    unsigned lines = 0;  // four nibbles, left/top/right/bottom from least significant
+    std::array<unsigned, 4> colors{};
+    bool operator==(const XlsxBorder&) const = default;
+};
+struct XlsxFormat {
+    std::wstring face;
+    unsigned size = 0;
+    unsigned flags = 0;  // italic, underline, strike, wrap, top, bottom
+    XlsxBorder border;
+    bool operator==(const XlsxFormat&) const = default;
+};
+
+unsigned PointTenths(std::string_view value) {
+    if (value.empty() || value.size() > 24) return 0;
+    const double points = std::strtod(std::string(value).c_str(), nullptr);
+    return points > 0 && points <= 410 ? static_cast<unsigned>(std::lround(points * 10)) : 0;
+}
+
+void AppendXlsxFormat(std::wstring& out, size_t id, const XlsxFormat& format) {
+    out += L"Y\t" + std::to_wstring(id) + L'\t' + std::to_wstring(format.size) + L'\t' +
+           std::to_wstring(format.flags) + L'\t' + std::to_wstring(format.border.lines);
+    for (const auto argb : format.border.colors) {
+        wchar_t color[10];
+        swprintf_s(color, L"\t%08X", argb);
+        out += color;
     }
-    return strings;
+    out += L'\t';
+    AppendEscaped(out, format.face);
+    out += L'\n';
 }
 
 struct Styles {
+    std::vector<XlsxFormat> rich;
+    std::vector<unsigned> theme;
     std::vector<unsigned> fill;
     std::vector<unsigned> text_color;  // per cellXfs index (0 = default)
     std::vector<uint8_t> align;        // per cellXfs index (0=auto, 1=left, 2=center, 3=right)
@@ -465,6 +490,77 @@ unsigned ResolveXlsxColor(const XmlReader& x, const std::vector<unsigned>& theme
     return out;
 }
 
+struct XlsxTextRun {
+    size_t start = 0, end = 0;
+    unsigned size = 0, flags = 0, color = 0;
+    std::wstring face;
+};
+
+// CT_Rst uses the same r/rPr/t sequence in inline and shared strings. Keep
+// offsets in decoded UTF-16 units, excluding any phonetic annotations.
+struct XlsxTextRuns {
+    std::vector<XlsxTextRun> spans;
+    XlsxTextRun current;
+    bool in_properties = false;
+
+    void Open(const XmlReader& x, size_t pos, const std::vector<unsigned>& theme) {
+        const auto n = x.name();
+        if (n == "rPr") {
+            current = {};
+            current.start = pos;
+            in_properties = !x.self_closing() && pos < kMaxCellChars;
+        } else if (in_properties) {
+            const auto v = x.Attr("val");
+            if (n == "rFont" && v.size() <= 512) {
+                current.face = XmlReader::Unescape(XmlReader::Utf8(v));
+                current.face.resize(SafePrefix(current.face, 63));
+            } else if (n == "sz") current.size = PointTenths(v);
+            else if (n == "color") current.color = ResolveXlsxColor(x, theme);
+            else {
+                const unsigned bit = n == "i" ? 1u : n == "u" ? 2u : n == "strike" ? 4u : n == "b" ? 8u : 0u;
+                // High bits explicitly turn off a style inherited from the cell.
+                current.flags |= v == "0" || v == "false" || v == "none" ? bit << 4 : bit;
+            }
+        }
+    }
+
+    void Close(std::string_view name, size_t pos) {
+        if (name == "rPr") in_properties = false;
+        if (name != "r") return;
+        if (pos > current.start && (current.size || current.flags || current.color || !current.face.empty())) {
+            current.end = pos;
+            spans.push_back(std::move(current));
+        }
+        current = {};
+    }
+};
+
+// U records address the displayed text, without cell flags, CRLF padding or
+// the ellipsis appended by the cell length limit.
+void AppendTextRuns(std::wstring& records, size_t row, size_t col, std::wstring_view text,
+                    const std::vector<XlsxTextRun>& spans, bool& truncated) {
+    size_t pos = 0, display = 0;
+    const auto offset = [&](size_t end) {
+        while (pos < end && pos < text.size()) {
+            if (text[pos] != L'\r' || pos + 1 == text.size() || text[pos + 1] != L'\n') ++display;
+            ++pos;
+        }
+        return display;
+    };
+    for (const auto& run : spans) {
+        if (records.size() >= ipc::kPreviewMaxTableChars) { truncated = true; break; }
+        const size_t start = offset(run.start);
+        const size_t end = offset(run.end);
+        if (start >= end) continue;
+        wchar_t header[112];
+        swprintf_s(header, L"U\t%zu\t%zu\t%zu\t%zu\t%u\t%u\t%08X\t",
+                   row, col, start, end - start, run.size, run.flags, run.color);
+        records += header;
+        AppendEscaped(records, run.face);
+        records += L'\n';
+    }
+}
+
 std::wstring BuiltinFormat(unsigned id) {
     switch (id) {
     case 1: return L"0";
@@ -501,14 +597,19 @@ Styles ReadStyles(std::string_view xml, std::string_view theme_xml) {
     if (theme.size() >= 4) { std::swap(theme[0], theme[1]); std::swap(theme[2], theme[3]); }
     Styles styles;
     std::map<unsigned, std::wstring> custom;
+    std::vector<XlsxFormat> fonts;
+    std::vector<XlsxBorder> borders;
+    unsigned edge = 4;
     std::vector<bool> font_bold;
     std::vector<unsigned> font_color;
     std::vector<unsigned> fills;
     bool solid = false, in_fills = false;
     XmlReader x(xml);
-    enum class Section { None, Fonts, CellXfs } section = Section::None;
+    enum class Section { None, Fonts, Borders, CellXfs } section = Section::None;
     bool in_font = false, in_xf = false;
+    size_t tokens = 0;
     for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
+        if ((++tokens & 1023u) == 0 && IsCurrentRequestCancelled()) return {};
         if (k == XmlReader::Kind::Open) {
             const auto n = x.name();
             if (n == "numFmt") {
@@ -524,11 +625,31 @@ Styles ReadStyles(std::string_view xml, std::string_view theme_xml) {
                 fills.back() = ResolveXlsxColor(x, theme);
             } else if (n == "fonts") {
                 section = Section::Fonts;
+            } else if (n == "borders") {
+                section = Section::Borders;
+            } else if (section == Section::Borders && n == "border") {
+                if (borders.size() >= kXlsxStyleCount) { x.SkipElement(); continue; }
+                borders.emplace_back();
+                edge = 4;
+            } else if (section == Section::Borders && !borders.empty()) {
+                if (n == "color" && edge < 4) {
+                    borders.back().colors[edge] = ResolveXlsxColor(x, theme);
+                } else if (n == "left" || n == "top" || n == "right" || n == "bottom") {
+                    edge = n == "left" ? 0u : n == "top" ? 1u : n == "right" ? 2u : 3u;
+                    const auto style = x.Attr("style");
+                    const unsigned line = style.empty() || style == "none" ? 0u :
+                        style == "medium" ? 2u : style == "thick" ? 3u : style == "double" ? 4u :
+                        style == "dotted" || style == "hair" ? 6u : style == "thin" ? 1u : 5u;
+                    borders.back().lines |= line << (edge * 4);
+                    if (x.self_closing()) edge = 4;
+                }
             } else if (n == "cellXfs") {
                 section = Section::CellXfs;
             } else if (n == "cellStyleXfs" || n == "dxfs") {
                 x.SkipElement();
             } else if (section == Section::Fonts && n == "font") {
+                if (fonts.size() >= kXlsxStyleCount) { x.SkipElement(); continue; }
+                fonts.emplace_back();
                 font_bold.push_back(false);
                 font_color.push_back(0);
                 in_font = !x.self_closing();
@@ -537,10 +658,27 @@ Styles ReadStyles(std::string_view xml, std::string_view theme_xml) {
                 if (!font_bold.empty()) font_bold.back() = val.empty() || val == "1" || val == "true";
             } else if (section == Section::Fonts && in_font && n == "color") {
                 if (!font_color.empty()) font_color.back() = ResolveXlsxColor(x, theme);
+            } else if (section == Section::Fonts && in_font) {
+                auto& font = fonts.back();
+                const auto val = x.Attr("val");
+                if (n == "name" && val.size() <= 512) {
+                    font.face = XmlReader::Unescape(XmlReader::Utf8(val));
+                    font.face.resize(SafePrefix(font.face, 63));
+                } else if (n == "sz") {
+                    font.size = PointTenths(val);
+                } else if (val != "0" && val != "false" && val != "none") {
+                    if (n == "i") font.flags |= 1;
+                    else if (n == "u") font.flags |= 2;
+                    else if (n == "strike") font.flags |= 4;
+                }
             } else if (section == Section::CellXfs && n == "xf") {
+                if (styles.rich.size() >= kXlsxStyleCount) { x.SkipElement(); continue; }
                 const unsigned font = ToUnsigned(x.Attr("fontId"));
                 const unsigned fmt = ToUnsigned(x.Attr("numFmtId"));
                 const unsigned fill = ToUnsigned(x.Attr("fillId"));
+                const unsigned border = ToUnsigned(x.Attr("borderId"));
+                styles.rich.push_back(font < fonts.size() ? fonts[font] : XlsxFormat{});
+                if (border < borders.size()) styles.rich.back().border = borders[border];
                 styles.fill.push_back(fill < fills.size() ? fills[fill] : 0);
                 styles.text_color.push_back(font < font_color.size() ? font_color[font] : 0);
                 styles.align.push_back(0);
@@ -550,6 +688,10 @@ Styles ReadStyles(std::string_view xml, std::string_view theme_xml) {
                 in_xf = !x.self_closing();
             } else if (section == Section::CellXfs && in_xf && n == "alignment" && !styles.align.empty()) {
                 const auto h = x.Attr("horizontal");
+                const auto wrap = x.Attr("wrapText"), v = x.Attr("vertical");
+                if (wrap == "1" || wrap == "true") styles.rich.back().flags |= 8;
+                if (v == "top") styles.rich.back().flags |= 16;
+                else if (v == "bottom") styles.rich.back().flags |= 32;
                 if (h == "left") styles.align.back() = 1;
                 else if (h == "center" || h == "centerContinuous") styles.align.back() = 2;
                 else if (h == "right") styles.align.back() = 3;
@@ -558,9 +700,11 @@ Styles ReadStyles(std::string_view xml, std::string_view theme_xml) {
             if (x.name() == "fills") in_fills = false;
             else if (x.name() == "font") in_font = false;
             else if (x.name() == "xf") in_xf = false;
-            else if (x.name() == "fonts" || x.name() == "cellXfs") section = Section::None;
+            else if (x.name() == "fonts" || x.name() == "borders" || x.name() == "cellXfs") section = Section::None;
+            else if (section == Section::Borders && x.name() != "color") edge = 4;
         }
     }
+    styles.theme = std::move(theme);
     return styles;
 }
 
@@ -947,33 +1091,140 @@ bool ReadFileSliceAligned(const std::wstring& path, uint64_t offset, size_t max_
     return true;
 }
 
+// A refill may split any XML token, including an entity, comment or UTF-8
+// sequence. Replay just the unfinished token. Keep offsets instead of views
+// across refills because growing the buffer can move the underlying storage.
+struct XlsxXmlStream {
+    ZipEntryStream zip;
+    std::string buf;
+    bool eof = false, failed = false, cut = false;
+
+    XmlReader::Kind Next(XmlReader& x, ULONGLONG started, uint64_t& total) {
+        const size_t pos = x.position();
+        for (;;) {
+            const auto k = x.Next();
+            if (eof || x.position() < buf.size()) return k;
+            if (buf.size() >= kMaxXlsxEntryBytes) {
+                cut = true;
+                return XmlReader::Kind::End;
+            }
+            // Grow geometrically for a single unusually large token.
+            const size_t old = buf.size();
+            const size_t want = (std::min)(kMaxXlsxEntryBytes - old,
+                                            (std::max)(size_t{65536}, old - pos));
+            buf.resize(old + want);
+            size_t got = 0;
+            if (IsCurrentRequestCancelled() || GetTickCount64() - started >= kXlsxBudgetMs ||
+                !zip.Read(buf.data() + old, want, got)) {
+                failed = true;
+                return XmlReader::Kind::End;
+            }
+            total += got;
+            buf.resize(old + got);
+            if (!got) {
+                eof = true;
+                zip.Close();
+            }
+            x.Rebind(buf, pos);
+        }
+    }
+};
+
+// Keep only the inflated prefix through the highest requested index and a
+// compact index into it. High, sparse references need no UTF-16 conversion
+// for skipped strings. Repeated labels hit a small direct-mapped cache.
+struct XlsxSharedStrings {
+    XlsxXmlStream xml;
+    std::vector<uint32_t> ends;
+    struct Label {
+        size_t key = SIZE_MAX;
+        std::wstring text;
+        std::vector<XlsxTextRun> runs;
+    };
+    std::array<Label, 128> labels;
+    bool exhausted = false;
+
+    bool Get(size_t index, ULONGLONG started, uint64_t& total, std::wstring& out, bool& truncated,
+             const std::vector<unsigned>& theme, const std::vector<XlsxTextRun>*& runs) {
+        if (index >= ends.size() && !exhausted) {
+            XmlReader x(xml.buf);
+            x.Rebind(xml.buf, ends.empty() ? 0 : ends.back());
+            while (index >= ends.size()) {
+                const auto k = xml.Next(x, started, total);
+                if (k == XmlReader::Kind::End) {
+                    exhausted = true;
+                    xml.zip.Close();
+                    if (xml.failed) return false;
+                    break;
+                }
+                if ((k == XmlReader::Kind::Close || (k == XmlReader::Kind::Open && x.self_closing())) &&
+                    x.name() == "si") {
+                    ends.push_back(static_cast<uint32_t>(x.position()));
+                }
+            }
+        }
+        if (index >= ends.size()) {
+            truncated = true;
+            return true;
+        }
+        auto& label = labels[index % labels.size()];
+        if (label.key != index) {
+            const size_t begin = index ? ends[index - 1] : 0;
+            XmlReader x(std::string_view(xml.buf).substr(begin, ends[index] - begin));
+            label.key = index;
+            label.text.clear();
+            XlsxTextRuns parsed;
+            bool in_t = false;
+            for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
+                if (k == XmlReader::Kind::Open) {
+                    if (x.name() == "rPh") x.SkipElement();
+                    else if (x.name() == "t") in_t = !x.self_closing();
+                    else if (x.name() == "rPr" || parsed.in_properties) parsed.Open(x, label.text.size(), theme);
+                } else if (k == XmlReader::Kind::Close) {
+                    if (x.name() == "t") in_t = false;
+                    else parsed.Close(x.name(), label.text.size());
+                } else if (k == XmlReader::Kind::Text && in_t) {
+                    // Keep one extra character so normal cell clipping can signal truncation.
+                    label.text.append(x.Text(), 0, kMaxCellChars + 1 - label.text.size());
+                    if (label.text.size() > kMaxCellChars) {
+                        parsed.Close("r", label.text.size());
+                        break;
+                    }
+                }
+            }
+            label.runs = std::move(parsed.spans);
+        }
+        if (!label.runs.empty()) runs = &label.runs;
+        out = label.text;
+        return true;
+    }
+};
+
 struct XlsxStreamSession {
     std::wstring path;
-    TableFileStamp stamp{};
+    PreviewFileStamp stamp{};
     uint32_t sheet_index = 0;
     uint32_t next_chunk = 0;
-    ZipEntryStream stream;
-    std::string buf;
-    bool eof = false;
+    XlsxXmlStream sheet;
+    std::array<unsigned, kMaxColumns> column_styles{};
     bool past_sheet_data = false;
     Styles styles;
     std::string shared_part;
-    std::optional<std::vector<std::wstring>> shared;
+    std::optional<XlsxSharedStrings> shared;
     bool date1904 = false;
     SharedFormulas formulas;
     size_t columns = 0;
     size_t next_abs_row = 0;
     uint64_t total_read = 0;
     bool active = false;
+    unsigned request_depth = 0;
 
-    void Reset() {
-        stream.Close();
-        buf.clear();
-        buf.shrink_to_fit();
-        shared.reset();
+    void Reset(bool keep_shared = false) {
+        sheet = {};
+        column_styles.fill(0);
+        if (!keep_shared) shared.reset();
         styles = {};
         formulas = {};
-        eof = false;
         past_sheet_data = false;
         columns = 0;
         next_abs_row = 0;
@@ -982,124 +1233,113 @@ struct XlsxStreamSession {
         active = false;
     }
 
-    const std::vector<std::wstring>* GetShared(ULONGLONG started) {
+    bool GetShared(size_t index, ULONGLONG started, std::wstring& out, bool& truncated,
+                   const std::vector<XlsxTextRun>*& runs) {
         if (!shared) {
-            std::string xml;
             shared.emplace();
-            if (ReadPart(path, shared_part, xml, nullptr, total_read)) *shared = ReadSharedStrings(xml);
-            if (GetTickCount64() - started >= kXlsxBudgetMs) return nullptr;
+            shared->exhausted = !shared->xml.zip.Open(path, shared_part);
         }
-        return &*shared;
+        return shared->Get(index, started, total_read, out, truncated, styles.theme, runs);
     }
 };
-XlsxStreamSession g_xlsx_stream;
+thread_local XlsxStreamSession g_xlsx_stream;
+
+// Replaying a continuation can call MakeXlsxTable inside the same request.
+// Keep both readers live during replay, but never hold the workbook between
+// requests, even when a sheet switch retains the shared-string index.
+struct XlsxRequestScope {
+    XlsxRequestScope() noexcept { ++g_xlsx_stream.request_depth; }
+    XlsxRequestScope(const XlsxRequestScope&) = delete;
+    XlsxRequestScope& operator=(const XlsxRequestScope&) = delete;
+    ~XlsxRequestScope() noexcept {
+        if (--g_xlsx_stream.request_depth) return;
+        g_xlsx_stream.sheet.zip.Pause();
+        if (g_xlsx_stream.shared) g_xlsx_stream.shared->xml.zip.Pause();
+    }
+};
 
 bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULONGLONG started,
-                    std::vector<Row>& rows, SheetExtras& extras, bool& has_more, bool& truncated) {
+                    std::vector<Row>& rows, SheetExtras& extras, bool& has_more, bool& truncated,
+                    size_t payload_space = ipc::kPreviewMaxTableChars) {
     rows.clear();
     extras = {};
     has_more = false;
-    std::vector<char> io_buf(64u * 1024u);
-    size_t rows_found = 0;
-    size_t scan_pos = 0;
-    size_t cut_pos = 0;
-
-    // Pull chunks from ZipEntryStream until we have max_rows complete </row> elements or EOF.
-    while (!s.eof) {
-        while (rows_found < max_rows) {
-            const size_t found = s.buf.find("</row>", scan_pos);
-            if (found == std::string::npos) break;
-            ++rows_found;
-            cut_pos = found + 6;
-            scan_pos = cut_pos;
-        }
-        if (rows_found >= max_rows) break;
-        // Also stop scanning early if we already hit </sheetData> and just want merges up to EOF.
-        size_t got = 0;
-        if (!s.stream.Read(io_buf.data(), io_buf.size(), got)) return false;
-        if (got == 0) {
-            s.eof = true;
-            cut_pos = s.buf.size();
-            break;
-        }
-        s.total_read += got;
-        s.buf.append(io_buf.data(), got);
-        // Guard against a corrupt huge XML with zero </row> tags.
-        if (s.buf.size() > kMaxXlsxEntryBytes) {
-            truncated = true;
-            s.eof = true;
-            cut_pos = s.buf.size();
-            break;
-        }
-    }
-    if (s.eof) {
-        cut_pos = s.buf.size();
-    } else if (rows_found >= max_rows) {
-        // Peek one tiny check: if remaining buffer has </sheetData> with no more <row>, finish to EOF.
-        const size_t next_row = s.buf.find("<row", cut_pos);
-        const size_t end_data = s.buf.find("</sheetData>", cut_pos);
-        if (end_data != std::string::npos && (next_row == std::string::npos || end_data < next_row)) {
-            while (!s.eof && s.buf.size() < kMaxXlsxEntryBytes) {
-                size_t got = 0;
-                if (!s.stream.Read(io_buf.data(), io_buf.size(), got) || got == 0) { s.eof = true; break; }
-                s.total_read += got;
-                s.buf.append(io_buf.data(), got);
-            }
-            cut_pos = s.buf.size();
-            s.eof = true;
-        } else {
-            has_more = true;
-        }
-    }
-
-    const std::string_view fragment(s.buf.data(), cut_pos);
-    XmlReader x(fragment);
+    XmlReader x(s.sheet.buf);
+    size_t cut_pos = 0, row_start = 0, rows_seen = 0, start_attrs = 0;
+    size_t row_chars = 0, content_chars = 0;
+    const size_t base_row = s.next_abs_row;
+    Row row;
+    std::vector<uint16_t> row_formats;
+    std::vector<bool> defined(s.styles.rich.size(), false);
+    if (!s.styles.rich.empty() && s.styles.rich.front() != XlsxFormat{})
+        AppendXlsxFormat(extras.xlsx_formats, 0, s.styles.rich.front());
+    unsigned row_height = 0, row_style = 0;
     size_t abs_row = s.next_abs_row;
     size_t rel_row = 0;
     size_t next_col = 0;
     bool in_row = false, in_cell = false, in_value = false, in_inline = false, in_t = false;
     bool in_cols = false, in_merges = false;
-    std::string type;
+    bool in_phonetic = false;
+    enum class CellType { Number, Text, Shared, Boolean };
+    CellType type = CellType::Number;
     unsigned style = 0;
     size_t col = 0;
-    std::wstring value, formula;
+    std::wstring value, formula, row_runs;
+    std::optional<XlsxTextRuns> inline_runs;
     bool in_formula = false, formula_shared = false;
     unsigned formula_group = 0;
 
     auto store = [&] {
         if (col >= kMaxColumns) { truncated = true; return true; }
         std::wstring text;
+        const std::vector<XlsxTextRun>* runs = nullptr;
         if (value.empty() && !formula.empty()) {
             text = L"=" + formula;
-        } else if (type == "s") {
+        } else if (type == CellType::Shared && !value.empty()) {
             unsigned idx = 0;
             for (const wchar_t ch : value) {
                 if (ch < L'0' || ch > L'9' || idx > 100000000u) break;
                 idx = idx * 10 + static_cast<unsigned>(ch - L'0');
             }
-            const auto* shared = s.GetShared(started);
-            if (!shared) return false;
-            if (idx < shared->size()) text = (*shared)[idx];
-        } else if (type == "b") {
+            if (!s.GetShared(idx, started, text, truncated, runs)) return false;
+        } else if (type == CellType::Boolean && !value.empty()) {
             text = value == L"1" ? L"TRUE" : L"FALSE";
-        } else if (type == "str" || type == "inlineStr" || type == "e") {
-            text = value;
+        } else if (type == CellType::Text) {
+            text = std::move(value);
+            if (inline_runs) runs = &inline_runs->spans;
         } else if (!value.empty()) {
-            text = FormatNumber(value, style < s.styles.format.size() ? s.styles.format[style] : std::wstring(), s.date1904);
+            static const std::wstring general;
+            const auto& format = style < s.styles.format.size() ? s.styles.format[style] : general;
+            // General uses %.15g. A canonical integer up to 15 digits is already in that form.
+            if (format.empty() && value.size() <= 15 && (value.size() == 1 || value[0] != L'0') &&
+                std::all_of(value.begin(), value.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; })) {
+                text = std::move(value);
+            } else {
+                text = FormatNumber(value, format, s.date1904);
+            }
         }
+        if (runs && !runs->empty())
+            AppendTextRuns(row_runs, rel_row, col, std::wstring_view(text).substr(0, SafePrefix(text, kMaxCellChars)),
+                           *runs, truncated);
         if (text.size() > kMaxCellChars) {
             text.resize(SafePrefix(text, kMaxCellChars)); text += L'\x2026'; truncated = true;
         }
         const unsigned fill = style < s.styles.fill.size() ? s.styles.fill[style] : 0;
-        if (text.empty() && !fill) return true;
-        const size_t target_row = first_batch ? abs_row : rel_row;
-        if (first_batch && target_row >= kMaxRows) { truncated = true; return true; }
-        if (rows.size() <= target_row) rows.resize(target_row + 1);
-        Row& row = rows[target_row];
+        const auto* rich = style < s.styles.rich.size() ? &s.styles.rich[style] : nullptr;
+        if (text.empty() && !fill && (!rich || !rich->border.lines)) return true;
+        if (rich && style && *rich != s.styles.rich.front()) {
+            if (row_formats.size() <= col) row_formats.resize(col + 1);
+            row_formats[col] = static_cast<uint16_t>(style);
+        }
         if (row.size() <= col) row.resize(col + 1);
         const bool bold = style < s.styles.bold.size() && s.styles.bold[style];
-        row[col] = bold ? std::wstring(1, L'\x0001') + text : text;
+        row_chars += text.size() + (bold ? 2u : 0u);
+        for (const wchar_t c : text) {
+            if (c == L'\\' || c == L'\t' || c == L'\n' || c == L'\r' || c == L'\x0001') ++row_chars;
+        }
+        row[col] = bold ? std::wstring(1, L'\x0001') + text : std::move(text);
         if (fill) {
+            row_chars += 24;  // F record
             wchar_t color[9];
             swprintf_s(color, L"%08X", fill);
             row[col] = std::wstring(1, L'\x0002') + color + row[col];
@@ -1107,13 +1347,69 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
         const unsigned tcolor = style < s.styles.text_color.size() ? s.styles.text_color[style] : 0;
         const uint8_t align = style < s.styles.align.size() ? s.styles.align[style] : 0;
         if ((tcolor || align) && extras.cell_attrs.size() < 20000u) {
-            extras.cell_attrs.push_back({target_row, col, tcolor, align});
+            extras.cell_attrs.push_back({rel_row, col, tcolor, align});
+            row_chars += (tcolor ? 24u : 0u) + (align ? 16u : 0u);
         }
-        s.columns = (std::max)(s.columns, col + 1);
         return true;
     };
 
-    for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
+    auto required = [&](size_t n, size_t columns, size_t chars) {
+        return 512 + extras.col_widths.size() * 16 + n * (columns + 2) + chars + extras.xlsx_formats.size();
+    };
+    auto fits = [&](size_t n, size_t columns, size_t chars) {
+        return required(n, columns, chars) <= payload_space;
+    };
+    // Advance only after a complete row and its style records fit the outgoing
+    // payload. Retain an overflowing row's XML for the following chunk.
+    auto finish_row = [&] {
+        auto& formats = extras.xlsx_formats;
+        const size_t mark = formats.size();
+        if (row_height)
+            formats += L"D\t" + std::to_wstring(rel_row) + L'\t' + std::to_wstring(row_height) + L'\n';
+        // Adjacent cells using the same XF share one range on the wire.
+        for (size_t c = 0; c < row_formats.size();) {
+            const unsigned id = row_formats[c];
+            const size_t first = c++;
+            if (!id) continue;
+            if (!defined[id]) {
+                AppendXlsxFormat(formats, id, s.styles.rich[id]);
+                defined[id] = true;
+            }
+            while (c < row_formats.size() && row_formats[c] == id) ++c;
+            formats += L"B\t" + std::to_wstring(rel_row) + L'\t' + std::to_wstring(first) + L'\t' +
+                       std::to_wstring(c - 1) + L'\t' + std::to_wstring(id) + L'\n';
+        }
+        const size_t columns = (std::max)(s.columns, row.size());
+        const size_t base = required(rel_row + 1, columns, content_chars + row_chars);
+        if (base + row_runs.size() > payload_space && rows.empty() && base <= payload_space) {
+            // A single exceptionally rich row can exceed an entire IPC packet.
+            // Preserve its text and keep as many complete runs as fit.
+            const auto last = base == payload_space ? std::wstring::npos :
+                              row_runs.rfind(L'\n', payload_space - base - 1);
+            row_runs.resize(last == std::wstring::npos ? 0 : last + 1);
+            truncated = true;
+        }
+        if (base + row_runs.size() > payload_space) {
+            formats.resize(mark);
+            extras.cell_attrs.resize(start_attrs);
+            cut_pos = row_start;
+            has_more = true;
+            return false;
+        }
+        if (!row_runs.empty()) formats += row_runs;
+        rows.resize(rel_row + 1);
+        rows.back() = std::move(row);
+        content_chars += row_chars;
+        s.columns = columns;
+        s.next_abs_row = abs_row + 1;
+        ++rows_seen;
+        return true;
+    };
+
+    for (;;) {
+        const size_t before = x.position();
+        const auto k = s.sheet.Next(x, started, s.total_read);
+        if (k == XmlReader::Kind::End) break;
         if (k == XmlReader::Kind::Open) {
             const auto n = x.name();
             if (first_batch && n == "pane" && !s.past_sheet_data && x.Attr("state") == "frozen") {
@@ -1124,6 +1420,10 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
             } else if (first_batch && in_cols && n == "col") {
                 const unsigned cmin = ToUnsigned(x.Attr("min"));
                 const unsigned cmax = ToUnsigned(x.Attr("max"));
+                if (cmin && cmin <= cmax && cmin <= kMaxColumns && !x.Attr("style").empty()) {
+                    const unsigned xf = ToUnsigned(x.Attr("style"));
+                    for (size_t c = cmin - 1; c < cmax && c < kMaxColumns; ++c) s.column_styles[c] = xf;
+                }
                 const std::string wtext(x.Attr("width"));
                 const double w = wtext.empty() ? 0.0 : std::strtod(wtext.c_str(), nullptr);
                 if (cmin >= 1 && cmax >= cmin && w > 0.5 && w <= 255.0) {
@@ -1146,19 +1446,51 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
                 }
             } else if (!s.past_sheet_data && n == "row") {
                 const unsigned r = ToUnsigned(x.Attr("r"));
-                abs_row = r ? static_cast<size_t>(r - 1) : (in_row ? abs_row + 1 : s.next_abs_row);
+                abs_row = r ? static_cast<size_t>(r - 1) : s.next_abs_row;
+                if (abs_row < s.next_abs_row || abs_row >= 1048576u) {
+                    truncated = true;
+                    in_row = false;
+                    continue;
+                }
+                rel_row = abs_row - base_row;
+                if (rel_row >= max_rows) {
+                    // A missing run of row numbers represents empty rows.
+                    if (fits(max_rows, (std::max)(s.columns, size_t{1}), content_chars)) {
+                        rows.resize(max_rows);
+                        s.next_abs_row = base_row + max_rows;
+                    }
+                    cut_pos = before;
+                    has_more = true;
+                    break;
+                }
+                if ((rows_seen & 63u) == 0 &&
+                    (IsCurrentRequestCancelled() || GetTickCount64() - started >= kXlsxBudgetMs)) return false;
+                row_start = before;
+                row_chars = 0;
+                start_attrs = extras.cell_attrs.size();
+                row.clear();
+                row_formats.clear();
+                row_runs.clear();
+                row_height = PointTenths(x.Attr("ht"));
+                row_style = ToUnsigned(x.Attr("s"));
                 in_row = !x.self_closing();
                 next_col = 0;
-                if (!first_batch) rel_row = rows.size();
+                if (!in_row && !finish_row()) break;
             } else if (!s.past_sheet_data && n == "c" && in_row) {
                 const auto ref = x.Attr("r");
                 const size_t parsed = ref.empty() ? static_cast<size_t>(-1) : ColumnIndex(ref);
                 col = parsed == static_cast<size_t>(-1) ? next_col : parsed;
                 next_col = col + 1;
-                type = std::string(x.Attr("t"));
-                style = ToUnsigned(x.Attr("s"));
+                const auto t = x.Attr("t");
+                type = t == "s" ? CellType::Shared : t == "b" ? CellType::Boolean :
+                       (t == "str" || t == "inlineStr" || t == "d" || t == "e") ?
+                       CellType::Text : CellType::Number;
+                const auto xf = x.Attr("s");
+                style = !xf.empty() ? ToUnsigned(xf) :
+                        row_style || col >= kMaxColumns ? row_style : s.column_styles[col];
                 value.clear();
                 formula.clear();
+                inline_runs.reset();
                 in_cell = !x.self_closing();
                 if (!in_cell) { value.clear(); if (!store()) return false; }
             } else if (in_cell && n == "v") {
@@ -1168,7 +1500,10 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
             } else if (in_inline && n == "t") {
                 in_t = !x.self_closing();
             } else if (in_inline && n == "rPh") {
-                x.SkipElement();
+                in_phonetic = !x.self_closing();
+            } else if (in_inline && !in_phonetic && (n == "rPr" || (inline_runs && inline_runs->in_properties))) {
+                if (!inline_runs) inline_runs.emplace();
+                inline_runs->Open(x, value.size(), s.styles.theme);
             } else if (in_cell && n == "f") {
                 formula_shared = x.Attr("t") == "shared" && !x.Attr("si").empty();
                 formula_group = ToUnsigned(x.Attr("si"));
@@ -1191,28 +1526,38 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
             }
             else if (n == "is") in_inline = false;
             else if (n == "t") in_t = false;
-            else if (n == "row") {
+            else if (n == "rPh") in_phonetic = false;
+            else if (in_inline && inline_runs && !in_phonetic) inline_runs->Close(n, value.size());
+            else if (n == "row" && in_row) {
                 in_row = false;
-                s.next_abs_row = abs_row + 1;
+                if (!finish_row()) break;
             }
             else if (n == "sheetData") s.past_sheet_data = true;
         } else if (k == XmlReader::Kind::Text && !s.past_sheet_data) {
-            if (in_value || (in_inline && in_t)) value += x.Text();
+            if (in_value || (in_inline && in_t && !in_phonetic)) {
+                if (value.empty()) value = x.Text();
+                else value += x.Text();
+            }
             else if (in_formula) formula += x.Text();
         }
     }
 
-    s.buf.erase(0, cut_pos);
-    while (!rows.empty() && rows.back().empty()) rows.pop_back();
+    if (s.sheet.failed) return false;
+    if (s.sheet.cut) truncated = true;
+    if (has_more) {
+        s.sheet.buf.erase(0, cut_pos);
+        if (!s.columns && !rows.empty()) s.columns = 1;
+    } else {
+        while (!rows.empty() && rows.back().empty()) rows.pop_back();
+        s.sheet.zip.Close();
+    }
     if (first_batch) {
         for (const auto& m : extras.merges) {
-            if (m.r0 < rows.size() && m.c1 + 1 > s.columns)
-                s.columns = (std::min)(kMaxColumns, m.c1 + 1);
+            if (m.r0 < rows.size() && m.c1 + 1 > s.columns) {
+                if (fits(rows.size(), m.c1 + 1, content_chars)) s.columns = m.c1 + 1;
+                else truncated = true;
+            }
         }
-    }
-    if (s.eof) {
-        s.stream.Close();
-        has_more = false;
     }
     return true;
 }
@@ -1355,9 +1700,16 @@ bool MakeCsvTableChunk(const std::wstring& path, std::wstring_view extension, st
 
 bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                    uint32_t sheet_index) {
+    const XlsxRequestScope request;
     payload.clear();
     bytes_read = 0;
     const ULONGLONG started = GetTickCount64();
+    const auto stamp = ReadPreviewFileStamp(path);
+    g_xlsx_stream.Reset(stamp.valid && g_xlsx_stream.path == path && g_xlsx_stream.stamp == stamp);
+    if (IsCurrentRequestCancelled()) {
+        g_xlsx_stream.Reset();
+        return false;
+    }
     uint64_t total = 0;
     std::string workbook, rels, styles_xml;
     // Parts are found through relationships: not every generator names the
@@ -1391,6 +1743,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
     {
         XmlReader x(rels);
         for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
+            if (IsCurrentRequestCancelled()) { g_xlsx_stream.Reset(); return false; }
             if (k != XmlReader::Kind::Open || x.name() != "Relationship") continue;
             const std::string target = ResolvePartTarget(workbook_part, x.Attr("Target"));
             const auto type = x.Attr("Type");
@@ -1408,6 +1761,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
     {
         XmlReader x(workbook);
         for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
+            if (IsCurrentRequestCancelled()) { g_xlsx_stream.Reset(); return false; }
             if (k != XmlReader::Kind::Open) continue;
             if (x.name() == "workbookPr") {
                 const auto value = x.Attr("date1904");
@@ -1456,21 +1810,20 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
         else if (GetTickCount64() - started >= kXlsxBudgetMs) reason = L"time-limit";
         else if (payload.size() + metadata_chars + 512 >= ipc::kPreviewMaxTableChars) reason = L"payload-limit";
         else {
-            // Stream the selected worksheet incrementally so huge workbooks render
-            // their first 1,000 rows in milliseconds and resume seamlessly on scroll.
-            g_xlsx_stream.Reset();
+            if (g_xlsx_stream.shared_part != shared_part) g_xlsx_stream.shared.reset();
             g_xlsx_stream.path = path;
-            GetTableFileStamp(path, g_xlsx_stream.stamp);
+            g_xlsx_stream.stamp = stamp;
             g_xlsx_stream.sheet_index = sheet_index;
             g_xlsx_stream.next_chunk = 1;
-            g_xlsx_stream.styles = styles;
+            g_xlsx_stream.styles = std::move(styles);
             g_xlsx_stream.shared_part = shared_part;
             g_xlsx_stream.date1904 = date1904;
             g_xlsx_stream.total_read = total;
-            if (g_xlsx_stream.stream.Open(path, sheet.part)) {
+            if (g_xlsx_stream.sheet.zip.Open(path, sheet.part)) {
                 bool has_more = false;
                 if (ParseXlsxBatch(g_xlsx_stream, true, kXlsxStreamBatchRows, started,
-                                   rows, extras, has_more, truncated)) {
+                                   rows, extras, has_more, truncated,
+                                   ipc::kPreviewMaxTableChars - payload.size() - metadata_chars - 128)) {
                     read = true;
                     columns = g_xlsx_stream.columns;
                     total = g_xlsx_stream.total_read;
@@ -1486,7 +1839,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
                     rows.clear();
                     extras = {};
                     columns = 0;
-                    reason = L"time-limit";
+                    reason = GetTickCount64() - started >= kXlsxBudgetMs ? L"time-limit" : L"read-failed";
                 }
             } else {
                 reason = L"read-failed";
@@ -1497,6 +1850,11 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
                     truncated || cut || (!read && reason != L"not-loaded"), reason, false,
                     ipc::kPreviewMaxTableChars - metadata_chars - 128, read ? &extras : nullptr);
     }
+    if (IsCurrentRequestCancelled() || (stamp.valid && ReadPreviewFileStamp(path) != stamp)) {
+        g_xlsx_stream.Reset();
+        payload.clear();
+        return false;
+    }
     payload += L"W\t" + std::to_wstring(total_sheets) + L'\t' + std::to_wstring(loaded) +
                L'\t' + std::to_wstring(sheet_index) + L'\n';
     bytes_read = static_cast<uint32_t>((std::min)(total, uint64_t{0xFFFFFFFFu}));
@@ -1505,19 +1863,24 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
 
 bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                         bool& truncated, uint32_t sheet_index, uint32_t chunk_index) {
+    const XlsxRequestScope request;
     payload.clear();
     bytes_read = 0;
     truncated = false;
     if (chunk_index == 0) return false;
-    TableFileStamp stamp{};
-    if (!GetTableFileStamp(path, stamp)) return false;
+    const auto stamp = ReadPreviewFileStamp(path);
+    if (IsCurrentRequestCancelled() || !stamp.valid) {
+        g_xlsx_stream.Reset();
+        return false;
+    }
     if (!g_xlsx_stream.active || g_xlsx_stream.path != path || !(g_xlsx_stream.stamp == stamp) ||
         g_xlsx_stream.sheet_index != sheet_index || g_xlsx_stream.next_chunk != chunk_index) {
         // Re-open and advance cleanly if session was evicted or host restarted.
         std::wstring ignored;
         uint32_t b = 0;
         if (!MakeXlsxTable(path, ignored, b, sheet_index)) return false;
-        if (!g_xlsx_stream.active || g_xlsx_stream.next_chunk > chunk_index) return false;
+        if (!g_xlsx_stream.active || g_xlsx_stream.next_chunk > chunk_index ||
+            g_xlsx_stream.stamp != stamp) return false;
         const ULONGLONG started = GetTickCount64();
         while (g_xlsx_stream.active && g_xlsx_stream.next_chunk < chunk_index) {
             std::vector<Row> skip_rows;
@@ -1543,7 +1906,8 @@ bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_
     bool has_more = false;
     bool cell_cut = false;
     if (!ParseXlsxBatch(g_xlsx_stream, false, kXlsxStreamBatchRows, started,
-                        rows, extras, has_more, cell_cut)) {
+                        rows, extras, has_more, cell_cut) || IsCurrentRequestCancelled() ||
+        ReadPreviewFileStamp(path) != stamp) {
         g_xlsx_stream.Reset();
         return false;
     }
@@ -1574,6 +1938,7 @@ bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_
         if (body.size() + 512 > limit) { body.resize(mark); has_more = true; break; }
         ++written;
     }
+    body += extras.xlsx_formats;
     for (const auto& attr : extras.cell_attrs) {
         if (attr.row >= written || attr.col >= cols) continue;
         if (attr.text_color) {
@@ -1590,6 +1955,10 @@ bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_
             if (body.size() + rec.size() + 256 > limit) break;
             body += rec;
         }
+    }
+    if (IsCurrentRequestCancelled()) {
+        g_xlsx_stream.Reset();
+        return false;
     }
     truncated = has_more;
     bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(total, 0xFFFFFFFFull));

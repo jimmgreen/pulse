@@ -432,6 +432,16 @@ pub unsafe extern "C" fn pulse_unzip_stream_read(
 }
 
 /// # Safety
+/// The caller must validate archive identity before resuming a paused stream.
+/// `stream` is null or an exclusively held live stream from `pulse_unzip_stream_open`.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_stream_pause(stream: *mut PulseUnzipStream) {
+    if let Some(s) = stream.as_mut() {
+        s.0.pause();
+    }
+}
+
+/// # Safety
 /// `stream` is null or from `pulse_unzip_stream_open`, closed once.
 #[no_mangle]
 pub unsafe extern "C" fn pulse_unzip_stream_close(stream: *mut PulseUnzipStream) {

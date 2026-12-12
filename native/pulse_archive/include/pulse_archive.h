@@ -160,6 +160,8 @@ uint32_t pulse_unzip_read_member(const PulseUnzip* archive, size_t index, size_t
 typedef struct PulseUnzipStream PulseUnzipStream;
 uint32_t pulse_unzip_stream_open(const PulseUnzip* archive, size_t index, PulseUnzipStream** stream);
 uint32_t pulse_unzip_stream_read(PulseUnzipStream* stream, uint8_t* buffer, size_t capacity, size_t* bytes_read);
+// Release the file handle. Callers must check the archive identity before the next read.
+void pulse_unzip_stream_pause(PulseUnzipStream* stream);
 void pulse_unzip_stream_close(PulseUnzipStream* stream);
 
 // ---- tar and tar.gz (ABI 6) ------------------------------------------------

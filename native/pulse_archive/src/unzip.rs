@@ -637,7 +637,8 @@ impl Archive {
 }
 
 pub struct MemberStream {
-    source: File,
+    source: Option<File>,
+    path: Vec<u16>,
     data_at: u64,
     method: u16,
     expected_size: u64,
@@ -668,7 +669,8 @@ impl MemberStream {
             (vec![0u8; 64 * 1024], Some(Decompress::new(false)))
         };
         Ok(Self {
-            source,
+            source: Some(source),
+            path: archive.path.clone(),
             data_at,
             method,
             expected_size,
@@ -686,6 +688,19 @@ impl MemberStream {
         })
     }
 
+    // A preview cursor can stay idle for minutes while an editor saves a replacement.
+    // Preserve the compressed input and decoder, reopening only on a physical read.
+    pub fn pause(&mut self) {
+        self.source = None;
+    }
+
+    fn source_for_read<'a>(slot: &'a mut Option<File>, path: &[u16]) -> Result<&'a File, u32> {
+        if slot.is_none() {
+            *slot = Some(open_archive(path).map_err(|e| os_error(&e))?);
+        }
+        slot.as_ref().ok_or_else(bad)
+    }
+
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, u32> {
         if buf.is_empty() || self.eof {
             return Ok(0);
@@ -699,7 +714,8 @@ impl MemberStream {
                 return Ok(0);
             }
             let n = (self.expected_size - self.pos).min(buf.len() as u64) as usize;
-            read_exact_at(&self.source, &mut buf[..n], self.data_at + self.pos).map_err(|e| os_error(&e))?;
+            let source = Self::source_for_read(&mut self.source, &self.path)?;
+            read_exact_at(source, &mut buf[..n], self.data_at + self.pos).map_err(|e| os_error(&e))?;
             self.crc.update(&buf[..n]);
             self.pos += n as u64;
             self.written += n as u64;
@@ -715,7 +731,8 @@ impl MemberStream {
         loop {
             if self.have == 0 && self.fed < self.compressed_size {
                 let n = (self.compressed_size - self.fed).min(self.input.len() as u64) as usize;
-                read_exact_at(&self.source, &mut self.input[..n], self.data_at + self.fed).map_err(|e| os_error(&e))?;
+                let source = Self::source_for_read(&mut self.source, &self.path)?;
+                read_exact_at(source, &mut self.input[..n], self.data_at + self.fed).map_err(|e| os_error(&e))?;
                 self.fed += n as u64;
                 self.have = n;
                 self.start = 0;

@@ -10,6 +10,11 @@
 //   C \t level \t section \t block \t title
 //                             table of contents entry: section index and the
 //                             block (within that section) it points at
+//   B optional suffix: \t alignment (0 default, 1 center, 2 right, 3 justify,
+//                        4 left) \t background (RRGGBB)
+//   Runs: start,length,flags[,target[,color,highlight,half_points,font]].
+//   Colors are RRGGBB or empty. Font uses target escaping. Preserve empty
+//   fields within a suffix and omit the entire suffix for unstyled records.
 #pragma once
 
 #include <cstdint>
@@ -27,8 +32,22 @@ enum : unsigned {
 
 void AppendPayloadField(std::wstring& out, std::wstring_view text);  // escapes \ tab newline
 
+constexpr uint32_t kDocNoColor = 0xffffffffu;
+
+struct DocTextStyle {
+    uint32_t color = kDocNoColor, highlight = kDocNoColor;
+    int half_points = 0;
+    std::wstring font;
+
+    bool empty() const noexcept {
+        return color > 0xffffff && highlight > 0xffffff && !half_points && font.empty();
+    }
+    bool operator==(const DocTextStyle&) const = default;
+};
+
 class DocPayload {
 public:
+    static constexpr size_t kMaxBlockChars = 200000;
     explicit DocPayload(size_t limit);
 
     bool full() const noexcept { return full_ || text_truncated_; }
@@ -41,8 +60,9 @@ public:
     // Leaf block: Begin, any number of Text runs, End. End drops blocks with
     // no text unless keep_empty (table cells).
     void Begin(wchar_t kind, std::wstring arg = {}, int quote = 0, int indent = 0,
-               std::wstring marker = {});
-    void Text(std::wstring_view text, unsigned flags = 0, const std::wstring& target = {});
+               std::wstring marker = {}, int alignment = 0, uint32_t background = kDocNoColor);
+    void Text(std::wstring_view text, unsigned flags = 0, const std::wstring& target = {},
+              const DocTextStyle& style = {});
     bool open() const noexcept { return open_; }
     const std::wstring& text() const noexcept { return text_; }
     void End(bool keep_empty = false);
@@ -55,7 +75,7 @@ public:
     void TableEnd();
 
 private:
-    struct Run { size_t start, length; unsigned flags; std::wstring target; };
+    struct Run { size_t start, length; unsigned flags; std::wstring target; DocTextStyle style; };
     std::wstring out_;
     size_t limit_;
     bool full_ = false;
@@ -64,7 +84,8 @@ private:
     bool open_ = false;
     wchar_t kind_ = L'p';
     std::wstring arg_, marker_, text_;
-    int quote_ = 0, indent_ = 0;
+    int quote_ = 0, indent_ = 0, alignment_ = 0;
+    uint32_t background_ = kDocNoColor;
     std::vector<Run> runs_;
 };
 
@@ -75,7 +96,9 @@ class PreviewImageCache {
 public:
     // extension with the dot (".png"); empty result on failure or past the
     // per-document budget.
-    std::wstring Store(const std::vector<unsigned char>& bytes, std::wstring_view extension);
+    // Only a locally rendered PNG canvas may use the independent canvas budget.
+    std::wstring Store(const std::vector<unsigned char>& bytes, std::wstring_view extension,
+                       bool rendered_canvas = false);
     std::wstring StoreBase64(const std::wstring& data, std::wstring_view extension);
     std::wstring StoreText(const std::wstring& text, std::wstring_view extension);  // as UTF-8
 
@@ -84,6 +107,8 @@ private:
     bool tried_ = false;
     std::wstring dir_;
     size_t stored_bytes_ = 0, stored_count_ = 0;
+    std::wstring first_canvas_;
+    size_t new_canvas_bytes_ = 0, new_canvas_count_ = 0;
 };
 
 // Small tolerant pull parser for XML and XHTML parts. Names are local (prefix

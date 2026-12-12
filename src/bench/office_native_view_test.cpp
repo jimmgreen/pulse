@@ -2,6 +2,8 @@
 #include "preview_host_client.h"
 #include "../common/office_preview_policy.h"
 #include "../ui/markdown_view.h"
+#include "../ui/thumbnail_cache.h"
+#include "../common/presentation_canvas.h"
 #include "../ui/ui_compositor.h"
 #include <wincodec.h>
 #include <filesystem>
@@ -80,9 +82,58 @@ static bool FirstDraw(pulse_test::Host& host, pulse::ui::Compositor& comp, ID2D1
     return SavePng(dc, bitmap, root / L"first-draw.png");
 }
 
+namespace pulse::ui {
+struct ThumbnailCacheTestAccess {
+    static void TraceSlide(const MarkdownView& view, ThumbnailCache& cache) {
+        if (view.blocks_.empty()) { printf("no blocks\n"); return; }
+        const auto& b = view.blocks_.front();
+        printf("section=%d blocks=%zu image=%d metadata=%d width=%.0f height=%.0f aspect=%.2f path=%ls\n",
+               view.section_, view.blocks_.size(), b.image, b.image_metadata_ready, b.w, b.h, b.image_aspect, b.image_path.c_str());
+        if (!view.sections_.empty()) printf("pending canvas=%ls\n", view.sections_.front().pending_canvas.c_str());
+        std::lock_guard lock(cache.mutex_);
+        printf("queued=%zu pending=%zu items=%zu\n", cache.queue_.size(), cache.pending_.size(), cache.items_.size());
+        for (auto& [key, item] : cache.items_) {
+            printf("key=%ls pixels=%zu bitmap=%d %ux%u failed=%d error=%ls\n", key.c_str(), item.pixels.size(),
+                   item.bitmap.get() != nullptr, item.w, item.h, item.failed, item.error.c_str());
+        }
+    }
+    static bool Showing(const MarkdownView& view, const std::wstring& file) {
+        return !file.empty() && !view.blocks_.empty() && !view.blocks_.front().runs.empty() &&
+            view.blocks_.front().runs.front().target == file && view.blocks_.front().w > 2048.0f;
+    }
+    static bool VisibleText(const MarkdownView& view, std::wstring_view marker = {}) {
+        const float bottom = view.scroll_ + view.view_.bottom - view.view_.top;
+        bool found = false;
+        for (const auto& b : view.blocks_) {
+            if (b.image || b.text.empty() || b.box_bottom <= view.scroll_ || b.box_top >= bottom) continue;
+            DWRITE_TEXT_METRICS m{};
+            if (!b.layout || FAILED(b.layout->GetMetrics(&m)) || m.height > b.h + 0.5f) return false;
+            const auto pos = b.text.find(marker);
+            if (pos == std::wstring::npos) continue;
+            FLOAT x = 0, y = 0;
+            DWRITE_HIT_TEST_METRICS hit{};
+            if (FAILED(b.layout->HitTestTextPosition(static_cast<UINT32>(pos), FALSE, &x, &y, &hit))) return false;
+            if (marker.empty() || (b.y + y + hit.height > view.scroll_ && b.y + y < bottom)) found = true;
+        }
+        return found;
+    }
+    static bool HasLogo(const MarkdownView& view) {
+        for (const auto& block : view.blocks_) {
+            if (block.image && block.image_aspect > 0 && block.image_metadata_ready &&
+                block.w >= 95.9f && block.w <= 96.1f) return true;
+        }
+        return false;
+    }
+};
+}
+
 int wmain(int argc, wchar_t** argv) {
     const bool timed = argc == 5 && std::wstring_view(argv[2]) == L"--first-draw";
-    if (argc != 2 && !timed) return 2;
+    const bool formatted = argc == 5 && std::wstring_view(argv[2]) == L"--format";
+    const bool slides = argc == 4 && std::wstring_view(argv[2]) == L"--slide-view";
+    const bool letterhead = argc == 4 && std::wstring_view(argv[2]) == L"--letterhead";
+    const bool read_tail = argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream";
+    if (argc != 2 && !timed && !read_tail && !formatted && !slides && !letterhead) return 2;
     OleInitialize(nullptr);
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
     const std::filesystem::path root(argv[1]);
@@ -111,7 +162,157 @@ int wmain(int argc, wchar_t** argv) {
         if (FAILED(dc->CreateBitmap(D2D1::SizeU(1100, 800), nullptr, 0, props, &bitmap))) return 2;
         dc->SetTarget(bitmap.Get()); dc->SetDpi(96, 96);
         ui::MarkdownView view;
-        if (timed) {
+        if (letterhead) {
+            const auto path = std::filesystem::absolute(argv[3]).wstring();
+            pulse_test::Result first;
+            ui::ThumbnailCache images(64ull * 1024 * 1024, 48);
+            images.SetQuickLookContent(true);
+            images.SetDeviceContext(dc);
+            images.SetNotifyWindow(window);
+            view.SetNotifyWindow(window);
+            const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                ipc::kPreviewRequestFlagRichText) && !first.response.status && view.SetPayload(first.text, path);
+            const auto& text = view.PlainText();
+            check(ready && text.find(L"HeaderLogo") < text.find(L"ContentBody") &&
+                  text.find(L"ContentBody") < text.find(L"FooterTag") && text.find(L"FooterTag") != std::wstring::npos,
+                  "header, document and footer are selectable in reading order");
+            const auto deadline = GetTickCount64() + 8000;
+            bool shown = false;
+            while (ready && GetTickCount64() < deadline) {
+                images.BeginFrame();
+                dc->BeginDraw();
+                dc->Clear(ui::HexColor(0xffffff));
+                view.Draw(dc, comp.DwriteFactory(), D2D1::RectF(0, 0, 1100, 800),
+                    ui::MakeTheme(false, ui::HexColor(0x0078d4)), false, 1, &images, 1, 0, 0, {});
+                if (FAILED(dc->EndDraw())) break;
+                if (ui::ThumbnailCacheTestAccess::HasLogo(view)) { shown = true; break; }
+                Sleep(12);
+            }
+            check(shown && SavePng(dc, bitmap.Get(), root / L"letterhead.png"),
+                  "embedded one-inch header logo resolves to 96 pixels at 100% scale");
+            view.Clear();
+        } else if (slides) {
+            const auto path = std::filesystem::absolute(argv[3]).wstring();
+            pulse_test::Result first, hd;
+            ui::ThumbnailCache images(160ull * 1024 * 1024, 192);
+            images.SetQuickLookContent(true);
+            images.SetDeviceContext(dc);
+            images.SetNotifyWindow(window);
+            view.SetNotifyWindow(window);
+            const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                ipc::kPreviewRequestFlagRichText) && !first.response.status && view.SetPayload(first.text, path);
+            check(ready && view.DocFormat() == L"pptx", "presentation opens with first canvas");
+            WrlPtr<ID2D1Bitmap1> wide;
+            if (FAILED(dc->CreateBitmap(D2D1::SizeU(2880, 1620), nullptr, 0, props, &wide))) return 2;
+            dc->SetTarget(wide.Get());
+            const auto theme = ui::MakeTheme(false, ui::HexColor(0x0078d4));
+            const auto deadline = GetTickCount64() + 20000;
+            bool shown = false;
+            while (ready && GetTickCount64() < deadline) {
+                images.BeginFrame();
+                dc->BeginDraw();
+                dc->Clear(ui::HexColor(0xffffff));
+                view.Draw(dc, comp.DwriteFactory(), D2D1::RectF(0, 0, 2880, 1620), theme, false,
+                          1.0f, &images, 1, 0, 0, {});
+                if (FAILED(dc->EndDraw())) break;
+                if (ui::ThumbnailCacheTestAccess::Showing(view, hd.text)) { shown = true; break; }
+                if (const uint32_t edge = view.VisibleSlideRefinement()) {
+                    printf("request edge=%u\n", edge);
+                    if (edge != 4096 || !host.Request(path, hd, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                        ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk,
+                        preview::SlideCanvasToken(0, edge)) || hd.response.status) break;
+                    pulse_test::Result decoded;
+                    const bool got = host.Request(hd.text, decoded, MAXDWORD, edge, ipc::PreviewRequestKind::Content,
+                                                  ipc::kPreviewRequestFlagDocumentImage);
+                    printf("decode=%d kind=%u size=%ux%u status=%d error=%ls\n", got,
+                        static_cast<unsigned>(decoded.response.kind), decoded.response.width,
+                        decoded.response.height, decoded.response.status, decoded.error.c_str());
+                    check(got && !decoded.response.status && decoded.response.width == edge,
+                          "embedded image decoder keeps the full generated slide resolution");
+                    view.ReceiveSlideRefinement(edge, hd.text);
+                }
+                Sleep(12);
+            }
+            if (!shown) ui::ThumbnailCacheTestAccess::TraceSlide(view, images);
+            const bool saved = SavePng(dc, wide.Get(), root / L"slide-screen.png");
+            check(shown && saved,
+                  "wide screen replaces base canvas with visible 4096 px refinement");
+            view.Clear();
+            dc->SetTarget(bitmap.Get());
+        } else if (formatted) {
+            const auto path = std::filesystem::absolute(argv[3]).wstring();
+            pulse_test::Result payload;
+            check(host.Request(path, payload, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                  ipc::kPreviewRequestFlagRichText) && !payload.response.status && view.SetPayload(payload.text, path) &&
+                  view.PlainText().find(argv[4]) != std::wstring::npos, "formatted DOCX retains selectable text");
+            for (bool dark : {false, true}) {
+                for (const float scale : {1.0f, 1.5f}) {
+                    dc->BeginDraw();
+                    dc->Clear(ui::HexColor(dark ? 0x202020 : 0xffffff));
+                    const auto bounds = D2D1::RectF(0, 0, scale > 1 ? 820.0f : 1100.0f, 800);
+                    view.Draw(dc, comp.DwriteFactory(), bounds, ui::MakeTheme(dark, ui::HexColor(0x0078d4)),
+                              dark, scale, nullptr, 1, 0, 0, {});
+                    const std::wstring filename = std::wstring(dark ? L"dark" : L"light") +
+                                                  (scale > 1 ? L"-150.png" : L"-100.png");
+                    check(SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / filename),
+                          "formatted DOCX draws in light/dark and narrow high-DPI layouts");
+                }
+            }
+        } else if (read_tail) {
+            const auto path = std::filesystem::absolute(argv[3]).wstring();
+            pulse_test::Result first;
+            const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                ipc::kPreviewRequestFlagRichText) && !first.response.status &&
+                (first.response.flags & ipc::kPreviewFlagTruncated) && view.SetPayload(first.text, path);
+            view.SetStreamTruncated(ready);
+            check(ready && view.DocFormat() == L"docx" && view.WordCount() == 0 &&
+                  view.PlainText().find(argv[4]) == std::wstring::npos, "first page defers total word count");
+            const auto draw = [&](std::wstring_view marker = {}, bool narrow = false) {
+                dc->BeginDraw();
+                dc->Clear(ui::HexColor(narrow ? 0x202020 : 0xffffff));
+                view.Draw(dc, comp.DwriteFactory(), D2D1::RectF(0, 0, narrow ? 680.f : 1100.f, 800.f),
+                    ui::MakeTheme(narrow, ui::HexColor(0x0078d4)), narrow, narrow ? 1.5f : 1.f, nullptr, 1, 0, 0, {});
+                return SUCCEEDED(dc->EndDraw()) && ui::ThumbnailCacheTestAccess::VisibleText(view, marker);
+            };
+            check(draw(), "first viewport has complete DirectWrite layouts");
+            bool scrolling = true;
+            for (unsigned i = 0; i < 10; ++i) {
+                view.Key(VK_NEXT);
+                scrolling = draw() && scrolling;
+            }
+            for (unsigned i = 0; i < 10; ++i) {
+                view.Key(VK_PRIOR);
+                scrolling = draw() && scrolling;
+            }
+            check(scrolling, "paging both directions produces measured text on every frame");
+            view.Key(VK_END);
+            uint32_t token = 0;
+            check(draw() && view.NeedsStreamChunk(token) && token == 1, "end of first viewport range triggers continuation");
+            bool ok = ready;
+            for (uint32_t n = 1; ok && view.IsStreamTruncated() && n <= 512; ++n) {
+                pulse_test::Result page;
+                ok = host.Request(path, page, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                    ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk, n) &&
+                    !page.response.status && view.AppendChunkPayload(page.text);
+                if (view.IsStreamTruncated() && view.WordCount()) ok = false;
+            }
+            check(ok && !view.IsStreamTruncated() && view.WordCount() &&
+                  view.PlainText().find(argv[4]) != std::wstring::npos, "final chunk supplies total and selectable tail");
+            check(!view.AppendChunkPayload(L"PULSEMDCHUNK\t1\nH\t1\t0\nM\tdocx\t0\n") && view.WordCount(),
+                  "stale continuation cannot replace the word count");
+            const auto tail = view.PlainText().find(argv[4]);
+            if (tail != std::wstring::npos) {
+                view.Reveal(static_cast<uint32_t>(tail));
+                check(draw(argv[4]), "search reveals the last match after appending all pages");
+                view.Key(VK_HOME);
+                check(draw({}, true), "theme, scale and width switch recomputes cached layouts");
+                view.Key(VK_END);
+                check(draw({}, true) && SavePng(dc, bitmap.Get(), root / L"tail.png"),
+                      "end key renders the final page in narrow high-DPI mode");
+                view.Reveal(static_cast<uint32_t>(tail));
+                check(draw(argv[4], true), "high-DPI search restores exact final-hit coordinates");
+            }
+        } else if (timed) {
             check(FirstDraw(host, comp, bitmap.Get(), view, root, std::filesystem::absolute(argv[3]).wstring(),
                             argv[4]), "render timed document and save pixels");
         } else {

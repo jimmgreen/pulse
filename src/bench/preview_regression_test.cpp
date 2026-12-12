@@ -70,6 +70,8 @@ std::string Zip(const std::vector<std::string>& names) {
 }
 }
 
+#include "office_paging_cases.h"
+
 int wmain(int argc, wchar_t** argv) {
     namespace fs = std::filesystem;
     namespace ipc = pulse::ipc;
@@ -78,6 +80,14 @@ int wmain(int argc, wchar_t** argv) {
     fs::create_directories(dir);
     pulse_test::Host host;
     if (!host.Start()) { Check(false, "start preview host"); return 1; }
+    const bool office_pages = argc == 2 && std::wstring_view(argv[1]) == L"--office-pages";
+    if (office_pages || argc == 1) CheckOfficePaging(host, dir);
+    if (office_pages) {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        Check(!ec, "isolated Office paging fixtures cleaned");
+        return failures ? 1 : 0;
+    }
     const std::string title = "# \xE4\xB8\xAD\xE6\x96\x87\n";
     for (const bool bom : {false, true}) {
         for (int cut = 1; cut <= 3; ++cut) {

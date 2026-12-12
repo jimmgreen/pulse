@@ -47,6 +47,9 @@ public:
     bool Open(const std::wstring& path, std::string_view entry_name);
     bool Read(void* buffer, size_t capacity, size_t& bytes_read);
     bool IsOpen() const noexcept { return handle_ != nullptr; }
+    // Preserve the cursor without pinning an editor's save target. The owner
+    // must validate the file stamp before it resumes reading.
+    void Pause() noexcept;
     void Close() noexcept;
 
 private:

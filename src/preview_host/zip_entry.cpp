@@ -1,6 +1,8 @@
 // zip_entry.cpp - see zip_entry.h.
 #include "zip_entry.h"
+#include "preview_file_stamp.h"
 #include "preview_codec_utils.h"
+#include "request_cancel.h"
 #if PULSE_HAS_RUST_ARCHIVE
 #include "pulse_archive.h"
 #endif
@@ -94,24 +96,6 @@ bool ReadCurrent(LibArchiveApi& api, archive* a, archive_entry* entry, size_t ma
 }
 
 #if PULSE_HAS_RUST_ARCHIVE
-struct FileStamp {
-    uint64_t size = 0;
-    uint64_t write_time = 0;
-    bool valid = false;
-    bool operator==(const FileStamp&) const = default;
-};
-
-FileStamp ReadFileStamp(const std::wstring& path) noexcept {
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return {};
-    FileStamp st;
-    st.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-    st.write_time = (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
-                    data.ftLastWriteTime.dwLowDateTime;
-    st.valid = true;
-    return st;
-}
-
 std::string DecodeZipEntryName(const PulseUnzipEntry& entry) {
     if (!entry.name || entry.name_len == 0) return {};
     const std::string_view raw(reinterpret_cast<const char*>(entry.name), entry.name_len);
@@ -135,7 +119,7 @@ std::string DecodeZipEntryName(const PulseUnzipEntry& entry) {
 struct CachedRustZip {
     PulseUnzip* handle = nullptr;
     std::wstring path;
-    FileStamp stamp{};
+    PreviewFileStamp stamp{};
     ULONGLONG opened_tick = 0;
     std::unordered_map<std::string, size_t> index_by_name;
 
@@ -153,7 +137,7 @@ struct CachedRustZip {
     }
 
     uint32_t Open(const std::wstring& target_path) {
-        const FileStamp cur = ReadFileStamp(target_path);
+        const auto cur = ReadPreviewFileStamp(target_path);
         const ULONGLONG now = GetTickCount64();
         if (handle && cur.valid && target_path == path && cur == stamp && (now - opened_tick) < 500u) {
             return 0;
@@ -350,6 +334,9 @@ bool ReadZipEntryPrefix(const std::wstring& path, std::string_view name, size_t 
 struct ZipEntryStreamState {
     bool is_rust = false;
     void* ptr = nullptr;
+    std::wstring path;
+    std::string entry;
+    uint64_t offset = 0;
 };
 
 ZipEntryStream::~ZipEntryStream() { Close(); }
@@ -365,6 +352,20 @@ ZipEntryStream& ZipEntryStream::operator=(ZipEntryStream&& other) noexcept {
         other.handle_ = nullptr;
     }
     return *this;
+}
+
+void ZipEntryStream::Pause() noexcept {
+    auto* state = static_cast<ZipEntryStreamState*>(handle_);
+    if (!state || !state->ptr) return;
+    if (state->is_rust) {
+#if PULSE_HAS_RUST_ARCHIVE
+        pulse_unzip_stream_pause(static_cast<PulseUnzipStream*>(state->ptr));
+#endif
+    } else {
+        auto& api = codec_utils::SharedLibArchiveApi();
+        if (api.read_free) api.read_free(static_cast<archive*>(state->ptr));
+        state->ptr = nullptr;
+    }
 }
 
 void ZipEntryStream::Close() noexcept {
@@ -394,7 +395,7 @@ bool ZipEntryStream::Open(const std::wstring& path, std::string_view entry_name)
             PulseUnzipStream* rs = nullptr;
             const uint32_t st = pulse_unzip_stream_open(cache.handle, idx, &rs);
             if (st == 0 && rs) {
-                handle_ = new ZipEntryStreamState{true, rs};
+                handle_ = new ZipEntryStreamState{true, rs, {}, {}, 0};
                 return true;
             }
             if (st != ERROR_NOT_SUPPORTED) return false;
@@ -420,7 +421,7 @@ bool ZipEntryStream::Open(const std::wstring& path, std::string_view entry_name)
             return false;
         }
         if (SameName(codec_utils::DecodeArchiveEntryNameUtf8(api, entry), entry_name)) {
-            handle_ = new ZipEntryStreamState{false, a};
+            handle_ = new ZipEntryStreamState{false, a, path, std::string(entry_name), 0};
             return true;
         }
     }
@@ -445,9 +446,26 @@ bool ZipEntryStream::Read(void* buffer, size_t capacity, size_t& bytes_read) {
     }
     LibArchiveApi& api = codec_utils::SharedLibArchiveApi();
     if (!api.read_data) return false;
+    if (!state->ptr) {
+        // The libarchive fallback has no resumable inflater. Replay just the
+        // already consumed prefix if it was necessary to release this reader.
+        ZipEntryStream resumed;
+        if (!resumed.Open(state->path, state->entry)) return false;
+        unsigned char skip[32 * 1024];
+        for (uint64_t left = state->offset; left;) {
+            if (IsCurrentRequestCancelled()) return false;
+            size_t got = 0;
+            const auto count = static_cast<size_t>((std::min)(left, uint64_t{sizeof(skip)}));
+            if (!resumed.Read(skip, count, got) || !got) return false;
+            left -= got;
+        }
+        *this = std::move(resumed);
+        return Read(buffer, capacity, bytes_read);
+    }
     const int64_t n = api.read_data(static_cast<archive*>(state->ptr), buffer, capacity);
     if (n < 0) return false;
     bytes_read = static_cast<size_t>(n);
+    state->offset += bytes_read;
     return true;
 }
 

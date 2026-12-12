@@ -144,6 +144,14 @@ inline uint64_t PngRowEstimate(const std::wstring& path, uint32_t edge) {
     if (!read || memcmp(header, "\x89PNG\r\n\x1a\n", 8) || memcmp(header + 12, "IHDR", 4) || header[28]) return 0;
     const uint64_t width = (uint32_t(header[16]) << 24) | (uint32_t(header[17]) << 16) |
         (uint32_t(header[18]) << 8) | header[19];
+    const uint64_t height = (uint32_t(header[20]) << 24) | (uint32_t(header[21]) << 16) |
+        (uint32_t(header[22]) << 8) | header[23];
+    if (!width || !height) return 0;
+    // A full-size document image (including a 4K slide) needs no downscaler.
+    // Keep the PNG ancillary allowance plus room for conversion and IPC copies.
+    // Charging a square resampling buffer here exceeds 1 GiB even for a 960 px source.
+    if (edge > 1024 && edge <= 4096 && width <= edge && height <= edge)
+        return (64ull << 20) + width * 64 + width * height * 32;
     // PNG pack's documented 64 MiB ancillary cap, zlib/filter rows and the
     // integer downscaler/output/IPC copies. File-backed input is not commit.
     return (64ull << 20) + width * 64 + uint64_t(edge) * edge * 64;

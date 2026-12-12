@@ -28,6 +28,43 @@ namespace {
 constexpr size_t kMaxImageBytes = 24u * 1024u * 1024u;   // one picture
 constexpr size_t kMaxStoredBytes = 96u * 1024u * 1024u;  // one document
 constexpr size_t kMaxStoredCount = 400;
+constexpr size_t kMaxCanvasBytes = 72u * 1024u * 1024u;
+
+// Locally rendered slides can be regenerated on demand. Reclaim cold files
+// instead of rejecting every later page once the document budget is spent.
+void PruneCanvases(const std::filesystem::path& dir, const std::wstring& cover) {
+    namespace fs = std::filesystem;
+    constexpr uintmax_t kSoftBytes = 512u * 1024u * 1024u;
+    constexpr size_t kSoftCount = 1024;
+    const auto cutoff = fs::file_time_type::clock::now() - std::chrono::minutes(15);
+    struct Entry { fs::path path; fs::file_time_type modified; uintmax_t bytes; };
+    std::vector<Entry> cold;
+    uintmax_t total = 0;
+    size_t count = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().wstring();
+        if (name.size() != 27 || !name.starts_with(L"canvas-") || !name.ends_with(L".png") ||
+            name.find_first_not_of(L"0123456789abcdef", 7) != 23) continue;
+        std::error_code err;
+        if (!it->is_regular_file(err) || err || it->is_symlink(err) || err) continue;
+        const auto bytes = it->file_size(err);
+        if (err) continue;
+        total += bytes;
+        ++count;
+        const auto modified = it->last_write_time(err);
+        if (!err && modified < cutoff && it->path() != cover && cold.size() < 4096)
+            cold.push_back({it->path(), modified, bytes});
+    }
+    if (total <= kSoftBytes && count <= kSoftCount) return;
+    std::sort(cold.begin(), cold.end(), [](const Entry& a, const Entry& b) { return a.modified < b.modified; });
+    for (const auto& item : cold) {
+        if (total <= kSoftBytes && count <= kSoftCount) break;
+        if (fs::last_write_time(item.path, ec) != item.modified || ec || !fs::remove(item.path, ec)) continue;
+        total -= item.bytes;
+        --count;
+    }
+}
 
 FILE* OpenImagePartial(const std::filesystem::path& file, std::filesystem::path& partial) {
     static std::atomic<uint64_t> sequence{0};
@@ -75,6 +112,12 @@ void AppendTarget(std::wstring& out, const std::wstring& target) {
     AppendPayloadField(out, encoded);
 }
 
+void AppendRgb(std::wstring& out, uint32_t rgb) {
+    if (rgb > 0xffffff) return;
+    constexpr wchar_t kHex[] = L"0123456789ABCDEF";
+    for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
+}
+
 uint64_t Fnv1a(const unsigned char* data, size_t size) {
     uint64_t h = 1469598103934665603ull;
     for (size_t i = 0; i < size; ++i) { h ^= data[i]; h *= 1099511628211ull; }
@@ -114,7 +157,8 @@ void DocPayload::Record(const std::wstring& line) {
     out_ += L'\n';
 }
 
-void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, std::wstring marker) {
+void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, std::wstring marker,
+                       int alignment, uint32_t background) {
     if (open_) End();
     open_ = true;
     kind_ = kind;
@@ -122,13 +166,15 @@ void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, st
     quote_ = quote;
     indent_ = indent;
     marker_ = std::move(marker);
+    alignment_ = alignment;
+    background_ = background;
     text_.clear();
     runs_.clear();
 }
 
-void DocPayload::Text(std::wstring_view text, unsigned flags, const std::wstring& target) {
+void DocPayload::Text(std::wstring_view text, unsigned flags, const std::wstring& target,
+                      const DocTextStyle& style) {
     if (!open_ || text.empty() || text_truncated_) return;
-    constexpr size_t kMaxBlockChars = 200000;
     size_t count = (std::min)(text.size(), kMaxBlockChars - text_.size());
     if (count < text.size()) {
         text_truncated_ = true;
@@ -140,15 +186,15 @@ void DocPayload::Text(std::wstring_view text, unsigned flags, const std::wstring
     if (text.empty()) return;
     const size_t start = text_.size();
     text_.append(text);
-    if (!flags) return;
+    if (!flags && style.empty()) return;
     if (!runs_.empty()) {
         Run& last = runs_.back();
-        if (last.flags == flags && last.target == target && last.start + last.length == start) {
+        if (last.flags == flags && last.target == target && last.style == style && last.start + last.length == start) {
             last.length += text.size();
             return;
         }
     }
-    runs_.push_back({start, text.size(), flags, target});
+    runs_.push_back({start, text.size(), flags, target, style});
 }
 
 void DocPayload::End(bool keep_empty) {
@@ -177,8 +223,25 @@ void DocPayload::End(bool keep_empty) {
     for (const Run& run : runs_) {
         if (!run.length) continue;
         line += std::to_wstring(run.start) + L',' + std::to_wstring(run.length) + L',' + std::to_wstring(run.flags);
-        if (!run.target.empty()) { line += L','; AppendTarget(line, run.target); }
+        if (!run.target.empty() || !run.style.empty()) {
+            line += L',';
+            AppendTarget(line, run.target);
+        }
+        if (!run.style.empty()) {
+            line += L',';
+            AppendRgb(line, run.style.color);
+            line += L',';
+            AppendRgb(line, run.style.highlight);
+            line += L',';
+            if (run.style.half_points) line += std::to_wstring(run.style.half_points);
+            line += L',';
+            AppendTarget(line, run.style.font);
+        }
         line += L';';
+    }
+    if (alignment_ || background_ <= 0xffffff) {
+        line += L'\t' + std::to_wstring(alignment_) + L'\t';
+        AppendRgb(line, background_);
     }
     const bool was_full = full_;
     Record(line);
@@ -239,9 +302,15 @@ bool PreviewImageCache::Ready() {
     return true;
 }
 
-std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, std::wstring_view extension) {
-    if (bytes.size() < 8 || bytes.size() > kMaxImageBytes) return {};
-    if (stored_count_ >= kMaxStoredCount || stored_bytes_ + bytes.size() > kMaxStoredBytes) return {};
+std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, std::wstring_view extension,
+                                       bool rendered_canvas) {
+    if (bytes.size() < 8 || bytes.size() > (rendered_canvas ? kMaxCanvasBytes : kMaxImageBytes)) return {};
+    if (rendered_canvas) {
+        constexpr unsigned char png[] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+        if (extension != L".png" || !std::equal(png, png + sizeof(png), bytes.begin())) return {};
+    } else if (stored_count_ >= kMaxStoredCount || stored_bytes_ + bytes.size() > kMaxStoredBytes) {
+        return {};
+    }
     if (!Ready()) return {};
     std::wstring ext(extension);
     for (auto& c : ext) c = static_cast<wchar_t>(std::towlower(c));
@@ -249,7 +318,8 @@ std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, s
     if (ext.size() > 6) ext = L".bin";
     wchar_t name[40];
     swprintf(name, 40, L"%016llx", static_cast<unsigned long long>(Fnv1a(bytes.data(), bytes.size())));
-    const std::filesystem::path file = std::filesystem::path(dir_) / (std::wstring(name) + ext);
+    const std::wstring prefix = rendered_canvas ? L"canvas-" : L"";
+    const std::filesystem::path file = std::filesystem::path(dir_) / (prefix + name + ext);
     std::error_code ec;
     if (!std::filesystem::exists(file, ec)) {
         // Each writer owns its temporary file; another host can publish the
@@ -270,13 +340,24 @@ std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, s
         if (ec) {
             std::filesystem::remove(partial, ec);
             if (!std::filesystem::exists(file, ec)) return {};
+        } else if (rendered_canvas) {
+            new_canvas_bytes_ += bytes.size();
+            ++new_canvas_count_;
         }
     } else {
         // Touch, so pruning keeps pictures still in use.
         std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now(), ec);
     }
-    stored_bytes_ += bytes.size();
-    ++stored_count_;
+    if (rendered_canvas) {
+        if (first_canvas_.empty() || new_canvas_bytes_ >= 128u * 1024u * 1024u || new_canvas_count_ >= 128) {
+            if (first_canvas_.empty()) first_canvas_ = file.wstring();
+            PruneCanvases(dir_, first_canvas_);
+            new_canvas_bytes_ = new_canvas_count_ = 0;
+        }
+    } else {
+        stored_bytes_ += bytes.size();
+        ++stored_count_;
+    }
     return file.wstring();
 }
 

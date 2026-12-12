@@ -85,6 +85,19 @@ size_t ToSize(std::wstring_view v) {
     return n;
 }
 
+void NormalizeCell(std::wstring& text, bool xlsx, bool& multiline) {
+    for (auto& ch : text) {
+        if (xlsx && ch == L'\n') multiline = true;
+        else if (ch == L'\n' || ch == L'\t' || ch == L'\r') ch = L' ';
+    }
+}
+
+void AppendSingleLine(std::wstring& out, const std::wstring& text, bool multiline) {
+    const size_t start = out.size();
+    out += text;
+    if (multiline) std::replace(out.begin() + static_cast<ptrdiff_t>(start), out.end(), L'\n', L' ');
+}
+
 bool LooksNumeric(std::wstring_view s) {
     size_t i = 0;
     while (i < s.size() && s[i] == L' ') ++i;
@@ -183,6 +196,79 @@ bool TableView::SetPayload(const std::wstring& payload) {
     return SetPayloadImpl(payload, {});
 }
 
+// Y defines a workbook XF, B assigns a horizontal run, D sets a row height.
+// U applies font overrides to a UTF-16 range. Rows are local to each batch.
+void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
+    if (!sheet.xlsx) return;
+    const auto fields = Split(line.substr(2), L'\t');
+    if (line[0] == L'Y' && fields.size() == 9) {
+        const size_t id = ToSize(fields[0]), size = ToSize(fields[1]);
+        if (id > 65535 || size > 4100 || fields[8].size() > 126) return;
+        CellFormat format;
+        format.size = static_cast<unsigned>(size);
+        format.flags = static_cast<unsigned>(ToSize(fields[2]) & 63u);
+        format.borders = static_cast<unsigned>(ToSize(fields[3]) & 65535u);
+        for (size_t i = 0; i < format.colors.size(); ++i) {
+            if (!IsHex8(fields[i + 4])) return;
+            format.colors[i] = static_cast<unsigned>(std::wcstoul(std::wstring(fields[i + 4]).c_str(), nullptr, 16));
+        }
+        format.face = Unescape(fields[8], nullptr);
+        sheet.formats.try_emplace(static_cast<uint16_t>(id), std::move(format));
+    } else if (line[0] == L'U' && fields.size() == 8) {
+        const size_t relative = ToSize(fields[0]), col = ToSize(fields[1]);
+        if (base > sheet.cells.size() || relative >= sheet.cells.size() - base || col >= sheet.cols ||
+            sheet.run_count >= 524288u || !IsHex8(fields[6]) || fields[7].size() > 126) return;
+        const size_t row = base + relative;
+        const auto& text = sheet.cells[row][col];
+        const size_t start = ToSize(fields[2]), length = ToSize(fields[3]), size = ToSize(fields[4]);
+        if (!length || start >= text.size() || length > text.size() - start || size > 4100) return;
+        const auto split_pair = [&](size_t at) {
+            return at < text.size() && text[at] >= 0xDC00 && text[at] <= 0xDFFF;
+        };
+        if (split_pair(start) || split_pair(start + length)) return;
+        TextRun run;
+        run.range = {static_cast<UINT32>(start), static_cast<UINT32>(length)};
+        run.size = static_cast<unsigned>(size);
+        run.flags = static_cast<unsigned>(ToSize(fields[5]) & 255u);
+        run.color = static_cast<unsigned>(std::wcstoul(std::wstring(fields[6]).c_str(), nullptr, 16));
+        run.face = Unescape(fields[7], nullptr);
+        sheet.runs[{row, col}].push_back(std::move(run));
+        ++sheet.run_count;
+    } else if ((line[0] == L'B' && fields.size() == 4) || (line[0] == L'D' && fields.size() == 2)) {
+        const size_t relative = ToSize(fields[0]);
+        if (base > sheet.cells.size() || relative >= sheet.cells.size() - base) return;
+        const size_t r = base + relative;
+        if (sheet.row_formats.size() <= r) sheet.row_formats.resize(r + 1);
+        auto& row = sheet.row_formats[r];
+        if (line[0] == L'D') {
+            const size_t h = ToSize(fields[1]);
+            if (h <= 4100) row.height = static_cast<unsigned>(h);
+        } else {
+            const size_t first = ToSize(fields[1]), last = ToSize(fields[2]), id = ToSize(fields[3]);
+            if (first > last || last >= sheet.cols || last >= 256 || id > 65535 ||
+                !sheet.formats.contains(static_cast<uint16_t>(id))) return;
+            if (row.cells.size() <= last) row.cells.resize(last + 1);
+            for (size_t c = first; c <= last; ++c) row.cells[c] = static_cast<uint16_t>(id);
+        }
+    }
+}
+
+const TableView::CellFormat* TableView::FormatAt(const Sheet& sheet, size_t row, size_t col) {
+    if (sheet.formats.empty()) return nullptr;
+    uint16_t id = 0;
+    if (row < sheet.row_formats.size() && col < sheet.row_formats[row].cells.size())
+        id = sheet.row_formats[row].cells[col];
+    const auto it = sheet.formats.find(id);
+    return it == sheet.formats.end() ? nullptr : &it->second;
+}
+
+std::span<const TableView::TextRun> TableView::RunsAt(const Sheet& sheet, size_t row, size_t col) {
+    if (sheet.runs.empty()) return {};
+    const auto it = sheet.runs.find({row, col});
+    if (it == sheet.runs.end()) return {};
+    return it->second;
+}
+
 bool TableView::SetPayloadImpl(const std::wstring& payload,
                            std::shared_ptr<const std::wstring> owner) {
     payload_identity_.reset();
@@ -214,6 +300,7 @@ bool TableView::SetPayloadImpl(const std::wstring& payload,
             sheet.truncated = f[4] == L"1";
             sheet.detail = Unescape(f[5], nullptr);
             sheet.header = f[6] == L"1";
+            sheet.xlsx = f[0] == L"xlsx" && !sheet.header;
             const size_t rows = (std::min)(ToSize(f[3]), size_t{200000});
             sheet.cells.reserve(rows);
             sheet.flags.reserve(rows);
@@ -226,9 +313,7 @@ bool TableView::SetPayloadImpl(const std::wstring& payload,
             for (size_t c = 0; c < f.size() && c < sheet.cols; ++c) {
                 bool bold = false;
                 std::wstring text = Unescape(f[c], &bold);
-                // One line per cell: newlines and tabs show as spaces (same length,
-                // so find offsets stay aligned).
-                for (auto& ch : text) if (ch == L'\n' || ch == L'\t' || ch == L'\r') ch = L' ';
+                NormalizeCell(text, sheet.xlsx, sheet.multiline);
                 if (bold) flags[c] |= kBold;
                 if (LooksNumeric(text)) flags[c] |= kNumeric;
                 row[c] = std::move(text);
@@ -264,6 +349,8 @@ bool TableView::SetPayloadImpl(const std::wstring& payload,
                     sheet.flags[r][c] = static_cast<uint8_t>((sheet.flags[r][c] & ~kAlignMask) | (a << kAlignShift));
                 }
             }
+        } else if (!sheets.empty() && (line[0] == L'Y' || line[0] == L'B' || line[0] == L'D' || line[0] == L'U')) {
+            ReadFormat(sheets.back(), line, 0);
         } else if (line[0] == L'M' && !sheets.empty()) {
             const auto f = Split(line.substr(2), L'\t');
             if (f.size() == 4) {
@@ -374,7 +461,7 @@ void TableView::BuildPlain() {
         row_offsets_.push_back(static_cast<uint32_t>(plain_.size()));
         for (size_t c = 0; c < row.size(); ++c) {
             if (c) plain_ += L'\t';
-            plain_ += row[c];
+            AppendSingleLine(plain_, row[c], s->multiline);
         }
         plain_ += L'\n';
     }
@@ -522,6 +609,8 @@ void TableView::EnsureWidths(Sheet& s) {
     }
     if (s.measured_scale == scale_ && s.col_x.size() == s.cols + 1) return;
     s.measured_scale = scale_;
+    s.row_y.clear();
+    s.measure_wrap.clear();
     const float pad = 10.0f * scale_;
     const float min_w = 48.0f * scale_, max_w = 320.0f * scale_;
     std::vector<float> widths(s.cols, 0.0f);
@@ -538,6 +627,16 @@ void TableView::EnsureWidths(Sheet& s) {
         for (size_t c = 0; c < s.cols && c < row.size(); ++c) {
             if (row[c].empty() || is_wide_merge(r, c)) continue;
             float w = Estimate(row[c]);
+            const auto* format = FormatAt(s, r, c);
+            const auto runs = RunsAt(s, r, c);
+            if (format || !runs.empty()) {
+                w *= FontSize(format, runs) / (12.5f * scale_) * 1.1f;
+                if (format && (format->flags & 8u)) {
+                    const float wrap_width = c < s.hint_col_chars.size() && s.hint_col_chars[c] > 0 ?
+                        s.hint_col_chars[c] * digit_w_ * 1.15f : 224.0f * scale_;
+                    w = (std::min)(w, wrap_width);
+                }
+            }
             if ((s.flags[r][c] & kBold) || (s.header && r == 0)) w *= 1.08f;
             widths[c] = (std::max)(widths[c], w);
         }
@@ -549,11 +648,136 @@ void TableView::EnsureWidths(Sheet& s) {
             const float excel_w = s.hint_col_chars[c] * digit_w_ * 1.15f + pad;
             w = (std::max)(w, excel_w);
         }
-        s.col_x[c + 1] = s.col_x[c] + std::clamp(w, min_w, max_w);
+        const float cap = s.xlsx && (!s.formats.empty() || !s.runs.empty()) ? 640.0f * scale_ : max_w;
+        s.col_x[c + 1] = s.col_x[c] + std::clamp(w, min_w, cap);
     }
     const size_t body = s.cells.size() - (s.header && !s.cells.empty() ? 1 : 0);
     const size_t digits = std::to_wstring((std::max)(body, size_t{1})).size();
     s.num_w = (std::max)(38.0f * scale_, static_cast<float>(digits) * digit_w_ + pad * 1.6f);
+}
+
+float TableView::FontSize(const CellFormat* format, std::span<const TextRun> runs) const {
+    unsigned size = format ? format->size : 0;
+    for (const auto& run : runs) size = (std::max)(size, run.size);
+    return (size ? (std::max)(6.0f, static_cast<float>(size) * (2.0f / 15.0f)) : 12.5f) * scale_;
+}
+
+WrlPtr<IDWriteTextLayout> TableView::BodyLayout(const Sheet& sheet, size_t row, size_t col,
+                                              float width, float height, ID2D1DeviceContext* target) const {
+    const auto flags = sheet.flags[row][col];
+    const auto align = flags & kAlignMask;
+    const bool right = align == kAlignRight || (!align && (flags & kNumeric));
+    const auto& text = sheet.cells[row][col];
+    auto layout = CellLayout(text, (flags & kBold) != 0, right, width);
+    if (!layout) return layout;
+    layout->SetMaxHeight((std::max)(height, 1.0f));
+    if (align == kAlignCenter) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    const auto* format = FormatAt(sheet, row, col);
+    if (format) {
+        const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(text.size())};
+        if (!format->face.empty()) layout->SetFontFamilyName(format->face.c_str(), range);
+        if (format->size) layout->SetFontSize(FontSize(format), range);
+        if (flags & kBold) layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+        if (format->flags & 1u) layout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+        if (format->flags & 2u) layout->SetUnderline(TRUE, range);
+        if (format->flags & 4u) layout->SetStrikethrough(TRUE, range);
+        if (format->flags & 8u) layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        if (format->flags & 16u) layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        if (format->flags & 32u) layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR);
+    }
+    for (const auto& run : RunsAt(sheet, row, col)) {
+        const auto range = run.range;
+        if (!run.face.empty()) layout->SetFontFamilyName(run.face.c_str(), range);
+        if (run.size)
+            layout->SetFontSize((std::max)(6.0f, static_cast<float>(run.size) * (2.0f / 15.0f)) * scale_, range);
+        if (run.flags & 0x11u)
+            layout->SetFontStyle(run.flags & 1u ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, range);
+        if (run.flags & 0x22u) layout->SetUnderline((run.flags & 2u) != 0, range);
+        if (run.flags & 0x44u) layout->SetStrikethrough((run.flags & 4u) != 0, range);
+        if (run.flags & 0x88u)
+            layout->SetFontWeight(run.flags & 8u ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL, range);
+        if (target && run.color) {
+            WrlPtr<ID2D1SolidColorBrush> ink;
+            if (SUCCEEDED(target->CreateSolidColorBrush(HexColor(run.color & 0xFFFFFFu), &ink)))
+                layout->SetDrawingEffect(ink.Get(), range);
+        }
+    }
+    return layout;
+}
+
+float TableView::RowTop(const Sheet& sheet, size_t row) const {
+    if (row < sheet.row_y.size()) return sheet.row_y[row];
+    const size_t ready = sheet.row_y.empty() ? 0 : sheet.row_y.size() - 1;
+    return (ready ? sheet.row_y.back() : 0.0f) + static_cast<float>(row - ready) * 26.0f * scale_;
+}
+
+size_t TableView::RowAt(const Sheet& sheet, float y) const {
+    if (y <= 0) return 0;
+    if (!sheet.row_y.empty() && y < sheet.row_y.back()) {
+        const auto it = std::upper_bound(sheet.row_y.begin(), sheet.row_y.end(), y);
+        return static_cast<size_t>(it - sheet.row_y.begin() - 1);
+    }
+    const size_t ready = sheet.row_y.empty() ? 0 : sheet.row_y.size() - 1;
+    return ready + static_cast<size_t>((y - (ready ? sheet.row_y.back() : 0.0f)) / (26.0f * scale_));
+}
+
+void TableView::EnsureRowHeights(Sheet& s) {
+    if (!s.xlsx || (s.formats.empty() && s.row_formats.empty() && s.runs.empty() && !s.multiline)) return;
+    const float normal = 26.0f * scale_;
+    const auto height = [&](size_t r, bool measure) {
+        float h = normal;
+        if (r < s.row_formats.size() && s.row_formats[r].height)
+            h = (std::max)(h, static_cast<float>(s.row_formats[r].height) * (2.0f / 15.0f) * scale_);
+        for (size_t c = 0; c < s.cells[r].size(); ++c) {
+            const auto& text = s.cells[r][c];
+            if (text.empty()) continue;
+            const auto* format = FormatAt(s, r, c);
+            const auto runs = RunsAt(s, r, c);
+            const float font = FontSize(format, runs);
+            const float line = font * 1.45f;
+            h = (std::max)(h, line + 6.0f * scale_);
+            const bool wrap = format && (format->flags & 8u);
+            if (!wrap && runs.empty() && (!s.multiline || text.find(L'\n') == std::wstring::npos)) continue;
+            size_t last = c;
+            for (const auto& merge : s.merges)
+                if (merge.r0 == r && merge.c0 == c) { last = merge.c1; break; }
+            const float width = (std::max)(1.0f, s.col_x[last + 1] - s.col_x[c] - 20.0f * scale_);
+            if (measure) {
+                const auto layout = BodyLayout(s, r, c, width, 65536.0f);
+                DWRITE_TEXT_METRICS metrics{};
+                if (layout && SUCCEEDED(layout->GetMetrics(&metrics))) {
+                    h = (std::max)(h, metrics.height + 8.0f * scale_);
+                    continue;
+                }
+            }
+            const float breaks = static_cast<float>(std::count(text.begin(), text.end(), L'\n'));
+            const float lines = wrap ? std::ceil(Estimate(text) * font / (12.5f * scale_ * width)) : 1.0f;
+            h = (std::max)(h, (breaks + (std::max)(1.0f, lines)) * line + 8.0f * scale_);
+            s.measure_wrap[r] = true;
+        }
+        return (std::min)(2048.0f * scale_, std::ceil(h));
+    };
+    // Estimate new rows once. Refine only those about to enter the viewport
+    // with the same DirectWrite layout that will be used to paint and search.
+    if (s.row_y.empty()) s.row_y.push_back(0);
+    s.measure_wrap.resize(s.cells.size());
+    for (size_t r = s.row_y.size() - 1; r < s.cells.size(); ++r)
+        s.row_y.push_back(s.row_y.back() + height(r, false));
+    const size_t first = RowAt(s, s.sy);
+    const float bottom = s.sy + (std::max)(normal, view_.bottom - view_.top) + normal;
+    float delta = 0;
+    size_t r = first;
+    while (r < s.cells.size() && s.row_y[r] <= bottom) {
+        float next = s.row_y[r + 1] + delta;
+        if (s.measure_wrap[r]) {
+            s.measure_wrap[r] = false;
+            next = s.row_y[r] + height(r, true);
+            delta = next - s.row_y[r + 1];
+        }
+        s.row_y[++r] = next;
+    }
+    if (delta != 0)
+        for (size_t i = r + 1; i < s.row_y.size(); ++i) s.row_y[i] += delta;
 }
 
 TableView::Geometry TableView::Measure() const {
@@ -572,7 +796,7 @@ TableView::Geometry TableView::Measure() const {
     g.body = R(g.grid.left + s->num_w, g.grid.top + g.head_h, g.grid.right, g.grid.bottom);
     g.content_w = s->col_x.empty() ? 0.0f : s->col_x.back();
     // CSV leaves room under the last row for the status pill.
-    g.content_h = static_cast<float>(BodyRows()) * g.row_h + 48.0f * k;  // room for the end line
+    g.content_h = RowTop(*s, BodyRows()) + 48.0f * k;  // room for the end line
     g.max_sx = (std::max)(0.0f, g.content_w - (g.body.right - g.body.left));
     g.max_sy = (std::max)(0.0f, g.content_h - (g.body.bottom - g.body.top));
     return g;
@@ -617,6 +841,7 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
     }
     if (!brush_) return;
     EnsureWidths(*sheet);
+    EnsureRowHeights(*sheet);
     Clamp();
     Sheet& s = *sheet;
     const Geometry g = Measure();
@@ -657,24 +882,24 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
 
     // Visible ranges.
     const float view_w = g.body.right - g.body.left;
-    const size_t r0 = static_cast<size_t>((std::max)(0.0f, s.sy / g.row_h));
-    const size_t r1 = (std::min)(body_rows, static_cast<size_t>((s.sy + (g.body.bottom - g.body.top)) / g.row_h) + 1);
+    const size_t r0 = RowAt(s, s.sy);
+    const size_t r1 = (std::min)(body_rows, RowAt(s, s.sy + (g.body.bottom - g.body.top)) + 1);
     size_t c0 = 0;
     while (c0 < s.cols && s.col_x[c0 + 1] <= s.sx) ++c0;
     size_t c1 = c0;
     while (c1 < s.cols && s.col_x[c1] < s.sx + view_w) ++c1;
-    const auto row_top = [&](size_t r) { return g.body.top + static_cast<float>(r) * g.row_h - s.sy; };
+    const auto row_top = [&](size_t r) { return g.body.top + RowTop(s, r) - s.sy; };
     const auto col_left = [&](size_t c) { return g.body.left + s.col_x[c] - s.sx; };
 
     // Body: zebra, highlights, selection, text, dividers.
     dc->PushAxisAlignedClip(g.body, D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t r = r0; r < r1; ++r)
-        if (r % 2 == 1) fill(R(g.body.left, row_top(r), g.body.right, row_top(r) + g.row_h), zebra);
+        if (r % 2 == 1) fill(R(g.body.left, row_top(r), g.body.right, row_top(r + 1)), zebra);
     for (size_t r = r0; r < r1; ++r) {
         const size_t source = r + HeaderRows();
         if (source >= s.fills.size()) continue;
         for (size_t c = c0; c < c1; ++c)
-            if (s.fills[source][c]) fill(R(col_left(c), row_top(r), col_left(c + 1), row_top(r) + g.row_h), HexColor(s.fills[source][c] & 0xFFFFFF));
+            if (s.fills[source][c]) fill(R(col_left(c), row_top(r), col_left(c + 1), row_top(r + 1)), HexColor(s.fills[source][c] & 0xFFFFFF));
     }
     // Crosshair: the hovered row and column, faintly.
     const D2D1_COLOR_F cross = WithAlpha(sel_line, dark ? 0.07f : 0.05f);
@@ -682,7 +907,7 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
                            static_cast<size_t>(hover_row_) < body_rows && static_cast<size_t>(hover_col_) < s.cols;
     if (crosshair) {
         const size_t hr = static_cast<size_t>(hover_row_), hc = static_cast<size_t>(hover_col_);
-        fill(R(g.body.left, row_top(hr), (std::min)(g.body.right, col_left(s.cols)), row_top(hr) + g.row_h), cross);
+        fill(R(g.body.left, row_top(hr), (std::min)(g.body.right, col_left(s.cols)), row_top(hr + 1)), cross);
         fill(R(col_left(hc), g.body.top, col_left(hc + 1), (std::min)(g.body.bottom, row_top(body_rows))), cross);
     }
     int sr0 = 0, sr1 = -1, sc0 = 0, sc1 = -1;
@@ -705,9 +930,9 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
             const std::wstring& text = s.cells[row][col];
             const uint32_t len = (std::min)(match.length, static_cast<uint32_t>(text.size()) - (std::min)(in_cell, static_cast<uint32_t>(text.size())));
             if (!len) continue;
-            const bool right = (s.flags[row][col] & kNumeric) != 0;
             const float cw = s.col_x[col + 1] - s.col_x[col] - g.pad * 2.0f;
-            auto layout = CellLayout(text, (s.flags[row][col] & kBold) != 0, right, cw);
+            const float ch = row_top(row - hdr + 1) - row_top(row - hdr);
+            auto layout = BodyLayout(s, row, col, cw, ch);
             if (!layout) continue;
             UINT32 count = 0;
             layout->HitTestTextRange(in_cell, len, 0, 0, nullptr, 0, &count);
@@ -719,7 +944,10 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
             b->SetColor(match.current ? HexColor(0xF59E0B, 0.85f) : HexColor(0xFACC15, dark ? 0.45f : 0.55f));
             for (UINT32 i = 0; i < count; ++i) {
                 const float l = ox + m[i].left, rr = (std::min)(ox + m[i].left + m[i].width, ox + cw);
-                if (rr > l) dc->FillRoundedRectangle(D2D1::RoundedRect(R(l, oy + 4.0f * k, rr, oy + g.row_h - 4.0f * k), 2.0f * k, 2.0f * k), b);
+                const float top = (std::max)(oy, oy + m[i].top);
+                const float bottom = (std::min)(oy + ch, oy + m[i].top + m[i].height);
+                if (rr > l && bottom > top)
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(R(l, top, rr, bottom), 2.0f * k, 2.0f * k), b);
             }
         }
     }
@@ -736,27 +964,81 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
             return bold ? bold_right_.Get() : text_right_.Get();
         return bold ? bold_.Get() : text_.Get();
     };
+    const auto draw_cell = [&](size_t row, size_t col, const D2D1_RECT_F& box) {
+        const auto& text = s.cells[row][col];
+        const auto* format = FormatAt(s, row, col);
+        if (format || !RunsAt(s, row, col).empty() || (s.multiline && text.find(L'\n') != std::wstring::npos)) {
+            auto layout = BodyLayout(s, row, col, box.right - box.left, box.bottom - box.top, dc);
+            if (layout) {
+                dc->DrawTextLayout(D2D1::Point2F(box.left, box.top), layout.Get(), b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                return;
+            }
+        }
+        dc->DrawTextW(text.data(), static_cast<UINT32>(text.size()), format_for_cell(s.flags[row][col]),
+                      box, b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
     for (size_t r = r0; r < r1; ++r) {
         const size_t src_r = r + hdr;
         const auto& row = s.cells[src_r];
-        const auto& flags = s.flags[src_r];
         const float top = row_top(r);
         for (size_t c = c0; c < c1; ++c) {
             if (row[c].empty() || (!s.merges.empty() && in_any_merge(src_r, c))) continue;
-            IDWriteTextFormat* f = format_for_cell(flags[c]);
             const unsigned fill_argb = src_r < s.fills.size() ? s.fills[src_r][c] : 0;
             const unsigned ink_argb = (src_r < s.text_colors.size() && c < s.text_colors[src_r].size())
                 ? s.text_colors[src_r][c] : 0;
             b->SetColor(ReadableCellInk(ink_argb, fill_argb, theme.text, dark));
-            dc->DrawTextW(row[c].data(), static_cast<UINT32>(row[c].size()), f,
-                          R(col_left(c) + g.pad, top, col_left(c + 1) - g.pad, top + g.row_h), b,
-                          D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            draw_cell(src_r, c, R(col_left(c) + g.pad, top, col_left(c + 1) - g.pad, row_top(r + 1)));
         }
     }
     b->SetColor(divider);
     for (size_t c = c0; c < c1; ++c) {
         const float x = std::floor(col_left(c + 1)) - 0.5f;
         dc->DrawLine(D2D1::Point2F(x, g.body.top), D2D1::Point2F(x, (std::min)(g.body.bottom, row_top(body_rows))), b, 1.0f);
+    }
+    // Draw the workbook borders over grid lines. A merged block gets its
+    // outer edges from the anchor and any formatted cells on the far sides.
+    WrlPtr<ID2D1StrokeStyle> dashed, dotted;
+    const auto draw_border = [&](const CellFormat* style, unsigned edge, const D2D1_RECT_F& box) {
+        if (!style) return;
+        const unsigned line = (style->borders >> (edge * 4)) & 15u;
+        if (!line) return;
+        const auto color = style->colors[edge];
+        b->SetColor(color ? HexColor(color & 0xFFFFFFu) : theme.text);
+        const float thickness = line == 3 ? 3.0f * k : line == 2 ? 2.0f * k : k;
+        ID2D1StrokeStyle* pattern = nullptr;
+        if (line == 5 || line == 6) {
+            auto& stroke = line == 5 ? dashed : dotted;
+            if (!stroke) {
+                WrlPtr<ID2D1Factory> owner;
+                dc->GetFactory(&owner);
+                auto props = D2D1::StrokeStyleProperties();
+                props.dashStyle = line == 5 ? D2D1_DASH_STYLE_DASH : D2D1_DASH_STYLE_DOT;
+                props.dashCap = D2D1_CAP_STYLE_ROUND;
+                if (owner) owner->CreateStrokeStyle(props, nullptr, 0, &stroke);
+            }
+            pattern = stroke.Get();
+        }
+        const auto stroke_line = [&](float inset) {
+            if (edge == 0 || edge == 2) {
+                const float x = edge == 0 ? box.left + inset : box.right - inset;
+                dc->DrawLine(D2D1::Point2F(x, box.top), D2D1::Point2F(x, box.bottom), b, thickness, pattern);
+            } else {
+                const float y = edge == 1 ? box.top + inset : box.bottom - inset;
+                dc->DrawLine(D2D1::Point2F(box.left, y), D2D1::Point2F(box.right, y), b, thickness, pattern);
+            }
+        };
+        stroke_line(thickness * 0.5f);
+        if (line == 4) stroke_line(2.5f * k);
+    };
+    if (!s.formats.empty()) {
+        for (size_t r = r0; r < r1; ++r) {
+            for (size_t c = c0; c < c1; ++c) {
+                const auto* style = FormatAt(s, r + hdr, c);
+                if (!style || !style->borders || in_any_merge(r + hdr, c)) continue;
+                const auto box = R(col_left(c), row_top(r), col_left(c + 1), row_top(r + 1));
+                for (unsigned edge = 0; edge < 4; ++edge) draw_border(style, edge, box);
+            }
+        }
     }
     // Merged cells drawn over internal dividers so spanning headers/blocks stay clean.
     for (const auto& m : s.merges) {
@@ -774,14 +1056,18 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
         }
         b->SetColor(divider);
         dc->DrawRectangle(R(ml + 0.5f, mt + 0.5f, mr - 0.5f, mb - 0.5f), b, 1.0f);
+        const auto* anchor = FormatAt(s, m.r0, m.c0);
+        for (unsigned edge = 0; edge < 4; ++edge) {
+            const auto* style = anchor;
+            if (edge >= 2 && (!style || !((style->borders >> (edge * 4)) & 15u)))
+                style = FormatAt(s, edge == 3 ? m.r1 : m.r0, edge == 2 ? m.c1 : m.c0);
+            draw_border(style, edge, mrect);
+        }
         if (m.r0 < s.cells.size() && m.c0 < s.cells[m.r0].size() && !s.cells[m.r0][m.c0].empty()) {
-            const std::wstring& text = s.cells[m.r0][m.c0];
-            const uint8_t mflags = s.flags[m.r0][m.c0];
             const unsigned ink_argb = (m.r0 < s.text_colors.size() && m.c0 < s.text_colors[m.r0].size())
                 ? s.text_colors[m.r0][m.c0] : 0;
             b->SetColor(ReadableCellInk(ink_argb, fill_argb, theme.text, dark));
-            dc->DrawTextW(text.data(), static_cast<UINT32>(text.size()), format_for_cell(mflags),
-                          R(ml + g.pad, mt, mr - g.pad, mb), b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            draw_cell(m.r0, m.c0, R(ml + g.pad, mt, mr - g.pad, mb));
         }
     }
     if (s.frozen_rows > hdr && s.frozen_rows - hdr <= body_rows) {
@@ -816,7 +1102,7 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
     dc->PushAxisAlignedClip(numbers, D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t r = r0; r < r1; ++r) {
         const float top = row_top(r);
-        const D2D1_RECT_F cell = R(numbers.left, top, numbers.right, top + g.row_h);
+        const D2D1_RECT_F cell = R(numbers.left, top, numbers.right, row_top(r + 1));
         if (r % 2 == 1) fill(cell, zebra);
         const bool selected = sel_valid_ && static_cast<int>(r) >= sr0 && static_cast<int>(r) <= sr1;
         if (selected) fill(cell, sel_fill);
@@ -824,7 +1110,7 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
         const std::wstring n = std::to_wstring(r + 1);
         b->SetColor(selected ? theme.text : dim);
         dc->DrawTextW(n.data(), static_cast<UINT32>(n.size()), text_right_.Get(),
-                      R(cell.left + 4.0f * k, top, cell.right - g.pad * 0.8f, top + g.row_h), b);
+                      R(cell.left + 4.0f * k, top, cell.right - g.pad * 0.8f, row_top(r + 1)), b);
     }
     b->SetColor(divider);
     dc->DrawLine(D2D1::Point2F(numbers.right - 0.5f, numbers.top), D2D1::Point2F(numbers.right - 0.5f, numbers.bottom), b, 1.0f);
@@ -1063,10 +1349,11 @@ void TableView::EnsureVisible(int row, int col) {
     Sheet* s = Current();
     if (!s || row < 0 || col < 0 || static_cast<size_t>(col) >= s->cols) return;
     const Geometry g = Measure();
-    const float top = static_cast<float>(row) * g.row_h;
+    const float top = RowTop(*s, static_cast<size_t>(row));
+    const float bottom = RowTop(*s, static_cast<size_t>(row) + 1);
     const float view_h = g.body.bottom - g.body.top - (spreadsheet_ ? 0.0f : 40.0f * scale_);
     if (top < s->sy) s->sy = top;
-    else if (top + g.row_h > s->sy + view_h) s->sy = top + g.row_h - view_h;
+    else if (bottom > s->sy + view_h) s->sy = (std::min)(top, bottom - view_h);
     const float left = s->col_x[static_cast<size_t>(col)], right = s->col_x[static_cast<size_t>(col) + 1];
     const float view_w = g.body.right - g.body.left;
     if (left < s->sx) s->sx = left;
@@ -1089,14 +1376,14 @@ bool TableView::Key(UINT vk, bool shift, bool ctrl) {
         (vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT ||
          vk == VK_PRIOR || vk == VK_NEXT || vk == VK_HOME || vk == VK_END)) {
         int r = sel_r1_, c = sel_c1_;
-        const int page_rows = (std::max)(1, static_cast<int>(page / g.row_h));
+        const float top = RowTop(*s, static_cast<size_t>(r));
         switch (vk) {
         case VK_UP: r = ctrl ? 0 : r - 1; break;
         case VK_DOWN: r = ctrl ? rows - 1 : r + 1; break;
         case VK_LEFT: c = ctrl ? 0 : c - 1; break;
         case VK_RIGHT: c = ctrl ? cols - 1 : c + 1; break;
-        case VK_PRIOR: r -= page_rows; break;
-        case VK_NEXT: r += page_rows; break;
+        case VK_PRIOR: r = (std::min)(r - 1, static_cast<int>(RowAt(*s, top - page))); break;
+        case VK_NEXT: r = (std::max)(r + 1, static_cast<int>(RowAt(*s, top + page))); break;
         case VK_HOME: c = 0; if (ctrl) r = 0; break;
         case VK_END: c = cols - 1; if (ctrl) r = rows - 1; break;
         default: break;
@@ -1163,7 +1450,7 @@ bool TableView::CellAt(float x, float y, int& row, int& col, bool clamp) const {
     if (!clamp && (x < g.body.left || x >= g.body.right || y < g.body.top || y >= g.body.bottom)) return false;
     const float doc_x = x - g.body.left + s->sx;
     const float doc_y = y - g.body.top + s->sy;
-    int r = static_cast<int>(std::floor(doc_y / g.row_h));
+    int r = doc_y < 0.0f ? -1 : static_cast<int>(RowAt(*s, doc_y));
     if (!clamp && (r < 0 || static_cast<size_t>(r) >= rows)) return false;
     r = std::clamp(r, 0, static_cast<int>(rows) - 1);
     auto it = std::upper_bound(s->col_x.begin(), s->col_x.end(), doc_x);
@@ -1266,13 +1553,15 @@ bool TableView::AppendChunkPayload(const std::wstring& payload) {
             for (size_t c = 0; c < f.size() && c < sheet.cols; ++c) {
                 bool bold = false;
                 std::wstring text = Unescape(f[c], &bold);
-                for (wchar_t& ch : text) if (ch == L'\n' || ch == L'\t' || ch == L'\r') ch = L' ';
+                NormalizeCell(text, sheet.xlsx, sheet.multiline);
                 flags[c] = (bold ? kBold : 0) | (LooksNumeric(text) ? kNumeric : 0);
                 row[c] = std::move(text);
             }
             sheet.fills.emplace_back(sheet.cols, 0);
             sheet.cells.push_back(std::move(row));
             sheet.flags.push_back(std::move(flags));
+        } else if (got_header && (line[0] == L'Y' || line[0] == L'B' || line[0] == L'D' || line[0] == L'U')) {
+            ReadFormat(sheets_[target_sheet], line, base_row);
         } else if (got_header && line[0] == L'F') {
             const auto f = Split(line.substr(2), L'\t');
             if (f.size() == 3 && IsHex8(f[2])) {
@@ -1321,7 +1610,7 @@ bool TableView::AppendChunkPayload(const std::wstring& payload) {
             row_offsets_.push_back(static_cast<uint32_t>(plain_.size()));
             for (size_t c = 0; c < sheet.cells[r].size(); ++c) {
                 if (c) plain_ += L'\t';
-                plain_ += sheet.cells[r][c];
+                AppendSingleLine(plain_, sheet.cells[r][c], sheet.multiline);
             }
             plain_ += L'\n';
         }
@@ -1499,6 +1788,17 @@ bool TableView::Clipped(int row, int col) {
     const std::wstring& text = s->cells[static_cast<size_t>(row) + HeaderRows()][static_cast<size_t>(col)];
     if (text.empty()) return false;
     const float width = s->col_x[static_cast<size_t>(col) + 1] - s->col_x[static_cast<size_t>(col)] - 20.0f * scale_;
+    const size_t source = static_cast<size_t>(row) + HeaderRows(), column = static_cast<size_t>(col);
+    const auto* format = FormatAt(*s, source, column);
+    if (format || s->multiline || !RunsAt(*s, source, column).empty()) {
+        const bool wrap = format && (format->flags & 8u);
+        const auto measured = BodyLayout(*s, source, column, wrap ? width : 100000.0f, 65536.0f);
+        DWRITE_TEXT_METRICS metrics{};
+        if (measured && SUCCEEDED(measured->GetMetrics(&metrics))) {
+            const float height = RowTop(*s, static_cast<size_t>(row) + 1) - RowTop(*s, static_cast<size_t>(row));
+            return metrics.width > width + 0.5f || metrics.height > height + 0.5f;
+        }
+    }
     if (Estimate(text) < width * 0.8f) return false;
     WrlPtr<IDWriteTextLayout> layout;
     IDWriteTextFormat* f = (s->flags[static_cast<size_t>(row) + HeaderRows()][static_cast<size_t>(col)] & kBold) ? bold_.Get() : text_.Get();
@@ -1584,7 +1884,7 @@ std::wstring TableView::SelectionText() const {
     for (size_t r = r0; r < r1 && r < s->cells.size(); ++r) {
         for (size_t c = c0; c < c1 && c < s->cols; ++c) {
             if (c > c0) out += L'\t';
-            out += s->cells[r][c];
+            AppendSingleLine(out, s->cells[r][c], s->multiline);
         }
         if (r1 - r0 > 1 || c1 - c0 > 1) out += L"\r\n";
     }

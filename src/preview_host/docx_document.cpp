@@ -4,16 +4,22 @@
 #include <algorithm>
 #include <cstdint>
 #include <cwctype>
+#include <deque>
 #include <filesystem>
+#include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "../ipc/preview_protocol.h"
 #include "doc_payload.h"
 #include "legacy_word_document.h"
 #include "office_doc_model.h"
+#include "preview_file_stamp.h"
+#include "request_cancel.h"
 #include "zip_entry.h"
 
 namespace pulse::preview {
@@ -21,6 +27,9 @@ namespace {
 
 constexpr size_t kMaxPartBytes = 64u * 1024u * 1024u;
 constexpr size_t kMaxColumns = 64;
+constexpr size_t kDocxPayloadChars = ipc::kPreviewMaxTableChars - 256;
+constexpr size_t kMarginPartBytes = 512u * 1024u;
+constexpr size_t kMarginPayloadChars = 128u * 1024u;
 
 std::wstring FromUtf8(std::string_view s) {
     if (s.empty()) return {};
@@ -31,9 +40,9 @@ std::wstring FromUtf8(std::string_view s) {
     return out;
 }
 
-std::wstring ReadXmlPartUtf8(const std::wstring& path, const std::string& name) {
+std::wstring ReadXmlPartUtf8(const std::wstring& path, const std::string& name, size_t limit = kMaxPartBytes) {
     std::vector<unsigned char> bytes;
-    if (!ReadZipEntry(path, name, kMaxPartBytes, bytes, nullptr)) return {};
+    if (!ReadZipEntry(path, name, limit, bytes, nullptr)) return {};
     return DecodeDocumentText(bytes);
 }
 
@@ -59,28 +68,270 @@ int ToInt(const std::wstring& s, int fallback) {
     return any ? v : fallback;
 }
 
-// w:b, w:i ... : on unless w:val says otherwise.
-bool On(const XmlPull& x) {
-    const std::wstring v = Lower(x.Attr(L"val"));
-    return !(v == L"0" || v == L"false" || v == L"off" || v == L"none");
+enum class RelationshipKind { Other, Header, Footer, Image, Hyperlink };
+struct Relationship {
+    std::wstring target;
+    bool external = false;
+    RelationshipKind kind = RelationshipKind::Other;
+};
+
+RelationshipKind RelationshipType(std::wstring_view type) {
+    constexpr std::wstring_view standard = L"http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    constexpr std::wstring_view strict = L"http://purl.oclc.org/ooxml/officeDocument/relationships/";
+    if (type.starts_with(standard)) type.remove_prefix(standard.size());
+    else if (type.starts_with(strict)) type.remove_prefix(strict.size());
+    else return RelationshipKind::Other;
+    if (type == L"header") return RelationshipKind::Header;
+    if (type == L"footer") return RelationshipKind::Footer;
+    if (type == L"image") return RelationshipKind::Image;
+    if (type == L"hyperlink") return RelationshipKind::Hyperlink;
+    return RelationshipKind::Other;
 }
 
-struct Relationship { std::wstring target; bool external = false; };
-
 std::map<std::wstring, Relationship> ReadRelationships(const std::wstring& path, const std::string& rels_part,
-                                                       const std::wstring& base_dir) {
+                                                       const std::wstring& base_dir, size_t limit = kMaxPartBytes) {
     std::map<std::wstring, Relationship> rels;
-    const std::wstring text = ReadXmlPartUtf8(path, rels_part);
+    const std::wstring text = ReadXmlPartUtf8(path, rels_part, limit);
     XmlPull x(text, false);
-    for (XmlPull::Kind k; (k = x.Next()) != XmlPull::Eof;) {
+    for (XmlPull::Kind k; !IsCurrentRequestCancelled() && (k = x.Next()) != XmlPull::Eof;) {
         if (k != XmlPull::Open || x.name() != L"Relationship") continue;
         Relationship r;
         r.external = Lower(x.Attr(L"TargetMode")) == L"external";
+        r.kind = RelationshipType(x.Attr(L"Type"));
         const std::wstring target = x.Attr(L"Target");
         r.target = r.external ? target : ResolvePartName(base_dir, target);
-        rels[x.Attr(L"Id")] = r;
+        auto [it, inserted] = rels.try_emplace(x.Attr(L"Id"), std::move(r));
+        if (!inserted) it->second = {};  // An ambiguous id cannot safely select a part.
     }
     return rels;
+}
+
+// Missing properties inherit. Explicit "auto"/"none" clear an inherited
+// color, but leave the color field empty in the reading-view payload.
+constexpr uint32_t kAutoColor = 0x1000000u;
+
+uint32_t WordRgb(std::wstring_view value) {
+    if (value == L"auto" || value == L"none") return kAutoColor;
+    if (value.size() != 6) return kDocNoColor;
+    uint32_t rgb = 0;
+    for (wchar_t c : value) {
+        rgb <<= 4;
+        if (c >= L'0' && c <= L'9') rgb |= c - L'0';
+        else if (c >= L'a' && c <= L'f') rgb |= c - L'a' + 10;
+        else if (c >= L'A' && c <= L'F') rgb |= c - L'A' + 10;
+        else return kDocNoColor;
+    }
+    return rgb;
+}
+
+// MS-OI29500 17.3.2.6: change HSL lightness while preserving saturation
+// and hue. Word gives tint precedence when both modifiers are present.
+uint32_t AdjustThemeColor(uint32_t rgb, uint32_t cached, bool tint, uint32_t factor) {
+    const double r = (rgb >> 16) & 255u, g = (rgb >> 8) & 255u, b = rgb & 255u;
+    const double light = ((std::max)({r, g, b}) + (std::min)({r, g, b})) / 2;
+    const double next = tint ? 255 - (255 - light) * factor / 255 : light * factor / 255;
+    const double original = (std::min)(light, 255 - light);
+    const double scale = original > 0 ? (std::min)(next, 255 - next) / original : 0;
+    uint32_t result = 0;
+    bool matches = cached <= 0xffffff;
+    for (unsigned shift : {0u, 8u, 16u}) {
+        const double v = next + (((rgb >> shift) & 255u) - light) * scale;
+        const auto channel = static_cast<uint32_t>((std::clamp)(v + 0.5, 0.0, 255.0));
+        const auto stored = (cached >> shift) & 255u;
+        if (channel > stored + 1 || stored > channel + 1) matches = false;
+        result |= channel << shift;
+    }
+    return matches ? cached : result;  // Preserve Word's original rounding.
+}
+
+class WordTheme {
+public:
+    WordTheme(const std::wstring& path, const WordPackageParts& parts) : path_(path), parts_(parts) {}
+
+    uint32_t Color(const auto& x, bool fill = false) {
+        const auto cached = WordRgb(x.Attr(fill ? L"fill" : L"val"));
+        auto name = x.Attr(fill ? L"themeFill" : L"themeColor");
+        if (name.empty() || name == L"none") return cached;
+        Load();
+        if (name == L"text1" || name == L"dark1") name = L"dk1";
+        else if (name == L"text2" || name == L"dark2") name = L"dk2";
+        else if (name == L"background1" || name == L"light1") name = L"lt1";
+        else if (name == L"background2" || name == L"light2") name = L"lt2";
+        else if (name == L"hyperlink") name = L"hlink";
+        else if (name == L"followedHyperlink") name = L"folHlink";
+        const auto it = colors_.find(name);
+        if (it == colors_.end()) return cached;
+        const auto tint = x.Attr(fill ? L"themeFillTint" : L"themeTint");
+        const auto shade = x.Attr(fill ? L"themeFillShade" : L"themeShade");
+        const auto& value = tint.empty() ? shade : tint;
+        const auto factor = value.size() == 2 ? WordRgb(L"0000" + value) : kDocNoColor;
+        return factor <= 255 ? AdjustThemeColor(it->second, cached, !tint.empty(), factor) : it->second;
+    }
+
+    std::wstring Font(const std::wstring& ref, bool east, std::wstring_view language) {
+        if (!ref.starts_with(L"major") && !ref.starts_with(L"minor")) return {};
+        Load();
+        const auto& fonts = ref.starts_with(L"major") ? major_ : minor_;
+        if (!east) return fonts.latin;
+        if (!fonts.east.empty()) return fonts.east;
+        if (language.empty()) language = east_language;
+        if (language.starts_with(L"ja")) return fonts.japanese;
+        if (language.starts_with(L"ko")) return fonts.korean;
+        if (language == L"zh-TW" || language == L"zh-HK" || language == L"zh-MO" ||
+            language.starts_with(L"zh-Hant")) return fonts.traditional;
+        return language.starts_with(L"zh") ? fonts.simplified : std::wstring{};
+    }
+
+    std::wstring east_language;
+
+private:
+    struct Fonts { std::wstring latin, east, simplified, traditional, japanese, korean; };
+
+    void Load() {
+        if (tried_ || IsCurrentRequestCancelled()) return;
+        tried_ = true;
+        std::string member;
+        if (!FindOpcRelationshipTarget(path_, parts_.rels, parts_.base_dir, "/theme", member))
+            member = parts_.base_dir + "theme/theme1.xml";
+        std::vector<unsigned char> bytes;
+        if (!ReadZipEntry(path_, member, 4u * 1024 * 1024, bytes, nullptr)) return;
+        const auto source = DecodeDocumentText(bytes);
+        XmlPull x(source, false);
+        bool palette = false;
+        std::wstring slot;
+        Fonts* fonts = nullptr;
+        for (XmlPull::Kind k; !IsCurrentRequestCancelled() && (k = x.Next()) != XmlPull::Eof;) {
+            const auto& n = x.name();
+            if (k == XmlPull::Close) {
+                if (n == L"clrScheme") palette = false;
+                if (n == L"majorFont" || n == L"minorFont") fonts = nullptr;
+                if (n == slot) slot.clear();
+                continue;
+            }
+            if (k != XmlPull::Open) continue;
+            if (n == L"clrScheme") palette = !x.self_closing();
+            else if (palette) {
+                if (n == L"srgbClr" || n == L"sysClr") {
+                    const auto rgb = WordRgb(x.Attr(n == L"srgbClr" ? L"val" : L"lastClr"));
+                    if (rgb <= 0xffffff && !slot.empty() && colors_.size() < 16) colors_[slot] = rgb;
+                } else if (slot.empty() && !x.self_closing()) slot = n;
+            } else if (n == L"majorFont" || n == L"minorFont") {
+                fonts = n == L"majorFont" ? &major_ : &minor_;
+            } else if (fonts) {
+                const auto face = x.Attr(L"typeface");
+                if (face.empty() || face.size() > 128) continue;
+                if (n == L"latin") fonts->latin = face;
+                else if (n == L"ea") fonts->east = face;
+                else if (n == L"font") {
+                    const auto script = x.Attr(L"script");
+                    if (script == L"Hans") fonts->simplified = face;
+                    else if (script == L"Hant") fonts->traditional = face;
+                    else if (script == L"Jpan") fonts->japanese = face;
+                    else if (script == L"Hang") fonts->korean = face;
+                }
+            }
+        }
+    }
+
+    const std::wstring& path_;
+    const WordPackageParts& parts_;
+    bool tried_ = false;
+    std::map<std::wstring, uint32_t> colors_;
+    Fonts major_, minor_;
+};
+
+uint32_t Highlight(const std::wstring& value) {
+    static constexpr std::pair<std::wstring_view, uint32_t> colors[] = {
+        {L"black", 0x000000}, {L"blue", 0x0000ff}, {L"cyan", 0x00ffff}, {L"green", 0x00ff00},
+        {L"magenta", 0xff00ff}, {L"red", 0xff0000}, {L"yellow", 0xffff00}, {L"white", 0xffffff},
+        {L"darkBlue", 0x000080}, {L"darkCyan", 0x008080}, {L"darkGreen", 0x008000},
+        {L"darkMagenta", 0x800080}, {L"darkRed", 0x800000}, {L"darkYellow", 0x808000},
+        {L"darkGray", 0x808080}, {L"lightGray", 0xc0c0c0}
+    };
+    for (const auto& [name, rgb] : colors) if (name == value) return rgb;
+    return WordRgb(value);
+}
+
+int Alignment(std::wstring_view value) {
+    if (value == L"center") return 1;
+    if (value == L"right" || value == L"end") return 2;
+    if (value == L"both" || value == L"distribute") return 3;
+    if (value == L"left" || value == L"start") return 4;
+    return 0;
+}
+
+struct RunFormat {
+    unsigned flags = 0, mask = 0;
+    DocTextStyle text;
+    std::wstring east_asia;
+    unsigned hidden = 0, hidden_mask = 0;
+
+    void Apply(const RunFormat& other) {
+        flags = (flags & ~other.mask) | other.flags;
+        mask |= other.mask;
+        if (other.text.color != kDocNoColor) text.color = other.text.color;
+        if (other.text.highlight != kDocNoColor) text.highlight = other.text.highlight;
+        if (other.text.half_points) text.half_points = other.text.half_points;
+        if (!other.text.font.empty()) text.font = other.text.font;
+        if (!other.east_asia.empty()) east_asia = other.east_asia;
+        hidden = (hidden & ~other.hidden_mask) | other.hidden;
+        hidden_mask |= other.hidden_mask;
+    }
+};
+
+// Both the style sheet and document runs use the same Word run properties.
+void ReadRunProperties(auto& x, RunFormat& run, WordTheme& theme, std::wstring* character_style = nullptr,
+                       bool defaults = false) {
+    if (x.self_closing()) return;
+    std::wstring latin_theme, east_theme, language;
+    for (XmlPull::Kind k; !IsCurrentRequestCancelled() && (k = x.Next()) != XmlPull::Eof;) {
+        const auto& n = x.name();
+        if (k == XmlPull::Close && n == L"rPr") break;
+        if (k != XmlPull::Open) continue;
+        unsigned flag = 0;
+        if (n == L"b") flag = kDocBold;
+        else if (n == L"i") flag = kDocItalic;
+        else if (n == L"u") flag = kDocUnderline;
+        else if (n == L"strike" || n == L"dstrike") flag = kDocStrike;
+        else if (n == L"rStyle" && character_style) *character_style = x.Attr(L"val");
+        else if (n == L"color") run.text.color = theme.Color(x);
+        else if (n == L"lang") language = x.Attr(L"eastAsia");
+        else if (n == L"highlight") run.text.highlight = Highlight(x.Attr(L"val"));
+        else if (n == L"shd" && run.text.highlight == kDocNoColor)
+            run.text.highlight = theme.Color(x, true);
+        else if (n == L"sz" || (n == L"szCs" && !run.text.half_points)) {
+            const int size = ToInt(x.Attr(L"val"), 0);
+            if (size >= 1 && size <= 3276) run.text.half_points = size;
+        } else if (n == L"rFonts") {
+            auto font = x.Attr(L"ascii");
+            if (font.empty()) font = x.Attr(L"hAnsi");
+            if (font.empty()) font = x.Attr(L"cs");
+            const auto east = x.Attr(L"eastAsia");
+            latin_theme = x.Attr(L"asciiTheme");
+            if (latin_theme.empty()) latin_theme = x.Attr(L"hAnsiTheme");
+            east_theme = x.Attr(L"eastAsiaTheme");
+            if (!font.empty() && font.size() <= 128) run.text.font = std::move(font);
+            if (!east.empty() && east.size() <= 128) run.east_asia = east;
+        } else if (n == L"rPrChange" || n == L"Fallback") {
+            x.SkipElement();
+        }
+        if (flag || n == L"vanish" || n == L"webHidden" || n == L"specVanish") {
+            const auto value = Lower(x.Attr(L"val"));
+            const bool enabled = value != L"0" && value != L"false" && value != L"off" && value != L"none";
+            if (!flag) {
+                const unsigned bit = n == L"vanish" ? 1u : n == L"webHidden" ? 2u : 4u;
+                run.hidden_mask |= bit;
+                run.hidden = enabled ? run.hidden | bit : run.hidden & ~bit;
+                continue;
+            }
+            run.mask |= flag;
+            if (enabled) run.flags |= flag;
+            else run.flags &= ~flag;
+        }
+    }
+    if (defaults && !language.empty()) theme.east_language = language;
+    if (auto font = theme.Font(latin_theme, false, language); !font.empty()) run.text.font = std::move(font);
+    if (auto font = theme.Font(east_theme, true, language); !font.empty()) run.east_asia = std::move(font);
 }
 
 struct Style {
@@ -88,19 +339,65 @@ struct Style {
     bool quote = false;
     int num_id = -1, ilvl = -1;
     std::wstring based_on;
+    RunFormat run;
+    int alignment = 0;
+    uint32_t background = kDocNoColor, cell_background = kDocNoColor;
+
+    void Apply(const Style& other) {
+        if (other.heading) heading = other.heading;
+        if (other.quote) quote = true;
+        if (other.num_id >= 0) num_id = other.num_id;
+        if (other.ilvl >= 0) ilvl = other.ilvl;
+        if (other.alignment) alignment = other.alignment;
+        if (other.background != kDocNoColor) background = other.background;
+        if (other.cell_background != kDocNoColor) cell_background = other.cell_background;
+        run.Apply(other.run);
+    }
 };
 
-std::map<std::wstring, Style> ReadStyles(const std::wstring& path, const std::string& styles_part) {
-    std::map<std::wstring, Style> styles;
+struct Styles {
+    std::map<std::wstring, Style> named;
+    Style defaults;
+    std::wstring paragraph, character, table;
+
+    void Apply(Style& result, const std::wstring& id) const {
+        const Style* chain[10]{};
+        size_t count = 0;
+        for (auto next = &id; !next->empty() && count < std::size(chain);) {
+            const auto it = named.find(*next);
+            if (it == named.end()) break;
+            chain[count++] = &it->second;
+            next = &it->second.based_on;
+        }
+        while (count) result.Apply(*chain[--count]);
+    }
+};
+
+Styles ReadStyles(const std::wstring& path, const std::string& styles_part, WordTheme& theme) {
+    Styles styles;
     const std::wstring text = ReadXmlPartUtf8(path, styles_part);
     XmlPull x(text, false);
     Style* cur = nullptr;
-    for (XmlPull::Kind k; (k = x.Next()) != XmlPull::Eof;) {
-        if (k == XmlPull::Close && x.name() == L"style") { cur = nullptr; continue; }
+    bool paragraph = false;
+    for (XmlPull::Kind k; !IsCurrentRequestCancelled() && (k = x.Next()) != XmlPull::Eof;) {
+        if (k == XmlPull::Close) {
+            if (x.name() == L"style" || x.name() == L"docDefaults") cur = nullptr;
+            if (x.name() == L"pPr") paragraph = false;
+            continue;
+        }
         if (k != XmlPull::Open) continue;
         const std::wstring& n = x.name();
+        if (n == L"docDefaults") { cur = x.self_closing() ? nullptr : &styles.defaults; continue; }
         if (n == L"style") {
-            cur = &styles[x.Attr(L"styleId")];
+            const auto id = x.Attr(L"styleId");
+            cur = x.self_closing() ? nullptr : &styles.named[id];
+            const auto def = x.Attr(L"default");
+            if (def == L"1" || def == L"true" || def == L"on") {
+                const auto type = x.Attr(L"type");
+                if (type == L"character") styles.character = id;
+                else if (type == L"table") styles.table = id;
+                else if (type.empty() || type == L"paragraph") styles.paragraph = id;
+            }
             continue;
         }
         if (!cur) continue;
@@ -120,10 +417,20 @@ std::map<std::wstring, Style> ReadStyles(const std::wstring& path, const std::st
             cur->num_id = ToInt(x.Attr(L"val"), -1);
         } else if (n == L"ilvl") {
             cur->ilvl = ToInt(x.Attr(L"val"), -1);
-        } else if (n == L"rPr") {
+        } else if (n == L"pPr") {
+            paragraph = !x.self_closing();
+        } else if (n == L"jc" && paragraph) {
+            cur->alignment = Alignment(x.Attr(L"val"));
+        } else if (n == L"shd") {
+            (paragraph ? cur->background : cur->cell_background) = theme.Color(x, true);
+        } else if (n == L"rPr" && !paragraph) {
+            ReadRunProperties(x, cur->run, theme, nullptr, cur == &styles.defaults);
+        } else if (n == L"rPr" || n == L"tblStylePr" || n == L"pPrChange") {
             x.SkipElement();
         }
     }
+    styles.Apply(styles.defaults, styles.character);
+    styles.Apply(styles.defaults, styles.paragraph);
     return styles;
 }
 
@@ -147,7 +454,7 @@ Numbering ReadNumbering(const std::wstring& path, const std::string& numbering_p
     std::vector<Level>* abstract = nullptr;
     Level* level = nullptr;
     int num = -1;
-    for (XmlPull::Kind k; (k = x.Next()) != XmlPull::Eof;) {
+    for (XmlPull::Kind k; !IsCurrentRequestCancelled() && (k = x.Next()) != XmlPull::Eof;) {
         const std::wstring& n = x.name();
         if (k == XmlPull::Close) {
             if (n == L"abstractNum") abstract = nullptr;
@@ -198,7 +505,8 @@ std::map<std::wstring, std::wstring> ReadFootnotes(const std::wstring& path, con
     const std::wstring xml = DecodeDocumentText(bytes);
     XmlPull x(xml, false);
     std::map<std::wstring, std::wstring> notes;
-    for (XmlPull::Kind k; notes.size() < kFootnoteCountBudget && (k = x.Next()) != XmlPull::Eof;) {
+    for (XmlPull::Kind k; !IsCurrentRequestCancelled() && notes.size() < kFootnoteCountBudget &&
+                          (k = x.Next()) != XmlPull::Eof;) {
         if (k != XmlPull::Open || x.name() != L"footnote" || x.self_closing()) continue;
         const auto id = x.Attr(L"id");
         const auto type = x.Attr(L"type");
@@ -209,7 +517,7 @@ std::map<std::wstring, std::wstring> ReadFootnotes(const std::wstring& path, con
         const auto append = [&](std::wstring_view value) {
             text.append(value.substr(0, kFootnoteTextBudget - text.size()));
         };
-        for (XmlPull::Kind t; (t = x.Next()) != XmlPull::Eof;) {
+        for (XmlPull::Kind t; !IsCurrentRequestCancelled() && (t = x.Next()) != XmlPull::Eof;) {
             const auto& name = x.name();
             if (t == XmlPull::Close) {
                 if (name == L"footnote") break;
@@ -233,105 +541,365 @@ std::map<std::wstring, std::wstring> ReadFootnotes(const std::wstring& path, con
     return notes;
 }
 
-struct Piece { std::wstring text; unsigned flags = 0; std::wstring target; };
-struct Picture { std::wstring path, alt; };
+struct Piece {
+    std::wstring text;
+    unsigned flags = 0;
+    std::wstring target;
+    DocTextStyle style;
+    std::wstring east_asia;
+
+    size_t RunBudget() const {
+        // Escaped target and font characters expand by at most 3x.
+        if (!flags && style.empty() && east_asia.empty()) return 0;
+        return 48 + 3 * (target.size() + (std::max)(style.font.size(), east_asia.size()));
+    }
+};
+struct Picture { std::wstring path, alt, width_emu; };
+struct Line {
+    std::vector<Piece> pieces;
+    int alignment = 0;
+    uint32_t background = kDocNoColor;
+};
 struct Para {
     std::vector<Piece> pieces;
     std::vector<Picture> pictures;
-    std::vector<std::vector<Piece>> callouts;  // paragraphs inside embedded text boxes (w:txbxContent)
-    std::wstring style;
+    std::vector<Line> callouts;  // paragraphs inside embedded text boxes (w:txbxContent)
+    Style style;
     int outline = 0;
     int num_id = -1, ilvl = -1;
     size_t size() const { size_t n = 0; for (const auto& p : pieces) n += p.text.size(); return n; }
 };
-struct Cell { std::vector<Piece> pieces; };
+struct FragmentCursor { size_t piece = 0, offset = 0; };
+struct Cell : Line { FragmentCursor cursor; };
+
+size_t CountRunWords(std::wstring_view text, bool& in_word);
+
+// XmlPull takes a complete view. Feed it slices ending just before a tag, so
+// text/entities, quoted attributes, comments and CDATA cannot straddle views.
+class DocumentXml {
+public:
+    bool Open(const std::wstring& path, const std::string& part) { return stream_.Open(path, part); }
+    void OpenPart(std::wstring source) {
+        source_ = std::move(source);
+        xml_ = XmlPull(source_, false);
+        eof_ = true;
+    }
+    void Pause() noexcept { if (!eof_) stream_.Pause(); }
+    bool failed() const { return failed_; }
+    size_t depth() const { return depth_; }
+    const std::wstring& name() const { return xml_.name(); }
+    const std::wstring& text() const { return xml_.text(); }
+    bool self_closing() const { return xml_.self_closing(); }
+    std::wstring Attr(std::wstring_view key) const { return xml_.Attr(key); }
+    std::wstring QAttr(std::wstring_view key) const { return xml_.QAttr(key); }
+
+    XmlPull::Kind Next() {
+        while (!failed_) {
+            if (IsCurrentRequestCancelled()) { failed_ = true; break; }
+            const auto kind = xml_.Next();
+            if (kind == XmlPull::Open && !xml_.self_closing()) ++depth_;
+            else if (kind == XmlPull::Close && depth_) --depth_;
+            if (kind != XmlPull::Eof) return kind;
+            if (eof_ || !Refill()) break;
+        }
+        return XmlPull::Eof;
+    }
+
+    void SkipElement() {
+        if (self_closing()) return;
+        const auto target = name();
+        int depth = 1;
+        for (XmlPull::Kind k; (k = Next()) != XmlPull::Eof;) {
+            if (k == XmlPull::Open && !self_closing() && name() == target) ++depth;
+            else if (k == XmlPull::Close && name() == target && --depth == 0) break;
+        }
+    }
+
+private:
+    bool ReadMore() {
+        constexpr size_t kReadBytes = 32u * 1024;
+        const size_t start = bytes_.size();
+        const size_t capacity = (std::min)(kReadBytes, kMaxPartBytes - total_ + 1);
+        bytes_.resize(start + capacity);
+        size_t got = 0;
+        if (!stream_.Read(bytes_.data() + start, capacity, got) || got > kMaxPartBytes - total_) {
+            failed_ = true;
+            return false;
+        }
+        if (!got) {
+            eof_ = true;
+            stream_.Close();
+        }
+        total_ += got;
+        bytes_.resize(start + got);
+        // Preserve the BOM for DecodeDocumentText on every UTF-16 slice.
+        const bool utf16 = bytes_.size() >= 2 && ((bytes_[0] == 0xff && bytes_[1] == 0xfe) ||
+                                                  (bytes_[0] == 0xfe && bytes_[1] == 0xff));
+        size_t end = bytes_.size();
+        if (got && utf16) {
+            end &= ~size_t{1};
+        } else if (got && end && bytes_.back() >= 0x80) {
+            // Keep the last UTF-8 sequence for the next read if it may be partial.
+            size_t lead = end - 1;
+            while (lead && end - lead < 4 && (bytes_[lead] & 0xc0) == 0x80) --lead;
+            if (bytes_[lead] >= 0xc0) end = lead;
+        }
+        unsigned char tail[4]{};
+        const size_t count = bytes_.size() - end;
+        std::copy_n(bytes_.data() + end, count, tail);
+        bytes_.resize(end);
+        source_ += DecodeDocumentText(bytes_);
+        bytes_.resize(utf16 ? 2u : 0u);
+        bytes_.insert(bytes_.end(), tail, tail + count);
+        return true;
+    }
+
+    bool Refill() {
+        source_.erase(0, consumed_);
+        consumed_ = 0;
+        size_t scan = 0;
+        std::wstring_view terminator;
+        while (!consumed_) {
+            if (IsCurrentRequestCancelled()) { failed_ = true; return false; }
+            if (!ReadMore()) return false;
+            if (eof_) {
+                consumed_ = source_.size();
+                break;
+            }
+            for (;;) {
+                if (!terminator.empty()) {
+                    const auto end = source_.find(terminator, scan);
+                    if (end == std::wstring::npos) {
+                        scan = (std::max)(scan, source_.size() - terminator.size() + 1);
+                        break;
+                    }
+                    scan = end + terminator.size();
+                    terminator = {};
+                }
+                const auto tag = source_.find(L'<', scan);
+                if (tag == std::wstring::npos) { scan = source_.size(); break; }
+                consumed_ = scan = tag;
+                const auto rest = std::wstring_view(source_).substr(tag);
+                if (rest.size() < 9) break;
+                if (rest.starts_with(L"<!--")) terminator = L"-->";
+                else if (rest.starts_with(L"<![CDATA[")) terminator = L"]]>";
+                else if (rest.starts_with(L"<?")) terminator = L"?>";
+                ++scan;
+            }
+        }
+        xml_ = XmlPull(std::wstring_view(source_).substr(0, consumed_), false);
+        return consumed_ != 0;
+    }
+
+    ZipEntryStream stream_;
+    size_t total_ = 0, consumed_ = 0, depth_ = 0;
+    std::vector<unsigned char> bytes_;
+    std::wstring source_;
+    XmlPull xml_{{}, false};
+    bool eof_ = false;  // A paused entry has no open handle but can still supply data.
+    bool failed_ = false;
+};
+
+// w:b, w:i ... : on unless w:val says otherwise.
+bool On(const DocumentXml& x) {
+    const std::wstring v = Lower(x.Attr(L"val"));
+    return !(v == L"0" || v == L"false" || v == L"off" || v == L"none");
+}
 
 class Converter {
 public:
-    Converter(const std::wstring& path, const WordPackageParts& parts, std::wstring_view document, DocPayload& out)
-        : path_(path), parts_(parts), base_dir_w_(FromUtf8(parts.base_dir)), x_(document, false), out_(out) {}
+    explicit Converter(const std::wstring& path)
+        : path_(path), parts_(ResolveWordPackageParts(path)), base_dir_w_(FromUtf8(parts_.base_dir)) {}
+    Converter(const Converter&) = delete;
+    Converter& operator=(const Converter&) = delete;
 
-    void Run() {
-        for (XmlPull::Kind k; !out_.full() && (k = x_.Next()) != XmlPull::Eof;) {
-            if (k != XmlPull::Open) continue;
+    bool Open() { return x_.Open(path_, parts_.document); }
+    void Pause() noexcept { x_.Pause(); }
+
+    // One complete leaf or table per call. An empty result marks clean EOF.
+    bool Next(std::wstring& block) {
+        DocPayload out(kDocxPayloadChars);
+        out.str().clear();
+        while (!out.blocks()) {
+            if (out.full() || x_.failed() || IsCurrentRequestCancelled()) return false;
+            if (!rows_.empty()) {
+                EmitRows(out);
+                continue;
+            }
+            if (!leaves_.empty()) {
+                EmitLeaf(out);
+                continue;
+            }
+            if (in_table_) {
+                ParseTable();
+                continue;
+            }
+            const auto k = x_.Next();
+            if (k == XmlPull::Eof) {
+                if (!saw_document_ || x_.failed() || IsCurrentRequestCancelled()) return false;
+                if (owner_ && !part_closed_) return false;
+                if (next_note_ == note_order_.size()) {
+                    if (footer_id_.empty()) break;
+                    block = ReadMargin(std::exchange(footer_id_, {}), RelationshipKind::Footer);
+                    return !IsCurrentRequestCancelled();
+                }
+                if (!note_rule_) {
+                    out.Rule();
+                    note_rule_ = true;
+                } else {
+                    out.Begin(L'p');
+                    out.Text(L"[" + std::to_wstring(next_note_ + 1) + L"] ", kDocBold);
+                    out.Text(notes_->at(note_order_[next_note_++]));
+                    out.End();
+                }
+                continue;
+            }
             const std::wstring& n = x_.name();
-            if (n == L"p") {
+            if (k == XmlPull::Close) {
+                if (owner_ && !x_.depth() && n == root_) part_closed_ = true;
+                if (n == L"body" && x_.depth() == 1) in_body_ = false;
+                continue;
+            }
+            if (k != XmlPull::Open) continue;
+            if (owner_ && (part_closed_ || (!saw_document_ && n != root_))) return false;
+            if (!saw_document_ && n == root_) {
+                saw_document_ = true;
+            } else if (!saw_document_) {
+                continue;
+            } else if (!owner_ && n == L"body" && x_.depth() == 2) {
+                in_body_ = true;
+            } else if (n == L"p") {
                 Para p;
                 ParseParagraph(p);
-                Emit(p);
-            } else if (n == L"tbl") {
-                ParseTable();
+                Queue(p);
+            } else if (n == L"tbl" && !x_.self_closing()) {
+                table_columns_ = 0;
+                table_style_ = {};
+                const auto& styles = StyleSheet();
+                styles.Apply(table_style_, styles.table);
+                in_table_ = true;
             } else if (n == L"txbxContent") {
                 Para box;
                 ParseTextBox(box);
-                Emit(box);
-            } else if (n == L"sectPr" || n == L"Fallback" || n == L"del" ||
+                Queue(box);
+            } else if (n == L"sectPr" && in_body_ && x_.depth() == (x_.self_closing() ? 2u : 3u)) {
+                ReadSection(true);
+            } else if (n == L"sectPr" || n == L"sectPrChange" || n == L"Fallback" || n == L"del" ||
                        n == L"moveFrom") {
                 x_.SkipElement();
             }
         }
-        if (!note_order_.empty() && !out_.full()) {
-            out_.Rule();
-            for (size_t i = 0; i < note_order_.size() && !out_.full(); ++i) {
-                out_.Begin(L'p');
-                out_.Text(L"[" + std::to_wstring(i + 1) + L"] ", kDocBold);
-                out_.Text(notes_->at(note_order_[i]));
-                out_.End();
-            }
-        }
+        if (out.full() || x_.failed() || IsCurrentRequestCancelled()) return false;
+        block.swap(out.str());
+        return true;
     }
 
     size_t words() const noexcept { return words_; }
+    std::wstring FirstHeader() { return ReadMargin(header_id_, RelationshipKind::Header); }
 
 private:
-    // One Style lookup through basedOn.
-    Style Resolve(const std::wstring& id) {
-        if (id.empty()) return {};
-        if (!styles_) styles_.emplace(ReadStyles(path_, parts_.styles));
-        Style result;
-        bool heading = false, quote = false, num = false;
-        std::wstring cur = id;
-        for (int hop = 0; hop < 10 && !cur.empty(); ++hop) {
-            const auto it = styles_->find(cur);
-            if (it == styles_->end()) break;
-            const Style& s = it->second;
-            if (!heading && s.heading) { result.heading = s.heading; heading = true; }
-            if (!quote && s.quote) { result.quote = true; quote = true; }
-            if (!num && s.num_id >= 0) { result.num_id = s.num_id; result.ilvl = s.ilvl < 0 ? 0 : s.ilvl; num = true; }
-            cur = s.based_on;
-        }
-        return result;
+    // Running headers and footers share styles and the document image budget,
+    // but resolve their own relationships and have independent list counters.
+    Converter(Converter& owner, const std::wstring& target, RelationshipKind kind)
+        : path_(owner.path_), parts_(owner.parts_), theme_(owner.theme_), owner_(&owner),
+          root_(kind == RelationshipKind::Header ? L"hdr" : L"ftr") {
+        const auto slash = target.rfind(L'/');
+        const size_t base = slash == std::wstring::npos ? 0 : slash + 1;
+        base_dir_w_ = target.substr(0, base);
+        parts_.rels = ToUtf8(base_dir_w_ + L"_rels/" + target.substr(base) + L".rels");
     }
 
-    void AddText(Para& p, const std::wstring& text, unsigned flags) {
-        if (text.empty()) return;
-        const std::wstring& target = link_;
-        const unsigned f = flags | (target.empty() ? 0u : kDocLink);
-        if (!p.pieces.empty() && p.pieces.back().flags == f && p.pieces.back().target == target) {
-            p.pieces.back().text += text;
-            return;
+    void ReadSection(bool final_section) {
+        const bool first = !saw_section_;
+        saw_section_ = true;
+        if (x_.self_closing()) return;
+        std::wstring header, footer;
+        bool title_page = false, ambiguous = false;
+        for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
+            const auto& n = x_.name();
+            if (k == XmlPull::Close && n == L"sectPr") {
+                // Without pagination we cannot prove which variant is shown
+                // on a section with a separate first page.
+                if (!title_page && !ambiguous) {
+                    if (first) header_id_ = std::move(header);
+                    if (final_section) footer_id_ = std::move(footer);
+                }
+                return;
+            }
+            if (k != XmlPull::Open) continue;
+            if (n == L"titlePg") title_page = title_page || On(x_);
+            else if ((n == L"headerReference" || n == L"footerReference") && x_.Attr(L"type") == L"default") {
+                auto& id = n == L"headerReference" ? header : footer;
+                if (!id.empty()) ambiguous = true;
+                id = x_.QAttr(L"r:id");
+                if (id.empty()) ambiguous = true;
+            }
+            x_.SkipElement();  // Includes prior revisions inside sectPrChange.
         }
-        p.pieces.push_back({text, f, target});
+    }
+
+    std::wstring ReadMargin(const std::wstring& id, RelationshipKind kind) {
+        if (owner_ || id.empty() || IsCurrentRequestCancelled()) return {};
+        const auto& rels = Relationships();
+        const auto it = rels.find(id);
+        if (it == rels.end() || it->second.kind != kind || it->second.external) return {};
+        const auto& target = it->second.target;
+        if (target.empty() || target.find(L':') != std::wstring::npos) return {};
+        auto xml = ReadXmlPartUtf8(path_, ToUtf8(target), kMarginPartBytes);
+        if (xml.empty() || IsCurrentRequestCancelled()) return {};
+        Converter part(*this, target, kind);
+        part.x_.OpenPart(std::move(xml));
+        std::wstring result, block;
+        while (part.Next(block)) {
+            if (block.empty()) return result;
+            if (result.size() + block.size() > kMarginPayloadChars) break;
+            result += block;
+        }
+        return {};  // An unreadable optional part must not invalidate the body.
+    }
+
+    const Styles& StyleSheet() {
+        if (owner_) return owner_->StyleSheet();
+        if (!styles_) styles_.emplace(ReadStyles(path_, parts_.styles, theme_));
+        return *styles_;
+    }
+
+    void AddText(Para& p, std::wstring_view text, const RunFormat& run) {
+        if (text.empty()) return;
+        const unsigned flags = run.flags | (link_.empty() ? 0u : kDocLink);
+        if (!p.pieces.empty() && p.pieces.back().flags == flags && p.pieces.back().target == link_ &&
+            p.pieces.back().style == run.text && p.pieces.back().east_asia == run.east_asia)
+            p.pieces.back().text += text;
+        else
+            p.pieces.push_back({std::wstring(text), flags, link_, run.text, run.east_asia});
     }
 
     const std::map<std::wstring, Relationship>& Relationships() {
-        if (!rels_) rels_.emplace(ReadRelationships(path_, parts_.rels, base_dir_w_));
+        if (!rels_) rels_.emplace(ReadRelationships(path_, parts_.rels, base_dir_w_,
+                                                    owner_ ? kMarginPartBytes : kMaxPartBytes));
         return *rels_;
     }
 
-    void AddPicture(Para& p, const std::wstring& id, const std::wstring& alt) {
+    void AddPicture(Para& p, const std::wstring& id, const std::wstring& alt, const std::wstring& width_emu) {
+        if (id.empty() || IsCurrentRequestCancelled()) return;
         const auto& rels = Relationships();
         const auto it = rels.find(id);
-        if (it == rels.end() || it->second.external) return;
+        if (it == rels.end() || it->second.external || it->second.target.empty()) return;
+        if (owner_ && (it->second.kind != RelationshipKind::Image || !owner_->margin_images_left_ ||
+                       !owner_->margin_bytes_left_ || it->second.target.find(L':') != std::wstring::npos)) return;
+        const size_t limit = owner_ ? owner_->margin_bytes_left_ : 24u * 1024u * 1024u;
+        if (owner_) --owner_->margin_images_left_;
         std::vector<unsigned char> bytes;
-        if (!ReadZipEntry(path_, ToUtf8(it->second.target), 24u * 1024u * 1024u, bytes, nullptr)) return;
+        if (!ReadZipEntry(path_, ToUtf8(it->second.target), limit, bytes, nullptr)) return;
+        if (owner_) owner_->margin_bytes_left_ -= bytes.size();
         const size_t dot = it->second.target.find_last_of(L'.');
         const std::wstring ext = dot == std::wstring::npos ? L".png" : it->second.target.substr(dot);
-        const std::wstring file = images_.Store(bytes, ext);
-        if (!file.empty()) p.pictures.push_back({file, alt});
+        const auto file = (owner_ ? owner_->images_ : images_).Store(bytes, ext);
+        if (!file.empty()) p.pictures.push_back({file, alt, width_emu});
     }
 
     void AddFootnote(Para& p) {
+        if (owner_) return;
         const auto id = x_.Attr(L"id");
         if (!IsNoteId(id)) return;
         if (!notes_) notes_.emplace(ReadFootnotes(path_, parts_));
@@ -339,11 +907,11 @@ private:
         const auto [it, inserted] = note_numbers_.try_emplace(id, note_order_.size() + 1);
         if (inserted) note_order_.push_back(id);
         // These labels link the reflowed copy to its note, not Word's page-specific numbering.
-        AddText(p, L" [" + std::to_wstring(it->second) + L"]", 0);
+        AddText(p, L" [" + std::to_wstring(it->second) + L"]", p.style.run);
     }
 
     void ParseRun(Para& p) {
-        unsigned flags = 0;
+        RunFormat run = p.style.run;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close) {
@@ -351,31 +919,41 @@ private:
                 continue;
             }
             if (k == XmlPull::Text) {
-                if (in_text_) AddText(p, x_.text(), flags);
+                if (in_text_) AddText(p, x_.text(), run);
                 continue;
             }
             // Open
             if (n == L"rPr") {
-                ParseRunProperties(flags);
+                RunFormat direct;
+                std::wstring character;
+                ReadRunProperties(x_, direct, theme_, &character);
+                if (!character.empty()) {
+                    Style style;
+                    StyleSheet().Apply(style, character);
+                    run.Apply(style.run);
+                }
+                run.Apply(direct);
+            } else if (owner_ && (run.hidden || n == L"moveFrom" || n == L"del")) {
+                x_.SkipElement();
             } else if (n == L"t") {
                 if (x_.self_closing()) continue;
                 in_text_ = true;
                 for (XmlPull::Kind t; (t = x_.Next()) != XmlPull::Eof;) {
-                    if (t == XmlPull::Text) AddText(p, x_.text(), flags);
+                    if (t == XmlPull::Text) AddText(p, x_.text(), run);
                     else if (t == XmlPull::Close && x_.name() == L"t") break;
                 }
                 in_text_ = false;
             } else if (n == L"tab" || n == L"ptab") {
-                AddText(p, L"\t", flags);
+                AddText(p, L"\t", run);
             } else if (n == L"br") {
                 const std::wstring type = x_.Attr(L"type");
-                if (type != L"page" && type != L"column") AddText(p, L"\n", flags);
+                if (type != L"page" && type != L"column") AddText(p, L"\n", run);
             } else if (n == L"cr") {
-                AddText(p, L"\n", flags);
+                AddText(p, L"\n", run);
             } else if (n == L"noBreakHyphen") {
-                AddText(p, L"\u2011", flags);
+                AddText(p, L"\u2011", run);
             } else if (n == L"softHyphen") {
-                AddText(p, L"\u00AD", flags);
+                AddText(p, L"\u00AD", run);
             } else if (n == L"drawing") {
                 ParseDrawing(p, L"drawing");
             } else if (n == L"pict" || n == L"object") {
@@ -390,19 +968,6 @@ private:
         }
     }
 
-    void ParseRunProperties(unsigned& flags) {
-        if (x_.self_closing()) return;
-        for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
-            if (k == XmlPull::Close && x_.name() == L"rPr") return;
-            if (k != XmlPull::Open) continue;
-            const std::wstring& n = x_.name();
-            if (n == L"b") flags = On(x_) ? flags | kDocBold : flags & ~kDocBold;
-            else if (n == L"i") flags = On(x_) ? flags | kDocItalic : flags & ~kDocItalic;
-            else if (n == L"u") flags = On(x_) ? flags | kDocUnderline : flags & ~kDocUnderline;
-            else if (n == L"strike" || n == L"dstrike") flags = On(x_) ? flags | kDocStrike : flags & ~kDocStrike;
-        }
-    }
-
     // Text boxes inside shapes/drawings: capture their paragraphs as callout
     // quotes so callouts, cover boxes and diagrams do not silently disappear.
     void ParseTextBox(Para& owner) {
@@ -414,7 +979,8 @@ private:
             if (n == L"p") {
                 Para inner;
                 ParseParagraph(inner);
-                if (inner.size()) owner.callouts.push_back(std::move(inner.pieces));
+                if (inner.size()) owner.callouts.push_back({std::move(inner.pieces), inner.style.alignment,
+                                                            inner.style.background});
                 for (auto& pic : inner.pictures) owner.pictures.push_back(std::move(pic));
                 for (auto& sub : inner.callouts) owner.callouts.push_back(std::move(sub));
             } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom") {
@@ -426,21 +992,32 @@ private:
     // Pictures (a:blip / v:imagedata) and embedded shape text boxes (w:txbxContent).
     void ParseDrawing(Para& p, const std::wstring& element) {
         if (x_.self_closing()) return;
-        std::wstring alt;
+        std::wstring alt, width;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close && n == element) return;
             if (k != XmlPull::Open) continue;
-            if (n == L"Fallback") x_.SkipElement();
+            if (n == L"Fallback" || n == L"del" || n == L"moveFrom") x_.SkipElement();
             else if (n == L"txbxContent") ParseTextBox(p);
             else if (n == L"docPr") alt = x_.Attr(L"descr");
-            else if (n == L"blip") AddPicture(p, x_.QAttr(L"r:embed").empty() ? x_.Attr(L"embed") : x_.QAttr(L"r:embed"), alt);
-            else if (n == L"imagedata") AddPicture(p, x_.QAttr(L"r:id").empty() ? x_.Attr(L"id") : x_.QAttr(L"r:id"), alt);
+            else if (n == L"extent") {
+                const auto cx = x_.Attr(L"cx");
+                if (cx.size() <= 14 && cx.find_first_not_of(L"0123456789") == std::wstring::npos &&
+                    cx.find_first_not_of(L'0') != std::wstring::npos) width = cx;
+            } else if (n == L"blip") {
+                const auto id = x_.QAttr(L"r:embed");
+                AddPicture(p, id.empty() ? x_.Attr(L"embed") : id, alt, width);
+            } else if (n == L"imagedata") {
+                const auto id = x_.QAttr(L"r:id");
+                AddPicture(p, id.empty() ? x_.Attr(L"id") : id, alt, width);
+            }
         }
     }
 
-    void ParseParagraph(Para& p) {
+    void ParseParagraph(Para& p, const Style* table = nullptr) {
         if (x_.self_closing()) return;
+        p.style = StyleSheet().defaults;
+        if (table) p.style.Apply(*table);
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close) {
@@ -460,7 +1037,9 @@ private:
                 const auto& rels = Relationships();
                 const auto it = rels.find(id);
                 link_.clear();
-                if (it != rels.end() && it->second.external) {
+                // Even a fully escaped link must fit in a fresh table row.
+                if (it != rels.end() && it->second.external && it->second.target.size() <= kDocxPayloadChars / 8 &&
+                    (!owner_ || it->second.kind == RelationshipKind::Hyperlink)) {
                     const std::wstring lower = Lower(it->second.target);
                     if (lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0 ||
                         lower.rfind(L"mailto:", 0) == 0)
@@ -476,24 +1055,53 @@ private:
 
     void ParseParagraphProperties(Para& p) {
         if (x_.self_closing()) return;
+        std::wstring style;
+        int alignment = 0;
+        uint32_t background = kDocNoColor;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
-            if (k == XmlPull::Close && n == L"pPr") return;
+            if (k == XmlPull::Close && n == L"pPr") break;
             if (k != XmlPull::Open) continue;
-            if (n == L"pStyle") p.style = x_.Attr(L"val");
+            if (n == L"pStyle") style = x_.Attr(L"val");
+            else if (n == L"jc") alignment = Alignment(x_.Attr(L"val"));
+            else if (n == L"shd") background = theme_.Color(x_, true);
             else if (n == L"numId") p.num_id = ToInt(x_.Attr(L"val"), -1);
             else if (n == L"ilvl") p.ilvl = ToInt(x_.Attr(L"val"), 0);
             else if (n == L"outlineLvl") { const int l = ToInt(x_.Attr(L"val"), 9); if (l < 6) p.outline = l + 1; }
+            else if (n == L"sectPr" && in_body_ && x_.depth() == (x_.self_closing() ? 4u : 5u)) ReadSection(false);
             else if (n == L"rPr" || n == L"sectPr" || n == L"pPrChange") x_.SkipElement();
         }
+        if (!style.empty()) StyleSheet().Apply(p.style, style);
+        if (alignment) p.style.alignment = alignment;
+        if (background != kDocNoColor) p.style.background = background;
     }
 
     void Count(const std::vector<Piece>& pieces) {
-        for (const auto& piece : pieces) words_ += CountWords(piece.text);
+        bool in_word = false;
+        for (const auto& piece : pieces) words_ += CountRunWords(piece.text, in_word);
     }
 
-    void Emit(Para& p) {
-        const Style style = Resolve(p.style);
+    struct Leaf {
+        std::vector<Piece> pieces;
+        int heading, quote, indent;
+        std::wstring marker;
+        int alignment = 0;
+        uint32_t background = kDocNoColor;
+        std::wstring width_emu;
+    };
+
+    void QueuePictures(std::vector<Picture>& pictures, int quote, int indent, int alignment = 0) {
+        for (auto& pic : pictures) {
+            Leaf image{{}, 0, quote, indent, {}, alignment, kDocNoColor, std::move(pic.width_emu)};
+            image.pieces.push_back({pic.alt.empty() ? L"image" : std::move(pic.alt), kDocImage,
+                                    std::move(pic.path), {}, {}});
+            leaves_.push_back(std::move(image));
+        }
+    }
+
+    void Queue(Para& p) {
+        if (x_.failed() || IsCurrentRequestCancelled()) return;
+        const Style& style = p.style;
         const int heading = p.outline ? p.outline : style.heading;
         int num_id = p.num_id >= 0 ? p.num_id : style.num_id;
         int ilvl = p.num_id >= 0 ? (p.ilvl < 0 ? 0 : p.ilvl) : style.ilvl;
@@ -519,23 +1127,94 @@ private:
         }
         Count(p.pieces);
         const int quote = style.quote ? 1 : 0;
-        if (p.size()) {
-            out_.Begin(heading ? L'h' : L'p', heading ? std::to_wstring(heading) : std::wstring(), quote, indent, marker);
-            for (const auto& piece : p.pieces) out_.Text(piece.text, piece.flags, piece.target);
-            out_.End();
+        if (!p.pieces.empty())
+            leaves_.push_back({std::move(p.pieces), heading, quote, indent, std::move(marker),
+                               style.alignment, style.background, {}});
+        QueuePictures(p.pictures, quote, indent, style.alignment);
+        for (auto& callout : p.callouts) {
+            Count(callout.pieces);
+            leaves_.push_back({std::move(callout.pieces), 0, (std::max)(1, quote), indent, {},
+                               callout.alignment, callout.background, {}});
         }
-        for (const auto& picture : p.pictures) out_.Image(picture.path, picture.alt, quote, indent);
-        for (const auto& callout : p.callouts) {
-            Count(callout);
-            out_.Begin(L'p', {}, (std::max)(1, quote), indent);
-            for (const auto& piece : callout) out_.Text(piece.text, piece.flags, piece.target);
-            out_.End();
+    }
+
+    // Both a long paragraph and a single large table cell may need several
+    // fragments. Reserve space for escaped text and all formatting runs.
+    static void EmitFragment(DocPayload& out, const std::vector<Piece>& pieces,
+                             FragmentCursor& cursor, size_t room) {
+        const auto is_east = [](wchar_t c) {
+            return (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) ||
+                   (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef);
+        };
+        while (cursor.piece < pieces.size() && out.text().size() < DocPayload::kMaxBlockChars &&
+               !IsCurrentRequestCancelled()) {
+            const auto& piece = pieces[cursor.piece];
+            const auto text = std::wstring_view(piece.text).substr(cursor.offset);
+            if (text.empty()) { ++cursor.piece; cursor.offset = 0; continue; }
+            const size_t budget = piece.RunBudget();
+            if (budget + 4 > room) break;
+            size_t length = (std::min)({DocPayload::kMaxBlockChars - out.text().size(),
+                                        text.size(), (room - budget) / 2});
+            // Select fonts at emission time. Alternating scripts in one long
+            // text node need only the runs that fit in this response.
+            const bool separate = !piece.east_asia.empty() && piece.east_asia != piece.style.font;
+            const bool east = separate && (piece.style.font.empty() || is_east(text[0]));
+            bool font_change = false;
+            if (separate && !piece.style.font.empty()) {
+                size_t end = 1;
+                while (end < length && is_east(text[end]) == east) ++end;
+                font_change = end < length;
+                length = end;
+            }
+            if (!font_change && length < text.size()) {
+                if (text[length - 1] >= 0xd800 && text[length - 1] <= 0xdbff) --length;
+                // End() trims trailing spaces and breaks. Keep a separator at
+                // the start of the next fragment instead of losing it here.
+                size_t split = length;
+                while (split && (text[split - 1] == L' ' || text[split - 1] == L'\n')) --split;
+                if (split || !out.text().empty()) length = split;
+            }
+            if (east) {
+                DocTextStyle style = piece.style;
+                style.font = piece.east_asia;
+                out.Text(text.substr(0, length), piece.flags, piece.target, style);
+            } else {
+                out.Text(text.substr(0, length), piece.flags, piece.target, piece.style);
+            }
+            room -= budget + 2 * length;
+            if (length < text.size()) {
+                cursor.offset += length;
+                if (font_change) continue;
+                break;
+            }
+            ++cursor.piece;
+            cursor.offset = 0;
+        }
+    }
+
+    void EmitLeaf(DocPayload& out) {
+        auto& leaf = leaves_.front();
+        out.Begin(leaf.heading ? L'h' : L'p', leaf.heading ? std::to_wstring(leaf.heading) : std::move(leaf.width_emu),
+                  leaf.quote, leaf.indent, std::move(leaf.marker), leaf.alignment, leaf.background);
+        EmitFragment(out, leaf.pieces, leaf_cursor_, kDocxPayloadChars - 128);
+        out.End();
+        if (leaf_cursor_.piece == leaf.pieces.size()) {
+            leaves_.pop_front();
+            leaf_cursor_ = {};
+        } else {
+            leaf.heading = 0;
+            leaf.marker.clear();
         }
     }
 
     void ParseTable() {
-        std::vector<std::vector<Cell>> rows;
+        // Split at a row boundary so each response contains complete tables.
+        constexpr size_t kBatchRows = 250;
+        constexpr size_t kBatchChars = 256u * 1024u;
+        auto& rows = rows_;
         std::vector<Picture> table_pictures;
+        size_t chars = 0;
+        in_table_ = false;
         bool header_look = false, header_row = false;
         int nested = 0;
         std::vector<Cell>* row = nullptr;
@@ -550,16 +1229,29 @@ private:
                     --nested;
                 } else if (nested == 0 && n == L"tc" && row && cell) {
                     if (continued) cell->pieces.clear();
-                    for (int extra = 1; extra < span && row->size() < kMaxColumns; ++extra) row->push_back(Cell{});
+                    const auto background = cell->background;
+                    for (int extra = 1; extra < span && row->size() < kMaxColumns; ++extra)
+                        row->emplace_back().background = background;
                     cell = nullptr;
                 } else if (nested == 0 && n == L"tr") {
                     row = nullptr;
+                    cell = nullptr;
+                    if (rows.size() >= kBatchRows || chars >= kBatchChars) {
+                        in_table_ = true;
+                        break;
+                    }
                 }
                 continue;
             }
             if (k != XmlPull::Open) continue;
             if (n == L"tbl") { if (!x_.self_closing()) ++nested; continue; }
-            if (nested == 0 && n == L"tblLook") {
+            if (nested == 0 && n == L"tblStyle") {
+                StyleSheet().Apply(table_style_, x_.Attr(L"val"));
+            } else if (nested == 0 && n == L"shd") {
+                const auto fill = theme_.Color(x_, true);
+                if (cell) cell->background = fill;
+                else if (!row) table_style_.cell_background = fill;
+            } else if (nested == 0 && n == L"tblLook") {
                 const std::wstring first = Lower(x_.Attr(L"firstRow"));
                 const std::wstring val = x_.Attr(L"val");
                 unsigned bits = 0;
@@ -573,12 +1265,14 @@ private:
             } else if (nested == 0 && n == L"tr") {
                 rows.emplace_back();
                 row = &rows.back();
+                cell = nullptr;
             } else if (nested == 0 && n == L"tblHeader" && rows.size() == 1) {
                 header_row = On(x_);
             } else if (nested == 0 && n == L"tc" && row) {
                 if (row->size() >= kMaxColumns) { x_.SkipElement(); continue; }
                 row->push_back(Cell{});
                 cell = &row->back();
+                cell->background = table_style_.cell_background;
                 span = 1;
                 continued = false;
             } else if (nested == 0 && n == L"gridSpan") {
@@ -588,53 +1282,94 @@ private:
                 continued = v.empty() || v == L"continue";
             } else if (n == L"p") {
                 Para p;
-                ParseParagraph(p);
+                ParseParagraph(p, &table_style_);
                 for (auto& pic : p.pictures) table_pictures.push_back(std::move(pic));
                 if (!cell) continue;
                 Count(p.pieces);
-                if (p.size()) {
-                    if (!cell->pieces.empty()) cell->pieces.push_back({nested ? L" " : L"\n", 0, {}});
-                    for (auto& piece : p.pieces) cell->pieces.push_back(std::move(piece));
+                if (!p.pieces.empty()) {
+                    if (cell->pieces.empty()) {
+                        cell->alignment = p.style.alignment;
+                        if (cell->background == kDocNoColor) cell->background = p.style.background;
+                    } else {
+                        cell->pieces.push_back({nested ? L" " : L"\n", 0, {}, {}, {}});
+                    }
+                    for (auto& piece : p.pieces) {
+                        chars += piece.text.size() + piece.RunBudget();
+                        std::replace(piece.text.begin(), piece.text.end(), L'\t', L' ');
+                        cell->pieces.push_back(std::move(piece));
+                    }
                 }
                 for (auto& callout : p.callouts) {
-                    Count(callout);
-                    if (!cell->pieces.empty()) cell->pieces.push_back({L"\n", 0, {}});
-                    for (auto& piece : callout) cell->pieces.push_back(std::move(piece));
+                    Count(callout.pieces);
+                    if (!cell->pieces.empty()) cell->pieces.push_back({L"\n", 0, {}, {}, {}});
+                    for (auto& piece : callout.pieces) {
+                        chars += piece.text.size() + piece.RunBudget();
+                        std::replace(piece.text.begin(), piece.text.end(), L'\t', L' ');
+                        cell->pieces.push_back(std::move(piece));
+                    }
                 }
-            } else if (n == L"Fallback" || n == L"del") {
+            } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom") {
                 x_.SkipElement();
             }
         }
-        size_t columns = 0;
-        for (const auto& r : rows) columns = (std::max)(columns, r.size());
-        columns = (std::min)(columns, kMaxColumns);
-        if (!columns || out_.full()) return;
-        out_.TableBegin(columns);
-        for (size_t r = 0; r < rows.size(); ++r) {
-            out_.TableRow();
-            const bool header = r == 0 && (header_look || header_row) && rows.size() > 1;
-            for (size_t c = 0; c < columns; ++c) {
-                out_.Begin(L't', L"", 0, 0, header ? L"h" : L"");
-                if (c < rows[r].size())
-                    for (const auto& piece : rows[r][c].pieces) {
-                        std::wstring text = piece.text;
-                        std::replace(text.begin(), text.end(), L'\t', L' ');
-                        out_.Text(text, piece.flags, piece.target);
-                    }
-                out_.End(true);
-            }
-        }
-        out_.TableEnd();
-        for (const auto& pic : table_pictures) out_.Image(pic.path, pic.alt, 0, 0);
+        QueuePictures(table_pictures, 0, 0);
+        for (const auto& r : rows) table_columns_ = (std::max)(table_columns_, r.size());
+        if (!table_columns_) rows.clear();
+        table_header_ = (header_look || header_row) && (rows.size() > 1 || in_table_);
+        next_row_ = 0;
     }
 
-    const std::wstring& path_;
+    void EmitRows(DocPayload& out) {
+        // Keep every column in place, but leave later cells empty until the
+        // current cell is complete so reading and copying stay in row order.
+        constexpr size_t kRowReserve = 64 * kMaxColumns + 32;
+        out.TableBegin(table_columns_);
+        while (next_row_ < rows_.size() && out.str().size() < kDocxPayloadChars / 2) {
+            if (out.full() || IsCurrentRequestCancelled()) return;
+            out.TableRow();
+            auto& row = rows_[next_row_];
+            bool complete = true;
+            for (size_t c = 0; c < table_columns_; ++c) {
+                auto* current = c < row.size() ? &row[c] : nullptr;
+                out.Begin(L't', L"", 0, 0, table_header_ && !next_row_ ? L"h" : L"", current ? current->alignment : 0,
+                          current ? current->background : table_style_.cell_background);
+                if (complete && current) {
+                    const size_t used = out.str().size() + kRowReserve;
+                    if (used < kDocxPayloadChars)
+                        EmitFragment(out, current->pieces, current->cursor, kDocxPayloadChars - used);
+                    if (current->cursor.piece < current->pieces.size()) complete = false;
+                }
+                out.End(true);
+            }
+            if (!complete) break;
+            ++next_row_;
+        }
+        out.TableEnd();
+        if (next_row_ == rows_.size()) rows_.clear();
+    }
+
+    std::wstring path_;
     WordPackageParts parts_;
     std::wstring base_dir_w_;
-    XmlPull x_;
-    DocPayload& out_;
+    WordTheme theme_{path_, parts_};
+    Converter* owner_ = nullptr;
+    std::wstring_view root_ = L"document";
+    std::wstring header_id_, footer_id_;
+    bool in_body_ = false, saw_section_ = false, part_closed_ = false;
+    size_t margin_images_left_ = 8, margin_bytes_left_ = 24u * 1024u * 1024u;
+    DocumentXml x_;
+    std::deque<Leaf> leaves_;
+    FragmentCursor leaf_cursor_;
+    bool saw_document_ = false, in_table_ = false;
+    size_t table_columns_ = 0;
+    Style table_style_;
+    std::vector<std::vector<Cell>> rows_;
+    size_t next_row_ = 0;
+    bool table_header_ = false;
+    bool note_rule_ = false;
+    size_t next_note_ = 0;
     std::optional<std::map<std::wstring, Relationship>> rels_;
-    std::optional<std::map<std::wstring, Style>> styles_;
+    std::optional<Styles> styles_;
     std::optional<std::map<std::wstring, std::wstring>> notes_;
     std::map<std::wstring, size_t> note_numbers_;
     std::vector<std::wstring> note_order_;
@@ -646,11 +1381,8 @@ private:
     size_t words_ = 0;
 };
 
-}  // namespace
-
-size_t CountWords(std::wstring_view text) {
+size_t CountRunWords(std::wstring_view text, bool& in_word) {
     size_t count = 0;
-    bool in_word = false;
     for (wchar_t c : text) {
         const bool cjk = (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x4DBF) ||
                          (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) ||
@@ -661,6 +1393,13 @@ size_t CountWords(std::wstring_view text) {
         in_word = word;
     }
     return count;
+}
+
+}  // namespace
+
+size_t CountWords(std::wstring_view text) {
+    bool in_word = false;
+    return CountRunWords(text, in_word);
 }
 
 bool IsDocxExtension(std::wstring_view extension) {
@@ -757,7 +1496,7 @@ bool MakeOdtDocument(const std::wstring& path, std::wstring& payload, uint32_t& 
                         const size_t dot = href.find_last_of(L'.');
                         const std::wstring ext = dot == std::wstring::npos ? L".png" : href.substr(dot);
                         const std::wstring file = images.Store(bytes, ext);
-                        if (!file.empty()) pictures.push_back({file, {}});
+                        if (!file.empty()) pictures.push_back({file, {}, {}});
                     }
                 }
             } else if (n == L"table" && !in_table) {
@@ -816,69 +1555,90 @@ bool MakeOdtDocument(const std::wstring& path, std::wstring& payload, uint32_t& 
 
 namespace {
 
-constexpr size_t kDocxStreamThresholdBlocks = 300;
 constexpr size_t kDocxStreamFirstBlocks = 250;
-constexpr size_t kDocxStreamNextBlocks = 300;
-
-struct DocxFileStamp {
-    uint64_t size = 0;
-    uint64_t mtime = 0;
-    bool operator==(const DocxFileStamp& o) const noexcept { return size == o.size && mtime == o.mtime; }
-};
-
-bool GetDocxStamp(const std::wstring& path, DocxFileStamp& stamp) {
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
-    stamp.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-    stamp.mtime = (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
-                  data.ftLastWriteTime.dwLowDateTime;
-    return true;
-}
+constexpr size_t kDocxStreamBatchBlocks = 300;
 
 struct DocxStreamSession {
-    std::wstring path;
-    DocxFileStamp stamp{};
-    uint32_t file_bytes = 0;
-    std::vector<std::wstring> chunks;  // chunk[0] = chunk_index 1, chunk[1] = chunk_index 2, ...
-};
-DocxStreamSession g_docx_stream;
+    DocxStreamSession(const std::wstring& source, PreviewFileStamp identity)
+        : path(source), stamp(identity), converter(source) {}
 
-void SplitDocxIntoChunks(const std::wstring& full_payload, const std::wstring& fact_line,
-                         std::wstring& first_out, std::vector<std::wstring>& tail_chunks) {
-    first_out.clear();
-    tail_chunks.clear();
-    size_t pos = 0;
-    const size_t first_nl = full_payload.find(L'\n');
-    if (first_nl == std::wstring::npos) {
-        first_out = full_payload + fact_line;
-        return;
-    }
-    first_out.assign(full_payload.data(), first_nl + 1);
-    pos = first_nl + 1;
-    std::wstring* target = &first_out;
-    size_t block_count = 0;
-    size_t limit = kDocxStreamFirstBlocks;
-    bool in_table = false;
-    while (pos < full_payload.size()) {
-        size_t end = full_payload.find(L'\n', pos);
-        if (end == std::wstring::npos) end = full_payload.size();
-        const std::wstring_view line(full_payload.data() + pos, end - pos);
-        pos = end < full_payload.size() ? end + 1 : full_payload.size();
-        if (line.empty()) continue;
-        if (line[0] == L'T') in_table = true;
-        else if (line[0] == L'E') in_table = false;
-        target->append(line);
-        target->push_back(L'\n');
-        if (line[0] == L'B' && !in_table) ++block_count;
-        else if (line[0] == L'E') ++block_count;
-        if (!in_table && block_count >= limit && pos < full_payload.size()) {
-            tail_chunks.emplace_back();
-            target = &tail_chunks.back();
-            block_count = 0;
-            limit = kDocxStreamNextBlocks;
+    bool ReadPage(std::wstring& body, bool& more) {
+        body.clear();
+        body.swap(carry);
+        size_t blocks = std::exchange(carry_blocks, 0);
+        size_t first_end = 0;
+        for (;;) {
+            // Look ahead to a displayable block, including at exact page
+            // boundaries. Trailing empty paragraphs must not advertise a page.
+            if (pending.empty() && !converter.Next(pending)) return false;
+            if (pending.empty() || blocks >= kDocxStreamBatchBlocks ||
+                body.size() + pending.size() > kDocxPayloadChars) break;
+            body += pending;
+            pending.clear();
+            if (++blocks == kDocxStreamFirstBlocks) first_end = body.size();
         }
+        more = !pending.empty();
+        // Keep <=300-block documents in one response, with their exact word
+        // count. For larger ones retain only the 50-block lookahead and the
+        // next uncommitted block, never a vector of all future pages.
+        if (next_chunk == 0 && more && blocks > kDocxStreamFirstBlocks) {
+            carry.assign(body, first_end);
+            carry_blocks = blocks - kDocxStreamFirstBlocks;
+            body.resize(first_end);
+        }
+        // A section's references often occur at its end. Only use a header
+        // already confirmed by normal first-page parsing, never scan ahead
+        // through a long body or guess from orphaned package entries.
+        if (!next_chunk) {
+            auto header = converter.FirstHeader();
+            if (!header.empty() && header.size() + body.size() <= kDocxPayloadChars) body.insert(0, header);
+        }
+        if (body.empty()) return false;
+        ++next_chunk;
+        return true;
     }
-    first_out += fact_line;
+
+    std::wstring path;
+    PreviewFileStamp stamp;
+    Converter converter;
+    uint32_t next_chunk = 0;
+    std::wstring pending, carry;
+    size_t carry_blocks = 0;
+};
+thread_local std::unique_ptr<DocxStreamSession> g_docx_stream;
+
+bool ReadDocxPage(const std::wstring& path, uint32_t chunk_index, std::wstring& payload,
+                  uint32_t& bytes_read, bool& truncated) {
+    // A cancelled, failed or exhausted cursor must never answer a later request.
+    auto session = std::move(g_docx_stream);
+    if (IsCurrentRequestCancelled()) return false;
+    const auto stamp = ReadPreviewFileStamp(path);
+    if (!stamp.valid) return false;
+    if (session && session->path == path && session->stamp != stamp) return false;
+    if (!session || session->path != path || chunk_index < session->next_chunk) {
+        session.reset();
+        session = std::make_unique<DocxStreamSession>(path, stamp);
+        if (!session->converter.Open()) return false;
+    }
+    std::wstring body;
+    bool more = false;
+    while (session->next_chunk <= chunk_index) {
+        if (!session->ReadPage(body, more)) return false;
+        if (!more && session->next_chunk <= chunk_index) return false;
+    }
+    if (IsCurrentRequestCancelled() || ReadPreviewFileStamp(path) != stamp) return false;
+    payload = chunk_index ? L"PULSEMDCHUNK\t1\nH\t" + std::to_wstring(chunk_index) +
+                            (more ? L"\t1\n" : L"\t0\n") : L"PULSEMD\t1\n";
+    payload += body;
+    if (!chunk_index || !more)
+        payload += L"M\tdocx\t" + std::to_wstring(more ? 0 : session->converter.words()) + L'\n';
+    bytes_read = static_cast<uint32_t>((std::min)(stamp.size, uint64_t{0xffffffffu}));
+    truncated = more;
+    if (more) {
+        session->converter.Pause();
+        g_docx_stream = std::move(session);
+    }
+    return true;
 }
 
 }  // namespace
@@ -888,6 +1648,8 @@ bool MakeDocxDocument(const std::wstring& path, std::wstring& payload, uint32_t&
     payload.clear();
     bytes_read = 0;
     truncated = false;
+    g_docx_stream.reset();
+    if (IsCurrentRequestCancelled()) return false;
     const WordFileFormat fmt = SniffWordFile(path);
     if (fmt == WordFileFormat::Binary) {
         if (IsEncryptedOfficeCompoundFile(path)) return false;
@@ -896,34 +1658,7 @@ bool MakeDocxDocument(const std::wstring& path, std::wstring& payload, uint32_t&
     if (fmt == WordFileFormat::Rtf || fmt == WordFileFormat::WordXml || fmt == WordFileFormat::Html) {
         return MakeLegacyWordDocument(path, payload, bytes_read, truncated);
     }
-    const WordPackageParts parts = ResolveWordPackageParts(path);
-    const std::wstring document = ReadXmlPartUtf8(path, parts.document);
-    if (document.empty() || document.find(L"document") == std::wstring::npos) return false;
-    std::error_code ec;
-    const auto size = std::filesystem::file_size(std::filesystem::path(path), ec);
-    bytes_read = ec ? 0u : static_cast<uint32_t>((std::min)(static_cast<std::uintmax_t>(size), std::uintmax_t{0xFFFFFFFFu}));
-    DocPayload out(ipc::kPreviewMaxTableChars - 256);
-    Converter converter(path, parts, document, out);
-    converter.Run();
-    const bool payload_full = out.full();
-    if (out.blocks() == 0 && !payload_full) return false;  // nothing we can show
-    const std::wstring fact_line = L"M\tdocx\t" + std::to_wstring(converter.words()) + L'\n';
-    if (out.blocks() > kDocxStreamThresholdBlocks) {
-        DocxStreamSession session;
-        session.path = path;
-        GetDocxStamp(path, session.stamp);
-        session.file_bytes = bytes_read;
-        SplitDocxIntoChunks(out.str(), fact_line, payload, session.chunks);
-        if (!session.chunks.empty()) {
-            g_docx_stream = std::move(session);
-            truncated = true;
-            return true;
-        }
-    }
-    truncated = payload_full;
-    out.str() += fact_line;
-    payload.swap(out.str());
-    return true;
+    return ReadDocxPage(path, 0, payload, bytes_read, truncated);
 }
 
 bool MakeDocxDocumentChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
@@ -931,24 +1666,8 @@ bool MakeDocxDocumentChunk(const std::wstring& path, std::wstring& payload, uint
     payload.clear();
     bytes_read = 0;
     truncated = false;
-    if (chunk_index == 0) return false;
-    DocxFileStamp stamp{};
-    if (!GetDocxStamp(path, stamp)) return false;
-    if (g_docx_stream.path != path || !(g_docx_stream.stamp == stamp) || g_docx_stream.chunks.empty()) {
-        std::wstring ignored;
-        uint32_t b = 0;
-        bool tr = false;
-        if (!MakeDocxDocument(path, ignored, b, tr)) return false;
-        if (g_docx_stream.path != path || g_docx_stream.chunks.empty()) return false;
-    }
-    const size_t idx = static_cast<size_t>(chunk_index - 1);
-    if (idx >= g_docx_stream.chunks.size()) return false;
-    const bool has_more = (idx + 1) < g_docx_stream.chunks.size();
-    bytes_read = g_docx_stream.file_bytes;
-    truncated = has_more;
-    payload = L"PULSEMDCHUNK\t1\nH\t" + std::to_wstring(chunk_index) + L"\t" + (has_more ? L"1" : L"0") + L"\n";
-    payload += g_docx_stream.chunks[idx];
-    return true;
+    if (!chunk_index || chunk_index >= 0xffffu) return false;
+    return ReadDocxPage(path, chunk_index, payload, bytes_read, truncated);
 }
 
 }  // namespace pulse::preview
