@@ -432,7 +432,9 @@ public:
             const bool foreign_enabled_owner = owner && IsWindow(owner) &&
                 GetWindowThreadProcessId(owner, &bridge_owner_pid) &&
                 bridge_owner_pid != GetCurrentProcessId() && IsWindowEnabled(owner);
-            const bool bridge_route = !services_.legacy_browse_policy && services_.prefer_bridge &&
+            // Neither pipe protocol carries a navigation root. Only the in-process
+            // provider can apply it before Show, with native fallback if unsupported.
+            const bool bridge_route = navigation_root_.empty() && !services_.legacy_browse_policy && services_.prefer_bridge &&
                 !foreign_enabled_owner && (services_.run_bridge || !services_.executable.empty()) &&
                 subscriptions_.empty() && custom_controls_.empty() && !custom_group_ && !properties_owned_ && places_.empty() && !shell_filter_;
             // The pulse.exe host carries local-save access and caller-validated
@@ -680,7 +682,8 @@ public:
                 !bridge_request && group && group->kind == PULSE_PICKER_UI_V2_CONTROL_GROUP && !group->has_parent;
             if (custom_group_ && !native_only_)
                 ObserveNativeReason(captured_save_group ? "save-visual-group-captured" : "visual-group-not-representable");
-            const bool eligible = !native_only_ && (!custom_group_ || captured_save_group) &&
+            const bool eligible = !native_only_ && (navigation_root_.empty() || services_.inprocess_provider) &&
+                (!custom_group_ || captured_save_group) &&
                 decision.disposition == Disposition::Prepared && decision.request &&
                 services_.validation_verified && services_.validation_verified(decision);
             shown_ = true;
