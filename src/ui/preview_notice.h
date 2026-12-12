@@ -57,6 +57,9 @@ inline std::wstring PreviewNotice(const std::wstring& error, const std::wstring&
         return message;
     };
     if (integrity.state == IntegrityState::Partial) {
+        // The Office footer already identifies reading mode. A conversion
+        // alone says nothing about omitted pages or an exceeded size limit.
+        if (integrity.reason == IntegrityReason::ReadingConversion) return {};
         if (integrity.reason == IntegrityReason::OnDemand)
             return Get(StringId::WorksheetsLoadOnDemandWhenSelected).c_str();
         if (integrity.reason == IntegrityReason::IncompleteDirectory)

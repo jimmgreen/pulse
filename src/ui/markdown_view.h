@@ -22,6 +22,7 @@ namespace pulse::ui {
 
 class ThumbnailCache;
 struct DocumentImageSession;
+namespace word { struct Properties; }
 
 class MarkdownView {
     friend struct PreviewBufferLifetimeTest;
@@ -139,6 +140,7 @@ private:
         float image_aspect = 0.0f;  // height / width once known
         // Layout (device pixels, relative to the document top).
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        std::shared_ptr<word::Properties> word;
         float x = 0, y = 0, w = 0, h = 0;      // text box
         float box_top = 0, box_bottom = 0;     // decoration extent (code, quote)
     };
@@ -153,8 +155,10 @@ private:
         int header_rows = 0;
         std::vector<int> page_breaks, page_starts;
         float header_height = 0;
+        float available = 0;
         void BeginRow(const std::vector<std::wstring_view>& fields, bool docx, int& row, int& col);
-        void PositionRows(const std::vector<Block>& blocks, float scale);
+        void PositionRows(const std::vector<Block>& blocks, float scale,
+                          float first_room = 0, float next_room = 0);
         bool merged = false;
         bool vertical = false;
         std::vector<int> merge_roots;  // Column -> local index in cells.
@@ -184,6 +188,9 @@ private:
     };  // all_blocks_ range
     struct TocEntry { int level = 0, section = 0, block = 0; std::wstring title; };
 
+    bool PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool dark, ThumbnailCache* images,
+                     uint64_t generation, uint32_t sel_start, uint32_t sel_end, SearchHighlights matches,
+                     size_t first, size_t end, float oy, float top_doc, float bottom_doc);
     bool DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D1_RECT_F& rect,
                       const Theme& theme, bool dark, float scale, ThumbnailCache* images,
                       uint64_t generation, uint32_t sel_start, uint32_t sel_end,
@@ -197,6 +204,13 @@ private:
     void ClampTocScroll();
 
     void Layout(IDWriteFactory2* factory, float width, float scale);
+    struct PageBand {
+        float top, bottom;
+        size_t first = SIZE_MAX, end = 0;
+    };
+    std::vector<PageBand> page_bands_;
+    void PaginateWord(float& bottom, float scale);
+    float WordSourceY(float y) const;
     bool WindowWordLayout() const noexcept;
     void PrepareWordViewport(size_t target = SIZE_MAX);
     float ContentWidth(float view_width) const noexcept;

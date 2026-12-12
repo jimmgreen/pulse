@@ -11,14 +11,16 @@ namespace pulse::ui {
 struct TableIcon {
     // Build each outline at most once for all visible cells in this pane.
     struct Paths {
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrow, diamond, triangle;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrow, diamond, triangle, star;
     };
 
     preview::WorksheetIcon set = preview::WorksheetIcon::None;
     uint8_t level = 0;
     bool show_value = true;
 
-    float Inset(float scale) const { return show_value ? 21.f * scale : 0.f; }
+    float Inset(float scale) const {
+        return show_value && set != preview::WorksheetIcon::NoIcons ? 21.f * scale : 0.f;
+    }
 
     // All coordinates below are relative to a 16-unit square. Keep symbols
     // vector-based at every DPI, including the unfilled parts of a rating.
@@ -27,7 +29,7 @@ struct TableIcon {
         using Set = preview::WorksheetIcon;
         const unsigned count = preview::WorksheetIconCount(set);
         const float edge = (std::min)({16.f * scale, box.right - box.left, box.bottom - box.top - 2.f});
-        if (edge < 4.f || level >= count) return;
+        if (edge < 4.f || level >= count || set == Set::NoIcons) return;
         const auto old = brush->GetColor();
         const float unit = edge / 16.f;
         const float x = show_value ? box.left : .5f * (box.left + box.right - edge);
@@ -110,6 +112,38 @@ struct TableIcon {
             if (!level) polygon(paths.diamond, {{0,-7.5f}, {7.5f,0}, {0,7.5f}, {-7.5f,0}});
             else if (level == 1) polygon(paths.triangle, {{0,-7.5f}, {7.5f,6.5f}, {-7.5f,6.5f}});
             else dc->FillEllipse(disk(7), brush);
+            break;
+        case Set::Stars3: {
+            const auto star = [&] {
+                polygon(paths.star, {{0,-7.8f}, {2.3f,-2.5f}, {7.9f,-2.2f}, {3.7f,1.6f}, {4.9f,7},
+                                     {0,4.1f}, {-4.9f,7}, {-3.7f,1.6f}, {-7.9f,-2.2f}, {-2.3f,-2.5f}});
+            };
+            ink(level == 2 ? 0xf6ae12 : dark_background ? 0xa2aab4 : 0xb1b9c3);
+            star();
+            if (level == 1) {
+                dc->PushAxisAlignedClip(rect(0, 0, 8, 16), D2D1_ANTIALIAS_MODE_ALIASED);
+                ink(0xf6ae12);
+                star();
+                dc->PopAxisAlignedClip();
+            }
+            break;
+        }
+        case Set::Triangles3:
+            ink(hue);
+            if (level == 1) dc->FillRectangle(rect(1, 6.5f, 15, 9.5f), brush);
+            else polygon(paths.triangle, {{0,-7.5f}, {7.5f,6.5f}, {-7.5f,6.5f}}, level ? 1.f : -1.f);
+            break;
+        case Set::Boxes5:
+            ink(rim);
+            dc->DrawRectangle(rect(1, 1, 15, 15), brush, 1.1f * unit);
+            for (unsigned i = 0; i < 4; ++i) {
+                const float u = i == 1 || i == 2 ? 8.5f : 2.f;
+                const float v = i > 1 ? 8.5f : 2.f;
+                const auto part = rect(u, v, u + 5.5f, v + 5.5f);
+                ink(i < level ? (dark_background ? 0x6ac899u : 0x278552u) :
+                               (dark_background ? 0x3b4653u : 0xe1e7ecu));
+                dc->FillRectangle(part, brush);
+            }
             break;
         case Set::Rating4: case Set::Rating5:
             for (unsigned i = 0; i < 4; ++i) {

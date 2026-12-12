@@ -251,6 +251,21 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"ExternalHeader") == std::wstring::npos && first.text.find(L"B\tr\tpage\t") == std::wstring::npos,
           "DOCX continuous sections keep changed margins in order, inherit once, and reject an external header");
 
+    const auto paper = dir / L"paper.docx";
+    Write(paper, ZipEntries({
+        {"word/document.xml", R"(<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body><w:p><w:pPr><w:keepNext/><w:keepLines/><w:widowControl w:val="off"/>
+            <w:spacing w:before="120" w:after="240" w:line="360" w:lineRule="exact"/></w:pPr>
+            <w:r><w:t>BudgetTitle</w:t></w:r></w:p><w:p><w:r><w:t>BudgetBody</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="10200" w:h="5040"/><w:pgMar w:left="720" w:top="700"
+            w:right="680" w:bottom="660"/></w:sectPr></w:body></w:document>)"}}));
+    Check(request(paper, first) && first.text.find(L"L\tpage\t10200\t5040\t720\t700\t680\t660\t") <
+          first.text.find(L"L\tpara\t3\t120\t240\t360\t1\n") &&
+          first.text.find(L"L\tpara\t3\t120\t240\t360\t1\n") < first.text.find(L"BudgetTitle") &&
+          first.text.find(L"BudgetTitle") < first.text.find(L"BudgetBody") &&
+          first.text.find(L"BudgetBody") != std::wstring::npos,
+          "DOCX late paper geometry precedes the text and keeps paragraph spacing and pagination flags");
+
     const auto striped = dir / L"striped.docx";
     const auto stripe_table = [&](unsigned count) {
         std::string rows;
@@ -492,6 +507,32 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"J\t3\t0\tFFAA5511\t") != std::wstring::npos &&
           first.text.find(L"J\t1\t0\t") == std::wstring::npos,
           "XLSX a pending decision on A2 does not hide unrelated text highlights on the first page");
+    const auto stars = dir / L"stars.xlsx";
+    Write(stars, ZipEntries({
+        {"xl/workbook.xml", R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Sales" sheetId="1" r:id="sheet"/></sheets></workbook>)"},
+        {"xl/_rels/workbook.xml.rels", R"(<Relationships><Relationship Id="sheet"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+            Target="worksheets/sheet1.xml"/></Relationships>)"},
+        {"xl/worksheets/sheet1.xml", R"(<worksheet xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+            xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetData>
+            <row r="1"><c r="A1"><v>20</v></c><c r="B1"><v>40</v></c></row>
+            <row r="2"><c r="B2"><v>41</v></c></row></sheetData>
+            <conditionalFormatting sqref="B1:B2"><cfRule type="iconSet" priority="1">
+            <iconSet iconSet="3Arrows"><cfvo type="num" val="0"/><cfvo type="num" val="30"/>
+            <cfvo type="num" val="80"/></iconSet><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}">
+            <x14:id>{10000000-0000-0000-0000-000000000001}</x14:id></ext></extLst></cfRule></conditionalFormatting>
+            <extLst><ext uri="{78C0D931-6437-407D-A8EE-F0AAD7539E65}"><x14:conditionalFormattings>
+            <x14:conditionalFormatting><x14:cfRule type="iconSet" priority="1" id="{10000000-0000-0000-0000-000000000001}">
+            <x14:iconSet iconSet="3Stars"><x14:cfvo type="num"><xm:f>0</xm:f></x14:cfvo>
+            <x14:cfvo type="formula" gte="0"><xm:f>$A$1*2</xm:f></x14:cfvo>
+            <x14:cfvo type="num"><xm:f>80</xm:f></x14:cfvo></x14:iconSet></x14:cfRule>
+            <xm:sqref>B1:B2</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>)"}}));
+    Check(request(stars, first) && first.text.find(L"I\t0\t1\t3Stars\t0\t1") != std::wstring::npos &&
+          first.text.find(L"I\t1\t1\t3Stars\t1\t1") != std::wstring::npos &&
+          first.text.find(L"3Arrows") == std::wstring::npos,
+          "XLSX x14 icon sets supersede their legacy rule and apply a strict formula threshold");
+
     const auto tasks = dir / L"tasks.xlsx";
     Write(tasks, ZipEntries({
         {"xl/workbook.xml", R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -760,11 +801,27 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
             Target="ppt/presentation.xml"/></Relationships>)"},
         {"ppt/presentation.xml", R"(<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-            <p:sldIdLst><p:sldId id="256" r:id="one"/></p:sldIdLst>
+            <p:sldIdLst><p:sldId id="256" r:id="one"/><p:sldId id="257" r:id="two"/></p:sldIdLst>
             <p:sldSz cx="12192000" cy="6858000"/></p:presentation>)"},
         {"ppt/_rels/presentation.xml.rels", R"(<Relationships><Relationship Id="one"
             Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
-            Target="slides/slide1.xml"/></Relationships>)"},
+            Target="slides/slide1.xml"/><Relationship Id="two"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+            Target="slides/slide2.xml"/></Relationships>)"},
+        {"ppt/slides/slide2.xml", R"(<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:cSld><p:spTree><p:graphicFrame><p:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/>
+            </p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+            <dgm:relIds r:dm="data"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>)"},
+        {"ppt/slides/_rels/slide2.xml.rels", R"(<Relationships><Relationship Id="data"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+            Target="../diagrams/late.xml"/></Relationships>)"},
+        {"ppt/diagrams/late.xml", R"(<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dgm:ptLst>
+            <dgm:pt type="doc" modelId="root"/><dgm:pt modelId="a"><dgm:t><a:p><a:r><a:t>验收完成</a:t>
+            </a:r></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>)"},
         {"ppt/slides/slide1.xml", R"(<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
             xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
             xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
@@ -791,6 +848,10 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           request(next.text, last) && last.response.width == 2048 && last.response.height == 1152 &&
           last.pixels.size() == 4 * 2048 * 1152 && pixel(320, 400, 0x146C60) && pixel(1400, 400, 0x1E6091),
           "PPTX SmartArt without a drawing retains ordered, searchable, colored process nodes");
+    Check(first.text.find(L"验收完成") != std::wstring::npos &&
+          first.text.find(L"验收完成") == first.text.rfind(L"验收完成") &&
+          first.text.find(L"Review") < first.text.find(L"验收完成"),
+          "PPTX indexes the second slide's own SmartArt text once before opening its canvas");
     const auto ring = dir / L"ring.pptx";
     Write(ring, ZipEntries({
         {"_rels/.rels", R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">

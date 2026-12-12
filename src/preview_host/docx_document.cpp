@@ -16,6 +16,7 @@
 
 #include "../ipc/preview_protocol.h"
 #include "doc_payload.h"
+#include "docx_layout.h"
 #include "docx_math.h"
 #include "legacy_word_document.h"
 #include "office_doc_model.h"
@@ -364,6 +365,7 @@ struct Style {
     RunFormat run;
     int alignment = 0;
     std::optional<bool> page_before;
+    docx_layout::Paragraph layout;
     uint32_t background = kDocNoColor, cell_background = kDocNoColor;
 
     void Apply(const Style& other) {
@@ -373,6 +375,7 @@ struct Style {
         if (other.ilvl >= 0) ilvl = other.ilvl;
         if (other.alignment) alignment = other.alignment;
         if (other.page_before) page_before = other.page_before;
+        if (other.layout.specified()) layout.Apply(other.layout);
         if (other.background != kDocNoColor) background = other.background;
         if (other.cell_background != kDocNoColor) cell_background = other.cell_background;
         run.Apply(other.run);
@@ -569,6 +572,7 @@ Styles ReadStyles(const std::wstring& path, const std::string& styles_part, Word
             continue;
         }
         if (!cur) continue;
+        if (paragraph && cur->layout.Read(x)) continue;
         if (n == L"name") {
             const std::wstring v = Lower(x.Attr(L"val"));
             if (v == L"title") cur->heading = 1;
@@ -740,13 +744,13 @@ struct Piece {
         return 48 + 3 * (target.size() + (std::max)(style.font.size(), east_asia.size()));
     }
 };
-struct Picture { std::wstring path, alt, width_emu; };
+struct Picture { std::wstring path, alt, width_emu, placement; };
 struct Line {
     std::vector<Piece> pieces;
     int alignment = 0;
     uint32_t background = kDocNoColor;
 };
-struct Callout : Line { std::wstring width_emu; };
+struct Callout : Line { std::wstring width_emu, placement; };
 struct ParagraphPart {
     std::vector<Piece> pieces;
     std::vector<Picture> pictures;
@@ -1123,9 +1127,12 @@ private:
         parts_.rels = ToUtf8(base_dir_w_ + L"_rels/" + target.substr(base) + L".rels");
     }
 
+    enum class PageType { Standard, Title, Even };
+
     struct MarginState {
         std::wstring standard, title, even;
         std::wstring active_id, active_content;
+        PageType active_type = PageType::Standard;
     };
 
     bool EvenAndOddHeaders() {
@@ -1157,8 +1164,6 @@ private:
         return *even_and_odd_;
     }
 
-    enum class PageType { Standard, Title, Even };
-
     std::wstring ChangedMargin(MarginState& state, PageType type, RelationshipKind kind) {
         const auto& id = type == PageType::Title ? state.title : type == PageType::Even ? state.even : state.standard;
         if (id == state.active_id) return {};
@@ -1173,9 +1178,9 @@ private:
         resolve_margins_ = false;
         // A short section without alternate page styles retains the old
         // one-header / one-footer path, including inherited content suppression.
-        const bool alternate = (page_breaks_ || !(section_start_ & 1u)) &&
-            (!headers_.even.empty() || !footers_.even.empty() || !headers_.standard.empty() ||
-             !footers_.standard.empty()) && EvenAndOddHeaders();
+        const bool alternate = (!headers_.even.empty() || !footers_.even.empty() || !headers_.standard.empty() ||
+                                !footers_.standard.empty()) && EvenAndOddHeaders();
+        if (alternate) page_layout_.flags |= 128;
         const auto page_type = [&](uint32_t index) {
             if (!index && title_page_) return PageType::Title;
             if (alternate && !((section_start_ + index) & 1u)) return PageType::Even;
@@ -1192,12 +1197,21 @@ private:
                 if (done) continue;
                 done = true;
                 auto content = ChangedMargin(state, type, kind);
+                // Different relationship IDs can still resolve to the same
+                // rendered content. Reuse the prior slot when de-duplicated.
+                if (!index && type == state.active_type && content.empty() && !state.active_content.empty())
+                    page_layout_.flags |= (header ? 1 : 2) << (2 * static_cast<int>(type));
                 if (type == last) {
                     last_id = state.active_id;
                     last_content = state.active_content;
                 }
                 if (!index) first_content = state.active_content;
                 if (content.empty() || (index && first_content == content)) continue;
+                std::wstring prefix = header ? L"L\tmargin\theader\t" : L"L\tmargin\tfooter\t";
+                prefix += type == PageType::Title ? L"first\n" : type == PageType::Even ? L"even\n" : L"default\n";
+                content.insert(0, prefix);
+                content += L"L\tmargin\tend\n";
+                layout_specified_ = true;
                 if (header && !index) {
                     (section_ == 1 ? first_header_ : section_header_) = std::move(content);
                 } else if (!header && type == last) {
@@ -1211,9 +1225,16 @@ private:
             // even if its content was emitted on an earlier page of this one.
             state.active_id = std::move(last_id);
             state.active_content = std::move(last_content);
+            state.active_type = last;
         };
         place(headers_, RelationshipKind::Header);
         place(footers_, RelationshipKind::Footer);
+        if (layout_specified_) {
+            // Section dimensions arrive at sectPr. Reuse the same bounded
+            // prefix and late insertion path even when there is no header.
+            auto& prefix = section_ == 1 ? first_header_ : section_header_;
+            prefix.insert(0, page_layout_.Record(section_));
+        }
     }
 
     bool ReadSection(bool final_section) {
@@ -1222,6 +1243,10 @@ private:
         struct References { std::optional<std::wstring> header, footer; };
         References standard, title, even;
         bool title_page = false, next_page = false;
+        page_layout_.type = 0;
+        page_layout_.flags = 0;
+        page_layout_.number_start.reset();
+        layout_specified_ = false;
         bool closed = x_.self_closing();
         while (!closed) {
             const auto k = x_.Next();
@@ -1232,13 +1257,17 @@ private:
                 break;
             }
             if (k != XmlPull::Open) continue;
+            if (page_layout_.Read(x_)) layout_specified_ = true;
             if (n == L"titlePg") title_page = title_page || On(x_);
             else if (n == L"type") next_page = x_.Attr(L"val") == L"nextPage";
             else if (n == L"pgNumType") {
                 const int start = ToInt(x_.Attr(L"start"), -1);
-                if (start >= 0) section_start_ = static_cast<uint32_t>(start);
-            }
-            else if (n == L"headerReference" || n == L"footerReference") {
+                if (start >= 0) {
+                    section_start_ = static_cast<uint32_t>(start);
+                    page_layout_.number_start = start;
+                    layout_specified_ = true;
+                }
+            } else if (n == L"headerReference" || n == L"footerReference") {
                 const auto type = x_.Attr(L"type");
                 if (type == L"default" || type == L"first" || type == L"even") {
                     auto& refs = type == L"first" ? title : type == L"even" ? even : standard;
@@ -1248,12 +1277,21 @@ private:
             }
             x_.SkipElement();  // Includes prior revisions inside sectPrChange.
         }
-        if (standard.header) headers_.standard = std::move(*standard.header);
-        if (standard.footer) footers_.standard = std::move(*standard.footer);
-        if (title.header) headers_.title = std::move(*title.header);
-        if (title.footer) footers_.title = std::move(*title.footer);
-        if (even.header) headers_.even = std::move(*even.header);
-        if (even.footer) footers_.even = std::move(*even.footer);
+        const auto link = [&](std::wstring& current, std::optional<std::wstring>& ref, int bit) {
+            if (!current.empty() && (!ref || current == *ref)) page_layout_.flags |= bit;
+            if (ref || !current.empty()) layout_specified_ = true;
+            if (ref) current = std::move(*ref);
+        };
+        link(headers_.standard, standard.header, 1);
+        link(footers_.standard, standard.footer, 2);
+        link(headers_.title, title.header, 4);
+        link(footers_.title, title.footer, 8);
+        link(headers_.even, even.header, 16);
+        link(footers_.even, even.footer, 32);
+        if (title_page) {
+            page_layout_.flags |= 64;
+            layout_specified_ = true;
+        }
         title_page_ = title_page;
         resolve_margins_ = true;
         end_section_ = !final_section;
@@ -1305,7 +1343,8 @@ private:
         return *rels_;
     }
 
-    void AddPicture(Para& p, const std::wstring& id, const std::wstring& alt, const std::wstring& width_emu) {
+    void AddPicture(Para& p, const std::wstring& id, const std::wstring& alt,
+                    const docx_layout::Drawing& drawing) {
         if (id.empty() || IsCurrentRequestCancelled()) return;
         const auto& rels = Relationships();
         const auto it = rels.find(id);
@@ -1322,7 +1361,7 @@ private:
         const auto file = (owner_ ? owner_->images_ : images_).Store(bytes, ext);
         if (!file.empty()) {
             x_.SelectAlternative();
-            p.pictures.push_back({file, alt, width_emu});
+            p.pictures.push_back({file, alt, drawing.cx, drawing.Record()});
         }
     }
 
@@ -1423,12 +1462,13 @@ private:
 
     // Text boxes inside shapes/drawings: capture their paragraphs as callout
     // quotes so callouts, cover boxes and diagrams do not silently disappear.
-    void ParseTextBox(Para& owner, uint32_t fill = kDocNoColor, const std::wstring& width = {}) {
+    void ParseTextBox(Para& owner, uint32_t fill = kDocNoColor, const docx_layout::Drawing& drawing = {}) {
         if (x_.self_closing()) return;
         if (text_box_depth_ >= 16) { x_.SkipElement(); return; }
         ++text_box_depth_;
         const auto level = x_.depth();
         auto outer_link = std::exchange(link_, {});
+        auto placement = drawing.Record();
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close && x_.depth() < level) break;
@@ -1438,7 +1478,7 @@ private:
                 ParseParagraph(inner);
                 const auto background = inner.style.background == kDocNoColor ? fill : inner.style.background;
                 if (inner.size()) owner.callouts.push_back({{std::move(inner.pieces), inner.style.alignment,
-                                                             background}, width});
+                                                             background}, drawing.cx, std::exchange(placement, {})});
                 for (auto& pic : inner.pictures) owner.pictures.push_back(std::move(pic));
                 for (auto& sub : inner.callouts) owner.callouts.push_back(std::move(sub));
             } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom") {
@@ -1452,21 +1492,40 @@ private:
     // Pictures (a:blip / v:imagedata) and embedded shape text boxes (w:txbxContent).
     void ParseDrawing(Para& p, const std::wstring& element) {
         if (x_.self_closing()) return;
-        std::wstring alt, width;
+        std::wstring alt;
+        docx_layout::Drawing drawing;
         bool hidden = false;
         uint32_t fill = kDocNoColor;
         size_t shape = 0, solid = 0;
+        size_t vml = 0, vml_picture = 0, vml_text = 0;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close) {
                 if (n == element) return;
                 if (x_.depth() < shape) shape = 0;
                 if (x_.depth() < solid) solid = 0;
+                if (x_.depth() < vml) { vml = 0; drawing = {}; }
             }
             if (k != XmlPull::Open) continue;
             if (hidden || n == L"Fallback" || n == L"del" || n == L"moveFrom") x_.SkipElement();
-            else if (n == L"txbxContent" || n == L"txBody") ParseTextBox(p, fill, width);
-            else if (n == L"docPr") {
+            else if (n == L"txbxContent" || n == L"txBody") ParseTextBox(p, fill, drawing);
+            else if (n == L"anchor" || n == L"inline") {
+                drawing = {};
+                if (n == L"inline") drawing.wrap = L"inline";
+                else {
+                    const auto value = x_.Attr(L"simplePos");
+                    drawing.simple = value == L"1" || value == L"true" || value == L"on";
+                }
+            } else if (n == L"simplePos" && drawing.simple) {
+                drawing.rel_h = drawing.rel_v = L"page";
+                drawing.x = docx_layout::Coordinate(x_.Attr(L"x"), true);
+                drawing.y = docx_layout::Coordinate(x_.Attr(L"y"), true);
+            } else if (n == L"positionH" || n == L"positionV") {
+                drawing.Position(x_, n == L"positionH");
+            } else if (n == L"wrapSquare" || n == L"wrapNone" || n == L"wrapTopAndBottom" ||
+                       n == L"wrapTight" || n == L"wrapThrough") {
+                drawing.wrap = n;
+            } else if (n == L"docPr") {
                 alt = x_.Attr(L"descr");
                 const auto value = x_.Attr(L"hidden");
                 hidden = value == L"1" || value == L"true" || value == L"on";
@@ -1478,7 +1537,9 @@ private:
                 solid = x_.depth();  // Exclude nested line/outline fills.
             } else if (n == L"srgbClr" && solid) {
                 fill = WordRgb(x_.Attr(L"val"));
-            } else if (n == L"shape") {
+            } else if (n == L"shape" || (element != L"drawing" &&
+                       (n == L"rect" || n == L"roundrect" || n == L"oval"))) {
+                if (x_.self_closing()) continue;
                 auto style = Lower(x_.Attr(L"style"));
                 std::erase(style, L' ');
                 if (style.find(L"visibility:hidden") != std::wstring::npos || style.find(L"display:none") != std::wstring::npos) {
@@ -1486,26 +1547,40 @@ private:
                     x_.SkipElement();
                     continue;
                 }
+                drawing.Vml(style);
+                vml = x_.depth();
+                vml_picture = p.pictures.size();
+                vml_text = p.callouts.size();
                 const auto color = x_.Attr(L"fillcolor");
                 const auto filled = Lower(x_.Attr(L"filled"));
                 fill = color.starts_with(L'#') && filled != L"f" && filled != L"false" && filled != L"0"
                      ? WordRgb(std::wstring_view(color).substr(1, 6)) : kDocNoColor;
+            } else if (n == L"wrap" && vml) {
+                // w10:wrap can follow the textbox/image rather than precede it.
+                const auto prior = drawing.Record();
+                drawing.VmlWrap(x_.Attr(L"type"));
+                if (vml_picture < p.pictures.size() && p.pictures[vml_picture].placement == prior)
+                    p.pictures[vml_picture].placement = drawing.Record();
+                if (vml_text < p.callouts.size() && p.callouts[vml_text].placement == prior)
+                    p.callouts[vml_text].placement = drawing.Record();
             } else if (n == L"textpath") {
                 const auto label = x_.Attr(L"string");
                 if (!label.empty()) {
                     x_.SelectAlternative();
-                    p.callouts.emplace_back().pieces.push_back({label, 0, {}, {}, {}});
+                    auto& text = p.callouts.emplace_back();
+                    text.width_emu = drawing.cx;
+                    text.placement = drawing.Record();
+                    text.pieces.push_back({label, 0, {}, {}, {}});
                 }
             } else if (n == L"extent") {
-                const auto cx = x_.Attr(L"cx");
-                if (cx.size() <= 14 && cx.find_first_not_of(L"0123456789") == std::wstring::npos &&
-                    cx.find_first_not_of(L'0') != std::wstring::npos) width = cx;
+                drawing.cx = docx_layout::Coordinate(x_.Attr(L"cx"));
+                drawing.cy = docx_layout::Coordinate(x_.Attr(L"cy"));
             } else if (n == L"blip") {
                 const auto id = x_.QAttr(L"r:embed");
-                AddPicture(p, id.empty() ? x_.Attr(L"embed") : id, alt, width);
+                AddPicture(p, id.empty() ? x_.Attr(L"embed") : id, alt, drawing);
             } else if (n == L"imagedata") {
                 const auto id = x_.QAttr(L"r:id");
-                AddPicture(p, id.empty() ? x_.Attr(L"id") : id, alt, width);
+                AddPicture(p, id.empty() ? x_.Attr(L"id") : id, alt, drawing);
             }
         }
     }
@@ -1601,11 +1676,13 @@ private:
         std::wstring style;
         int alignment = 0;
         std::optional<bool> page_before;
+        docx_layout::Paragraph direct;
         uint32_t background = kDocNoColor;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close && n == L"pPr") break;
             if (k != XmlPull::Open) continue;
+            if (!p.in_cell && direct.Read(x_)) continue;
             if (n == L"pStyle") style = x_.Attr(L"val");
             else if (n == L"jc") alignment = Alignment(x_.Attr(L"val"));
             else if (n == L"pageBreakBefore") page_before = On(x_);
@@ -1618,6 +1695,7 @@ private:
             else if (n == L"rPr" || n == L"sectPr" || n == L"pPrChange") x_.SkipElement();
         }
         if (!style.empty()) StyleSheet().Apply(p.style, style);
+        if (direct.specified()) p.style.layout.Apply(direct);
         if (alignment) p.style.alignment = alignment;
         if (page_before) p.style.page_before = page_before;
         if (background != kDocNoColor) p.style.background = background;
@@ -1636,6 +1714,8 @@ private:
         uint32_t background = kDocNoColor;
         std::wstring width_emu;
         bool page_break = false;
+        docx_layout::Paragraph layout;
+        std::wstring placement;
     };
 
     void QueuePageBreak() {
@@ -1646,6 +1726,7 @@ private:
     void QueuePictures(std::vector<Picture>& pictures, int quote, int indent, int alignment = 0) {
         for (auto& pic : pictures) {
             Leaf image{{}, 0, quote, indent, {}, alignment, kDocNoColor, std::move(pic.width_emu)};
+            image.placement = std::move(pic.placement);
             image.pieces.push_back({pic.alt.empty() ? L"image" : std::move(pic.alt), kDocImage,
                                     std::move(pic.path), {}, {}});
             leaves_.push_back(std::move(image));
@@ -1681,26 +1762,35 @@ private:
         const int quote = style.quote ? 1 : 0;
         // Inline page breaks split the visual content, not the numbered
         // paragraph. Consume the marker only on its first text fragment.
-        const auto queue_part = [&](ParagraphPart& part) {
+        bool first_text = true;
+        const auto queue_part = [&](ParagraphPart& part, bool last) {
             if (!part.pieces.empty()) {
                 Count(part.pieces);
                 leaves_.push_back({std::move(part.pieces), heading, quote, indent, std::exchange(marker, {}),
                                    style.alignment, style.background, {}});
+                auto& layout = leaves_.back().layout;
+                layout = style.layout;
+                if (layout.specified()) {
+                    if (!first_text) layout.before = 0;
+                    if (!last) { layout.after = 0; layout.flags &= ~1u; }
+                }
+                first_text = false;
             }
             QueuePictures(part.pictures, quote, indent, style.alignment);
             for (auto& callout : part.callouts) {
                 Count(callout.pieces);
                 leaves_.push_back({std::move(callout.pieces), 0, (std::max)(1, quote), indent, {},
                                    callout.alignment, callout.background, std::move(callout.width_emu)});
+                leaves_.back().placement = std::move(callout.placement);
             }
         };
         if (p.pageable && style.page_before.value_or(false)) QueuePageBreak();
         for (auto& previous : p.previous_pages) {
             if (IsCurrentRequestCancelled()) return;
-            queue_part(previous);
+            queue_part(previous, false);
             QueuePageBreak();
         }
-        queue_part(p);
+        queue_part(p, true);
         if (p.page_after) QueuePageBreak();
     }
 
@@ -1764,11 +1854,18 @@ private:
 
     void EmitLeaf(DocPayload& out) {
         auto& leaf = leaves_.front();
+        const bool first = !leaf_cursor_.piece && !leaf_cursor_.offset;
+        const size_t reserve = leaf.layout.specified() || !leaf.placement.empty() ? 256 : 0;
         out.Begin(leaf.heading ? L'h' : L'p', leaf.heading ? std::to_wstring(leaf.heading) : std::move(leaf.width_emu),
                   leaf.quote, leaf.indent, std::move(leaf.marker), leaf.alignment, leaf.background);
-        EmitFragment(out, leaf.pieces, leaf_cursor_, kDocxPayloadChars - 128);
+        EmitFragment(out, leaf.pieces, leaf_cursor_, kDocxPayloadChars - 128 - reserve);
         out.End();
-        if (leaf_cursor_.piece == leaf.pieces.size()) {
+        const bool last = leaf_cursor_.piece == leaf.pieces.size();
+        if (out.blocks()) {
+            if (leaf.layout.specified()) out.str().insert(0, leaf.layout.Record(first, last));
+            if (first && !leaf.placement.empty()) out.str().insert(0, leaf.placement);
+        }
+        if (last) {
             leaves_.pop_front();
             leaf_cursor_ = {};
         } else {
@@ -2007,6 +2104,8 @@ private:
     Converter* owner_ = nullptr;
     std::wstring_view root_ = L"document";
     MarginState headers_, footers_;
+    docx_layout::Page page_layout_;
+    bool layout_specified_ = false;
     struct PageAnchors { uint32_t before = 0, after = 0; };
     PageAnchors page_anchors_[3]{};
     std::deque<std::pair<uint32_t, std::wstring>> page_margins_;

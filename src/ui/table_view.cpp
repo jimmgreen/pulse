@@ -2101,8 +2101,11 @@ bool TableView::Clipped(int row, int col) {
     if (!s || !factory_) return false;
     const std::wstring& text = s->cells[static_cast<size_t>(row) + HeaderRows()][static_cast<size_t>(col)];
     if (text.empty()) return false;
-    const float width = s->col_x[static_cast<size_t>(col) + 1] - s->col_x[static_cast<size_t>(col)] - 20.0f * scale_;
     const size_t source = static_cast<size_t>(row) + HeaderRows(), column = static_cast<size_t>(col);
+    const auto* icon = s->IconAt(source, column);
+    if (icon && !icon->show_value) return false;
+    const float width = s->col_x[column + 1] - s->col_x[column] - 20.f * scale_ -
+                        (icon ? icon->Inset(scale_) : 0.f);
     const auto* format = FormatAt(*s, source, column);
     if (format || s->multiline || !RunsAt(*s, source, column).empty()) {
         const bool wrap = format && (format->flags & 8u);

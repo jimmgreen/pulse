@@ -1,5 +1,6 @@
 // markdown_view.cpp — see markdown_view.h.
 #include "markdown_view.h"
+#include "word_pagination.h"
 #include "math_formula.h"
 #include "syntax_highlight.h"
 #include "thumbnail_cache.h"
@@ -265,6 +266,7 @@ void MarkdownView::Clear() {
     stream_chunks_applied_ = false;
     received_header_ = false;
     section_starts_.clear();
+    page_bands_.clear();
     pending_body_anchor_ = 0;
     next_stream_chunk_ = 1;
 }
@@ -307,6 +309,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
     size_t pos = all.find(L'\n') + 1;
     int table = -1, row = -1, col = 0;
     MathBudget math;
+    word::Reader properties;
     while (pos < all.size()) {
         size_t end = all.find(L'\n', pos);
         if (end == std::wstring_view::npos) end = all.size();
@@ -314,7 +317,9 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         pos = end + 1;
         if (line.empty()) continue;
         const auto f = Split(line, L'\t');
-        if (f[0] == L"A" && f.size() == 3 && f[1] == L"section" && table < 0) {
+        if (format_ == L"docx" && f[0] == L"L" && table < 0) {
+            properties.Read(f);
+        } else if (f[0] == L"A" && f.size() == 3 && f[1] == L"section" && table < 0) {
             const auto id = ToU32(f[2]);
             if (id >= 2 && (section_starts_.empty() || id > section_starts_.back().first))
                 section_starts_.emplace_back(id, blocks_.size());
@@ -363,6 +368,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         } else if (f[0] == L"B" && f.size() >= 8) {
             Block b = DecodeBlock(f, math);
             if (b.kind == L't' && !AddTableCell(b, table, row, col)) continue;
+            b.word = properties.Take();
             b.image = b.kind == L'p' && b.runs.size() == 1 && (b.runs[0].flags & kImage) &&
                       b.runs[0].start == 0 && b.runs[0].length == b.text.size();
 
@@ -483,31 +489,43 @@ void MarkdownView::Table::BeginRow(const std::vector<std::wstring_view>& fields,
     }
 }
 
-void MarkdownView::Table::PositionRows(const std::vector<Block>& blocks, float scale) {
+void MarkdownView::Table::PositionRows(const std::vector<Block>& blocks, float scale,
+                                       float first_room, float next_room) {
     page_starts.clear();
     header_height = 0;
     // A saved break can fall inside a vertically merged cell. Move it to
     // the next intact row instead of painting the header through the merge.
     std::vector<bool> continuation;
-    if (vertical && !page_breaks.empty()) {
+    if (vertical && (!page_breaks.empty() || next_room > 0)) {
         continuation.resize(rows);
         for (int i : cells) {
             const auto& b = blocks[i];
             for (int r = b.row + 1; r < rows && r < b.row + b.row_span; ++r) continuation[r] = true;
         }
     }
-    if (!page_breaks.empty() && header_rows < rows &&
+    if ((!page_breaks.empty() || next_room > 0) && header_rows < rows &&
         (continuation.empty() || !continuation[header_rows])) {
         for (int r = 0; r < header_rows; ++r) header_height += row_h[r];
     }
     size_t next = 0;
     h = 0.f;
+    float limit = first_room;
+    int first_body = header_rows;
     for (int r = 0; r < rows; ++r) {
-        if (next < page_breaks.size() && r >= page_breaks[next] && r >= header_rows &&
-            (continuation.empty() || !continuation[r])) {
-            while (next < page_breaks.size() && page_breaks[next] <= r) ++next;
-            page_starts.push_back(r);
-            h += 14.f * scale + header_height;
+        if (r >= header_rows && (continuation.empty() || !continuation[r])) {
+            float group = row_h[r];
+            if (!continuation.empty())
+                for (int k = r + 1; k < rows && continuation[k]; ++k) group += row_h[k];
+            const bool saved = next < page_breaks.size() && r >= page_breaks[next];
+            const bool overflow = next_room > 0 && r > first_body && h + group > limit + .5f;
+            if (saved || overflow) {
+                while (next < page_breaks.size() && page_breaks[next] <= r) ++next;
+                page_starts.push_back(r);
+                h += 14.f * scale;
+                limit = h + next_room;
+                h += header_height;
+                first_body = r;
+            }
         }
         row_y[r] = h;
         h += row_h[r];
@@ -681,6 +699,8 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
     size_t header_end = 0, prefix_blocks = 0, insert_at = 0;
     uint32_t header_section = 1;
     MathBudget math;
+    word::Reader properties;
+    bool late_paper = false;
     while (pos < payload.size()) {
         size_t end = payload.find(L'\n', pos);
         if (end == std::wstring::npos) end = payload.size();
@@ -720,7 +740,18 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
             continue;
         } else if (header_end && static_cast<size_t>(line.data() - payload.data()) == header_end) {
             prefix_blocks = blocks_.size() - old_block_count;
+            // A long section may only supply its paper settings at EOF.
+            // It need not contain any actual header text.
+            if (auto pending = properties.Take(); pending && pending->paper.defined && insert_at < old_block_count) {
+                auto& target = blocks_[insert_at].word;
+                if (!target) target = std::make_shared<word::Properties>();
+                target->paper = pending->paper;
+                late_paper = true;
+            }
+            properties = {};
             table = -1;
+        } else if (format_ == L"docx" && f[0] == L"L" && table < 0) {
+            properties.Read(f);
         } else if (format_ == L"docx" && f[0] == L"A" && f.size() == 3 && f[1] == L"section" && table < 0) {
             const auto id = ToU32(f[2]);
             if (id >= 2 && (section_starts_.empty() || id > section_starts_.back().first))
@@ -738,6 +769,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
         } else if (f[0] == L"B" && f.size() >= 8) {
             Block b = DecodeBlock(f, math);
             if (b.kind == L't' && !AddTableCell(b, table, row, col)) continue;
+            b.word = properties.Take();
             b.image = b.kind == L'p' && b.runs.size() == 1 && (b.runs[0].flags & kImage) &&
                       b.runs[0].start == 0 && b.runs[0].length == b.text.size();
             blocks_.push_back(std::move(b));
@@ -798,7 +830,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
             UpdateOutline(blocks_, toc_, prefix_blocks ? 0 : old_block_count);
         // Preserve the visible paragraph when a late header moves the text
         // or an outline first appears and changes the available line width.
-        if ((prefix_blocks || outline_was_empty != toc_.empty()) && scroll_ > 0 && !pending_body_anchor_) {
+        if ((prefix_blocks || late_paper || outline_was_empty != toc_.empty()) && scroll_ > 0 && !pending_body_anchor_) {
             for (size_t i = 0; i < old_block_count; ++i) {
                 const size_t body = i >= insert_at ? i + prefix_blocks : i;
                 if (blocks_[body].box_bottom < scroll_) continue;
@@ -1035,6 +1067,19 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
     }
     if (b.kind == L'm' && display_rendered)
         layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (b.word && b.word->line > 0 && b.table < 0 && !b.image) {
+        DWRITE_TEXT_METRICS m{};
+        if (SUCCEEDED(layout->GetMetrics(&m)) && m.lineCount) {
+            const float natural = m.height / m.lineCount;
+            float spacing = b.word->rule ? b.word->line * scale_ / 15.f :
+                natural * (std::min)(10.f, b.word->line / 240.f);
+            if (b.word->rule == 2 || display_rendered) spacing = (std::max)(natural, spacing);
+            // Reserve enough height for the glyphs even if the author supplied
+            // a zero/tiny interval. Avoid cutting off tall equations.
+            spacing = std::clamp(spacing, natural * .8f, (std::max)(natural, 480.f * scale_));
+            layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, spacing, natural * .78f + (spacing - natural) * .5f);
+        }
+    }
     return layout;
 }
 
@@ -1092,6 +1137,14 @@ void MarkdownView::PrepareWordViewport(size_t target) {
         below -= gap(end);
         below -= measure(blocks_[end++]);
     }
+    // A repeated footer can be visible long before the source paragraph
+    // enters the viewport. Only shape the sources of nearby copies.
+    const float nearby = blocks_[anchor].box_top;
+    const auto band = std::lower_bound(page_bands_.begin(), page_bands_.end(), nearby - height,
+        [](const PageBand& a, float y) { return a.bottom < y; });
+    for (auto it = band; it != page_bands_.end() && it->top <= nearby + height * 2; ++it) {
+        for (size_t i = it->first; i < it->end; ++i) measure(blocks_[i]);
+    }
     if (!measured) return;
     // Returning to an evicted paragraph restores its DirectWrite layout,
     // but its measured height is still valid at this width and scale.
@@ -1102,8 +1155,8 @@ void MarkdownView::PrepareWordViewport(size_t target) {
     }
     const float center = blocks_[anchor].box_top;
     for (auto& b : blocks_) {
-        if (b.table < 0 && (b.kind == L'p' || b.kind == L'h') &&
-            (b.box_bottom < center - height * 5 || b.box_top > center + height * 5))
+        if (b.table < 0 && (!b.word || b.word->margin == word::Margin::Body) &&
+            (b.kind == L'p' || b.kind == L'h') && (b.box_bottom < center - height * 5 || b.box_top > center + height * 5))
             b.layout.Reset();
     }
 }
@@ -1115,11 +1168,17 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
     const bool windowed = WindowWordLayout();
     const bool reuse = windowed && layout_scale_ == scale && std::abs(layout_width_ - width) <= 0.5f;
     float y = 22.0f * s;
+    word::Paper paper;
     const Block* prev = nullptr;
     for (size_t i = 0; i < blocks_.size(); ++i) {
         Block& b = blocks_[i];
-        const float x0 = b.indent * 26.0f * s + b.quote * 18.0f * s;
-        float avail = (std::max)(40.0f * s, W - x0);
+        if (b.word && b.word->paper.defined) paper = b.word->paper;
+        const float body_width = paper.BodyWidth(W, s);
+        const float indent = b.indent * 26.0f * s + b.quote * 18.0f * s;
+        const float side = (W - body_width) * .5f;
+        const float margin = side + std::clamp((paper.left - paper.right) * s / 30.f, -side, side);
+        const float x0 = indent + margin;
+        float avail = (std::max)(40.0f * s, body_width - indent);
         if (format_ == L"docx" && b.kind == L'p' && b.quote && !b.image && !b.arg.empty()) {
             const auto cx = ToU32(b.arg);
             if (cx) avail = (std::min)(avail, (std::max)(40.f * s, cx / 9525.f * s));
@@ -1128,7 +1187,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             Table& t = tables_[b.table];
             if (t.cells.empty() || t.cells[0] != static_cast<int>(i)) continue;
             if (prev) y += 6.0f * s;
-            if (reuse && t.h > 0) {
+            if (reuse && t.h > 0 && t.x == x0 && t.available == avail) {
                 const float shift = y - t.y;
                 t.y = y;
                 for (int cell : t.cells) {
@@ -1141,6 +1200,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 prev = &b;
                 continue;
             }
+            t.available = avail;
             float padx = 10.0f * s;
             const float pady = 6.0f * s;
             std::vector<float> natural(t.columns, 24.0f * s);
@@ -1282,17 +1342,26 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             continue;
         }
         // Space above.
+        if (b.word && b.word->before > 0) {
+            const float previous = prev && prev->word && prev->word->after >= 0 ?
+                prev->word->after / 15.f : prev ? 12.f : 0.f;
+            y += (std::max)(0.f, b.word->before / 15.f - previous) * s;
+        }
         if (prev) {
-            if (b.kind == L'h') y += (ToU32(b.arg) <= 2 ? 14.0f : 10.0f) * s;
+            if (b.kind == L'h' && (!b.word || b.word->before < 0)) y += (ToU32(b.arg) <= 2 ? 14.0f : 10.0f) * s;
             else if (b.indent > 0 && prev->indent > 0 && prev->kind == L'p' && b.kind == L'p' && !b.marker.empty() &&
                      !NotebookMarker(b.marker))
                 y -= 6.0f * s;  // list items sit closer than paragraphs
         }
+        if (b.word && b.word->drawing.width > 0)
+            avail = (std::min)(avail, (std::max)(1.f, b.word->drawing.width * s / 9525.f));
+        const bool reset_measurement = !reuse || b.w != avail;
         b.x = x0;
         b.w = avail;
-        if (!reuse) {
+        if (reset_measurement) {
             b.layout.Reset();
             b.h = 0;
+            if (b.word) b.word->line_ends.clear();
         }
         if (b.kind == L'r') {
             const bool page = format_ == L"docx" && b.arg == L"page";
@@ -1302,7 +1371,15 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             y = b.y + b.h + 18.0f * s;
         } else if (b.image) {
             b.y = y;
-            if (b.image_path.empty()) {
+            if (b.word && b.word->drawing.width > 0 && b.word->drawing.height > 0) {
+                const auto& shape = b.word->drawing;
+                b.image_aspect = static_cast<float>(shape.height) / shape.width;
+                b.h = (std::min)(b.w * b.image_aspect, paper.BodyHeight(s));
+                b.w = b.h / b.image_aspect;
+                const float free = (std::max)(0.f, body_width - indent - b.w);
+                if (b.alignment == 1) b.x += free * .5f;
+                else if (b.alignment == 2) b.x += free;
+            } else if (b.image_path.empty()) {
                 b.w = (std::min)(avail, 360.0f * s);
                 b.h = 44.0f * s;
             } else if (b.image_aspect > 0.0f) {
@@ -1364,11 +1441,24 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             b.y = y;
             b.box_top = b.y; b.box_bottom = b.y + b.h;
             y += b.h;
-            if (b.kind == L'h') y += (ToU32(b.arg) <= 2 ? 16.0f : 8.0f) * s;  // room for the rule under h1/h2
+            if (b.word && b.word->after >= 0) y += (std::max)(b.kind == L'h' ? 8.f : 0.f, b.word->after / 15.f) * s;
+            else if (b.kind == L'h') y += (ToU32(b.arg) <= 2 ? 16.0f : 8.0f) * s;  // room for the rule under h1/h2
             else y += 12.0f * s;
+        }
+        if (b.word && b.word->drawing.floating) {
+            const auto& drawing = b.word->drawing;
+            using Align = word::Drawing::Align;
+            const float room = (std::max)(0.f, body_width - b.w);
+            float x = drawing.x * s / 9525.f;
+            if (drawing.page_x) x -= (std::max)(0, paper.left) * s / 15.f;
+            if (drawing.horizontal == Align::Start) x = 0;
+            else if (drawing.horizontal == Align::Center) x = room * .5f;
+            else if (drawing.horizontal == Align::End) x = room;
+            b.x = margin + std::clamp(x, 0.f, room);
         }
         prev = &b;
     }
+    if (format_ == L"docx") PaginateWord(y, s);
     footer_y_ = -1.0f;
     if (!sections_.empty() && section_ + 1 < SectionCount()) {
         footer_y_ = y + 8.0f * s;
@@ -1379,6 +1469,219 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
     doc_height_ = y + 24.0f * s;
     relayout_ = false;
     ClampScroll();
+}
+
+// Retain the original block and DirectWrite text offsets. Page bands add
+// vertical space only, including when a paragraph crosses several pages.
+void MarkdownView::PaginateWord(float& bottom, float s) {
+    using word::Margin;
+    using word::Variant;
+    page_bands_.clear();
+    if (blocks_.empty()) return;
+    const float gap = 14.f * s, pad = 6.f * s;
+    float shift = 0, page_top = blocks_.front().box_top;
+    word::Paper paper;
+    struct Source {
+        size_t first = SIZE_MAX, end = 0;
+        float height = 0;
+    };
+    Source headers[3]{}, footers[3]{};
+    size_t number = 1;
+    const auto role = [](const Block& b) { return b.word ? b.word->margin : Margin::Body; };
+    const auto hard = [](const Block& b) { return b.kind == L'r' && b.arg == L"page"; };
+    for (size_t start = 0, end = 0; start < blocks_.size(); start = end) {
+        const auto& initial = blocks_[start];
+        if (initial.word && initial.word->paper.defined) paper = initial.word->paper;
+        end = start + 1;
+        while (end < blocks_.size() && !(blocks_[end].word && blocks_[end].word->paper.defined)) ++end;
+        const float capacity = paper.BodyHeight(s);
+        if (paper.page_number >= 0) number = static_cast<size_t>(paper.page_number);
+        for (int k = 0; k < 3; ++k) {
+            if (!(paper.flags & (1 << (k * 2)))) headers[k] = {};
+            if (!(paper.flags & (2 << (k * 2)))) footers[k] = {};
+        }
+        for (size_t j = start; j < end;) {
+            const auto& b = blocks_[j];
+            const auto kind = role(b);
+            if (kind == Margin::Body) { ++j; continue; }
+            const size_t first = j++;
+            while (j < end && role(blocks_[j]) == kind && blocks_[j].word->variant == b.word->variant) ++j;
+            const float height = blocks_[j - 1].box_bottom - b.box_top;
+            if (height <= 0 || height > capacity * .35f) continue;
+            auto& slots = kind == Margin::Header ? headers : footers;
+            slots[static_cast<unsigned>(b.word->variant)] = {first, j, height};
+        }
+        size_t page = 0;
+        const auto source = [&](const Source* slots, size_t index) -> const Source& {
+            if (!index && (paper.flags & 64)) return slots[static_cast<int>(Variant::First)];
+            if ((paper.flags & 128) && !((number + index) & 1)) return slots[static_cast<int>(Variant::Even)];
+            return slots[0];
+        };
+        auto space = [&](const Source& part) { return part.end ? part.height + pad : 0.f; };
+        auto add = [&](float y, const Source& part) {
+            if (part.end) page_bands_.push_back({y, y + part.height, part.first, part.end});
+        };
+        auto turn = [&](float at) {
+            float y = at;
+            const auto& footer = source(footers, page);
+            if (footer.end) {
+                add(y + pad, footer);
+                y += space(footer);
+            }
+            page_bands_.push_back({y, y + gap});
+            page_top = y + gap;
+            const auto& header = source(headers, ++page);
+            add(page_top, header);
+            return page_top + space(header) - at;
+        };
+        auto limit = [&] { return page_top + capacity - space(source(footers, page)); };
+        if (start && paper.start >= 2 && paper.start <= 4 && !hard(blocks_[start - 1]) && !hard(initial)) {
+            const float top = initial.box_top + shift;
+            page_bands_.push_back({top, top + gap});
+            shift += gap;
+            page_top = top + gap;
+        }
+        for (size_t i = start; i < end; ++i) {
+            Block& b = blocks_[i];
+            if (b.word) b.word->splits.clear();
+            if (hard(b)) {
+                // A saved break already supplies the separator. Word stores
+                // running margins once, sometimes at the far end of a section.
+                if (i > start && role(blocks_[i - 1]) == Margin::Body) {
+                    const auto& footer = source(footers, page);
+                    add(b.box_top + shift, footer);
+                    shift += space(footer);
+                }
+                b.y += shift;
+                b.box_top += shift;
+                b.box_bottom += shift;
+                page_top = b.box_bottom;
+                ++page;
+                if (i + 1 < end && role(blocks_[i + 1]) == Margin::Body) {
+                    const auto& header = source(headers, page);
+                    add(page_top + pad, header);
+                    shift += space(header);
+                }
+                continue;
+            }
+            const bool body = role(b) == Margin::Body;
+            if (b.table >= 0) {
+                auto& t = tables_[b.table];
+                if (t.cells.empty() || t.cells.front() != static_cast<int>(i) || t.row_h.empty()) continue;
+                if (body) {
+                    const float old_h = t.h;
+                    const int first_rows = (std::min)(t.rows, t.header_rows + 1);
+                    float minimum = 0;
+                    for (int r = 0; r < first_rows; ++r) minimum += t.row_h[r];
+                    if (t.y + shift + minimum > limit() && t.y + shift > page_top + pad && minimum < capacity)
+                        shift += turn(t.y + shift);
+                    const float top = t.y + shift;
+                    const float room = capacity - space(source(headers, page + 1)) - space(source(footers, page + 1));
+                    t.PositionRows(blocks_, s, limit() - top, room);
+                    float extra = 0;
+                    size_t split = 0;
+                    for (int r = 0; r < t.rows; ++r) {
+                        if (split < t.page_starts.size() && r == t.page_starts[split]) {
+                            const float at = top + t.row_y[r] + extra - gap - t.header_height;
+                            extra += turn(at) - gap;
+                            ++split;
+                        }
+                        t.row_y[r] += extra;
+                    }
+                    t.y = top;
+                    t.h += extra;
+                    shift += t.h - old_h;
+                } else t.y += shift;
+                for (int index : t.cells) {
+                    auto& cell = blocks_[index];
+                    cell.box_top = t.y + t.row_y[cell.row];
+                    cell.y = cell.box_top + pad;
+                    const int last = cell.row + (std::max)(cell.row_span, 1) - 1;
+                    cell.box_bottom = t.y + t.row_y[last] + t.row_h[last];
+                }
+                continue;
+            }
+            float top = b.box_top + shift;
+            const float height = b.box_bottom - b.box_top;
+            if (b.word && b.word->drawing.floating) {
+                const auto& d = b.word->drawing;
+                const float room = (std::max)(0.f, limit() - page_top - height);
+                const float origin = d.page_y || d.column_y ? page_top : top;
+                float target = origin + d.y * s / 9525.f;
+                if (d.page_y) target -= (std::max)(paper.top, 0) * s / 15.f;
+                if (d.vertical == word::Drawing::Align::Center) target = origin + room * .5f;
+                else if (d.vertical == word::Drawing::Align::End) target = origin + room;
+                else if (d.vertical == word::Drawing::Align::Start) target = origin;
+                const float move = (std::max)(0.f, (std::min)(page_top + room, target) - top);
+                top += move;
+                shift += move;
+            }
+            float keep = height;
+            for (size_t k = i; k + 1 < end && k < i + 32 && blocks_[k].word && blocks_[k].word->keep_next; ++k) {
+                const auto& next = blocks_[k + 1];
+                if (role(next) != Margin::Body || hard(next)) break;
+                keep = RowBottom(next) - b.box_top;
+                if (next.table >= 0 || keep > capacity) break;
+            }
+            if (body && top + keep > limit() + .5f && keep <= capacity && top > page_top + pad &&
+                (keep > height || b.image || (b.word && b.word->keep_lines))) {
+                shift += turn(top);
+                top = b.box_top + shift;
+            }
+            if (body && top + height > limit() + .5f && !b.image) {
+                // Cache natural line ends for viewport eviction. Do not shape
+                // the rest of a long document just to estimate page positions.
+                if (b.layout && (!b.word || b.word->line_ends.empty())) {
+                    UINT32 count = 0;
+                    b.layout->GetLineMetrics(nullptr, 0, &count);
+                    if (count > 1 && count <= 32768) {
+                        std::vector<DWRITE_LINE_METRICS> lines(count);
+                        if (SUCCEEDED(b.layout->GetLineMetrics(lines.data(), count, &count))) {
+                            if (!b.word) b.word = std::make_shared<word::Properties>();
+                            float pos = 0;
+                            for (const auto& line : lines) b.word->line_ends.push_back(pos += line.height);
+                        }
+                    }
+                }
+                if (b.word && !b.word->line_ends.empty()) {
+                    const auto& ends = b.word->line_ends;
+                    size_t begin = 0;
+                    float pushed = 0;
+                    while (begin < ends.size() && top + ends.back() + pushed > limit() + .5f) {
+                        const auto it = std::upper_bound(ends.begin() + begin, ends.end(), limit() - top - pushed + .5f);
+                        size_t cut = static_cast<size_t>(it - ends.begin());
+                        if (b.word->widow && ends.size() - cut == 1 && cut > begin) --cut;
+                        if (b.word->widow && cut == begin + 1) cut = begin;
+                        if (cut == begin && !begin && top > page_top + space(source(headers, page)) + pad) {
+                            shift += turn(top);
+                            top = b.box_top + shift;
+                            continue;
+                        }
+                        cut = (std::max)(cut, begin + 1);
+                        if (cut >= ends.size()) break;
+                        pushed += turn(top + ends[cut - 1] + pushed);
+                        b.word->splits.push_back({ends[cut - 1], pushed});
+                        begin = cut;
+                    }
+                } else if (height < capacity && top > page_top + space(source(headers, page)) + pad) {
+                    shift += turn(top);
+                }
+            }
+            b.y += shift;
+            b.box_top += shift;
+            if (b.word && !b.word->splits.empty()) shift += b.word->splits.back().shift;
+            b.box_bottom += shift;
+        }
+        number += page + 1;
+    }
+    bottom += shift;
+}
+
+float MarkdownView::WordSourceY(float y) const {
+    const auto it = std::lower_bound(page_bands_.begin(), page_bands_.end(), y,
+        [](const PageBand& a, float pos) { return a.bottom < pos; });
+    if (it == page_bands_.end() || it->first == SIZE_MAX || y < it->top) return y;
+    return blocks_[it->first].box_top + y - it->top;
 }
 
 void MarkdownView::ClampScroll() {
@@ -1447,67 +1750,19 @@ bool MarkdownView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const 
     return repaint;
 }
 
-bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D1_RECT_F& rect,
-                                const Theme& theme, bool dark, float scale, ThumbnailCache* images,
-                                uint64_t generation, uint32_t sel_start, uint32_t sel_end,
-                                SearchHighlights matches) {
-    if (rect.left != view_.left || rect.top != view_.top || rect.right != view_.right ||
-        rect.bottom != view_.bottom || scale != layout_scale_) EndScrollbarDrag();
-    if (format_ == L"pptx" && rect.bottom - rect.top != view_.bottom - view_.top) relayout_ = true;
-    view_ = rect;
-    footer_rect_ = {};
-    scale_ = scale;
-    EnsureBrushes(dc, dark);
-    if (!brush_) return false;
-    const float width = rect.right - rect.left;
-    if (relayout_ || std::abs(width - layout_width_) > 0.5f || scale != layout_scale_ || dark != layout_dark_) {
-        Layout(factory, width, scale);
-        layout_width_ = width;
-        layout_scale_ = scale;
-        layout_dark_ = dark;
-    }
-    if (pending_body_anchor_ && pending_body_anchor_ < blocks_.size()) {
-        scroll_ += blocks_[pending_body_anchor_].box_top - previous_body_top_;
-        pending_body_anchor_ = 0;
-    }
-    if (pending_block_ >= 0 || pending_end_ || pending_reveal_) {
-        if (pending_end_) scroll_ = doc_height_;
-        else if (pending_block_ > 0 && pending_block_ < static_cast<int>(blocks_.size()))
-            scroll_ = BlockTop(pending_block_) - 16.0f * scale;
-        else if (pending_block_ == 0) scroll_ = 0.0f;
-        pending_block_ = -1;
-        pending_end_ = false;
-        ClampScroll();
-        if (pending_reveal_) { pending_reveal_ = false; Reveal(pending_offset_); }
-    }
-    ClampScroll();
-    PrepareWordViewport();
-    const float s = scale;
-    const float W = ContentWidth(width);
-    origin_x_ = rect.left + (std::max)(28.0f * s, (width - W) * 0.5f) - scroll_x_;
-    const float oy = rect.top - scroll_;
-    const float top_doc = scroll_ - 40.0f * s, bottom_doc = scroll_ + (rect.bottom - rect.top) + 40.0f * s;
+bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool dark, ThumbnailCache* images,
+                               uint64_t generation, uint32_t sel_start, uint32_t sel_end, SearchHighlights matches,
+                               size_t first, size_t end, float oy, float top_doc, float bottom_doc) {
     bool repaint = false;
+    const auto rect = view_;
+    const auto s = scale_;
+    auto* factory = factory_;
+    auto first_visible = blocks_.begin() + first;
+    auto last_visible = blocks_.begin() + end;
     const D2D1_COLOR_F subtle = WithAlpha(theme.text, dark ? 0.07f : 0.05f);
     const D2D1_COLOR_F line = WithAlpha(theme.text, dark ? 0.16f : 0.14f);
     const D2D1_COLOR_F selection_color = WithAlpha(theme.accent, dark ? 0.40f : 0.28f);
 
-    dc->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-
-    // Word lays out blocks in document order, with a common vertical
-    // interval for all cells in a row. Seek straight to the visible rows.
-    auto first_visible = blocks_.begin(), last_visible = blocks_.end();
-    if (WindowWordLayout()) {
-        first_visible = std::lower_bound(blocks_.begin(), blocks_.end(), top_doc,
-            [this](const Block& b, float y) { return RowBottom(b) < y; });
-        last_visible = std::upper_bound(first_visible, blocks_.end(), bottom_doc,
-            [](float y, const Block& b) { return y < b.box_top; });
-        // A preceding anchor may still paint text in a visible continuation.
-        if (first_visible != last_visible && first_visible->table >= 0) {
-            const auto& t = tables_[first_visible->table];
-            if (t.vertical && !t.cells.empty()) first_visible = blocks_.begin() + t.cells.front();
-        }
-    }
     auto first_quote = first_visible;
     if (first_quote != last_visible && first_quote->table >= 0) {
         const auto& cells = tables_[first_quote->table].cells;
@@ -1530,7 +1785,7 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             if (b.table >= 0 && (tables_[b.table].cells.empty() || &blocks_[tables_[b.table].cells[0]] != &b)) continue;
             const float top = b.table >= 0 ? tables_[b.table].y : b.box_top;
             const float bottom = b.table >= 0 ? tables_[b.table].y + tables_[b.table].h : b.box_bottom;
-            if (b.quote >= level) {
+            if (b.quote >= level && !(b.word && b.word->drawing.floating)) {
                 any = true;
                 if (run_top < 0.0f) run_top = top;
                 run_bottom = bottom;
@@ -1543,7 +1798,8 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
     }
 
     for (const Table& t : tables_) {
-        if (t.y > bottom_doc || t.y + t.h < top_doc || t.cells.empty()) continue;
+        if (t.y > bottom_doc || t.y + t.h < top_doc || t.cells.empty() ||
+            static_cast<size_t>(t.cells.front()) >= end || static_cast<size_t>(t.cells.back()) < first) continue;
         const float tx = origin_x_ + t.x, ty = oy + t.y;
         if (t.rows > 0 && !t.row_h.empty() && blocks_[t.cells[0]].header) {
             brush_->SetColor(subtle);
@@ -1594,11 +1850,6 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             const float header_y = ty + t.row_y[row] - t.header_height;
             if (start > rect.bottom) break;
             if (ty + t.row_y[row] < rect.top) continue;
-            brush_->SetColor(subtle);
-            dc->FillRectangle(R(rect.left, start, rect.right, header_y), brush_.Get());
-            brush_->SetColor(line);
-            dc->FillRectangle(R(rect.left, start, rect.right, start + 1.f), brush_.Get());
-            dc->FillRectangle(R(rect.left, header_y - 1.f, rect.right, header_y), brush_.Get());
             if (t.header_height <= 0) continue;
             for (int i : t.cells) {
                 const auto& cell = blocks_[i];
@@ -1630,6 +1881,80 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             }
         }
     }
+
+    const auto paint_text = [&](const Block& b, float bx, float by, bool first_slice, bool last_slice) {
+        if (b.fill != UINT32_MAX && b.table < 0) {
+            brush_->SetColor(HexColor(b.fill));
+            dc->FillRectangle(R(bx, by, bx + b.w, by + b.h), brush_.Get());
+        }
+        // Inline code chips and character highlights share text hit testing.
+        for (const Run& run : b.runs) {
+            if (run.highlight != UINT32_MAX && run.length) {
+                const uint32_t start = b.plain_start + run.start;
+                DrawRanges(dc, b, bx, by, start, start + run.length, HexColor(run.highlight));
+            }
+            if (!(run.flags & kCode) || !run.length) continue;
+            UINT32 count = 0;
+            b.layout->HitTestTextRange(run.start, run.length, 0, 0, nullptr, 0, &count);
+            if (!count) continue;
+            std::vector<DWRITE_HIT_TEST_METRICS> m(count);
+            if (FAILED(b.layout->HitTestTextRange(run.start, run.length, 0, 0, m.data(), count, &count))) continue;
+            brush_->SetColor(WithAlpha(theme.text, dark ? 0.12f : 0.08f));
+            for (UINT32 k = 0; k < count; ++k)
+                dc->FillRoundedRectangle(D2D1::RoundedRect(R(bx + m[k].left - 3.0f * s, by + m[k].top + 1.0f * s,
+                    bx + m[k].left + m[k].width + 3.0f * s, by + m[k].top + m[k].height - 1.0f * s), 3.0f * s, 3.0f * s),
+                    brush_.Get());
+        }
+        for (const Highlight h : matches.Intersecting(b.plain_start, uint64_t{b.plain_start} + b.text.size()))
+            DrawRanges(dc, b, bx, by, h.start, h.start + h.length,
+                       h.current ? HexColor(0xF59E0B, 0.75f) : HexColor(0xFACC15, dark ? 0.35f : 0.45f));
+        DrawRanges(dc, b, bx, by, sel_start, sel_end, selection_color);
+        brush_->SetColor(b.fill != UINT32_MAX ? HexColor(DocumentInk(UINT32_MAX, b.fill, dark)) :
+                         b.quote > 0 && !(b.word && b.word->drawing.floating) ? theme.text_secondary : theme.text);
+        const bool has_inline = std::any_of(b.runs.begin(), b.runs.end(), [](const Run& run) {
+            return (run.flags & (kMath | kDisplayMath | kSuperscript | kSubscript)) != 0;
+        });
+        if (has_inline) DrawMathTextLayout(dc, b.layout.Get(), D2D1::Point2F(bx, by), brush_.Get());
+        else dc->DrawTextLayout(D2D1::Point2F(bx, by), b.layout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+        if (last_slice && b.kind == L'h' && ToU32(b.arg) <= 2) {
+            brush_->SetColor(line);
+            dc->FillRectangle(R(bx, by + b.h + 6.0f * s, bx + b.w, by + b.h + 7.0f * s), brush_.Get());
+        }
+        // List marker in the gutter left of the first line.
+        if (first_slice && !b.marker.empty() && b.table < 0 && !NotebookMarker(b.marker)) {
+            DWRITE_LINE_METRICS lm{};
+            UINT32 lines = 0;
+            b.layout->GetLineMetrics(&lm, 1, &lines);
+            const float lh = lm.height > 0 ? lm.height : 20.0f * s;
+            if (b.marker[0] == L't') {
+                const float box = 14.0f * s;
+                const float cx = bx - 20.0f * s, cy = by + lh * 0.5f;
+                const D2D1_RECT_F r = R(cx - box * 0.5f, cy - box * 0.5f, cx + box * 0.5f, cy + box * 0.5f);
+                const bool checked = b.marker == L"t1";
+                if (checked) {
+                    brush_->SetColor(theme.accent);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(r, 3.0f * s, 3.0f * s), brush_.Get());
+                    brush_->SetColor(D2D1::ColorF(0xFFFFFF));
+                    dc->DrawLine({cx - 4.0f * s, cy}, {cx - 1.2f * s, cy + 3.0f * s}, brush_.Get(), 1.6f * s);
+                    dc->DrawLine({cx - 1.2f * s, cy + 3.0f * s}, {cx + 4.2f * s, cy - 3.2f * s}, brush_.Get(), 1.6f * s);
+                } else {
+                    brush_->SetColor(theme.text_secondary);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(R(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f),
+                                                               3.0f * s, 3.0f * s), brush_.Get(), 1.2f * s);
+                }
+            } else {
+                std::wstring mark;
+                if (b.marker[0] == L'o') mark = b.marker.substr(1) + L".";
+                else {
+                    const int level = b.indent - gutter_;
+                    mark = level <= 1 ? L"\x2022" : level == 2 ? L"\x25E6" : L"\x25AA";
+                }
+                brush_->SetColor(theme.text_secondary);
+                dc->DrawTextW(mark.data(), static_cast<UINT32>(mark.size()), marker_.Get(),
+                              R(bx - 40.0f * s, by, bx - 8.0f * s, by + lh), brush_.Get());
+            }
+        }
+    };
 
     for (auto it = first_visible; it != last_visible; ++it) {
         Block& b = *it;
@@ -1749,76 +2074,114 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             continue;
         }
         if (!b.layout) continue;
-        if (b.fill != UINT32_MAX && b.table < 0) {
-            brush_->SetColor(HexColor(b.fill));
-            dc->FillRectangle(R(bx, by, bx + b.w, by + b.h), brush_.Get());
-        }
-        // Inline code chips and character highlights share text hit testing.
-        for (const Run& run : b.runs) {
-            if (run.highlight != UINT32_MAX && run.length) {
-                const uint32_t start = b.plain_start + run.start;
-                DrawRanges(dc, b, bx, by, start, start + run.length, HexColor(run.highlight));
+        if (!b.word || b.word->splits.empty()) {
+            paint_text(b, bx, by, true, true);
+        } else {
+            // Paint the same shaped layout in page slices. Its clusters,
+            // inline objects, links and selection offsets remain untouched.
+            const auto& parts = b.word->splits;
+            float offset = 0, shift = 0;
+            for (size_t n = 0; n <= parts.size(); ++n) {
+                const bool last = n == parts.size();
+                const float bottom = last ? b.h : parts[n].offset;
+                const float y = by + shift;
+                if (y + offset > rect.bottom) break;
+                if (y + bottom >= rect.top) {
+                    dc->PushAxisAlignedClip(R(rect.left, y + offset, rect.right, y + bottom + (last ? 8.f * s : 0)),
+                                            D2D1_ANTIALIAS_MODE_ALIASED);
+                    paint_text(b, bx, y, n == 0, last);
+                    dc->PopAxisAlignedClip();
+                }
+                if (!last) {
+                    offset = bottom;
+                    shift = parts[n].shift;
+                }
             }
-            if (!(run.flags & kCode) || !run.length) continue;
-            UINT32 count = 0;
-            b.layout->HitTestTextRange(run.start, run.length, 0, 0, nullptr, 0, &count);
-            if (!count) continue;
-            std::vector<DWRITE_HIT_TEST_METRICS> m(count);
-            if (FAILED(b.layout->HitTestTextRange(run.start, run.length, 0, 0, m.data(), count, &count))) continue;
-            brush_->SetColor(WithAlpha(theme.text, dark ? 0.12f : 0.08f));
-            for (UINT32 k = 0; k < count; ++k)
-                dc->FillRoundedRectangle(D2D1::RoundedRect(R(bx + m[k].left - 3.0f * s, by + m[k].top + 1.0f * s,
-                    bx + m[k].left + m[k].width + 3.0f * s, by + m[k].top + m[k].height - 1.0f * s), 3.0f * s, 3.0f * s),
-                    brush_.Get());
         }
-        for (const Highlight h : matches.Intersecting(b.plain_start, uint64_t{b.plain_start} + b.text.size()))
-            DrawRanges(dc, b, bx, by, h.start, h.start + h.length,
-                       h.current ? HexColor(0xF59E0B, 0.75f) : HexColor(0xFACC15, dark ? 0.35f : 0.45f));
-        DrawRanges(dc, b, bx, by, sel_start, sel_end, selection_color);
-        brush_->SetColor(b.fill != UINT32_MAX ? HexColor(DocumentInk(UINT32_MAX, b.fill, dark)) :
-                         b.quote > 0 ? theme.text_secondary : theme.text);
-        const bool has_inline = std::any_of(b.runs.begin(), b.runs.end(), [](const Run& run) {
-            return (run.flags & (kMath | kDisplayMath | kSuperscript | kSubscript)) != 0;
-        });
-        if (has_inline) DrawMathTextLayout(dc, b.layout.Get(), D2D1::Point2F(bx, by), brush_.Get());
-        else dc->DrawTextLayout(D2D1::Point2F(bx, by), b.layout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
-        if (b.kind == L'h' && ToU32(b.arg) <= 2) {
+    }
+
+    return repaint;
+}
+
+bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D1_RECT_F& rect,
+                                const Theme& theme, bool dark, float scale, ThumbnailCache* images,
+                                uint64_t generation, uint32_t sel_start, uint32_t sel_end,
+                                SearchHighlights matches) {
+    if (rect.left != view_.left || rect.top != view_.top || rect.right != view_.right ||
+        rect.bottom != view_.bottom || scale != layout_scale_) EndScrollbarDrag();
+    if (format_ == L"pptx" && rect.bottom - rect.top != view_.bottom - view_.top) relayout_ = true;
+    view_ = rect;
+    footer_rect_ = {};
+    scale_ = scale;
+    EnsureBrushes(dc, dark);
+    if (!brush_) return false;
+    const float width = rect.right - rect.left;
+    if (relayout_ || std::abs(width - layout_width_) > 0.5f || scale != layout_scale_ || dark != layout_dark_) {
+        Layout(factory, width, scale);
+        layout_width_ = width;
+        layout_scale_ = scale;
+        layout_dark_ = dark;
+    }
+    if (pending_body_anchor_ && pending_body_anchor_ < blocks_.size()) {
+        scroll_ += blocks_[pending_body_anchor_].box_top - previous_body_top_;
+        pending_body_anchor_ = 0;
+    }
+    if (pending_block_ >= 0 || pending_end_ || pending_reveal_) {
+        if (pending_end_) scroll_ = doc_height_;
+        else if (pending_block_ > 0 && pending_block_ < static_cast<int>(blocks_.size()))
+            scroll_ = BlockTop(pending_block_) - 16.0f * scale;
+        else if (pending_block_ == 0) scroll_ = 0.0f;
+        pending_block_ = -1;
+        pending_end_ = false;
+        ClampScroll();
+        if (pending_reveal_) { pending_reveal_ = false; Reveal(pending_offset_); }
+    }
+    ClampScroll();
+    PrepareWordViewport();
+    const float s = scale;
+    const float W = ContentWidth(width);
+    origin_x_ = rect.left + (std::max)(28.0f * s, (width - W) * 0.5f) - scroll_x_;
+    const float oy = rect.top - scroll_;
+    const float top_doc = scroll_ - 40.0f * s, bottom_doc = scroll_ + (rect.bottom - rect.top) + 40.0f * s;
+    bool repaint = false;
+    const D2D1_COLOR_F subtle = WithAlpha(theme.text, dark ? 0.07f : 0.05f);
+    const D2D1_COLOR_F line = WithAlpha(theme.text, dark ? 0.16f : 0.14f);
+
+    dc->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    // Word lays out blocks in document order, with a common vertical
+    // interval for all cells in a row. Seek straight to the visible rows.
+    auto first_visible = blocks_.begin(), last_visible = blocks_.end();
+    if (WindowWordLayout()) {
+        first_visible = std::lower_bound(blocks_.begin(), blocks_.end(), top_doc,
+            [this](const Block& b, float y) { return RowBottom(b) < y; });
+        last_visible = std::upper_bound(first_visible, blocks_.end(), bottom_doc,
+            [](float y, const Block& b) { return y < b.box_top; });
+        // A preceding anchor may still paint text in a visible continuation.
+        if (first_visible != last_visible && first_visible->table >= 0) {
+            const auto& t = tables_[first_visible->table];
+            if (t.vertical && !t.cells.empty()) first_visible = blocks_.begin() + t.cells.front();
+        }
+    }
+    repaint |= PaintBlocks(dc, theme, dark, images, generation, sel_start, sel_end, matches,
+                           first_visible - blocks_.begin(), last_visible - blocks_.begin(), oy, top_doc, bottom_doc);
+    const auto begin = std::lower_bound(page_bands_.begin(), page_bands_.end(), top_doc,
+        [](const PageBand& a, float pos) { return a.bottom < pos; });
+    for (auto band = begin; band != page_bands_.end() && band->top <= bottom_doc; ++band) {
+        const auto area = R(rect.left, oy + band->top, rect.right, oy + band->bottom);
+        if (band->first == SIZE_MAX) {
+            brush_->SetColor(subtle);
+            dc->FillRectangle(area, brush_.Get());
             brush_->SetColor(line);
-            dc->FillRectangle(R(bx, by + b.h + 6.0f * s, bx + b.w, by + b.h + 7.0f * s), brush_.Get());
-        }
-        // List marker in the gutter left of the first line.
-        if (!b.marker.empty() && b.table < 0 && !NotebookMarker(b.marker)) {
-            DWRITE_LINE_METRICS lm{};
-            UINT32 lines = 0;
-            b.layout->GetLineMetrics(&lm, 1, &lines);
-            const float lh = lm.height > 0 ? lm.height : 20.0f * s;
-            if (b.marker[0] == L't') {
-                const float box = 14.0f * s;
-                const float cx = bx - 20.0f * s, cy = by + lh * 0.5f;
-                const D2D1_RECT_F r = R(cx - box * 0.5f, cy - box * 0.5f, cx + box * 0.5f, cy + box * 0.5f);
-                const bool checked = b.marker == L"t1";
-                if (checked) {
-                    brush_->SetColor(theme.accent);
-                    dc->FillRoundedRectangle(D2D1::RoundedRect(r, 3.0f * s, 3.0f * s), brush_.Get());
-                    brush_->SetColor(D2D1::ColorF(0xFFFFFF));
-                    dc->DrawLine({cx - 4.0f * s, cy}, {cx - 1.2f * s, cy + 3.0f * s}, brush_.Get(), 1.6f * s);
-                    dc->DrawLine({cx - 1.2f * s, cy + 3.0f * s}, {cx + 4.2f * s, cy - 3.2f * s}, brush_.Get(), 1.6f * s);
-                } else {
-                    brush_->SetColor(theme.text_secondary);
-                    dc->DrawRoundedRectangle(D2D1::RoundedRect(R(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f),
-                                                               3.0f * s, 3.0f * s), brush_.Get(), 1.2f * s);
-                }
-            } else {
-                std::wstring mark;
-                if (b.marker[0] == L'o') mark = b.marker.substr(1) + L".";
-                else {
-                    const int level = b.indent - gutter_;
-                    mark = level <= 1 ? L"\x2022" : level == 2 ? L"\x25E6" : L"\x25AA";
-                }
-                brush_->SetColor(theme.text_secondary);
-                dc->DrawTextW(mark.data(), static_cast<UINT32>(mark.size()), marker_.Get(),
-                              R(bx - 40.0f * s, by, bx - 8.0f * s, by + lh), brush_.Get());
-            }
+            dc->FillRectangle(R(rect.left, area.top, rect.right, area.top + 1.f), brush_.Get());
+            dc->FillRectangle(R(rect.left, area.bottom - 1.f, rect.right, area.bottom), brush_.Get());
+        } else {
+            const float source = blocks_[band->first].box_top;
+            dc->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
+            repaint |= PaintBlocks(dc, theme, dark, images, generation, sel_start, sel_end, matches,
+                                   band->first, band->end, oy + band->top - source, source,
+                                   source + band->bottom - band->top);
+            dc->PopAxisAlignedClip();
         }
     }
 
@@ -1992,6 +2355,7 @@ bool MarkdownView::Key(UINT vk) {
 }
 
 int MarkdownView::BlockAt(float x, float& doc_y) const {
+    doc_y = WordSourceY(doc_y);
     // Repeated headers use the same character offsets and links as the
     // original row. Translate the pointer before testing the text layout.
     for (const auto& t : tables_) {
@@ -2011,7 +2375,7 @@ int MarkdownView::BlockAt(float x, float& doc_y) const {
         const Block& b = blocks_[i];
         if (!b.row_span || (b.table >= 0 && b.box_bottom <= b.box_top)) continue;
         const float top = b.table >= 0 ? b.box_top : b.y;
-        const float bottom = b.table >= 0 ? b.box_bottom : b.y + b.h;
+        const float bottom = b.table >= 0 || (b.word && !b.word->splits.empty()) ? b.box_bottom : b.y + b.h;
         float dy = doc_y < top ? top - doc_y : doc_y > bottom ? doc_y - bottom : 0.0f;
         if (b.table >= 0) {
             const auto& t = tables_[b.table];
@@ -2037,7 +2401,8 @@ bool MarkdownView::HitTest(float x, float y, uint32_t& offset) const {
     }
     BOOL trailing = FALSE, inside = FALSE;
     DWRITE_HIT_TEST_METRICS m{};
-    if (FAILED(b.layout->HitTestPoint(x - (origin_x_ + b.x), doc_y - b.y, &trailing, &inside, &m))) return true;
+    if (FAILED(b.layout->HitTestPoint(x - (origin_x_ + b.x),
+            b.word ? b.word->LocalY(doc_y - b.y) : doc_y - b.y, &trailing, &inside, &m))) return true;
     const uint32_t trailing_length = m.length;
     offset += (std::min)(m.textPosition + (trailing ? trailing_length : 0u), static_cast<uint32_t>(b.text.size()));
     return true;
@@ -2049,10 +2414,11 @@ std::wstring MarkdownView::LinkAt(float x, float y) const {
     const int index = BlockAt(x, doc_y);
     if (index < 0) return {};
     const Block& b = blocks_[index];
-    if (!b.layout || doc_y < b.y || doc_y > b.y + b.h) return {};
+    if (!b.layout || doc_y < b.y || doc_y > b.box_bottom) return {};
     BOOL trailing = FALSE, inside = FALSE;
     DWRITE_HIT_TEST_METRICS m{};
-    if (FAILED(b.layout->HitTestPoint(x - (origin_x_ + b.x), doc_y - b.y, &trailing, &inside, &m)) || !inside)
+    if (FAILED(b.layout->HitTestPoint(x - (origin_x_ + b.x),
+            b.word ? b.word->LocalY(doc_y - b.y) : doc_y - b.y, &trailing, &inside, &m)) || !inside)
         return {};
     for (const Run& run : b.runs)
         if ((run.flags & kLink) && m.textPosition >= run.start && m.textPosition < run.start + run.length)
@@ -2105,7 +2471,7 @@ void MarkdownView::Reveal(uint32_t offset) {
         FLOAT px = 0, py = 0;
         DWRITE_HIT_TEST_METRICS m{};
         const uint32_t local = (std::min)(offset - b.plain_start, static_cast<uint32_t>(b.text.size()));
-        if (SUCCEEDED(b.layout->HitTestTextPosition(local, FALSE, &px, &py, &m))) { y = b.y + py; h = m.height; x += px; hit_width = m.width; }
+        if (SUCCEEDED(b.layout->HitTestTextPosition(local, FALSE, &px, &py, &m))) { y = b.y + (b.word ? b.word->TextY(py) : py); h = m.height; x += px; hit_width = m.width; }
     }
     // A table lookup must expose the cell, not merely the first matched glyph.
     // Oversized cells still use the caret range so their text remains traversable.

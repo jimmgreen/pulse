@@ -60,10 +60,14 @@ const DesignPart* LoadDesign(PptxSession& session, const std::wstring& part, boo
     }
     tree.part_w = part;
     auto remember = [&](const auto& shape) {
-        if (!shape.placeholder.empty() && (shape.box.Valid() || shape.explicit_geometry))
+        if (!shape.placeholder.empty())
             design.placeholders.try_emplace(shape.placeholder, static_cast<const SlideFrame&>(shape));
     };
-    for (const auto& shape : tree.shapes) remember(shape);
+    for (size_t i = 0; i < tree.shapes.size(); ++i) {
+        const auto& shape = tree.shapes[i];
+        remember(shape);
+        if (!shape.placeholder.empty()) design.styles.try_emplace(shape.placeholder, i);
+    }
     for (const auto& picture : tree.pictures) remember(picture);
     design.rels = ReadPartRels(session.path, part);
     if (IsCurrentRequestCancelled()) {
@@ -135,15 +139,19 @@ bool ReadDiagram(PptxSession& session, const Slide& source, const SlideDiagram& 
         else for (auto i : model.order) text->push_back(model.nodes[i].text);
     }
     if (!cached) {
-        partial = true;
+        // A producer drawing is optional. A declared but unusable one is still a loss.
+        if (!diagram.part_w.empty() || !model.drawing_id.empty()) partial = true;
         diagram = {};
         if (model.order.empty() || IsCurrentRequestCancelled()) return false;
-        if (!frame.layout_id.empty() && read(LinkedPart(rels, source.part_w, L"/diagramLayout", frame.layout_id)))
-            model.Layout(bytes);
-        if (!frame.colors_id.empty() && read(LinkedPart(rels, source.part_w, L"/diagramColors", frame.colors_id)))
-            model.Colors(bytes);
-        if (!model.Draw(diagram, width, height)) return false;
+        if (!frame.layout_id.empty() &&
+            (!read(LinkedPart(rels, source.part_w, L"/diagramLayout", frame.layout_id)) || !model.Layout(bytes)))
+            partial = true;
+        if (!frame.colors_id.empty() &&
+            (!read(LinkedPart(rels, source.part_w, L"/diagramColors", frame.colors_id)) || !model.Colors(bytes)))
+            partial = true;
+        if (!model.Draw(diagram, width, height, partial)) return false;
     }
+    if (cut || model.invalid || model.clipped) partial = true;
     auto place = [box](SlideBox& b) {
         if (b.x < 0) return;
         b.Place(box, box.w, box.h, box.x, box.y);
@@ -171,16 +179,24 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources,
     const auto rels = ReadPartRels(session.path, slide.part_w);
     const auto* layout = LoadDesign(session, LinkedPart(rels, slide.part_w, L"/slideLayout"), false);
     const auto* master = layout ? LoadDesign(session, layout->parent, true) : nullptr;
-    if (master) resources.palette = LoadPalette(session, master->parent);
+    if (master) {
+        resources.palette = LoadPalette(session, master->parent);
+        resources.palette.Map(master->content.color_map);
+    }
+    if (layout && !slide.color_map.use_master) resources.palette.Map(layout->content.color_map);
+    resources.palette.Map(slide.color_map);
     auto inherit_frame = [&](auto& shape) {
-        if (shape.placeholder.empty()) return;
+        std::wstring master_key;
+        if (shape.placeholder.empty()) return master_key;
         for (const auto* part : {layout, master}) {
             if (!part) continue;
-            const auto it = part->placeholders.find(shape.placeholder);
+            if (part == master) master_key = MasterPlaceholderKey(*master, shape.placeholder, shape.placeholder_type);
+            const auto it = part->placeholders.find(part == master ? master_key : shape.placeholder);
             if (it == part->placeholders.end()) continue;
             // A placeholder can supply only the transform or only the outline.
             // An explicit rect on the slide also overrides a shaped template.
             const auto& frame = it->second;
+            if (shape.placeholder_type.empty()) shape.placeholder_type = frame.placeholder_type;
             if (!shape.explicit_geometry && frame.explicit_geometry) {
                 shape.geometry = frame.geometry;
                 shape.paths = frame.paths;
@@ -188,10 +204,13 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources,
             }
             const bool allow_flat = shape.paths != nullptr;
             if (!shape.box.Valid(allow_flat) && frame.box.Valid(allow_flat)) shape.box = frame.box;
-            if (shape.box.Valid(allow_flat) && shape.explicit_geometry) break;
         }
+        return master_key;
     };
-    for (auto& shape : slide.shapes) inherit_frame(shape);
+    for (auto& shape : slide.shapes) {
+        const auto master_key = inherit_frame(shape);
+        InheritAppearance(shape, layout, master, master_key);
+    }
     for (auto& picture : slide.pictures) inherit_frame(picture);
     auto background = [&](const Slide& source, const SlideRels& links) {
         if (source.has_bg) {
@@ -212,6 +231,7 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources,
     // The render list borrows these objects until EndDraw. Reserve before recording pointers.
     resources.diagrams.reserve(8);
     slide.diagram_text.clear();
+    std::set<std::wstring> indexed_diagrams;
     size_t budget = kPartLimit;
     auto add = [&](const Slide& source, const SlideRels& links) {
         for (auto layer : source.layers) {
@@ -222,13 +242,17 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources,
                 !source.pictures[layer.index].placeholder.empty()) continue;
             if (layer.kind == SlideLayer::Diagram && resources.diagrams.size() < 8) {
                 auto& drawing = resources.diagrams.emplace_back();
-                if (ReadDiagram(session, source, source.diagrams[layer.index], links, drawing, budget, partial,
-                                &source == &slide ? &slide.diagram_text : nullptr)) {
+                const auto& frame = source.diagrams[layer.index];
+                const bool collect = &source == &slide && indexed_diagrams.insert(
+                    LinkedPart(links, source.part_w, L"/diagramData", frame.rel_id)).second;
+                if (ReadDiagram(session, source, frame, links, drawing, budget, partial,
+                                collect ? &slide.diagram_text : nullptr)) {
                     const auto images = drawing.part_w.empty() ? SlideRels{} : ReadPartRels(session.path, drawing.part_w);
                     for (auto child : drawing.layers) AddLayer(resources, drawing, child, images);
                     continue;
                 }
             }
+            if (layer.kind == SlideLayer::Diagram) partial = true;
             AddLayer(resources, source, layer, links);
         }
     };

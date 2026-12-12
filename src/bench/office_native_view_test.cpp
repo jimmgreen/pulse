@@ -83,8 +83,30 @@ static bool FirstDraw(pulse_test::Host& host, pulse::ui::Compositor& comp, ID2D1
     return SavePng(dc, bitmap, root / L"first-draw.png");
 }
 
+#include "../ui/word_pagination.h"
+
 namespace pulse::ui {
 struct TableViewTestAccess {
+    static bool ExtendedIcons(const TableView& table) {
+        const auto* s = table.Current();
+        if (!s || s->icons.size() != 72 || s->cells.size() != 13) return false;
+        using Set = preview::WorksheetIcon;
+        constexpr int values[]{0,20,40,41,45,50,60,75,79,80,95,100};
+        for (size_t r = 1; r <= std::size(values); ++r) {
+            const int value = values[r - 1];
+            const int slot = value >= 80 ? 2 : value > 40 ? 1 : 0;
+            const auto match = [&](size_t c, Set set, int level, bool show = true) {
+                const auto* icon = s->IconAt(r, c);
+                return icon && icon->set == set && icon->level == level && icon->show_value == show;
+            };
+            if (!match(1, Set::Stars3, slot) || !match(2, Set::Triangles3, slot) ||
+                !match(3, Set::Boxes5, value / 25) || !match(4, Set::Stars3, 2 - slot) ||
+                !match(5, !slot ? Set::NoIcons : slot == 1 ? Set::Triangles3 : Set::Boxes5,
+                       !slot ? 0 : slot == 1 ? 1 : 4, false) ||
+                !match(6, Set::Flags3, value >= 90 ? 2 : value >= 45 ? 1 : 0)) return false;
+        }
+        return true;
+    }
     static bool FrozenGrid(TableView& table) {
         auto* sheet = table.Current();
         if (!sheet || sheet->col_x.size() != 30 || sheet->cells.size() != 138 ||
@@ -135,6 +157,69 @@ struct ThumbnailCacheTestAccess {
             if (paths.size() >= needed) return true;
         }
         return false;
+    }
+    static bool WordPaper(const MarkdownView& view, bool ledger, bool markers) {
+        const auto& text = view.PlainText();
+        const auto& blocks = view.blocks_;
+        if (blocks.empty() || !blocks[0].word || blocks[0].word->paper.width != 10200 ||
+            view.page_bands_.size() < 3 || text.find(L"Operations / 2026") == text.npos ||
+            text.find(L"Operations / 2026") != text.rfind(L"Operations / 2026")) return false;
+        size_t titles = 0, footers = 0;
+        float bottom = 0;
+        for (const auto& band : view.page_bands_) {
+            if (band.top < bottom - .5f || band.bottom <= band.top) return false;
+            bottom = band.bottom;
+            if (band.first == SIZE_MAX) continue;
+            const auto& source = blocks[band.first];
+            if (!source.layout || !source.word) return false;
+            if (source.word->margin == word::Margin::Header) ++titles;
+            if (source.word->margin == word::Margin::Footer) ++footers;
+            uint32_t hit = 0;
+            if (!view.HitTest(view.origin_x_ + source.x + source.w - 8, view.view_.top - view.scroll_ +
+                              band.top + source.h * .5f, hit) || hit < source.plain_start ||
+                hit > source.plain_start + source.text.size()) return false;
+        }
+        if (!titles || titles != footers) return false;
+        if (markers) {
+            const auto count = std::count_if(blocks.begin(), blocks.end(), [](const auto& b) {
+                return b.kind == L'r' && b.arg == L"page";
+            });
+            return count == 3 && titles == 3 && view.page_bands_.size() == 6 &&
+                   text.find(L"INTERNAL / Budget Review") != text.npos &&
+                   text.find(L"INTERNAL / Budget Review") == text.rfind(L"INTERNAL / Budget Review");
+        }
+        if (ledger) {
+            if (view.tables_.size() != 1) return false;
+            const auto& t = view.tables_.front();
+            return t.page_breaks.empty() && !t.page_starts.empty() && t.header_rows == 2 &&
+                   t.header_height > 0 && text.find(L"Region0") == text.rfind(L"Region0");
+        }
+        bool keep = false, split = false;
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            const auto& b = blocks[i];
+            if (b.text.starts_with(L"2026  |")) {
+                if (i + 1 >= blocks.size() || !b.word || !b.word->keep_next || !b.word->keep_lines ||
+                    b.word->widow || b.word->before != 120 || b.word->line != 360) return false;
+                keep = std::none_of(view.page_bands_.begin(), view.page_bands_.end(), [&](const auto& band) {
+                    return band.top >= b.box_top && band.top < blocks[i + 1].box_bottom;
+                });
+            }
+            if (!b.text.starts_with(L"GroupLine")) continue;
+            if (!b.layout || !b.word || b.word->splits.size() < 2) return false;
+            split = true;
+            for (const auto at : {L"GroupLine01", L"GroupLine12", L"GroupLine23"}) {
+                const auto pos = b.text.find(at);
+                if (pos == b.text.npos) return false;
+                FLOAT px = 0, py = 0;
+                DWRITE_HIT_TEST_METRICS hit{};
+                uint32_t offset = 0;
+                if (FAILED(b.layout->HitTestTextPosition(static_cast<UINT32>(pos), FALSE, &px, &py, &hit)) ||
+                    !view.HitTest(view.origin_x_ + b.x + px + 1, view.view_.top - view.scroll_ +
+                                  b.y + b.word->TextY(py + hit.height * .5f), offset) ||
+                    offset != b.plain_start + pos) return false;
+            }
+        }
+        return keep && split;
     }
     static bool RepeatedHeaders(const MarkdownView& view) {
         if (view.tables_.size() != 1) return false;
@@ -289,7 +374,10 @@ int wmain(int argc, wchar_t** argv) {
     const bool word_merge = argc == 5 && std::wstring_view(argv[2]) == L"--word-merge";
     const bool formulas = argc == 5 && std::wstring_view(argv[2]) == L"--word-formulas";
     const bool repeated = argc == 5 && std::wstring_view(argv[2]) == L"--word-pages";
-    const bool formatted = repeated || formulas || word_grid || word_table || word_merge ||
+    const bool auto_pages = argc == 5 && std::wstring_view(argv[2]) == L"--word-auto";
+    const bool ledger = argc == 5 && std::wstring_view(argv[2]) == L"--word-ledger";
+    const bool markers = argc == 5 && std::wstring_view(argv[2]) == L"--word-markers";
+    const bool formatted = auto_pages || ledger || markers || repeated || formulas || word_grid || word_table || word_merge ||
                            (argc == 5 && std::wstring_view(argv[2]) == L"--format");
     const bool tail_slide = argc == 4 && std::wstring_view(argv[2]) == L"--slide-tail";
     const bool slides = tail_slide || (argc == 4 && std::wstring_view(argv[2]) == L"--slide-view");
@@ -302,7 +390,8 @@ int wmain(int argc, wchar_t** argv) {
     const bool sections = argc == 5 && std::wstring_view(argv[2]) == L"--section-stream";
     const bool icons = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-icons";
     const bool freeze = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-freeze";
-    const bool rules = freeze || icons || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules");
+    const bool extended = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-extended";
+    const bool rules = extended || freeze || icons || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules");
     const bool margins = argc == 5 && std::wstring_view(argv[2]) == L"--word-margin-pages";
     const bool read_tail = sections || header || margins || (argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream");
     if (argc != 2 && !timed && !read_tail && !formatted && !slides && !letterhead && !sheet && !rules) return 2;
@@ -341,7 +430,11 @@ int wmain(int argc, wchar_t** argv) {
             const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                 ipc::kPreviewRequestFlagRichText) && !first.response.status &&
                 table.SetPayload(first.text) && table.IsSpreadsheet();
-            if (freeze) check(ready && first.text.find(L"\nZ\t2\t2\n") != std::wstring::npos,
+            if (extended) check(ready && ui::TableViewTestAccess::ExtendedIcons(table) &&
+                                first.text.find(L"J\t3\t7\tFFACE3CA") != std::wstring::npos &&
+                                first.text.find(L"J\t4\t7\t") == std::wstring::npos,
+                                "extended icons replace legacy fallback and preserve arithmetic thresholds");
+            else if (freeze) check(ready && first.text.find(L"\nZ\t2\t2\n") != std::wstring::npos,
                               "workbook specifies two frozen rows and columns");
             else if (icons) check(ready && ui::TableViewTestAccess::IconRules(table, false),
                              "known icon thresholds apply immediately and icon-only numbers stay selectable");
@@ -359,7 +452,9 @@ int wmain(int argc, wchar_t** argv) {
                 return SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / name);
             };
             check(ready && draw_rules(false, L"rules-first.png"), "first viewport paints before any continuation");
-            if (freeze) {
+            if (extended) {
+                check(draw_rules(true, L"rules-dark.png"), "custom icons draw on a high-DPI dark sheet");
+            } else if (freeze) {
                 for (bool dark : {false, true}) {
                     check(draw_rules(dark, dark ? L"freeze-dark.png" : L"freeze.png") &&
                           table.Scroll(-10000.f, true) && table.Scroll(-10000.f, false) &&
@@ -593,6 +688,9 @@ int wmain(int argc, wchar_t** argv) {
                                                   (scale > 1 ? L"-150.png" : L"-100.png");
                     check(SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / filename),
                           "formatted DOCX draws in light/dark and narrow high-DPI layouts");
+                    if (auto_pages || ledger || markers)
+                        check(ui::ThumbnailCacheTestAccess::WordPaper(view, ledger, markers),
+                              "Word pages keep titles, repeat margins and map glyphs to original text");
                     if (repeated)
                         check(ui::ThumbnailCacheTestAccess::RepeatedHeaders(view),
                               "repeated Word title rows reserve space and do not duplicate copied text");

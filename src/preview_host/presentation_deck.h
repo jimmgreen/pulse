@@ -185,21 +185,26 @@ struct SlideTextIndex {
 
 // Search needs the visible paragraphs, not geometry, style runs, pictures,
 // masters or charts. Keep the same paragraph and hidden-group boundaries.
-bool ReadSlideText(const std::vector<uint8_t>& bytes, SlideTextIndex& text) {
-    bool root = false, in_text = false;
+bool ReadSlideText(const std::vector<uint8_t>& bytes, SlideTextIndex& text,
+                   std::vector<std::wstring>* diagrams, std::wstring_view root_name = L"sld") {
+    bool root = false, in_text = false, frame = false;
     std::vector<bool> hidden;
     return Xml(bytes, [&](IXmlReader* r, XmlNodeType type, std::wstring_view n) {
-        if (text.clipped) return;
+        if (text.clipped && !diagrams) return;
         if (type == XmlNodeType_Element || type == XmlNodeType_EndElement) {
             const bool start = type == XmlNodeType_Element;
             const bool open = start && !r->IsEmptyElement();
-            if (n == L"sld" && start) root = true;
+            if (n == root_name && start) root = true;
+            if (n == L"graphicFrame") frame = open;
             if (n == L"spTree" || n == L"grpSp" || n == L"sp" || n == L"cxnSp" ||
                 n == L"graphicFrame" || n == L"pic") {
                 if (open) hidden.push_back(!hidden.empty() && hidden.back());
                 else if (!start && !hidden.empty()) hidden.pop_back();
             } else if (n == L"cNvPr" && start && !hidden.empty() && XmlTrue(Attr(r, L"hidden"))) {
                 hidden.back() = true;
+            } else if (n == L"relIds" && start && frame && diagrams && !hidden.empty() && !hidden.back()) {
+                auto id = DiagramRelation(r, L"dm");
+                if (!id.empty() && diagrams->size() < 8) diagrams->push_back(std::move(id));
             } else if (n == L"t") in_text = open && (hidden.empty() || !hidden.back());
             else if (n == L"br" && start && (hidden.empty() || !hidden.back())) text.Append(L"\n");
             else if (n == L"p" && !open) text.paragraph = false;
@@ -212,7 +217,133 @@ bool ReadSlideText(const std::vector<uint8_t>& bytes, SlideTextIndex& text) {
     }) && root;
 }
 
+// Follow only diagram relations collected on visible frames. Resolve names
+// by owner in one pass, then read unique data parts without building canvases.
+struct DiagramSearch {
+    static constexpr size_t kFrames = 2048;
+    struct Owner {
+        size_t page;
+        std::vector<std::wstring> ids;
+        std::vector<size_t> data;
+    };
+    struct Data {
+        std::wstring part, drawing_id;
+        std::vector<std::wstring> labels;
+        bool parsed = false;
+    };
+    std::vector<Owner> owners;
+    size_t frames = 0;
+
+    void Add(size_t page, std::vector<std::wstring> ids, bool& cut) {
+        if (ids.empty()) return;
+        if (frames + ids.size() > kFrames) {
+            ids.resize(kFrames - frames);
+            cut = true;
+        }
+        frames += ids.size();
+        if (!ids.empty()) owners.push_back({page, std::move(ids), {}});
+    }
+
+    void Read(PptxSession& session, uint32_t& read, bool& cut) {
+        if (owners.empty() || IsCurrentRequestCancelled()) return;
+        size_t budget = (std::min)(kTotalLimit - read, kPartLimit);
+        auto charge = [&](size_t size) {
+            if (IsCurrentRequestCancelled() || size > budget) return false;
+            read += static_cast<uint32_t>(size);
+            budget -= size;
+            return true;
+        };
+        auto visit = [&](const std::vector<std::string>& entries, size_t cap, auto consume) {
+            if (entries.empty()) return;
+            if (!budget) { cut = true; return; }
+            std::vector<bool> seen(entries.size());
+            const bool complete = VisitZipEntries(session.path, entries, (std::min)(cap, budget),
+                [&](size_t i, const auto& bytes) {
+                    if (seen[i]) return true;
+                    if (!charge(bytes.size())) return false;
+                    seen[i] = true;
+                    consume(i, bytes);
+                    return true;
+                });
+            // A malformed sibling can interrupt archive-order iteration.
+            std::vector<uint8_t> bytes;
+            for (size_t i = 0; i < entries.size(); ++i) {
+                if (seen[i]) continue;
+                if (IsCurrentRequestCancelled()) return;
+                if (!complete && budget && ReadZipEntry(session.path, entries[i], (std::min)(cap, budget), bytes, nullptr)
+                    && charge(bytes.size())) consume(i, bytes);
+                else cut = true;
+            }
+        };
+
+        std::vector<std::string> names;
+        for (const auto& owner : owners) names.push_back(ToUtf8(RelsName(session.slides[owner.page].part_w)));
+        std::map<std::wstring, size_t> parts;
+        std::vector<Data> data;
+        visit(names, 1u << 20, [&](size_t i, const auto& bytes) {
+            SlideRels rels;
+            if (!Rels(bytes, rels)) { cut = true; return; }
+            auto& owner = owners[i];
+            for (const auto& id : owner.ids) {
+                auto part = LinkedPart(rels, session.slides[owner.page].part_w, L"/diagramData", id);
+                if (part.empty()) { cut = true; continue; }
+                const auto [it, fresh] = parts.try_emplace(part, data.size());
+                if (fresh) data.push_back({std::move(part), {}, {}});
+                if (std::find(owner.data.begin(), owner.data.end(), it->second) == owner.data.end())
+                    owner.data.push_back(it->second);
+            }
+        });
+        if (data.empty() || IsCurrentRequestCancelled()) return;
+        names.clear();
+        for (const auto& item : data) names.push_back(ToUtf8(item.part));
+        visit(names, 4u << 20, [&](size_t i, const auto& bytes) {
+            diagram_preview::Model model;
+            if (!model.Parse(bytes)) { cut = true; return; }
+            if (model.invalid || model.clipped) cut = true;
+            auto& entry = data[i];
+            entry.parsed = true;
+            entry.drawing_id = std::move(model.drawing_id);
+            for (size_t j : model.order) entry.labels.push_back(std::move(model.nodes[j].text));
+        });
+        for (auto& entry : data) {
+            if (entry.parsed && entry.labels.empty() && budget && !IsCurrentRequestCancelled()) {
+                // Some producers put all text in the optional drawing.
+                std::vector<uint8_t> xml;
+                SlideRels links;
+                auto get = [&](const std::wstring& part, size_t cap) {
+                    return !part.empty() && budget && !IsCurrentRequestCancelled() &&
+                           ReadZipEntry(session.path, ToUtf8(part), (std::min)(budget, cap), xml, nullptr) &&
+                           charge(xml.size());
+                };
+                if (!get(RelsName(entry.part), 1u << 20) || !Rels(xml, links) ||
+                    !get(LinkedPart(links, entry.part, L"/diagramDrawing", entry.drawing_id), 4u << 20)) continue;
+                SlideTextIndex text{entry.labels, 131072};
+                if (!ReadSlideText(xml, text, nullptr, L"drawing")) entry.labels.clear();
+                if (text.clipped) cut = true;
+            }
+        }
+        size_t room = ipc::kPreviewMaxTableChars;
+        const size_t reserve = room / (2 * owners.size());
+        size_t left = owners.size();
+        for (const auto& owner : owners) {
+            if (IsCurrentRequestCancelled()) return;
+            --left;
+            const size_t allowance = room - left * reserve;
+            SlideTextIndex text{session.slides[owner.page].text, allowance};
+            for (size_t index : owner.data) {
+                for (const auto& line : data[index].labels) {
+                    text.Append(line);
+                    text.paragraph = false;
+                    if (text.clipped) { cut = true; break; }
+                }
+            }
+            room -= allowance - text.remaining;
+        }
+    }
+};
+
 bool IndexPptx(PptxSession& session) {
+    DiagramSearch diagrams;
     auto& slides = session.slides;
     bool cut = session.cut;
     uint32_t read = session.read;
@@ -232,10 +363,11 @@ bool IndexPptx(PptxSession& session) {
         if (bytes) {
             if (bytes->size() > kTotalLimit - read) return false;
             read += static_cast<uint32_t>(bytes->size());
-            if (!ReadSlideText(*bytes, text) && !prefix) {
+            std::vector<std::wstring> ids;
+            if (!ReadSlideText(*bytes, text, &ids) && !prefix) {
                 page.text.clear();
                 cut = true;
-            }
+            } else diagrams.Add(i, std::move(ids), cut);
         } else {
             read += session.drawing_bytes;
             for (const auto* paragraphs : {&session.drawing.text, &page.diagram_text}) {
@@ -280,6 +412,7 @@ bool IndexPptx(PptxSession& session) {
             if (!collect(begin + i, &bytes, prefix)) return false;
         }
     }
+    diagrams.Read(session, read, cut);
     if (IsCurrentRequestCancelled() || ReadPreviewFileStamp(session.path) != session.stamp) return false;
     session.read = read;
     session.cut = cut;

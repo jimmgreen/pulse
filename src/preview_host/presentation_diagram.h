@@ -25,7 +25,7 @@ struct Model {
     std::vector<size_t> order;
     std::vector<uint32_t> colors;
     size_t leaves = 0, levels = 1;
-    bool connected = false, ordered = false, invalid = false;
+    bool connected = false, ordered = false, invalid = false, clipped = false;
 
     static bool Color(IXmlReader* r, std::wstring_view name, uint32_t& color) {
         if (name == L"srgbClr") return ParseHexRgb(Attr(r, L"val"), color);
@@ -49,12 +49,13 @@ struct Model {
                     (type == XmlNodeType_Text || type == XmlNodeType_CDATA || type == XmlNodeType_Whitespace)) {
                     const wchar_t* p = nullptr;
                     UINT length = 0;
-                    if (SUCCEEDED(r->GetValue(&p, &length)) && p && chars < 131072 && node->text.size() < 8192) {
+                    if (SUCCEEDED(r->GetValue(&p, &length)) && p) {
                         size_t add = (std::min)({size_t(length), 8192 - node->text.size(), 131072 - chars});
                         if (add && add < length && p[add - 1] >= 0xD800 && p[add - 1] <= 0xDBFF) --add;
                         node->text.append(p, add);
                         chars += add;
-                    }
+                        if (add < length) clipped = true;
+                    } else clipped = true;
                 }
                 return;
             }
@@ -63,10 +64,11 @@ struct Model {
             if (name == L"dataModelExt") {
                 drawing_id = Attr(r, L"relId");
                 if (drawing_id.empty()) drawing_id = RelIdAttr(r);
+                if (drawing_id.size() > 256) { drawing_id.clear(); clipped = true; }
             } else if (name == L"pt" && path.size() == 2 && under(L"ptLst")) {
                 const auto kind = Attr(r, L"type");
                 auto id = Attr(r, L"modelId");
-                if (id.size() > 128) id.clear();
+                if (id.size() > 128) { id.clear(); clipped = true; }
                 document = !empty && kind == L"doc";
                 if (kind == L"doc") document_id = std::move(id);
                 else if (!empty && (kind.empty() || kind == L"node" || kind == L"asst")) {
@@ -76,13 +78,17 @@ struct Model {
                     } else invalid = true;
                 }
             } else if (name == L"prSet" && under(L"pt")) {
-                if (document) layout_id = Attr(r, L"loTypeId").substr(0, 512);
+                if (document) {
+                    layout_id = Attr(r, L"loTypeId");
+                    if (layout_id.size() > 512) { layout_id.clear(); clipped = true; }
+                }
                 if (node) node->placeholder = XmlTrue(Attr(r, L"phldr"));
             } else if (node && under(L"solidFill") && path.size() == 5 && path[3] == L"spPr") {
                 Color(r, name, node->color);
             } else if (node && (name == L"p" || name == L"br") && !node->text.empty() &&
-                       node->text.size() < 8192 && node->text.back() != L'\n') {
-                node->text.push_back(L'\n');
+                       node->text.back() != L'\n') {
+                if (node->text.size() >= 8192 || chars >= 131072) clipped = true;
+                else { node->text.push_back(L'\n'); ++chars; }
             } else if (name == L"cxn" && under(L"cxnLst")) {
                 const auto kind = Attr(r, L"type");
                 if (kind.empty() || kind == L"parOf") {
@@ -145,33 +151,46 @@ struct Model {
             n.box.x = static_cast<double>(first) + .5 * static_cast<double>(leaves - first);
         };
         std::stable_sort(roots.begin(), roots.end(), compare);
+        // Equal or omitted ranks can still be listed in source order, but
+        // the data does not specify a direction for a process or cycle.
+        for (size_t i = 1; i < roots.size(); ++i)
+            if (nodes[roots[i - 1]].ordinal == nodes[roots[i]].ordinal) ordered = false;
         for (auto i : roots) visit(visit, i, 0);
         if (invalid || order.size() != visible.size()) {
             order = std::move(visible);
+            invalid = true;
             ordered = false;
         } else connected = !children.empty();
     }
 
-    void Layout(const std::vector<uint8_t>& bytes) {
-        Xml(bytes, [&](IXmlReader* r, XmlNodeType type, std::wstring_view n) {
-            if (type == XmlNodeType_Element && n == L"layoutDef") layout_id = Attr(r, L"uniqueId").substr(0, 512);
-        });
+    bool Layout(const std::vector<uint8_t>& bytes) {
+        bool found = false;
+        return Xml(bytes, [&](IXmlReader* r, XmlNodeType type, std::wstring_view n) {
+            if (type == XmlNodeType_Element && n == L"layoutDef") {
+                auto id = Attr(r, L"uniqueId");
+                if (!id.empty() && id.size() <= 512) { layout_id = std::move(id); found = true; }
+            }
+        }) && found;
     }
 
-    void Colors(const std::vector<uint8_t>& bytes) {
+    bool Colors(const std::vector<uint8_t>& bytes) {
         bool node_style = false, fill = false;
-        Xml(bytes, [&](IXmlReader* r, XmlNodeType type, std::wstring_view n) {
+        return Xml(bytes, [&](IXmlReader* r, XmlNodeType type, std::wstring_view n) {
             const bool start = type == XmlNodeType_Element;
             if (n == L"styleLbl")
                 node_style = start && Attr(r, L"name").starts_with(L"node");
             if (n == L"fillClrLst") fill = node_style && start && !r->IsEmptyElement() && colors.empty();
             uint32_t rgb = 0;
-            if (fill && start && colors.size() < 16 && Color(r, n, rgb)) colors.push_back(rgb);
-        });
+            if (fill && start && Color(r, n, rgb)) {
+                if (colors.size() < 16) colors.push_back(rgb);
+                else clipped = true;
+            }
+        }) && !colors.empty();
     }
 
-    bool Draw(Slide& slide, double width, double height) {
+    bool Draw(Slide& slide, double width, double height, bool& partial) {
         if (order.empty() || !(width > 0 && height > 0 && width < 1e6 && height < 1e6)) return false;
+        if (!ordered || order.size() != links.size()) partial = true;
         auto shape = [&](SlideGeometry geometry, SlideBox box, uint32_t color) -> SlideShape& {
             slide.layers.push_back({SlideLayer::Shape, slide.shapes.size()});
             auto& item = slide.shapes.emplace_back();
@@ -188,7 +207,46 @@ struct Model {
         for (auto& c : layout_id) c = static_cast<wchar_t>(std::towlower(c));
         const bool process = !connected && ordered && (layout_id.find(L"process") != std::wstring::npos ||
                              layout_id.find(L"flow") != std::wstring::npos || layout_id.find(L"chevron") != std::wstring::npos);
-        if (connected && width / columns >= 52 && height / rows >= 22) {
+        const bool cycle = !connected && ordered && count >= 3 && count <= 10 &&
+                           layout_id.find(L"cycle") != std::wstring::npos;
+        const bool matrix = !connected && !invalid && count >= 2 && count <= 16 &&
+                            layout_id.find(L"matrix") != std::wstring::npos;
+        if (cycle) {
+            // Position the first ordered sibling at twelve o'clock. Only a
+            // cycle layout plus an ordered sibling set implies a closing arrow.
+            const double step = 2 * std::numbers::pi / count;
+            const double w = (std::min)(.30, 1.55 / count), h = (std::min)(.23, 1.45 / count);
+            for (size_t j = 0; j < order.size(); ++j) {
+                const double a = static_cast<double>(j) * step;
+                nodes[order[j]].box = {.5 + (.47 - w / 2) * std::sin(a) - w / 2,
+                                       .5 - (.47 - h / 2) * std::cos(a) - h / 2, w, h};
+            }
+            for (size_t j = 0; j < order.size(); ++j) {
+                const auto& a = nodes[order[j]].box;
+                const auto& b = nodes[order[(j + 1) % order.size()]].box;
+                const double dx = (b.x - a.x) * width, dy = (b.y - a.y) * height;
+                const double length = std::hypot(dx, dy);
+                // Reserve a corridor clear of both labels, including the
+                // arrowhead's thickness after the rotation.
+                const double gap = (std::max)(std::abs(dx) - w * width, std::abs(dy) - h * height);
+                if (gap < 5 || length < 10) { partial = true; continue; }
+                const double arrow = (std::min)(length * .36, gap * .75);
+                const double aw = arrow / width, ah = (std::min)(arrow * .58, height * .065) / height;
+                SlideBox box{(a.x + b.x + w - aw) / 2, (a.y + b.y + h - ah) / 2, aw, ah};
+                box.degrees = std::atan2(dy, dx) * 180 / std::numbers::pi;
+                box.Orient(width / height);
+                shape(SlideGeometry::Right, box, 0x60748A);
+            }
+        } else if (matrix) {
+            const double cols = std::ceil(std::sqrt(count)), lines = std::ceil(count / cols);
+            for (size_t j = 0; j < order.size(); ++j) {
+                const double i = static_cast<double>(j);
+                nodes[order[j]].box = {(std::fmod(i, cols) + .035) / cols,
+                                       (std::floor(i / cols) + .04) / lines, .93 / cols, .92 / lines};
+            }
+        } else if (connected && width / columns >= 52 && height / rows >= 22) {
+            if (layout_id.find(L"hierarch") == std::wstring::npos && layout_id.find(L"orgchart") == std::wstring::npos &&
+                layout_id.find(L"organization") == std::wstring::npos) partial = true;
             for (auto i : order) {
                 auto& n = nodes[i];
                 n.box = {(n.box.x - .44) / columns, (static_cast<double>(n.level) + .1) / rows,
@@ -227,6 +285,7 @@ struct Model {
                 }
             }
         } else {
+            if (connected || layout_id.find(L"list") == std::wstring::npos) partial = true;
             const double cols = (std::min)(count, std::ceil(count / (std::max)(1., std::floor(height / 42))));
             const double lines = std::ceil(count / cols);
             for (size_t j = 0; j < order.size(); ++j) {
@@ -243,7 +302,7 @@ struct Model {
             if (IsCurrentRequestCancelled()) return false;
             const auto& n = nodes[order[j]];
             const auto fill = n.color != UINT32_MAX ? n.color : colors.empty() ? accent : colors[j % colors.size()];
-            auto& card = shape(SlideGeometry::Rounded, n.box, fill);
+            auto& card = shape(matrix ? SlideGeometry::Rectangle : SlideGeometry::Rounded, n.box, fill);
             card.anchor = 1;
             card.diagram_label = true;
             auto& p = card.paragraphs.emplace_back();

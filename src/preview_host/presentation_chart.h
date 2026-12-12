@@ -282,6 +282,7 @@ struct Model {
     std::vector<Series> series;
     std::vector<std::wstring> categories;
     Grouping grouping = Grouping::Clustered;
+    Grouping line_grouping = Grouping::Clustered;
     Scale scales[2];
     bool dual = false, span_gaps = false, reverse_categories = false;
     bool labels_top = false, labels_right = false;
@@ -463,43 +464,50 @@ inline bool ReadSeries(const Node& plot, Model& model, size_t axis, size_t& coun
 }
 
 inline bool Stack(Model& model, size_t count) {
-    const bool percent = model.grouping == Grouping::Percent;
-    std::vector<double> positive(count), negative(count), total(count);
-    if (percent) {
-        for (size_t j = 0; j < model.bars; ++j) {
+    auto group = [&](size_t begin, size_t end, Grouping grouping) {
+        if (begin == end) return true;
+        const bool stacked = grouping != Grouping::Clustered;
+        const bool percent = grouping == Grouping::Percent;
+        std::vector<double> positive(count), negative(count), total(count);
+        if (percent) {
+            for (size_t j = begin; j < end; ++j) {
+                for (size_t i = 0; i < count; ++i) {
+                    const double value = model.series[j].values[i];
+                    if (std::isfinite(value)) total[i] += std::abs(value);
+                }
+            }
+        }
+        for (size_t j = begin; j < end; ++j) {
+            if (IsCurrentRequestCancelled()) return false;
+            auto& series = model.series[j];
+            auto& scale = model.scales[series.axis];
+            if (j == begin) scale.color = series.color;
+            if (stacked) series.bases.resize(count);
+            if (percent && (series.label.value || !series.point_labels.empty())) series.raw_values = series.values;
             for (size_t i = 0; i < count; ++i) {
-                const double value = model.series[j].values[i];
-                if (std::isfinite(value)) total[i] += std::abs(value);
+                auto& value = series.values[i];
+                // Mixed-sign and missing line points do not follow column
+                // stacking rules. Only plot unambiguous cumulative lines.
+                if (stacked && series.line && (!std::isfinite(value) || value < 0 || (percent && total[i] == 0)))
+                    return false;
+                if (!std::isfinite(value)) continue;
+                if (!stacked) {
+                    scale.Include(value);
+                    continue;
+                }
+                if (percent && total[i] > 0) value /= total[i];
+                auto& top = value < 0 ? negative[i] : positive[i];
+                series.bases[i] = top;
+                top += value;
+                if (percent) top = (std::clamp)(top, -1.0, 1.0);
+                scale.Include(top);
             }
         }
-    }
-    for (size_t j = 0; j < model.series.size(); ++j) {
-        if (IsCurrentRequestCancelled()) return false;
-        auto& series = model.series[j];
-        auto& scale = model.scales[series.axis];
-        if (j == 0 || j == model.bars) scale.color = series.color;
-        const bool stacked = j < model.bars && model.grouping != Grouping::Clustered;
-        if (stacked) series.bases.resize(count);
-        if (percent && stacked && (series.label.value || !series.point_labels.empty()))
-            series.raw_values = series.values;
-        for (size_t i = 0; i < count; ++i) {
-            auto& value = series.values[i];
-            if (!std::isfinite(value)) continue;
-            if (!stacked) {
-                scale.Include(value);
-                continue;
-            }
-            // Each category has two independent stacks. Normalize against
-            // their combined magnitude, without cancelling opposite signs.
-            if (percent && total[i] > 0) value /= total[i];
-            auto& end = value < 0 ? negative[i] : positive[i];
-            series.bases[i] = end;
-            end += value;
-            if (percent) end = (std::clamp)(end, -1.0, 1.0);
-            scale.Include(end);
-        }
-    }
-    return true;
+        return true;
+    };
+    // Columns and lines have distinct baselines even on a shared axis.
+    return group(0, model.bars, model.grouping) &&
+           group(model.bars, model.series.size(), model.line_grouping);
 }
 
 inline bool Parse(const Tree& tree, Model& model, auto read_color) {
@@ -523,7 +531,9 @@ inline bool Parse(const Tree& tree, Model& model, auto read_color) {
             else if (item[L"barDir"].value != L"col") return false;
             bars = &item;
         } else if (item.name == L"lineChart" && !lines) {
-            if (!grouping.empty() && grouping != L"standard") return false;
+            if (grouping == L"stacked") model.line_grouping = Grouping::Stacked;
+            else if (grouping == L"percentStacked") model.line_grouping = Grouping::Percent;
+            else if (!grouping.empty() && grouping != L"standard") return false;
             lines = &item;
         } else if ((item.name == L"pieChart" || item.name == L"doughnutChart") && !pie) {
             if (item[L"firstSliceAng"] && !Index(item[L"firstSliceAng"].value, model.first_angle, 360)) return false;
@@ -552,7 +562,6 @@ inline bool Parse(const Tree& tree, Model& model, auto read_color) {
     const Node* y = model.kind == Kind::Bar ? axes.category_axis : axes.value[0];
     model.labels_top = x && (*x)[L"axPos"].value == L"t";
     model.labels_right = !model.dual && y && (*y)[L"axPos"].value == L"r";
-    if (lines && !model.dual && model.grouping == Grouping::Percent) return false;
     model.title = Caption(chart[L"title"][L"tx"]);
     if (chart[L"legend"]) {
         model.legend = chart[L"legend"][L"legendPos"].value;
@@ -582,8 +591,10 @@ inline bool Parse(const Tree& tree, Model& model, auto read_color) {
     if (!Stack(model, count)) return false;
     const Node empty;
     for (size_t i = 0; i < (model.dual ? 2u : 1u); ++i) {
-        const bool normalized = model.grouping == Grouping::Percent && i == axes.bar;
-        const bool line_only = model.kind == Kind::Line || (model.dual && i == axes.line);
+        const bool normalized = (model.grouping == Grouping::Percent && i == axes.bar) ||
+                                (model.line_grouping == Grouping::Percent && i == axes.line);
+        const bool line_only = model.line_grouping == Grouping::Clustered &&
+                               (model.kind == Kind::Line || (model.dual && i == axes.line));
         if (!model.scales[i].Fit(axes.value[i] ? *axes.value[i] : empty, normalized, line_only)) return false;
     }
     return true;

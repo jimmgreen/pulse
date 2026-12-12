@@ -1,0 +1,148 @@
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+#include <string_view>
+#include <vector>
+
+namespace pulse::ui::word {
+
+// Twips for page/paragraph dimensions, EMUs for drawing extents and offsets.
+struct Paper {
+    int width = -1, height = -1, left = -1, top = -1, right = -1, bottom = -1;
+    int start = 0;
+    bool defined = false;
+    int flags = 0, page_number = -1;
+
+    float BodyWidth(float available, float scale) const {
+        if (width <= 0) return available;
+        const float space = static_cast<float>(width - (left < 0 ? 1440 : left) - (right < 0 ? 1440 : right));
+        if (space < 600) return available;
+        return (std::min)(available, space * scale / 15.f);
+    }
+    float BodyHeight(float scale) const {
+        const int room = (height > 0 ? height : 16838) - (top < 0 ? 1440 : top) - (bottom < 0 ? 1440 : bottom);
+        return (room < 720 ? 13958 : room) * scale / 15.f;
+    }
+};
+
+enum class Margin : uint8_t { Body, Header, Footer };
+enum class Variant : uint8_t { Normal, First, Even };
+
+struct Drawing {
+    int width = 0, height = 0, x = 0, y = 0;
+    enum class Align { Offset, Start, Center, End };
+    Align horizontal = Align::Offset, vertical = Align::Offset;
+    bool floating = false, page_x = false, page_y = false, column_y = false;
+};
+
+struct Split {
+    float offset;  // DirectWrite y at the first line on the next page
+    float shift;   // accumulated space inserted before that line
+};
+
+struct Properties {
+    Paper paper;
+    Drawing drawing;
+    Margin margin = Margin::Body;
+    Variant variant = Variant::Normal;
+    int before = -1, after = -1, line = 0, rule = 0;
+    bool keep_next = false, keep_lines = false, widow = true;
+    std::vector<float> line_ends;
+    std::vector<Split> splits;
+
+    float TextY(float y) const {
+        for (auto it = splits.rbegin(); it != splits.rend(); ++it)
+            if (y >= it->offset) return y + it->shift;
+        return y;
+    }
+    float LocalY(float y) const {
+        for (auto it = splits.rbegin(); it != splits.rend(); ++it)
+            if (y >= it->offset + it->shift) return y - it->shift;
+        return y;
+    }
+};
+
+// L records do not introduce runs or character offsets. A margin can contain
+// several paragraphs or an entire table, including merged cells.
+class Reader {
+public:
+    void Read(const std::vector<std::wstring_view>& f) {
+        if (f.size() < 3) return;
+        if (f[1] == L"margin") {
+            margin_ = f[2] == L"header" ? Margin::Header : f[2] == L"footer" ? Margin::Footer : Margin::Body;
+            variant_ = f.size() < 4 ? Variant::Normal : f[3] == L"first" ? Variant::First :
+                       f[3] == L"even" ? Variant::Even : Variant::Normal;
+        } else if (f[1] == L"page" && f.size() >= 10) {
+            auto& p = Ensure().paper;
+            const auto vertical = [](std::wstring_view t) {
+                return Number(t.starts_with(L"-") ? t.substr(1) : t);
+            };
+            p = {Number(f[2]), Number(f[3]), Number(f[4]), vertical(f[5]), Number(f[6]),
+                 vertical(f[7]), Number(f[9], 0, 5), true};
+            if (f.size() > 12) p.flags = Number(f[12], 0, 255);
+            if (f.size() > 13) p.page_number = Number(f[13]);
+        } else if (f[1] == L"para" && f.size() >= 7) {
+            auto& p = Ensure();
+            const int flags = Number(f[2], 4, 7);
+            p.keep_next = (flags & 1) != 0;
+            p.keep_lines = (flags & 2) != 0;
+            p.widow = (flags & 4) != 0;
+            p.before = Number(f[3]);
+            p.after = Number(f[4]);
+            p.line = Number(f[5], 0);
+            p.rule = Number(f[6], 0, 2);
+        } else if (f[1] == L"float" && f.size() >= 11) {
+            auto& d = Ensure().drawing;
+            d.width = Number(f[2], 0, 100000000);
+            d.height = Number(f[3], 0, 100000000);
+            d.x = Signed(f[4]);
+            d.y = Signed(f[5]);
+            d.page_x = f[6] == L"page";
+            d.page_y = f[7] == L"page";
+            d.column_y = f[7] == L"margin";
+            d.horizontal = Alignment(f[8]);
+            d.vertical = Alignment(f[9]);
+            d.floating = f[10] != L"inline";
+        }
+    }
+    std::shared_ptr<Properties> Take() {
+        if (margin_ != Margin::Body) {
+            auto& p = Ensure();
+            p.margin = margin_;
+            p.variant = variant_;
+        }
+        return std::move(pending_);
+    }
+
+private:
+    static int Number(std::wstring_view t, int fallback = -1, int limit = 31680) {
+        if (t.empty() || t.size() > 10) return fallback;
+        int value = 0;
+        for (wchar_t c : t) {
+            if (c < L'0' || c > L'9') return fallback;
+            value = value * 10 + (c - L'0');
+            if (value > limit) return fallback;
+        }
+        return value;
+    }
+    static int Signed(std::wstring_view t) {
+        return t.starts_with(L"-") ? -Number(t.substr(1), 0, 100000000) : Number(t, 0, 100000000);
+    }
+    static Drawing::Align Alignment(std::wstring_view t) {
+        if (t == L"center") return Drawing::Align::Center;
+        if (t == L"left" || t == L"top" || t == L"inside") return Drawing::Align::Start;
+        if (t == L"right" || t == L"bottom" || t == L"outside") return Drawing::Align::End;
+        return Drawing::Align::Offset;
+    }
+    Properties& Ensure() {
+        if (!pending_) pending_ = std::make_shared<Properties>();
+        return *pending_;
+    }
+    std::shared_ptr<Properties> pending_;
+    Margin margin_ = Margin::Body;
+    Variant variant_ = Variant::Normal;
+};
+
+} // namespace pulse::ui::word

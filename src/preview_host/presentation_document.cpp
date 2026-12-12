@@ -123,6 +123,7 @@ struct SlideTextStyle {
     double points = 0.0;
     int bold = -1; // inherit from the placeholder
     bool italic = false, underline = false, strike = false;
+    bool italic_set = false, underline_set = false, strike_set = false;
     bool has_color = false;
     uint32_t rgb = 0;
     std::wstring latin, east_asian;
@@ -137,9 +138,16 @@ struct SlideTextRun {
 struct SlidePara {
     std::wstring text;
     uint8_t align = 0; // 0=inherit, 1=center, 2=right, 3=left
+    uint8_t level = 0;
     SlideTextStyle style;
     std::vector<SlideTextRun> runs;
 };
+
+struct SlideDefault {
+    SlideTextStyle style;
+    uint8_t align = 0;
+};
+using SlideLevels = std::map<uint8_t, SlideDefault>;
 
 struct SlideTextFrame {
     bool has_fill = false;
@@ -152,6 +160,7 @@ using SlideGradient = presentation_geometry::Gradient;
 
 struct SlideFrame {
     SlideBox box;
+    std::wstring placeholder_type;
     SlideGeometry geometry = SlideGeometry::Rectangle;
     presentation_paths::ShapePaths paths;
     bool explicit_geometry = false;
@@ -167,6 +176,8 @@ struct SlideShape : SlideTextFrame, SlideFrame {
     double line_pt = 1.0;
     uint8_t anchor = 0;
     bool diagram_label = false;
+    bool no_fill = false, no_line = false, has_width = false, has_anchor = false;
+    SlideLevels levels;
 };
 
 struct SlidePicture : SlideFrame {
@@ -210,6 +221,11 @@ struct SlidePage {
     bool rendered_partial = false;
 };
 
+struct SlideColorMap {
+    std::array<uint8_t, 12> slots{};
+    bool use_master = false;
+};
+
 struct Slide : SlidePage {
     // Legacy placeholder text points into the current slide's text-header list.
     std::vector<std::pair<size_t, uint32_t>> outline_refs;
@@ -223,6 +239,8 @@ struct Slide : SlidePage {
     std::vector<SlideChart> charts;
     std::vector<SlideDiagram> diagrams;
     bool show_master = true;
+    SlideColorMap color_map;
+    SlideLevels title_style, body_style, other_style;
     std::vector<SlideLayer> layers;
     bool has_text = false;
 };
@@ -238,14 +256,28 @@ struct DesignPart {
     SlideRels rels;
     std::wstring parent;
     std::map<std::wstring, SlideFrame> placeholders;
+    std::map<std::wstring, size_t> styles;
 };
+constexpr uint32_t kThemeFallback[] = {0xFFFFFF, 0xF3F5F8, 0x1F2328, 0x334155, 0x2563EB, 0xEA580C,
+                                       0x64748B, 0xD97706, 0x0284C7, 0x16A34A, 0x0563C1, 0x954F72};
 struct SlidePalette {
     std::array<uint32_t, 12> colors{};
+    std::array<uint8_t, 12> mapping{};
     SlidePalette() { colors.fill(UINT32_MAX); }
+    void Map(const SlideColorMap& map) {
+        for (size_t i = 0; i < mapping.size(); ++i)
+            if (map.slots[i]) mapping[i] = map.slots[i];
+    }
     uint32_t Resolve(uint32_t rgb) const {
-        const uint32_t slot = rgb >> 24;
-        return slot && slot <= colors.size() && colors[slot - 1] != UINT32_MAX ?
-            colors[slot - 1] : rgb & 0xffffffu;
+        uint32_t slot = rgb >> 24;
+        if (!slot || slot > 16) return rgb & 0xffffffu;
+        // Slots 13..16 are bg1, bg2, tx1, tx2. Direct lt*/dk* references
+        // always name a physical theme color and bypass the mapping.
+        if (slot > 4) {
+            if (slot > 12) slot -= 12;
+            if (mapping[slot - 1]) slot = mapping[slot - 1];
+        }
+        return colors[slot - 1] != UINT32_MAX ? colors[slot - 1] : kThemeFallback[slot - 1];
     }
 };
 struct PptxSession {
@@ -288,6 +320,12 @@ std::wstring EmbedAttr(IXmlReader* r) {
     if (id.empty()) id = Attr(r, L"embed", L"http://purl.oclc.org/ooxml/officeDocument/relationships");
     return id;
 }
+std::wstring DiagramRelation(IXmlReader* r, const wchar_t* key) {
+    auto id = Attr(r, key, L"http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+    if (id.empty()) id = Attr(r, key, L"http://purl.oclc.org/ooxml/officeDocument/relationships");
+    if (id.size() > 256) id.clear();
+    return id;
+}
 bool ParseHexRgb(const std::wstring& s, uint32_t& rgb) {
     if (s.size() != 6) return false;
     uint32_t v = 0;
@@ -308,15 +346,16 @@ constexpr std::array<std::wstring_view, 12> kThemeSlots{
 
 // Keep the scheme index alongside its RGB fallback until the slide's master is known.
 bool ParseSchemeRgb(std::wstring_view name, uint32_t& rgb) {
-    constexpr uint32_t fallback[] = {0xFFFFFF, 0xF3F5F8, 0x1F2328, 0x334155, 0x2563EB, 0xEA580C,
-                                     0x64748B, 0xD97706, 0x0284C7, 0x16A34A, 0x0563C1, 0x954F72};
-    if (name == L"bg1") name = L"lt1";
-    if (name == L"bg2") name = L"lt2";
-    if (name == L"tx1") name = L"dk1";
-    if (name == L"tx2") name = L"dk2";
+    constexpr std::wstring_view logical[] = {L"bg1", L"bg2", L"tx1", L"tx2"};
+    for (uint32_t i = 0; i < std::size(logical); ++i) {
+        if (logical[i] == name) {
+            rgb = ((i + 13) << 24) | kThemeFallback[i];
+            return true;
+        }
+    }
     for (uint32_t i = 0; i < kThemeSlots.size(); ++i) {
         if (kThemeSlots[i] == name) {
-            rgb = ((i + 1) << 24) | fallback[i];
+            rgb = ((i + 1) << 24) | kThemeFallback[i];
             return true;
         }
     }
@@ -332,9 +371,9 @@ void ReadStyleAttributes(IXmlReader* r, SlideTextStyle& style) {
     const double sz = ToDouble(Attr(r, L"sz")) / 100.0;
     if (sz > 0.0 && sz <= 4000.0) style.points = sz;
     if (const auto b = Attr(r, L"b"); !b.empty()) style.bold = XmlTrue(b) ? 1 : 0;
-    if (const auto i = Attr(r, L"i"); !i.empty()) style.italic = XmlTrue(i);
-    if (const auto u = Attr(r, L"u"); !u.empty()) style.underline = u != L"none";
-    if (const auto st = Attr(r, L"strike"); !st.empty()) style.strike = st != L"noStrike";
+    if (const auto i = Attr(r, L"i"); !i.empty()) { style.italic = XmlTrue(i); style.italic_set = true; }
+    if (const auto u = Attr(r, L"u"); !u.empty()) { style.underline = u != L"none"; style.underline_set = true; }
+    if (const auto st = Attr(r, L"strike"); !st.empty()) { style.strike = st != L"noStrike"; style.strike_set = true; }
 }
 
 double CropFraction(const std::wstring& value) {
@@ -460,11 +499,12 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
         auto apply_style = [&](const SlideTextStyle& style, DWRITE_TEXT_RANGE range) {
             if (!range.length) return;
             auto* layout = line.layout.Get();
-            layout->SetFontWeight(weight(style), range);
-            layout->SetFontStyle(style.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, range);
-            layout->SetFontSize(font_size(style), range);
-            layout->SetUnderline(style.underline, range);
-            layout->SetStrikethrough(style.strike, range);
+            layout->SetFontWeight(weight(style.bold < 0 ? base : style), range);
+            const bool italic = style.italic_set ? style.italic : base.italic;
+            layout->SetFontStyle(italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, range);
+            layout->SetFontSize(style.points ? font_size(style) : px, range);
+            layout->SetUnderline(style.underline_set ? style.underline : base.underline, range);
+            layout->SetStrikethrough(style.strike_set ? style.strike : base.strike, range);
             if (style.has_color && (!base.has_color || style.rgb != base.rgb)) {
                 ComPtr<ID2D1SolidColorBrush> ink;
                 if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(palette.Resolve(style.rgb)), &ink)))
@@ -501,7 +541,7 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
             const float fit = (std::max)(0.62f, std::sqrt(available / metrics.height));
             line.layout->SetFontSize(px * fit, {0, length});
             for (const auto& run : para.runs)
-                line.layout->SetFontSize(font_size(run.style) * fit, run.range);
+                line.layout->SetFontSize((run.style.points ? font_size(run.style) : px) * fit, run.range);
             line.layout->GetMetrics(&metrics);
         }
         bottom = y + metrics.height;
@@ -1029,12 +1069,14 @@ void ReadTransform(IXmlReader* r, bool offset, SlideBox& box, double width_emu, 
     }
 }
 
+#include "presentation_master.h"
+
 bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::wstring_view root_name,
                    double slide_w_emu, double slide_h_emu, size_t& style_bytes, bool& cut) {
     bool in_text = false, root = false;
     std::wstring paragraph;
     enum class Parent { Other, Transform, SolidFill, BlipFill, CellProperties, BackgroundRef,
-                        ShapeProperties, Stop, Stretch, FillRef, LineRef };
+                        ShapeProperties, Stop, Stretch, FillRef, LineRef, ColorOverride };
     std::vector<Parent> stack;
     stack.reserve(24);
     std::vector<SlideGroup> groups;
@@ -1061,9 +1103,14 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
     bool in_tc = false;
     bool has_unrendered_artwork = false;
     presentation_paths::Reader paths(style_bytes, kTotalLimit, has_unrendered_artwork);
+    SlideDefaultsReader defaults;
     double local_w = 0, local_h = 0;
     if (!Xml(slide_bytes,
              [&](IXmlReader* r, XmlNodeType t, std::wstring_view n) {
+                 if (defaults.depth) {
+                     defaults.Visit(r, t, n, slide);
+                     return;
+                 }
                  if (paths.Active()) {
                      if (t == XmlNodeType_Element) {
                          paths.Start(n, [r](const wchar_t* key) { return Attr(r, key); });
@@ -1077,6 +1124,15 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                          root = true;
                          const auto show = Attr(r, L"showMasterSp");
                          slide.show_master = show.empty() || XmlTrue(show);
+                     }
+                     if ((n == L"txStyles" && root_name == L"sldMaster") || (n == L"lstStyle" && in_sp)) {
+                         if (!empty) defaults.Begin(n == L"txStyles" ? nullptr : &cur_shape.levels);
+                         return;
+                     }
+                     if (n == L"clrMap" && root_name == L"sldMaster") ReadColorMap(r, slide.color_map);
+                     if (!stack.empty() && stack.back() == Parent::ColorOverride) {
+                         if (n == L"masterClrMapping") slide.color_map.use_master = true;
+                         if (n == L"overrideClrMapping") ReadColorMap(r, slide.color_map);
                      }
                      if (n == L"bg" && !empty) {
                          in_bg = true;
@@ -1158,9 +1214,13 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                      } else if (n == L"ln" && in_sp && in_sp_pr) {
                          in_line = !empty;
                          const double width = ToDouble(Attr(r, L"w")) / 12700.0;
-                         if (width > 0.0 && width <= 1584.0) cur_shape.line_pt = width;
+                         if (width > 0.0 && width <= 1584.0) {
+                             cur_shape.line_pt = width;
+                             cur_shape.has_width = true;
+                         }
                      } else if (n == L"bodyPr" && in_sp) {
                          const auto anchor = Attr(r, L"anchor");
+                         cur_shape.has_anchor = !anchor.empty();
                          if (anchor == L"ctr") cur_shape.anchor = 1;
                          else if (anchor == L"b") cur_shape.anchor = 2;
                      } else if ((n == L"r" || n == L"fld") && have_para) {
@@ -1178,9 +1238,11 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                              else active_style->east_asian = std::move(face);
                          }
                      } else if (n == L"ph" && in_sp) {
-                         cur_shape.kind = PhKind(Attr(r, L"type"));
+                         cur_shape.placeholder_type = Attr(r, L"type").substr(0, 32);
+                         cur_shape.kind = PhKind(cur_shape.placeholder_type);
                          cur_shape.placeholder = PlaceholderId(r);
                      } else if (n == L"ph" && in_pic) {
+                         cur_pic.placeholder_type = Attr(r, L"type").substr(0, 32);
                          cur_pic.placeholder = PlaceholderId(r);
                      } else if (n == L"xfrm" && !empty) {
                          auto* target = in_sp ? &cur_shape.box : in_pic ? &cur_pic.box : in_gframe ? &gframe_box :
@@ -1236,7 +1298,8 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                              } else if (in_sp && in_line) {
                                  cur_shape.has_line = true;
                                  cur_shape.line_rgb = rgb;
-                             } else if (in_sp && in_sp_pr && !cur_shape.has_fill) {
+                             } else if (in_sp && in_sp_pr && !cur_shape.has_fill && stack.size() > 1 &&
+                                        stack[stack.size() - 2] == Parent::ShapeProperties) {
                                  cur_shape.has_fill = true;
                                  cur_shape.fill_rgb = rgb;
                              }
@@ -1259,16 +1322,11 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                          cur_pic.inset_r = CropFraction(Attr(r, L"r"));
                          cur_pic.inset_b = CropFraction(Attr(r, L"b"));
                      } else if (n == L"relIds" && in_gframe && !frame_drawn && !hidden) {
-                         auto relation = [&](const wchar_t* key) {
-                             auto id = Attr(r, key, L"http://schemas.openxmlformats.org/officeDocument/2006/relationships");
-                             if (id.empty()) id = Attr(r, key, L"http://purl.oclc.org/ooxml/officeDocument/relationships");
-                             if (id.size() > 256) id.clear();
-                             return id;
-                         };
-                         auto id = relation(L"dm");
+                         auto id = DiagramRelation(r, L"dm");
                          if (!id.empty() && gframe_box.Valid() && slide.diagrams.size() < 8) {
                              slide.layers.push_back({SlideLayer::Diagram, slide.diagrams.size()});
-                             slide.diagrams.push_back({gframe_box, std::move(id), relation(L"lo"), relation(L"cs")});
+                             slide.diagrams.push_back({gframe_box, std::move(id),
+                                                       DiagramRelation(r, L"lo"), DiagramRelation(r, L"cs")});
                              frame_drawn = true;
                          }
                      } else if (n == L"chart" && in_gframe && !frame_drawn && !hidden &&
@@ -1315,10 +1373,10 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                          cur_para = SlidePara{};
                          have_para = !empty;
                      } else if (n == L"pPr" && have_para) {
-                         const auto algn = Attr(r, L"algn");
-                         if (algn == L"ctr") cur_para.align = 1;
-                         else if (algn == L"r") cur_para.align = 2;
-                         else if (algn == L"l") cur_para.align = 3;
+                         cur_para.align = ParagraphAlignment(r);
+                         const auto level = Attr(r, L"lvl");
+                         if (level.size() == 1 && level[0] >= L'0' && level[0] <= L'8')
+                             cur_para.level = static_cast<uint8_t>(level[0] - L'0');
                      } else if (n == L"t") {
                          in_text = !empty;
                      } else if (n == L"br") {
@@ -1327,6 +1385,7 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                      }
                      if (!empty) {
                          stack.push_back(n == L"xfrm" ? Parent::Transform :
+                                         n == L"clrMapOvr" ? Parent::ColorOverride :
                                          n == L"bgRef" && in_bg ? Parent::BackgroundRef :
                                          n == L"solidFill" ? Parent::SolidFill :
                                          n == L"spPr" ? Parent::ShapeProperties :
@@ -1432,6 +1491,9 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                      if ((n == L"sp" || n == L"cxnSp") && in_sp) {
                          in_sp = false;
                          in_sp_pr = false;
+                         cur_shape.no_fill = no_fill || !cur_pic.rel_id.empty();
+                         cur_shape.no_line = no_line;
+                         ApplyLevels(cur_shape, cur_shape.levels);
                          bool any_text = false;
                          for (const auto& p : cur_shape.paragraphs)
                              if (HasVisibleText(p.text)) { any_text = true; break; }

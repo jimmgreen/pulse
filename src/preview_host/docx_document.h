@@ -1,10 +1,21 @@
 // docx_document.h — Quick Look body text for Word documents (.docx/.docm).
 //
-// word/document.xml becomes the Markdown payload (doc_payload.h): headings
-// (from paragraph styles / outline levels), paragraphs with bold, italic,
-// underline, strike and web links, bullet and numbered lists, tables and
-// inline pictures. Headers, footers, comments and precise page layout are
-// left out. M record: "docx" and the word count.
+// The Word reader extends doc_payload.h with optional tab-separated layout
+// records. They introduce no characters and never split a table row.
+//   L page    width height left top right bottom section type header footer flags start
+//   L margin  header|footer first|even|default   ...   L margin end
+//   L para    flags before after line rule
+//   L float   cx cy x y relH relV alignH alignV wrap
+// Page geometry and paragraph distances are twips. Empty means unspecified.
+// Section type 0/1/2/3/4/5 = unspecified/continuous/nextPage/evenPage/oddPage/
+// nextColumn. The page flags retain previous header/footer pairs (default,
+// first, even, in bits 0..5) and enable first/even variants (bits 6 and 7).
+// Start is an explicit page-number restart. A late section prefix can carry
+// only L page via the existing A header begin/end insertion envelope.
+// Para flags 1/2/4 = keepNext/keepLines/widowControl (default 4). Line rule
+// 0/1/2 = auto (240ths of one line)/exact (twips)/atLeast (twips).
+// Drawing dimensions and offsets use EMUs. Para/float apply to the next B.
+// M docx carries the final word count, or zero while streaming.
 #pragma once
 
 #include <cstdint>
