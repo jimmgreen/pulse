@@ -19,6 +19,23 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << (ok ? "[PASS] " : "[FAIL] ") << name << '\n';
         if (!ok) ++failed;
     };
+    {
+        const auto name = detail::QuickAccessName() + L".test." + std::to_wstring(GetCurrentProcessId());
+        detail::Writer writer(name);
+        const std::vector<Entry> pins{{L"D:\\projects", L"Projects", false, true},
+                                      {L"C:\\photos", L"Photos", false, true}};
+        detail::PublishRows(writer, {}, pins);
+        bool available = false;
+        const auto loaded = detail::ReadMapping(name, GetCurrentProcessId(), &available);
+        check(available && loaded.folders == pins, "ordered quick access round trips independently of open tabs");
+        const auto wrong = detail::ReadMapping(name, GetCurrentProcessId() + 1, &available);
+        check(!available && wrong.folders.empty(), "another publisher cannot supply quick access");
+        detail::PublishRows(writer, {}, {});
+        const auto hidden = detail::ReadMapping(name, GetCurrentProcessId(), &available);
+        check(available && hidden.folders.empty(), "all pins hidden is distinct from no publisher");
+        detail::ReadMapping(name + L".absent", 0, &available);
+        check(!available, "older publishers keep the local fallback");
+    }
     auto valid = std::make_unique<detail::Payload>();
     valid->magic = detail::kMagic;
     valid->version = 1;

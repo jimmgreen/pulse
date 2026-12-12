@@ -17,8 +17,8 @@ inline bool EmptyOpticalDrive(UINT type, DWORD volume_error) {
 
 // Called by the sidebar worker, which needs both visible volumes and the
 // identities of empty optical slots for subsequent background polling.
-template<class Add>
-DWORD EnumerateSidebarDriveRoots(Add&& add) {
+template<class Add, class Probe>
+DWORD EnumerateSidebarDriveRoots(Add&& add, Probe probe) {
     const DWORD logical = GetLogicalDrives();
     // A zero return indicates API failure, not that every tab lost its volume.
     if (!logical) throw std::runtime_error("GetLogicalDrives failed");
@@ -30,12 +30,21 @@ DWORD EnumerateSidebarDriveRoots(Add&& add) {
         const UINT type = GetDriveTypeW(root);
         if (type == DRIVE_CDROM) optical |= bit;
         if (type == DRIVE_NO_ROOT_DIR) continue;
+        if (!probe(root, type)) {
+            add(root, L"", type);
+            continue;
+        }
         wchar_t name[MAX_PATH + 1]{};
         if (!GetVolumeInformationW(root, name, MAX_PATH, nullptr, nullptr, nullptr, nullptr, 0) &&
             EmptyOpticalDrive(type, GetLastError())) continue;
         add(root, name, type);
     }
     return optical;
+}
+
+template<class Add>
+DWORD EnumerateSidebarDriveRoots(Add&& add) {
+    return EnumerateSidebarDriveRoots(add, [](const wchar_t*, UINT) { return true; });
 }
 
 // Routine sidebar ticks already run on an I/O worker with critical-error

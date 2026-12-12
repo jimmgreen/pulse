@@ -1,5 +1,5 @@
 #pragma once
-#include "app_prefs.h"
+#include "browser_column_prefs.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/fluent_menu.h"
 #include "../common/localization.h"
@@ -62,7 +62,7 @@ inline std::wstring Label(int profile, int token) {
     return Renderer::MediaColumnLabel(Kind(profile, token), static_cast<uint8_t>(profile));
 }
 
-inline ui::MediaLayout Resolve(const AppPrefs& prefs, const std::wstring& key, int profile) {
+inline ui::MediaLayout Resolve(const auto& prefs, const std::wstring& key, int profile) {
     auto view = prefs.media_views.Get(key, profile);
     if (view.standard == ui::kDefaultMediaSelection) view.standard = prefs.details_columns;
     view.order = ui::CompleteMediaOrder(view.order, prefs.details_column_order);
@@ -151,7 +151,7 @@ inline Row Field(int profile, int token, const ui::MediaLayout& view, uint32_t v
     return r;
 }
 
-inline void SavedRows(Rows& rows, const MediaViews::Profile& group) {
+inline void SavedRows(Rows& rows, const MediaViews::Profile& group, bool writable = true) {
     if (group.saved.empty()) return;
     Row recall = Item(0, I::ColumnViews, L"\xE8A4");
     Row remove = Item(0, I::ColumnDeleteView, L"\xE74D");
@@ -166,11 +166,11 @@ inline void SavedRows(Rows& rows, const MediaViews::Profile& group) {
         if (i >= static_cast<int>(kViewLimit)) break;
     }
     rows.push_back(std::move(recall));
-    rows.push_back(std::move(remove));
+    if (writable) rows.push_back(std::move(remove));
 }
 
-inline Rows Build(const AppPrefs& prefs, const std::wstring& key, int profile, uint32_t visible,
-                  int clicked, bool advanced, const std::vector<int>& fields) {
+inline Rows Build(const auto& prefs, const std::wstring& key, int profile, uint32_t visible,
+                  int clicked, bool advanced, const std::vector<int>& fields, bool writable = true) {
     Rows rows;
     const auto view = Resolve(prefs, key, profile);
     const auto& group = prefs.media_views.profiles[profile - 1];
@@ -189,12 +189,14 @@ inline Rows Build(const AppPrefs& prefs, const std::wstring& key, int profile, u
     for (const auto token : fields) rows.push_back(Field(profile, token, view, visible, advanced));
     rows.back().separator_after = true;
     if (advanced) {
-        auto scope = Item(kScope, I::ColumnLayoutScope, group.shared ? L"\xE73E" : L"");
-        scope.checked = group.shared;
-        rows.push_back(std::move(scope));
-        rows.push_back(Item(kSave, I::TagSaveView, L"\xE74E"));
-        rows.back().enabled = group.saved.size() < kViewLimit;
-        SavedRows(rows, group);
+        if (writable) {
+            auto scope = Item(kScope, I::ColumnLayoutScope, group.shared ? L"\xE73E" : L"");
+            scope.checked = group.shared;
+            rows.push_back(std::move(scope));
+            rows.push_back(Item(kSave, I::TagSaveView, L"\xE74E"));
+            rows.back().enabled = group.saved.size() < kViewLimit;
+        }
+        SavedRows(rows, group, writable);
     } else {
         rows.push_back(Item(kAdvanced, I::ColumnCustomize, L"\xE713"));
     }

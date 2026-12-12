@@ -12,10 +12,13 @@
 #include "split_tree_shape.h"
 #include "layout_pane_selection.h"
 #include "network_sidebar.h"
+#include "browser_sidebar.h"
 #include "pane_banner.h"
 #include "../common/config_json.h"
 #include "search_query.h"
 #include "entry_group.h"
+#include "browser_groups.h"
+#include "../ui/browser_selection.h"
 #include "tag_query.h"
 #include "../common/json_utils.h"
 #include "../common/localization.h"
@@ -328,14 +331,8 @@ void Tab::ToggleSelect(int index) {
     const int n = CountBound();
     if (index < 0 || index >= n || !EntryVisible(index)) return;
     MaterializeSelection();
-    if (selected.contains(index)) {
-        selected.erase(index);
-        if (selected_index == index)
-            selected_index = selected.empty() ? -1 : *selected.begin();
-    } else {
-        selected.insert(index);
-        selected_index = index;
-    }
+    if (ui::browser::ToggleRow(selected, index)) selected_index = index;
+    else if (selected_index == index) selected_index = selected.empty() ? -1 : *selected.begin();
     // As in File Explorer, the toggled item becomes the anchor for a later
     // Shift-click and keeps keyboard focus even when it was deselected.
     selection_anchor = index;
@@ -353,47 +350,14 @@ void Tab::SelectRange(int from, int to, const ui::PaneViewModel* view) {
     from = std::clamp(from, 0, n - 1);
     to = std::clamp(to, 0, n - 1);
     all_selected = false;
-    selected.clear();
-    int first = view ? view->ViewIndex(from) : from;
-    const int last = view ? view->ViewIndex(to) : to;
-    if (last < 0 || (view && static_cast<size_t>(last) >= view->EntryCount())) {
-        ClearSelection();
-        return;
-    }
-    // A filter or collapsed group can remove the old anchor. Start a new
-    // range at the target instead of widening it across invisible entries.
-    const auto* groups = view ? view->Groups() : nullptr;
-    const auto collapsed = [&](int row) {
-        if (groups) for (const auto& group : *groups) {
-            if (row >= group.first && row < group.first + group.count) return group.collapsed;
-        }
-        return false;
+    const auto selectable = [&](int source) {
+        return EntryVisible(source) && !(TreeEntries() && tree->IsPlaceholder(static_cast<size_t>(source)));
     };
-    if (collapsed(last)) {
+    if (!ui::browser::SelectRange(selected, selection_anchor, from, to, view, false, selectable)) {
         ClearSelection();
         return;
-    }
-    if (first < 0 || collapsed(first)) {
-        first = last;
-        from = to;
-        selection_anchor = from;
-    }
-    const int lo = std::min(first, last);
-    const int hi = std::max(first, last);
-    selected.reserve(static_cast<size_t>(hi - lo + 1));
-    size_t group_index = 0;
-    for (int row = lo; row <= hi; ++row) {
-        if (groups) {
-            while (group_index < groups->size() &&
-                   row >= (*groups)[group_index].first + (*groups)[group_index].count) ++group_index;
-            if (group_index < groups->size() && (*groups)[group_index].collapsed) continue;
-        }
-        const int source = view ? view->SourceIndex(row) : row;
-        if (EntryVisible(source) && !(TreeEntries() && tree->IsPlaceholder(static_cast<size_t>(source))))
-            selected.insert(source);
     }
     selected_index = selected.contains(to) ? to : -1;
-    if (selection_anchor < 0) selection_anchor = from;
 }
 
 void Tab::SelectAll() {
@@ -2275,7 +2239,7 @@ std::vector<int> NormalizeSidebarOrder(const std::vector<int>& order) {
     return out;
 }
 
-void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives) {
+static void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives, bool local_only) {
     DWORD old_mode = 0;
     const BOOL changed = SetThreadErrorMode(SEM_FAILCRITICALERRORS, &old_mode);
     for (auto& entry : drives) {
@@ -2286,21 +2250,44 @@ void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives) {
         entry.total_bytes = 0;
         entry.danger = false;
         entry.drive_locked = false;
+        if (local_only && (entry.drive_type != DRIVE_FIXED || fs::IsRemoteLikeDrive(entry.path))) continue;
         if (!GetDiskFreeSpaceExW(entry.path.c_str(), &free_bytes, &total_bytes, nullptr)) {
             entry.drive_locked = fs::IsBitLockerLockedError(GetLastError());
             continue;
         }
-        const uint64_t total = total_bytes.QuadPart;
-        const uint64_t free = std::min(free_bytes.QuadPart, total_bytes.QuadPart);
-        entry.detail = ui::DriveSidebarDetail(free, total);
-        if (total > 0) {
-            entry.used_ratio = static_cast<float>(static_cast<double>(total - free) / static_cast<double>(total));
-            entry.free_bytes = free;
-            entry.total_bytes = total;
-            entry.danger = ui::CapacityLevelFor(entry.used_ratio, free) == ui::CapacityLevel::Critical;
-        }
+        ApplyDriveCapacity(entry, free_bytes.QuadPart, total_bytes.QuadPart);
     }
     if (changed) SetThreadErrorMode(old_mode, nullptr);
+}
+
+void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives) {
+    RefreshSidebarDriveCapacity(drives, false);
+}
+
+static std::vector<SidebarEntry> BrowserDriveEntries(DWORD* optical_slots, bool local_only) {
+    std::vector<SidebarEntry> drives;
+    static const uint32_t kDrivePalette[] = { 0x60A5FA, 0x34D399, 0xFBBF24, 0xC084FC };
+    const DWORD optical = fs::EnumerateSidebarDriveRoots([&](const wchar_t* root, const wchar_t* volName, UINT type) {
+        SidebarEntry e;
+        auto fallback = l10n::StringId::LocalDisk;
+        if (local_only && type == DRIVE_CDROM) fallback = l10n::StringId::CDDrive;
+        else if (local_only && type == DRIVE_REMOVABLE) fallback = l10n::StringId::RemovableDisk_2;
+        else if (local_only && type == DRIVE_REMOTE) fallback = l10n::StringId::NetworkDrive;
+        e.label = fs::DriveLabel(root[0], volName, l10n::Get(fallback)) +
+                  L" (" + root[0] + L":)";
+        e.glyph = L"\xE7F1"; // HardDrive (Segoe Fluent Icons)
+        e.fallback = L"Drive";
+        e.path = local_only ? std::wstring(root) : fs::NormalizePath(std::wstring(root));
+        e.is_drive = true;
+        e.drive_type = static_cast<uint8_t>(type);
+        e.color = ui::HexColor(kDrivePalette[drives.size() % 4]);
+        drives.push_back(std::move(e));
+    }, [=](const wchar_t* root, UINT type) {
+        return !local_only || (type == DRIVE_FIXED && !fs::IsRemoteLikeDrive(root));
+    });
+    if (optical_slots) *optical_slots = optical;
+    RefreshSidebarDriveCapacity(drives, local_only);
+    return drives;
 }
 
 std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recycle) {
@@ -2413,21 +2400,7 @@ SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle, DWORD* optical
     }
     AppendOtherCloudEntries(m.cloud);
 
-    static const uint32_t kDrivePalette[] = { 0x60A5FA, 0x34D399, 0xFBBF24, 0xC084FC };
-    const DWORD optical = fs::EnumerateSidebarDriveRoots([&](const wchar_t* root, const wchar_t* volName, UINT type) {
-        SidebarEntry e;
-        e.label = fs::DriveLabel(root[0], volName, l10n::Get(l10n::StringId::LocalDisk)) +
-                  L" (" + root[0] + L":)";
-        e.glyph = L"\xE7F1"; // HardDrive (Segoe Fluent Icons)
-        e.fallback = L"Drive";
-        e.path = fs::NormalizePath(std::wstring(root));
-        e.is_drive = true;
-        e.drive_type = static_cast<uint8_t>(type);
-        e.color = ui::HexColor(kDrivePalette[m.drives.size() % 4]);
-        m.drives.push_back(std::move(e));
-    });
-    if (optical_slots) *optical_slots = optical;
-    RefreshSidebarDriveCapacity(m.drives);
+    m.drives = BrowserDriveEntries(optical_slots, false);
     return m;
 }
 
@@ -2527,6 +2500,19 @@ static ui::SidebarGroup ConvertGroup(const std::wstring& header, const std::vect
     return g;
 }
 
+std::vector<ui::SidebarItem> PickerSidebarDrives() {
+    DWORD old_mode = 0;
+    const BOOL changed = SetThreadErrorMode(SEM_FAILCRITICALERRORS, &old_mode);
+    try {
+        auto result = ConvertGroup({}, BrowserDriveEntries(nullptr, true), false);
+        if (changed) SetThreadErrorMode(old_mode, nullptr);
+        return std::move(result.items);
+    } catch (...) {
+        if (changed) SetThreadErrorMode(old_mode, nullptr);
+        throw;
+    }
+}
+
 // Stored in places.json: a name never changes, new links get new names.
 constexpr const wchar_t* kBuiltinQuickAccessNames[] = {
     L"recent", L"desktop", L"downloads", L"recycle_bin",
@@ -2577,6 +2563,74 @@ std::vector<std::wstring> QuickAccessDisplayKeys(const std::vector<SidebarEntry>
         });
     }
     return keys;
+}
+
+BrowserSidebar BuildBrowserSidebar(const SidebarModel& sidebar, const PlacesCatalog* places,
+                                   uint32_t quick_access_hidden_mask) {
+    BrowserSidebar result;
+    auto& access = result.access;
+    auto& cloud = result.cloud;
+    auto& nets = result.networks;
+    // Quick access: the built-in links (minus the ones switched off) and the
+    // pinned folders, mixed in the user's order when there is one. The Git
+    // project row goes in front of the first pin, where it has always been.
+    access = ConvertGroup(l10n::Get(l10n::StringId::SidebarQuickAccess), {}, false);
+    access.add_action = ui::SidebarAddAction::AddQuickAccess;
+    auto& first_pin_row = result.first_pin;
+    for (const auto& key : QuickAccessDisplayKeys(sidebar.quick_access, places,
+                                                  quick_access_hidden_mask, false)) {
+        const int builtin = BuiltinQuickAccessFromKey(key);
+        if (builtin >= 0) {
+            const auto entry = std::find_if(sidebar.quick_access.begin(), sidebar.quick_access.end(),
+                [&](const SidebarEntry& candidate) { return candidate.builtin == builtin; });
+            if (entry == sidebar.quick_access.end()) continue;
+            ui::SidebarGroup converted = ConvertGroup({}, {*entry}, false);
+            access.items.push_back(std::move(converted.items.front()));
+            continue;
+        }
+        if (first_pin_row == static_cast<size_t>(-1)) first_pin_row = access.items.size();
+        ui::SidebarItem pin;
+        pin.label = TabTitle(key);
+        pin.path = key;
+        pin.icon_glyph = L"\xE8B7";
+        pin.fallback_text = L"Dir";
+        pin.icon_color = ui::HexColor(0xFBBF24);
+        access.items.push_back(std::move(pin));
+    }
+    // The title is only used by the section menus: the pane itself shows the
+    // account rows without a header (see IsHeaderlessSection).
+    cloud = ConvertGroup(l10n::Get(l10n::StringId::SidebarCloudDrives), sidebar.cloud, false);
+    if (places) {
+        // Persisted badges win over the freshly rebuilt sidebar model (#41).
+        for (auto* group : { &access, &cloud }) {
+            for (auto& item : group->items) {
+                if (const QuickAccessBadge* badge = places->FindQuickAccessBadge(item.path)) {
+                    item.badge = badge->badge;
+                    item.badge_color = ui::HexColor(badge->badge_rgb);
+                }
+            }
+        }
+    }
+    nets.header = l10n::Get(l10n::StringId::SidebarNetworkLocations);
+    nets.add_action = ui::SidebarAddAction::AddNetwork;
+    if (places) {
+        for (const auto& n : places->networks) {
+            ui::SidebarItem it;
+            it.label = n.name.empty() ? TabTitle(n.unc) : n.name;
+            it.detail = DisplayPath(n.unc);
+            it.path = n.unc;
+            it.icon_glyph = L"\xE968";
+            it.fallback_text = L"Net";
+            it.icon_color = ui::HexColor(0x38BDF8);
+            it.status_dot = n.status != fs::NetStatus::Unknown;
+            if (n.status == fs::NetStatus::Online) it.status_color = ui::HexColor(0x22C55E);
+            else if (n.status == fs::NetStatus::Slow) it.status_color = ui::HexColor(0xF59E0B);
+            else if (n.status == fs::NetStatus::Offline) it.status_color = ui::HexColor(0x94A3B8);
+            nets.items.push_back(std::move(it));
+        }
+    }
+    AppendSystemNetworkLocations(nets, sidebar.system_networks);
+    return result;
 }
 
 static std::wstring EntryPathOf(const Tab& tab, const fs::DirEntry& e) {
@@ -3159,7 +3213,6 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
             tab->view_groups_filter != out.filter_map || tab->view_groups_by != out.group_by ||
             tab->view_groups_sort != sort_key || tab->view_groups_day != day_key ||
             tab->view_groups_rev != tab->group_collapse_rev) {
-            auto groups = std::make_shared<ui::ListGroups>();
             if (by == GroupBy::Tag) clock.tags = TagGroupsForFolder(tab->current_path);
             if (media_groups) clock.media = MediaGroupsForFolder(tab->current_path, by);
             if (extension_groups) clock.extension = ExtensionGroupsForFolder(tab->current_path, by);
@@ -3167,57 +3220,8 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
             const auto folded = tab->collapsed_groups.find(tab->current_path);
             const std::set<std::wstring>* collapsed =
                 folded != tab->collapsed_groups.end() ? &folded->second : nullptr;
-            const size_t rows = out.filter_map ? out.filter_map->size() : entries.size();
-            // A key seen twice means the snapshot is not in grouped order yet
-            // (re-sort pending, day rollover): draw it flat until it is.
-            std::set<std::wstring> seen;
-            bool contiguous = true;
-            int prev = -1;
-            int prev_rank = 0;
-            for (size_t row = 0; row < rows; ++row) {
-                const int src = out.filter_map ? (*out.filter_map)[row] : static_cast<int>(row);
-                if (src < 0 || static_cast<size_t>(src) >= entries.size()) {
-                    if (!groups->empty()) ++groups->back().count;
-                    continue;
-                }
-                const fs::DirEntry& e = entries[static_cast<size_t>(src)];
-                const int rank = GroupRank(e, by, clock);
-                if (groups->empty() || prev < 0 ||
-                    GroupCompareRanks(entries[static_cast<size_t>(prev)], e, by,
-                                      tab->sort_column, tab->sort_direction, prev_rank, rank, clock) != 0) {
-                    ui::ListGroup g;
-                    g.first = static_cast<int>(row);
-                    g.rank = rank;
-                    g.sample = src;
-                    g.key = GroupKey(e, by, clock);
-                    g.collapsed = collapsed && collapsed->contains(g.key);
-                    if (by == GroupBy::Tag && tag_catalog && g.rank >= 0 &&
-                        static_cast<size_t>(g.rank) < tag_catalog->tags.size()) {
-                        g.label = tag_catalog->tags[static_cast<size_t>(g.rank)].name;
-                        g.color_rgb = tag_catalog->tags[static_cast<size_t>(g.rank)].rgb;
-                    }
-                    if (by == GroupBy::Location) g.label = GroupLocationLabel(e);
-                    if (by == GroupBy::AiDup) g.label = e.change_old_path;
-                    if (media_groups)   // empty: 未知 (the renderer names it)
-                        g.label = g.rank < 0 ? l10n::Get(l10n::StringId::GroupFolders) : MediaGroupLabel(clock, g.rank);
-                    if (extension_groups)
-                        g.label = g.rank < 0 ? l10n::Get(l10n::StringId::GroupFolders)
-                                             : ExtensionGroupLabel(clock, g.rank);
-                    if (rank == kFolderGroupRank) g.label = l10n::Get(l10n::StringId::GroupFolders);
-                    if (!seen.insert(g.key).second) {
-                        contiguous = false;
-                        break;
-                    }
-                    groups->push_back(std::move(g));
-                }
-                ui::ListGroup& g = groups->back();
-                ++g.count;
-                if (!e.is_dir) g.bytes += e.size;
-                prev = src;
-                prev_rank = rank;
-            }
-            if (!contiguous) groups->clear();
-            tab->view_groups = std::move(groups);
+            tab->view_groups = BrowserGroups(entries, out.filter_map.get(), by, clock,
+                tab->sort_column, tab->sort_direction, collapsed, tag_catalog.get());
             tab->view_groups_snapshot = tab->snapshot;
             tab->view_groups_filter = out.filter_map;
             tab->view_groups_by = out.group_by;
@@ -3562,32 +3566,11 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
         workspaces.items.push_back(std::move(empty));
     }
 
-    // Quick access: the built-in links (minus the ones switched off) and the
-    // pinned folders, mixed in the user's order when there is one. The Git
-    // project row goes in front of the first pin, where it has always been.
-    access = ConvertGroup(l10n::Get(l10n::StringId::SidebarQuickAccess), {}, false);
-    access.add_action = ui::SidebarAddAction::AddQuickAccess;
-    size_t first_pin_row = static_cast<size_t>(-1);
-    for (const auto& key : QuickAccessDisplayKeys(sidebar.quick_access, places,
-                                                  quick_access_hidden_mask, false)) {
-        const int builtin = BuiltinQuickAccessFromKey(key);
-        if (builtin >= 0) {
-            const auto entry = std::find_if(sidebar.quick_access.begin(), sidebar.quick_access.end(),
-                [&](const SidebarEntry& candidate) { return candidate.builtin == builtin; });
-            if (entry == sidebar.quick_access.end()) continue;
-            ui::SidebarGroup converted = ConvertGroup({}, {*entry}, false);
-            access.items.push_back(std::move(converted.items.front()));
-            continue;
-        }
-        if (first_pin_row == static_cast<size_t>(-1)) first_pin_row = access.items.size();
-        ui::SidebarItem pin;
-        pin.label = TabTitle(key);
-        pin.path = key;
-        pin.icon_glyph = L"\xE8B7";
-        pin.fallback_text = L"Dir";
-        pin.icon_color = ui::HexColor(0xFBBF24);
-        access.items.push_back(std::move(pin));
-    }
+    auto locations = BuildBrowserSidebar(sidebar, places, quick_access_hidden_mask);
+    const size_t first_pin_row = locations.first_pin;
+    access = std::move(locations.access);
+    cloud = std::move(locations.cloud);
+    nets = std::move(locations.networks);
     starred_section = ConvertGroup(l10n::Get(l10n::StringId::StarredItems),
                                    sidebar.starred, false);
     if (!starred_section.items.empty()) {
@@ -3671,20 +3654,6 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
     }
     savedSearches = ConvertGroup(l10n::Get(l10n::StringId::SidebarSavedSearches),
                                  sidebar.saved_searches, false);
-    // The title is only used by the section menus: the pane itself shows the
-    // account rows without a header (see IsHeaderlessSection).
-    cloud = ConvertGroup(l10n::Get(l10n::StringId::SidebarCloudDrives), sidebar.cloud, false);
-    if (places) {
-        // Persisted badges win over the freshly rebuilt sidebar model (#41).
-        for (auto* group : { &access, &cloud }) {
-            for (auto& item : group->items) {
-                if (const QuickAccessBadge* badge = places->FindQuickAccessBadge(item.path)) {
-                    item.badge = badge->badge;
-                    item.badge_color = ui::HexColor(badge->badge_rgb);
-                }
-            }
-        }
-    }
     drives = ConvertGroup(l10n::Get(l10n::StringId::SidebarDrives),
                           sidebar.drives, false);
     // Phones follow the drives, as in File Explorer's This PC.
@@ -3713,25 +3682,6 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
     tags.header = l10n::Get(l10n::StringId::SidebarTags);
     tags.add_action = ui::SidebarAddAction::CreateTag;
     if (places) AppendSidebarTags(tags, *places);
-    nets.header = l10n::Get(l10n::StringId::SidebarNetworkLocations);
-    nets.add_action = ui::SidebarAddAction::AddNetwork;
-    if (places) {
-        for (const auto& n : places->networks) {
-            ui::SidebarItem it;
-            it.label = n.name.empty() ? TabTitle(n.unc) : n.name;
-            it.detail = DisplayPath(n.unc);
-            it.path = n.unc;
-            it.icon_glyph = L"\xE968";
-            it.fallback_text = L"Net";
-            it.icon_color = ui::HexColor(0x38BDF8);
-            it.status_dot = n.status != fs::NetStatus::Unknown;
-            if (n.status == fs::NetStatus::Online) it.status_color = ui::HexColor(0x22C55E);
-            else if (n.status == fs::NetStatus::Slow) it.status_color = ui::HexColor(0xF59E0B);
-            else if (n.status == fs::NetStatus::Offline) it.status_color = ui::HexColor(0x94A3B8);
-            nets.items.push_back(std::move(it));
-        }
-    }
-    AppendSystemNetworkLocations(nets, sidebar.system_networks);
     // Emit the sections in the user's order. Ids and the collapse/hide bits are
     // re-applied here because ConvertGroup builds fresh groups.
     vm.sidebar.reserve(sections.size());

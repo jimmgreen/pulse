@@ -2,6 +2,7 @@
 #include "../common/picker_places_snapshot.h"
 #include "../common/dialog_auto_registration.h"
 #include "global_search_controller.h"
+#include "browser_sidebar.h"
 #include "picker_selection_source.h"
 #include "picker_archive_runtime.h"
 #include "picker_tag_catalog.h"
@@ -48,7 +49,7 @@ bool HotkeyAllowed(const AppState& s) {
 // 跳转 candidates: this window's folders first, then other windows, Quick
 // access and recently opened folders; each folder once. `open` marks folders
 // shown in a tab.
-std::vector<app::DialogJumpFolder> KnownFolders(const AppState& s) {
+std::vector<app::DialogJumpFolder> KnownFolders(const AppState& s, const ui::SidebarGroup* access = nullptr) {
     std::vector<app::DialogJumpFolder> folders;
     auto add = [&](const std::wstring& path, const std::wstring& label, bool open, bool pinned = false) {
         if (path.empty() || fs::IsVirtualPath(path) || folders.size() >= 96) return;
@@ -68,8 +69,12 @@ std::vector<app::DialogJumpFolder> KnownFolders(const AppState& s) {
     add_window(const_cast<AppState&>(s));
     s.core.windows.ForEach([&](HWND, AppState& window) { if (&window != &s) add_window(window); });
     // Quick access rows carry the shown names ("下载" for Downloads).
-    for (const auto& entry : s.sidebar.quick_access) add(entry.path, entry.label, false, true);
-    for (const auto& path : s.places.quick_access_paths) add(path, {}, false, true);
+    if (access) {
+        for (const auto& entry : access->items) add(entry.path, entry.label, false, true);
+    } else {
+        const auto locations = app::BuildBrowserSidebar(s.sidebar, &s.places, s.sidebarQuickAccessHiddenMask);
+        for (const auto& entry : locations.access.items) add(entry.path, entry.label, false, true);
+    }
     for (const auto& item : s.places.RecentItems())
         if (item.kind == app::PlaceItemKind::Folder) add(item.path, {}, false);
     return folders;
@@ -356,18 +361,21 @@ void PublishPickerPlaces(AppState& s, bool force) {
     app::CapturePickerSelection(ActiveTab(*window), snapshot, EntryFullPath);
     for (const auto& w : window->places.workspaces)
         snapshot.workspaces.push_back({w.root, w.name, w.color_rgb});
-    for (const auto& entry : window->places.networks)
-        snapshot.networks.push_back({entry.unc, entry.name});
-    for (const auto& entry : window->sidebar.cloud)
-        snapshot.cloud.push_back({entry.path, entry.label});
-    for (const auto& entry : window->sidebar.system_networks)
-        snapshot.networks.push_back({entry.path, entry.label});
+    const auto locations = app::BuildBrowserSidebar(window->sidebar, &window->places, window->sidebarQuickAccessHiddenMask);
+    // Jump history is ordered by open tabs. Keep the pin order independent,
+    // even if a pin is also open or every built-in has been hidden.
+    snapshot.quick_access_available = !window->sidebar.quick_access.empty();
+    for (const auto& item : locations.access.items)
+        if (!item.path.empty() && !fs::IsVirtualPath(item.path))
+            snapshot.quick_access.push_back({item.path, item.label, false, true});
+    for (const auto& item : locations.cloud.items) snapshot.cloud.push_back({item.path, item.label});
+    for (const auto& item : locations.networks.items) snapshot.networks.push_back({item.path, item.label});
     for (const auto& item : window->places.starred_items)
         snapshot.starred_items.push_back({item.path, static_cast<uint32_t>(item.kind), item.group});
     for (const auto& group : window->places.starred_groups)
         snapshot.starred_groups.push_back({group.id, group.name});
     if (const auto* tab = ActiveTab(*window); tab && !fs::IsVirtualPath(tab->current_path)) snapshot.current = tab->current_path;
-    for (const auto& folder : KnownFolders(*window)) snapshot.folders.push_back({folder.path, folder.label, folder.open, folder.pinned});
+    for (const auto& folder : KnownFolders(*window, &locations.access)) snapshot.folders.push_back({folder.path, folder.label, folder.open, folder.pinned});
     picker_places::Publish(snapshot);
     app::PublishPickerTagCatalog();
 }

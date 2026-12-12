@@ -22,6 +22,7 @@
 #include <vector>
 
 namespace pulse { class PickerOwnerGuard; }
+namespace pulse::app { struct BrowserColumnPrefs; }
 namespace pulse::ui {
 
 // A sidebar row: a known folder or a place the caller
@@ -138,6 +139,7 @@ struct FolderPickerSpec {
     // The main window's sort and group-by for a folder (its per-folder memory);
     // empty: the dialog's own order. Called on the dialog thread, memory only.
     std::function<PickerListOrder(const std::wstring& folder)> folder_order;
+    std::shared_ptr<const app::BrowserColumnPrefs> browser_columns;
     uint32_t details_columns = 0;         // Without explicit_details_columns, 0 uses defaults.
     bool explicit_details_columns = false;
     // ---- Jump strip (HTML 跳转条): all optional, filled by the host process. ----

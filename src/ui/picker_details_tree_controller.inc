@@ -60,9 +60,7 @@
             auto options = options_;
             // Main details-tree children inherit the visible parent's sort, not a
             // different per-folder view. Rebind the folder for tag/path keys.
-            options.order_entries = [order = order_, path](auto& entries, const auto& rows) {
-                app::OrderPickerEntries(entries, rows, path, order);
-            };
+            options.order_entries = PickerRowOrder(order_, path, columns_.media_columns);
             tree_loader_->Load(tree_active_, path, mode_, std::move(options));
             break;
         }

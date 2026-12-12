@@ -227,6 +227,7 @@ void ApplyPickerAppearanceToSpec(const PickerAppearanceSnapshot& snapshot, ui::F
     spec.panel_transparency = snapshot.panel_transparency;
     spec.frame_transparency = snapshot.frame_transparency;
     if (snapshot.list_order) {
+        spec.browser_columns = std::shared_ptr<const BrowserColumnPrefs>(snapshot.list_order, &snapshot.list_order->columns);
         spec.folder_order = [order = snapshot.list_order](const std::wstring& folder) { return order->Resolve(folder); };
     }
 }

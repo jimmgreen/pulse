@@ -78,6 +78,11 @@ struct MediaSortKey {
     std::wstring text;    // compared first, like names
     uint64_t number = 0;  // then this (an album's track number, a duration)
 };
+// For projections that retain source indices (the picker). Keys come from
+// one immutable batch so a background property update cannot change ordering
+// between two comparisons.
+bool EntryLessWithMedia(const fs::DirEntry& a, const fs::DirEntry& b, ui::SortColumn col,
+                        ui::SortDirection dir, const MediaSortKey* ma, const MediaSortKey* mb);
 using MediaSortKeySource = void (*)(const std::wstring& folder, const std::vector<fs::DirEntry>& entries,
                                     ui::SortColumn column, std::vector<MediaSortKey>& keys);
 void SetMediaSortKeySource(MediaSortKeySource source) noexcept;

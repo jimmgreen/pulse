@@ -1,5 +1,11 @@
 #include "picker_places_test_api.h"
+#include "picker_interaction_test_api.h"
+#include "picker_view_switch_test_api.h"
 #include "../ui/folder_picker_dialog.h"
+#include "../ui/browser_selection.h"
+#include "../app/app_model.h"
+#include "../app/browser_sidebar.h"
+#include "../app/places.h"
 #include "../common/picker_places_snapshot.h"
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
@@ -193,6 +199,223 @@ int RunPickerSharedPlacesUiTest() {
         FolderPickerSpec spec;
         spec.pulse_painted_plain_child = true;
         spec.mode = PickerMode::File; spec.initial_path = source; spec.allow_multiselect = true;
+        {
+            // Compare the tab path with the same projection the picker uses.
+            auto files = std::make_shared<std::vector<pulse::fs::DirEntry>>(7);
+            auto groups = std::make_shared<ListGroups>(3);
+            (*groups)[0].first = 0; (*groups)[0].count = 1;
+            (*groups)[1].first = 1; (*groups)[1].count = 2; (*groups)[1].collapsed = true;
+            (*groups)[2].first = 3; (*groups)[2].count = 2;
+            PaneViewModel view;
+            view.snapshot = files;
+            view.view_mode = ViewMode::Details;
+            view.filter_map = std::make_shared<PaneViewModel::FilterMap>(PaneViewModel::FilterMap{0, 1, 3, 5, 6});
+            view.groups = groups;
+            pulse::app::Tab tab;
+            tab.snapshot = files;
+            tab.SelectOnly(0);
+            tab.SelectRange(0, 6, &view);
+            std::unordered_set<int> selected;
+            int anchor = 0;
+            const auto selectable = [](int) { return true; };
+            const auto range = [&](int start, int end, bool add) {
+                return browser::SelectRange(selected, anchor, start, end, &view, add, selectable);
+            };
+            check("both browsers skip filtered and collapsed rows", range(0, 6, false) &&
+                  selected == std::unordered_set<int>{0, 5, 6} && tab.selected == selected);
+            anchor = 3;
+            check("collapsed anchor restarts at the target", range(3, 5, false) && anchor == 5 &&
+                  selected == std::unordered_set<int>{5});
+            check("Ctrl+Shift extends selection without adding invisible rows", range(0, 0, true) &&
+                  selected == std::unordered_set<int>{0, 5});
+            check("invisible target cannot erase a live selection", !range(0, 1, false) &&
+                  selected == std::unordered_set<int>{0, 5});
+            check("placeholder rows are not selected", browser::SelectRange(selected, anchor, 0, 6, &view,
+                false, [](int row) { return row != 5; }) && selected == std::unordered_set<int>{0, 6});
+            check("single-select ignores range and toggle modifiers", browser::Gesture(false, true, true) ==
+                browser::Selection::Replace);
+        }
+        {
+            pulse::app::SidebarModel sidebar;
+            pulse::app::SidebarEntry builtin;
+            builtin.builtin = 0;
+            builtin.path = source;
+            builtin.label = L"Built-in";
+            sidebar.quick_access.push_back(builtin);
+            pulse::app::PlacesCatalog catalog;
+            catalog.quick_access_paths = {destination};
+            const auto visible = pulse::app::BuildBrowserSidebar(sidebar, &catalog, 0);
+            const auto hidden = pulse::app::BuildBrowserSidebar(sidebar, &catalog, 1);
+            check("shared sidebar suppresses hidden built-ins and keeps custom pins",
+                  visible.access.items.size() == 2 && hidden.access.items.size() == 1 &&
+                  hidden.access.items.front().path == destination);
+        }
+        {
+            const auto pin = (fixture.root / L"pin").wstring();
+            const auto old = (fixture.root / L"old").wstring();
+            fs::create_directories(pin);
+            fs::create_directories(old);
+            state.shared.folders = {{old, L"Old tab", true, true}};
+            state.shared.quick_access_available = true;
+            state.shared.quick_access = {{pin, L"Pinned folder", false, true}};
+            check("ordered sidebar pins take priority over the open-tab history", Run(spec, state,
+                [&](HWND window, const auto& done) {
+                    POINT point{};
+                    return Until([&] { return PointFor(window, PickerPlacesTestPoint::Kind::Sidebar, pin, point); }, done) &&
+                        !PointFor(window, PickerPlacesTestPoint::Kind::Sidebar, old, point);
+                }));
+            state.shared.quick_access.clear();
+            check("an explicitly empty sidebar does not repopulate from history", Run(spec, state,
+                [&](HWND window, const auto& done) {
+                    POINT point{};
+                    return Until([&] { return PointFor(window, PickerPlacesTestPoint::Kind::Row, alpha, point); }, done) &&
+                        !PointFor(window, PickerPlacesTestPoint::Kind::Sidebar, old, point);
+                }));
+            state.shared.quick_access_available = false;
+            state.shared.folders.clear();
+        }
+        wchar_t samples[32768]{};
+        const DWORD length = GetEnvironmentVariableW(L"PULSE_BROWSER_MEDIA_FIXTURES", samples, 32768);
+        if (length && length < 32768) {
+            const wchar_t* folders[] = {L"photos", L"music", L"video", L"models"};
+            for (int profile = 1; profile <= 4; ++profile) {
+                auto picker = spec;
+                picker.initial_path = (fs::path(samples) / folders[profile - 1]).wstring();
+                PickerPlacesTestPoint result{};
+                const auto valid = Run(picker, state, [&](HWND window, const auto& done) {
+                    return Until([&] {
+                        result = {};
+                        result.kind = PickerPlacesTestPoint::Kind::Media;
+                        DWORD_PTR found = 0;
+                        return Send(window, kPickerPlacesTestPointMessage, 0, reinterpret_cast<LPARAM>(&result), &found) &&
+                            found && result.profile == profile && result.visible_fields > 0 &&
+                            result.populated_fields > 0 && result.geometry_field == (profile == 4);
+                    }, done);
+                });
+                std::printf("[DETAIL] folder=%ls profile=%d visible=%d populated=%d geometry=%d\n",
+                    folders[profile - 1], result.profile, result.visible_fields, result.populated_fields, result.geometry_field);
+                check("real picker media columns match folder and render decoded values", valid);
+            }
+        }
+        if (length && length < 32768) {
+            auto picker = spec;
+            picker.initial_path = (fs::path(samples) / L"photos").wstring();
+            check("right-click photo header hides only that field in the current dialog", Run(picker, state,
+                [&](HWND window, const auto& done) {
+                    const auto sample = [&](PickerPlacesTestPoint& query) {
+                        query = {};
+                        query.kind = PickerPlacesTestPoint::Kind::Media;
+                        DWORD_PTR found = 0;
+                        return Send(window, kPickerPlacesTestPointMessage, 0, reinterpret_cast<LPARAM>(&query), &found) &&
+                               found && query.profile == 1;
+                    };
+                    PickerPlacesTestPoint before{};
+                    if (!Until([&] { return sample(before) && (before.fields & before.clicked_field); }, done) ||
+                        !PostMessageW(window, WM_RBUTTONUP, 0, Position(before.point))) return false;
+                    HWND popup = nullptr;
+                    if (!Until([&] {
+                        EnumThreadWindows(GetWindowThreadProcessId(window, nullptr), [](HWND candidate, LPARAM value) -> BOOL {
+                            wchar_t name[64]{};
+                            GetClassNameW(candidate, name, 64);
+                            if (!IsWindowVisible(candidate) || std::wstring_view(name) != L"PulseFluentMenu") return TRUE;
+                            *reinterpret_cast<HWND*>(value) = candidate;
+                            return FALSE;
+                        }, reinterpret_cast<LPARAM>(&popup));
+                        return popup != nullptr;
+                    }, done)) return false;
+                    PostMessageW(popup, WM_KEYDOWN, VK_HOME, 0);
+                    PostMessageW(popup, WM_KEYDOWN, VK_RETURN, 0);
+                    PickerPlacesTestPoint after{};
+                    const bool changed = Until([&] {
+                        return !IsWindowVisible(popup) && sample(after) &&
+                               after.fields == (before.fields & ~before.clicked_field);
+                    }, done);
+                    if (!changed && IsWindowVisible(popup)) PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0);
+                    return changed;
+                }));
+        }
+        if (GetEnvironmentVariableW(L"PULSE_TEST_PICKER_CLIENT_PERF", nullptr, 0)) {
+            const auto large = fixture.root / L"many";
+            fs::create_directory(large);
+            for (int i = 0; i < 600; ++i) {
+                std::ofstream file(large / (std::to_wstring(i) + L".txt"));
+                if (!file) throw std::runtime_error("large picker fixture");
+            }
+            auto picker = spec;
+            picker.initial_path = large.wstring();
+            check("600 rows: same-row hover and scrolling at the edge do no full sync or redraw", Run(picker, state,
+                [&](HWND window, const auto& done) {
+                    DWORD_PTR status = 2;
+                    return Until([&] {
+                        return Send(window, kPickerClientPerfTestMessage, 0, 0, &status) && status != 2;
+                    }, done) && status == 1;
+                }));
+        }
+        // F7 starts a draft. The dialog enters the folder only after the
+        // user confirms a valid name, and never returns it as the file.
+        int creation = 0;
+        for (auto mode : {PickerMode::File, PickerMode::Save}) {
+            for (auto view : {ViewMode::Details, ViewMode::MediumIcons}) {
+                auto picker = spec;
+                picker.mode = mode;
+                picker.allow_multiselect = false;
+                if (mode == PickerMode::Save) picker.filename = L"preserve.txt";
+                auto parent = fixture.root / (L"draft-" + std::to_wstring(++creation));
+                fs::create_directory(parent);
+                picker.initial_path = parent.wstring();
+                check("F7 draft cancels without writing, confirmed folder opens and preserves save name",
+                    Run(picker, state, [&](HWND window, const auto& done) {
+                        PickerInteractionTest query;
+                        const auto read = [&] {
+                            query = {};
+                            return Send(window, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.directory_ready;
+                        };
+                        const auto fail = [&](const char* step) {
+                            std::fprintf(stderr, "[draft] case=%d step=%s ready=%d edit=%d selected=%zu\n",
+                                creation, step, query.directory_ready, !!query.rename_edit, query.selected_paths.size());
+                            return false;
+                        };
+                        if (!Until([&] { return read() && SamePickerPath(parent.wstring(), query.current); }, done)) return fail("load");
+                        // SetViewMode remembers the view per picker mode even
+                        // with persisted settings disabled. Isolate each case.
+                        struct RestoreView {
+                            HWND window;
+                            int previous;
+                            ~RestoreView() {
+                                PickerViewSwitchTest restore;
+                                restore.begin = true;
+                                restore.mode = previous;
+                                Send(window, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&restore));
+                            }
+                        } restore_view{window, query.mode};
+                        PickerViewSwitchTest request;
+                        request.begin = true;
+                        request.mode = static_cast<int>(view);
+                        if (!Send(window, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) ||
+                            !Until([&] { return read() && query.mode == static_cast<int>(view); }, done)) return fail("switch");
+                        const auto draft = [&] {
+                            return PostMessageW(window, WM_KEYDOWN, VK_F7, 0) &&
+                                Until([&] { return read() && query.rename_edit; }, done) &&
+                                query.selected_paths.empty() && fs::is_empty(parent);
+                        };
+                        if (!draft() || !Send(query.rename_edit, WM_KEYDOWN, VK_ESCAPE) ||
+                            !Until([&] { return read() && !query.rename_edit; }, done) || !fs::is_empty(parent) ||
+                            !SamePickerPath(parent.wstring(), query.current) || !draft()) return fail("cancel");
+                        if (!Send(query.rename_edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"bad/name")) ||
+                            !Send(query.rename_edit, WM_KEYDOWN, VK_RETURN) || !read() || !query.rename_edit ||
+                            !fs::is_empty(parent)) return fail("invalid");
+                        const auto created = parent / L"Test folder";
+                        if (!Send(query.rename_edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"Test folder")) ||
+                            !Send(query.rename_edit, WM_KEYDOWN, VK_RETURN) ||
+                            !Until([&] { return read() && !query.rename_edit &&
+                                SamePickerPath(query.current, created.wstring()); }, done) || !fs::is_directory(created)) return fail("commit");
+                        wchar_t name[128]{};
+                        return fs::is_empty(created) && query.selected_paths.empty() &&
+                            (mode != PickerMode::Save || (Send(GetDlgItem(window, 102), WM_GETTEXT, 128,
+                                reinterpret_cast<LPARAM>(name)) && std::wstring_view(name) == picker.filename));
+                    }));
+            }
+        }
         const auto cloud = (fixture.root / L"Cloud sync").wstring();
         fs::create_directories(cloud);
         state.shared.cloud = {{cloud, L"OneDrive"}, {cloud + L"\\", L"Duplicate"}, {L"shell:invalid", L"Invalid"}};

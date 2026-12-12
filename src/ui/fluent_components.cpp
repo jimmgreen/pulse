@@ -3561,7 +3561,16 @@ void Painter::DrawDriveSidebarItem(const DriveSidebarItemSpec& spec) {
         DrawCapacityBar(D2D1::RectF(text_left, bar_top, content.right, bar_top + Px(6.0f)),
                         spec.capacity, bar_color, 1.0f, spec.free_bytes);
         const float line_top = bar_top + Px(6.0f) + Px(3.0f);
-        DrawCapacitySpaceLine(DriveTileSpaceText(spec.free_bytes, spec.total_bytes), level,
+        auto space = DriveTileSpaceText(spec.free_bytes, spec.total_bytes);
+        if (MeasureTextWidth(compositor_->DwriteFactory(), CaptionFormat(), space.text) + Px(4.0f) >
+            content.right - text_left) {
+            const auto free = space.text.substr(space.bold_start, space.bold_length);
+            space.text = DriveSidebarDetail(spec.free_bytes, spec.total_bytes);
+            const auto start = space.text.find(free);
+            space.bold_start = start == std::wstring::npos ? 0 : start;
+            if (start == std::wstring::npos) space.bold_length = 0;
+        }
+        DrawCapacitySpaceLine(space, level,
                               D2D1::RectF(text_left, line_top, content.right, line_top + Px(16.0f)),
                               spec.state.enabled);
         if (spec.state.keyboard_focus) {

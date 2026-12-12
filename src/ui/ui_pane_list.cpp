@@ -1646,7 +1646,8 @@ std::array<float, N> ResizeColumns(const MainRenderer::DetailsColumnLayout& layo
 std::span<const MainRenderer::MediaField> MainRenderer::MediaFields(int profile) noexcept {
     using K = ColumnKind;
     static constexpr MediaField photo[] = {
-        {K::MediaTaken, 150, 2}, {K::MediaDims, 112, 1}, {K::MediaCamera, 160, 0},
+        // A photo can lack EXIF dates. Keep its dimensions when only one media column fits.
+        {K::MediaTaken, 150, 1}, {K::MediaDims, 112, 2}, {K::MediaCamera, 160, 0},
         {K::MediaIso, 84, 3}, {K::MediaLens, 165, 4}};
     static constexpr MediaField music[] = {
         {K::MediaTitle, 180, 0}, {K::MediaArtist, 140, 2}, {K::MediaAlbum, 150, 1},

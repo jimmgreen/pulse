@@ -40,6 +40,11 @@ Keep implementation inside the owning module. Do not move blocking filesystem, p
 
 Split features into focused `.h/.cpp` files instead of growing unrelated logic in `app_main.cpp` or another catch-all. Reuse existing models, helpers, controls, layout primitives, and tokens. Keep interaction, spacing, colors, states, and naming consistent.
 
+## 主窗口与文件对话框共用浏览组件
+
+- 修改侧边栏位置、文件选择、分组、滚动、悬停、表头菜单和媒体列时，先查 `src/app/browser_*.h`、`src/ui/browser_*.h` 及现有渲染器。共用规则只维护一份。通过宿主适配器传入可用操作和偏好写入方式，不把主窗口的 `AppState` 或设置写入逻辑带进对话框。
+- 对话框保留调用方的根目录和可见性限制、筛选、多选许可、文件名、重名确认、提交与取消。修改共用行为时，按影响范围同时验证主窗口和对话框。改动共享位置协议时，覆盖旧宿主回退、空数据与失效发布者。
+
 ## Build, Test, and Development Commands
 
 Use an x64 Visual Studio developer prompt with MSVC, CMake 3.25+, and Ninja:

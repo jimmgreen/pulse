@@ -4,12 +4,19 @@ if(PULSE_PICKER_JUMP_UI_TEST_HOOKS)
     set_property(SOURCE src/ui/folder_picker_dialog.cpp src/ui/fluent_menu.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         PULSE_PICKER_JUMP_UI_TEST_HOOKS=1 PULSE_WITH_TEST_HOOKS=1)
 endif()
+# Both picker hosts compile the same index client. Trees with a separate
+# purge implementation must link it wherever index_client.cpp is used.
+set(PULSE_PICKER_INDEX_CLIENT_SOURCES src/index/index_client.cpp src/index/index_config.cpp)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/index/index_purge.cpp")
+    list(APPEND PULSE_PICKER_INDEX_CLIENT_SOURCES src/index/index_purge.cpp)
+endif()
+
 # Explicit renderer dependency closure; never includes app_main or app source glob.
 set(PULSE_PICKER_INPROCESS_SOURCES
     src/picker_inprocess/picker_ui_bootstrap.cpp
     src/picker_inprocess/picker_ui_bootstrap_v2.cpp
     src/picker_inprocess/picker_jump_context.cpp
-    src/app/jump_history.cpp src/app/jump_match.cpp src/index/index_client.cpp src/index/index_config.cpp
+    src/app/jump_history.cpp src/app/jump_match.cpp ${PULSE_PICKER_INDEX_CLIENT_SOURCES}
     src/app/new_item_name.cpp src/app/create_rename_intent.cpp
     src/app/picker_appearance.cpp src/app/picker_list_order.cpp
     src/app/folder_sort_prefs.cpp src/app/folder_view_prefs.cpp
@@ -278,6 +285,6 @@ target_link_libraries(pulse_picker_native_options_ui_test PRIVATE ole32 user32)
 add_executable(pulse_picker_jump_context_test EXCLUDE_FROM_ALL
     src/bench/picker_jump_context_test.cpp src/bench/localization_test.rc src/picker_inprocess/picker_jump_context.cpp src/common/menu_icon.cpp
     src/app/jump_history.cpp src/app/jump_match.cpp src/index/filename_pinyin.cpp
-    src/index/index_client.cpp src/index/index_config.cpp src/index/index_query.cpp src/index/search_kinds.cpp src/ui/folder_picker_model.cpp)
+    ${PULSE_PICKER_INDEX_CLIENT_SOURCES} src/index/index_query.cpp src/index/search_kinds.cpp src/ui/folder_picker_model.cpp)
 target_link_libraries(pulse_picker_jump_context_test PRIVATE user32 shell32 shlwapi ole32 oleaut32 uuid advapi32 version gdi32 pulse_dialog_bundle pulse_localization)
 add_executable(pulse_picker_save_feedback_test EXCLUDE_FROM_ALL src/bench/picker_save_feedback_test.cpp)

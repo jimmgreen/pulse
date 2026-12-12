@@ -1,4 +1,6 @@
 #include "../ui/settings_page_ids.h"
+#include "../ui/browser_viewport.h"
+#include "../ui/browser_selection.h"
 #include "extensions/native/settings_pages_host.h"
 #include "extensions/native/command_contributions.h"
 #include "pane_layout_controls.h"
@@ -685,18 +687,11 @@ void EnsureRowVisible(AppState& s, app::Tab& tab, int index) {
     int viewRow = index;
     ui::PaneViewModel pane;
     MaxScrollForActivePane(s, &pane);
-    const D2D1_RECT_F list = s.renderer.PaneListRect(pane, FocusedPaneRect(s));
     if (pane.filter_map || !pane.filter_text.empty()) {
         viewRow = pane.ViewIndex(index);
         if (viewRow < 0) return;
     }
-    const D2D1_RECT_F item = s.renderer.ItemRectInPane(pane, FocusedPaneRect(s), viewRow);
-    // 滚动时固定上级: a row under the pinned folders is out of sight too.
-    const float top = s.renderer.StickyTreeRows(pane, list).Bottom();
-    if (item.top < top) tab.scroll_y += item.top - top;
-    else if (item.bottom > list.bottom) tab.scroll_y += item.bottom - list.bottom;
-    if (item.left < list.left) tab.scroll_x += item.left - list.left;
-    else if (item.right > list.right) tab.scroll_x += item.right - list.right;
+    ui::browser::RevealRow(s.renderer, pane, FocusedPaneRect(s), viewRow, tab.scroll_y, tab.scroll_x, true);
     ClampScroll(s);
 }
 
@@ -716,7 +711,7 @@ void MoveKeyboardFocus(AppState& s, app::Tab& tab, const ui::PaneViewModel& pane
         tab.SetCaret(index);
     } else if (ctrl) {
         const int focus = tab.FocusIndex();
-        const int anchor = tab.selection_anchor >= 0 ? tab.selection_anchor : (focus >= 0 ? focus : index);
+        const int anchor = ui::browser::RangeAnchor(tab.selection_anchor, focus, index);
         tab.AddRange(anchor, index, &pane);
         tab.SetCaret(index);
     } else {
@@ -2476,23 +2471,13 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             RequestUncProbe(*s, hit.path);
         // A move from one row to another of the same details list repaints
         // those rows and the plate's path only (partial redraw).
-        const auto row_region = [](int region) {
-            using R = ui::HitTestResult;
-            switch (static_cast<R::Region>(region)) {
-            case R::Row: case R::RowStar: case R::RowTagDot: case R::RowFolderSize:
-            case R::RowNewTab: case R::ChangeBadge: case R::RowMore: case R::RowCheck:
-                return true;
-            default:
-                return false;
-            }
-        };
         const int prev_row = s->hoverRow, prev_pane = s->hoverPaneIndex, prev_region = s->hoverRegion;
         const int prev_crumb = s->breadcrumbHover;
         const bool prev_sidebar_hot = s->sidebarScrollbarHot;
         if (UpdatePointerHover(*s, hit, POINT{mx, my})) {
             s->uiDirty = true;
             D2D1_RECT_F rows{};
-            if (row_region(prev_region) && row_region(s->hoverRegion) && prev_pane == s->hoverPaneIndex &&
+            if (ui::browser::RowRegion(prev_region) && ui::browser::RowRegion(s->hoverRegion) && prev_pane == s->hoverPaneIndex &&
                 prev_crumb == s->breadcrumbHover && prev_sidebar_hot == s->sidebarScrollbarHot &&
                 s->renderer.HoverRowDamage(prev_pane, prev_row, s->hoverRow, &rows))
                 app::InvalidatePartial(hwnd, app::DamagePixels(rows));
@@ -4530,13 +4515,6 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return 0;
 }
 
-static float PaneWheelDistance(const AppState& s, const D2D1_RECT_F& list) {
-    UINT lines = 3;
-    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-    return lines == WHEEL_PAGESCROLL ? (list.bottom - list.top) * 0.9f
-                                     : s.renderer.RowHeight() * static_cast<float>(lines);
-}
-
 LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     FinishContentMotionForInput(s);
         if (s && s->undoHistoryOpen) {
@@ -4712,12 +4690,12 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 const float notches = -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA;
                 if (tab->view_mode == ui::ViewMode::List) {
                     const float max_x = s->renderer.MaxScrollXForPane(slot.pane, slot.rect);
-                    tab->scroll_x = std::clamp(tab->scroll_x + notches * 220.0f * s->scale, 0.0f, max_x);
+                    tab->scroll_x = std::clamp(tab->scroll_x + notches * ui::browser::kListWheelDip * s->scale, 0.0f, max_x);
                 } else {
                     const float max_y = s->renderer.MaxScrollForPane(slot.pane, slot.rect) +
                         s->renderer.ScrollPastEndForPane(slot.pane, slot.rect);
                     const auto list = s->renderer.PaneListRect(slot.pane, slot.rect);
-                    tab->scroll_y = std::clamp(tab->scroll_y + notches * PaneWheelDistance(*s, list), 0.0f, max_y);
+                    tab->scroll_y = std::clamp(tab->scroll_y + notches * ui::browser::WheelDistance(s->renderer.RowHeight(), list), 0.0f, max_y);
                 }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -4741,11 +4719,11 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         if (wheelTab && wheelTab->view_mode == ui::ViewMode::List) {
             StartSmoothScroll(*s,
-                -(static_cast<float>(delta) / WHEEL_DELTA) * 220.0f * s->scale, true);
+                -(static_cast<float>(delta) / WHEEL_DELTA) * ui::browser::kListWheelDip * s->scale, true);
             return 0;
         }
         StartSmoothScroll(*s,
-            -(static_cast<float>(delta) / WHEEL_DELTA) * PaneWheelDistance(*s, ListRect(*s)));
+            -(static_cast<float>(delta) / WHEEL_DELTA) * ui::browser::WheelDistance(s->renderer.RowHeight(), ListRect(*s)));
         return 0;
 }
 

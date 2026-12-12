@@ -44,7 +44,9 @@
 #include "picker_save_suggestions.h"
 #include "picker_save_feedback.h"
 #include "picker_save_delivery.h"
-#include "picker_image_dimensions.h"
+#include "picker_browser_media.h"
+#include "browser_columns.h"
+#include "../app/browser_sidebar.h"
 #include "picker_tray_delivery.h"
 #include "picker_save_draft_probe.h"
 #include "picker_save_advisory.h"
@@ -59,6 +61,8 @@
 #include "../common/windows_compat.h"
 #include "../common/navigation_known_folders.h"
 #include "folder_picker_dialog.h"
+#include "browser_selection.h"
+#include "browser_viewport.h"
 #include "picker_archive_session.h"
 #include "picker_shell_filtered_listing.h"
 #include "../common/picker_navigation.h"
@@ -187,7 +191,7 @@ constexpr UINT kHoverListingMessage = WM_APP + 10;
 constexpr DWORD kInitialFolderTimeoutMs = 5000;
 constexpr UINT_PTR kSharedPlacesTimer = 0x504c;
 constexpr UINT_PTR kSaveDraftTimer = 0x5051;
-constexpr UINT_PTR kImageDimensionsTimer = 0x5052;
+constexpr UINT_PTR kMediaColumnsTimer = 0x5052;
 constexpr UINT_PTR kBandizipReloadTimer = 0x5054;
 constexpr UINT_PTR kCutClipboardTimer = 0x5055;
 constexpr UINT_PTR kResumePaintTimer = 0x5056;
@@ -201,9 +205,6 @@ constexpr UINT kGitRootMessage = WM_APP + 15;
 constexpr UINT kTreeListingMessage = WM_APP + 16;
 constexpr UINT kVirtualDropReloadMessage = WM_APP + 17;
 constexpr UINT kPickerGlassLumaMessage = WM_APP + 18;
-#ifdef PULSE_WITH_TEST_HOOKS
-constexpr UINT kPickerClientPerfTestMessage = WM_APP + 108;
-#endif
 constexpr int kLegacyChildFocus = -100;
 constexpr int kCustomFocusBase = 1000;
 // Open filter bar chips beside the type chips (kPickContextFilterBase + type).
@@ -218,7 +219,7 @@ constexpr UINT_PTR kLoadTimer = 1;
 constexpr UINT_PTR kSearchTimer = 2;
 constexpr UINT_PTR kMotionTimer = 3;
 constexpr UINT_PTR kMarqueeTimer = 4;
-constexpr float kListWheelDip = 220.0f;  // one wheel notch in the List view (the main window's step)
+
 constexpr UINT_PTR kHoverTimer = 5;
 constexpr int kPathEditId = 101;
 constexpr int kFilenameEditId = 102;
@@ -377,53 +378,13 @@ std::vector<PickerPlace> QuickAccessIconPlaces() {
     return places;
 }
 
-std::wstring DriveDetail(uint64_t free, uint64_t total) {
-    return DriveSidebarDetail(free, total);
-}
-
-// Drives for the sidebar. Only local fixed disks are asked for their label
-// and size: a sleeping network or optical drive must not stall the dialog.
-std::vector<SidebarItem> ReadSidebarDrives() {
-    std::vector<SidebarItem> items;
-    const DWORD mask = GetLogicalDrives();
-    DWORD old_mode = 0;
-    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &old_mode);
-    for (int i = 0; i < 26; ++i) {
-        if (!(mask & (1u << i))) continue;
-        const std::wstring root = std::wstring(1, static_cast<wchar_t>(L'A' + i)) + L":\\";
-        const UINT type = GetDriveTypeW(root.c_str());
-        if (type == DRIVE_NO_ROOT_DIR || type == DRIVE_UNKNOWN) continue;
-        SidebarItem item;
-        item.path = root;
-        item.is_drive = true;
-        item.icon_glyph = L"\xE7F1";
-        std::wstring label;
-        const bool remote_like = ::pulse::fs::IsRemoteLikeDrive(root);  // no media query on cloud mounts
-        if (type == DRIVE_FIXED && !remote_like) {
-            wchar_t volume[MAX_PATH + 1]{};
-            if (GetVolumeInformationW(root.c_str(), volume, MAX_PATH, nullptr, nullptr, nullptr,
-                                      nullptr, 0))
-                label = volume;
-            ULARGE_INTEGER free{}, total{};
-            if (GetDiskFreeSpaceExW(root.c_str(), &free, &total, nullptr) && total.QuadPart) {
-                item.used_ratio = static_cast<float>(1.0 - static_cast<double>(free.QuadPart) /
-                                                           static_cast<double>(total.QuadPart));
-                item.detail = DriveDetail(free.QuadPart, total.QuadPart);
-                item.free_bytes = free.QuadPart;
-                item.total_bytes = total.QuadPart;
-            }
-        }
-        if (label.empty()) {
-            label = type == DRIVE_REMOTE || remote_like ? l10n::Get(l10n::StringId::NetworkDrive).c_str()
-                  : type == DRIVE_CDROM ? l10n::Get(l10n::StringId::CDDrive).c_str()
-                  : type == DRIVE_REMOVABLE ? l10n::Get(l10n::StringId::RemovableDisk_2).c_str()
-                  : l10n::Get(l10n::StringId::LocalDisk_2).c_str();
-        }
-        item.label = label + L" (" + root.substr(0, 2) + L")";
-        items.push_back(std::move(item));
-    }
-    SetThreadErrorMode(old_mode, nullptr);
-    return items;
+// This worker has no HWND or dialog references. A slow drive cannot delay
+// the first frame or make cancellation wait for an outstanding volume query.
+std::future<std::vector<SidebarItem>> ReadSidebarDrives() {
+    std::packaged_task<std::vector<SidebarItem>()> task(app::PickerSidebarDrives);
+    auto result = task.get_future();
+    std::thread(std::move(task)).detach();
+    return result;
 }
 
 // "\\server\share" reads better whole than as just "share".
@@ -522,6 +483,9 @@ public:
         dark_ = dark;
         accent_ = accent;
         spec_ = spec;
+        if (spec.browser_columns) columns_ = *spec.browser_columns;
+        if (spec.explicit_details_columns || spec.details_columns)
+            columns_.details_columns = NormalizeDetailsColumns(spec.details_columns);
         mode_ = spec.mode;
         mode_index_ = mode_ == PickerMode::Image ? 1 : mode_ == PickerMode::File ? 2 : mode_ == PickerMode::Save ? 3 : 0;
         allow_multiselect_ = spec.allow_multiselect && mode_ != PickerMode::Save;
@@ -604,7 +568,9 @@ public:
         RefreshKnownPlaces();
         PickerProofPhase("known-places-after");
         PickerProofPhase("sidebar-drives-before");
-        drives_ = ReadSidebarDrives();
+        if (spec.navigation_root.empty()) {
+            try { pending_drives_ = ReadSidebarDrives(); } catch (...) {}
+        }
         PickerProofPhase("sidebar-drives-after");
 
         // A validated save draft is already an exact path from the caller,
@@ -893,7 +859,12 @@ private:
         return 0;
     }
 
-    void InvalidateFrame() { if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE); }
+    void InvalidateFrame() {
+#ifdef PULSE_WITH_TEST_HOOKS
+        if (client_perf_probing_) ++client_perf_redraws_;
+#endif
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    }
     void InvalidateVisual() { InvalidateFrame(); }
     void Invalidate() { hit_model_dirty_ = true; InvalidateFrame(); }
     void EnsureHitModel() { if (hit_model_dirty_) SyncVm(); }
@@ -979,7 +950,7 @@ private:
         entries_.clear();
         checkable_count_cache_ = -1;
         DismissHover();
-        image_dimensions_.Reset();
+        media_.Reset();
         snapshot_.reset();
         typeahead_.clear();
         selected_ = -1;
@@ -1209,11 +1180,7 @@ private:
         for (const PickerEntry& entry : entries_) {
             for (SidebarItem& item : drives_) {
                 if (!SamePickerPath(item.path, entry.path) || !entry.size) continue;
-                item.used_ratio = static_cast<float>(1.0 - static_cast<double>(entry.free) /
-                                                           static_cast<double>(entry.size));
-                item.detail = DriveDetail(entry.free, entry.size);
-                item.free_bytes = entry.free;
-                item.total_bytes = entry.size;
+                app::ApplyDriveCapacity(item, entry.free, entry.size);
             }
         }
     }
@@ -1626,14 +1593,21 @@ private:
         selected_ = index;
         if (!focus_only) {
             user_interacted_ = true;
-            if (allow_multiselect_ && extend) {
-                const int anchor = anchor_ >= 0 ? anchor_ : (prev_selected >= 0 ? prev_selected : index);
-                anchor_ = anchor;
-                if (!toggle) selected_set_.clear();
-                for (int i = (std::min)(anchor, index); i <= (std::max)(anchor, index); ++i)
-                    if (!TreePlaceholder(i)) selected_set_.insert(i);
-            } else if (allow_multiselect_ && toggle) {
-                if (!selected_set_.erase(index)) selected_set_.insert(index);
+            const auto gesture = browser::Gesture(allow_multiselect_, toggle, extend);
+            if (gesture == browser::Selection::Range || gesture == browser::Selection::AddRange) {
+                PaneViewModel view;
+                view.snapshot = snapshot_;
+                view.view_mode = view_mode_;
+                SyncListGroups(view);
+                const int from = browser::RangeAnchor(anchor_, prev_selected, index);
+                if (!browser::SelectRange(selected_set_, anchor_, from, index, snapshot_ ? &view : nullptr,
+                        gesture == browser::Selection::AddRange,
+                        [&](int i) { return i >= 0 && i < count && !TreePlaceholder(i); })) {
+                    selected_ = prev_selected;
+                    return;
+                }
+            } else if (gesture == browser::Selection::Toggle) {
+                browser::ToggleRow(selected_set_, index);
                 anchor_ = index;
             } else {
                 selected_set_ = {index};
@@ -2177,7 +2151,7 @@ private:
     void Close() noexcept {
         CommitCommonForget();
         done_ = true;
-        image_dimensions_.Reset();
+        media_.Reset();
         frame_pump_.Disarm();
         const HWND hwnd = hwnd_;
         if (hwnd && IsWindow(hwnd)) {
@@ -2223,7 +2197,7 @@ private:
         KillTimer(hwnd_, kSharedPlacesTimer);
         KillTimer(hwnd_, kJumpContextTimer);
         KillTimer(hwnd_, kSaveDraftTimer);
-        KillTimer(hwnd_, kImageDimensionsTimer);
+        KillTimer(hwnd_, kMediaColumnsTimer);
         KillTimer(hwnd_, kBandizipReloadTimer);
         bandizip_reload_pending_ = false;
         bandizip_reload_dir_.clear();
@@ -2303,13 +2277,26 @@ private:
             }
         }
     }
+    void AcceptSidebarDrives() {
+        if (!pending_drives_.valid() ||
+            pending_drives_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+        try { drives_ = pending_drives_.get(); } catch (...) { return; }
+        if (current_.empty()) RefreshDrivesFromListing();
+        Invalidate();
+    }
+
     void RefreshSharedPlaces() {
         auto latest = spec_.read_shared_places ? spec_.read_shared_places() : picker_places::Read();
-        if (latest.shared_available || spec_.read_shared_places) pulse_places_ = std::move(latest);
+        if (latest.shared_available || spec_.read_shared_places) {
+            if (latest == pulse_places_) return;
+            pulse_places_ = std::move(latest);
+        }
         else {
             pulse_places_.shared_available = false;
             pulse_places_.endpoint = nullptr;
             pulse_places_.cloud.clear();
+            pulse_places_.quick_access_available = false;
+            pulse_places_.quick_access.clear();
             if (saved_places_.valid() && saved_places_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
                 try {
                     auto saved = saved_places_.get();
@@ -3636,6 +3623,7 @@ private:
     }
 
     void BuildSidebar() {
+        if (pending_drives_.valid()) AcceptSidebarDrives();
         vm_.sidebar.clear();
         if (navigation_root_.Active()) { navigation_root_.Append(vm_.sidebar); return; }
         common_rows_ = CommonRows();
@@ -3695,8 +3683,8 @@ private:
             vm_.sidebar.push_back(std::move(caller));
         }
         AppendCloudPlaces();
-        // 此电脑: the everyday folders (Pulse's quick-access pins, as in the main window,
-        // plus any of 桌面/下载/文档/图片 they leave out), the drives, the network places.
+        // The compact picker combines accessible locations and its local
+        // drives in This PC. Older/offline publishers keep the legacy fallback.
         SidebarGroup pc;
         pc.id = kGroupDrives;
         pc.header = l10n::Get(l10n::StringId::ThisPc);
@@ -3715,12 +3703,13 @@ private:
                 if (place.label.empty()) place.label = PickerLeafName(place.path);
                 pc.items.push_back(PlaceItem(place));
             };
-            for (const auto& entry : pulse_places_.folders) {
+            const auto& pins = pulse_places_.quick_access_available ? pulse_places_.quick_access : pulse_places_.folders;
+            for (const auto& entry : pins) {
                 if (!entry.pinned) continue;
                 picker_user_storage::Path parsed;
                 if (picker_user_storage::Parse(entry.path, parsed)) add({entry.label, parsed.value, L"\xE8B7"});
             }
-            for (const auto& place : standard_places_) add(place);
+            if (!pulse_places_.quick_access_available) for (const auto& place : standard_places_) add(place);
         }
         const size_t before_drives = pc.items.size();
         for (const auto& drive : drives_) pc.items.push_back(drive);
@@ -3794,14 +3783,32 @@ private:
         } catch (...) {}
     }
 
+    bool RestoreHiddenPlace(int command, const std::vector<std::wstring>& hidden) {
+        if (command == 2) {
+            std::erase_if(layout_settings_.hidden_places, [](const auto& item) { return !item.starts_with(kHiddenGroupPrefix); });
+        } else if (command >= 200 && command < 200 + static_cast<int>(hidden.size())) {
+            const auto& restore = hidden[command - 200];
+            std::erase_if(layout_settings_.hidden_places, [&](const auto& item) { return SamePickerPath(item, restore); });
+        } else return false;
+        return true;
+    }
+
     // Right click on a group title: fold it, hide it, or pick the groups shown.
     void ShowSidebarGroupMenu(int index, POINT point) {
         if (index < 0 || index >= static_cast<int>(vm_.sidebar.size())) return;
         const SidebarGroup group = vm_.sidebar[static_cast<size_t>(index)];
         std::vector<FluentMenuItem> items;
         items.push_back(Item(1, l10n::Get(group.collapsed ? l10n::StringId::PickerGroupExpand : l10n::StringId::PickerGroupCollapse)));
-        items.push_back(Item(2, l10n::Get(l10n::StringId::PickerGroupHide), L"\xED1A"));
+        items.push_back(Item(3, l10n::Get(l10n::StringId::PickerGroupHide), L"\xED1A"));
         items.back().separator_after = true;
+        const auto places = HiddenPlacesOnly();
+        if (!places.empty()) {
+            auto restore = BuildPickerPlacesMenu(pulse_places_, {}, places, false);
+            for (auto& row : restore) {
+                row.separator_after = true;
+                items.push_back(std::move(row));
+            }
+        }
         FluentMenuItem caption = Item(0, l10n::Get(l10n::StringId::PickerGroupsShown), L"", false);
         items.push_back(std::move(caption));
         std::vector<int> ids;
@@ -3823,7 +3830,8 @@ private:
             if (on) hidden.push_back(token);
         };
         if (command == 1) { bool& c = group.id == kGroupPickerTray ? tray_collapsed_ : collapsed_[CollapseSlot(group.id)]; c = !c; }
-        else if (command == 2) set_hidden(group.id, true);
+        else if (command == 3) set_hidden(group.id, true);
+        else if (RestoreHiddenPlace(command, places)) { Relayout(); Invalidate(); return; }
         else if (command >= 10 && command < 10 + static_cast<int>(ids.size())) {
             const int id = ids[static_cast<size_t>(command - 10)];
             set_hidden(id, !GroupHidden(id));
@@ -4042,19 +4050,8 @@ private:
         pane.header_text.clear();
         pane.snapshot = snapshot_;
         pane.tree = new_folder_draft_ ? nullptr : tree_rows_;
-        if (!InArchive()) image_dimensions_.Bind(snapshot_, entries_);
-        else image_dimensions_.Bind({}, {});
-        pane.extension_columns.clear();
-        pane.extension_cell = {};
-        if (image_dimensions_.Active()) {
-            pane.extension_columns.push_back({L"pulse.picker/dimensions", l10n::Get(l10n::StringId::ColumnMediaDims), 112.0f});
-            pane.extension_cell = [this](int source, size_t column, std::wstring& text, uint32_t& tone) {
-                if (column != 0) return false;
-                text = image_dimensions_.Cell(source);
-                tone = 0;
-                return !text.empty();
-            };
-        }
+        media_.Bind(pane, columns_, SupportsMedia(), IsMediaSortColumn(static_cast<SortColumn>(order_.column)));
+        pane.media_column_widths = media_widths_;
         pane.entries.clear();
         // The loader already filtered the snapshot. A non-empty filter_text
         // would ask the main list for a second index map on populated rows.
@@ -4171,8 +4168,7 @@ private:
     }
 
     void SyncHoverVm() {
-        const bool row_hover = vm_.hover_region == static_cast<int>(HitTestResult::Row) ||
-                               vm_.hover_region == static_cast<int>(HitTestResult::RowCheck);
+        const bool row_hover = browser::RowRegion(vm_.hover_region);
         vm_.pane.hover_index = row_hover ? vm_.hover_control_index : -1;
         vm_.breadcrumb_hover = vm_.hover_region == static_cast<int>(HitTestResult::BreadcrumbSegment)
                                    ? vm_.hover_control_index : -1;
@@ -4440,15 +4436,7 @@ private:
     void EnsureVisible(int index) {
         if (index < 0 || !compositor_.Dc()) return;
         SyncVm();
-        const D2D1_RECT_F bounds = PaneBounds();
-        const D2D1_RECT_F list = renderer_.PaneListRect(vm_.pane, bounds);
-        const D2D1_RECT_F item = renderer_.ItemRectInPane(vm_.pane, bounds, index);
-        if (item.top < list.top) scroll_ += item.top - list.top;
-        else if (item.bottom > list.bottom) scroll_ += item.bottom - list.bottom;
-        if (view_mode_ == ViewMode::List) {
-            if (item.left < list.left) scroll_x_ += item.left - list.left;
-            else if (item.right > list.right) scroll_x_ += std::min(item.right - list.right, item.left - list.left);
-        }
+        browser::RevealRow(renderer_, vm_.pane, PaneBounds(), index, scroll_, scroll_x_, view_mode_ == ViewMode::List);
         ClampScroll();
     }
 
@@ -5083,7 +5071,8 @@ private:
         if (spec_.row_height_dip > 0.0f) renderer_.SetRowHeightDip(spec_.row_height_dip);
         renderer_.SetListStyle(spec_.list_smart_date, spec_.list_zebra_rows, spec_.list_size_bar,
                                false, spec_.selection_outline);
-        if (spec_.explicit_details_columns || spec_.details_columns) renderer_.SetDetailsColumns(spec_.details_columns);
+        renderer_.SetDetailsColumns(columns_.details_columns);
+        renderer_.SetDetailsColumnOrder(columns_.details_column_order);
         renderer_.SetThumbnailBadges(spec_.thumbnail_badges);
         renderer_.SetRowActions(0);
     }
@@ -7140,8 +7129,13 @@ private:
             renderer_.SetSidebarWidthDip(std::clamp((x-sidebar.left)/scale_,kSidebarMinWidthDip,maximum));
             layout_settings_.sidebar_width=renderer_.SidebarWidthDip();
         } else if (column_resizing_>=0) {
-            layout_settings_.column_widths=renderer_.ResizeDetailsColumnDivider(
-                PaneBounds(),layout_settings_.column_widths,column_resizing_,x,vm_.pane.cloud_status_column);
+            if (const auto profile = vm_.pane.media_columns) {
+                media_widths_[profile - 1] = renderer_.ResizeMediaColumnDivider(PaneBounds(), vm_.pane, column_resizing_, x);
+                layout_settings_.column_widths = renderer_.ResizeMediaDetailsColumnDivider(PaneBounds(), vm_.pane, column_resizing_, x);
+            } else {
+                layout_settings_.column_widths = renderer_.ResizeDetailsColumnDivider(
+                    PaneBounds(), layout_settings_.column_widths, column_resizing_, x, vm_.pane.cloud_status_column);
+            }
         }
         Relayout(); Invalidate();
     }
@@ -7189,8 +7183,8 @@ private:
     void UpdateHover(const Hit& hit) {
         const int region = static_cast<int>(hit.main.region);
         const int previous_row = vm_.pane.hover_index;
-        const bool row_to_row = hit.main.region == HitTestResult::Row &&
-            vm_.hover_region == static_cast<int>(HitTestResult::Row) &&
+        const bool row_to_row = browser::RowRegion(region) && browser::RowRegion(vm_.hover_region) &&
+            chrome_.hover == hit.chrome && custom_hover_sub_ == hit.custom_sub &&
             hit.main.pane_index == vm_.hover_pane_index && !hover_preview_.view.visible &&
             !hover_preview_.view.slow && vm_.tooltip_text.empty();
         const bool changed = chrome_.hover != hit.chrome || custom_hover_sub_ != hit.custom_sub ||
@@ -7489,14 +7483,14 @@ private:
             return;
         }
         const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
-        const float delta = -steps * renderer_.RowHeight() * 3.0f;
         const D2D1_RECT_F sidebar = renderer_.SidebarRect(RendererWidth(), Height());
         if (ContainsRect(sidebar, static_cast<float>(point.x), static_cast<float>(point.y)))
-            ScrollSidebarTo(vm_.sidebar_scroll + delta);
+            ScrollSidebarTo(vm_.sidebar_scroll - steps * browser::WheelDistance(renderer_.RowHeight(), sidebar));
         else if (view_mode_ == ViewMode::List)
-            ScrollPaneXTo(scroll_x_ - steps * kListWheelDip * scale_);  // the List view's columns run sideways
+            ScrollPaneXTo(scroll_x_ - steps * browser::kListWheelDip * scale_);  // the List view's columns run sideways
         else
-            ScrollPaneTo(scroll_ + delta);
+            ScrollPaneTo(scroll_ - steps * browser::WheelDistance(renderer_.RowHeight(),
+                renderer_.PaneListRect(vm_.pane, PaneBounds())));
     }
 
     // WM_MOUSEHWHEEL over the list: sideways in the List view.
@@ -7504,7 +7498,7 @@ private:
         if (view_mode_ != ViewMode::List ||
             !ContainsRect(PaneBounds(), static_cast<float>(point.x), static_cast<float>(point.y))) return false;
         DismissHover();
-        ScrollPaneXTo(scroll_x_ + static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * kListWheelDip * scale_);
+        ScrollPaneXTo(scroll_x_ + static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * browser::kListWheelDip * scale_);
         return true;
     }
 
@@ -7678,9 +7672,7 @@ private:
             order_.group_by = default_group_by_;
         }
         order_.group_by = app::PickerSupportedGroup(order_.group_by);
-        options_.order_entries = [order = order_, folder = path](std::vector<PickerEntry>& entries, const std::vector<fs::DirEntry>& rows) {
-            app::OrderPickerEntries(entries, rows, folder, order);
-        };
+        options_.order_entries = PickerRowOrder(order_, path, columns_.media_columns);
         ++list_groups_rev_;
     }
 
@@ -7938,11 +7930,8 @@ private:
         const auto group = path.starts_with(kPickerGroupPrefix) ? path.substr(std::size(kPickerGroupPrefix) - 1) : std::wstring();
         if (command == 1 && !path.empty() && std::none_of(hidden.begin(), hidden.end(),
             [&](const auto& item) { return SamePickerPath(item, path); })) layout_settings_.hidden_places.push_back(path);
-        else if (command == 2) std::erase_if(layout_settings_.hidden_places, [](const auto& item) { return !item.starts_with(kHiddenGroupPrefix); });
-        else if (command >= 200 && command < 200 + static_cast<int>(hidden.size())) {
-            const auto& restore = hidden[command - 200];
-            std::erase_if(layout_settings_.hidden_places, [&](const auto& item) { return SamePickerPath(item, restore); });
-        } else if (command >= 100 && command < 100 + static_cast<int>(snapshot.starred_groups.size()))
+        else if (RestoreHiddenPlace(command, hidden)) { Relayout(); Invalidate(); return; }
+        else if (command >= 100 && command < 100 + static_cast<int>(snapshot.starred_groups.size()))
             ManagePlaces({Action::SetGroup, {path}, snapshot.starred_groups[command - 100].id, {}});
         else if (command == 3) OpenSharedPlace(path);
         else if (command == 4) CopyTextToClipboard(hwnd_, path::FriendlyPathText(path));
@@ -8004,21 +7993,94 @@ private:
         else if (command == 2) CopyTextToClipboard(hwnd_, path::FriendlyPathText(path));
     }
 
-    void ShowColumnMenu(POINT point) {
-        const auto mask = spec_.explicit_details_columns || spec_.details_columns ? spec_.details_columns : kDetailsColumnsDefault;
-        SyncVm();
-        const auto columns = renderer_.DetailsColumns(PaneBounds(), vm_.pane);
-        uint32_t visible = 0;
-        for (int i = 0; i < columns.count; ++i) visible |= 1u << static_cast<unsigned>(columns.kinds[i]);
-        const int command = TrackAt(point, app::BuildDetailsColumnMenu(mask, visible));
-        if (done_) return;
-        const auto next = app::ApplyDetailsColumnCommand(mask, command);
-        if (next != mask) {
-            spec_.details_columns = next;
-            spec_.explicit_details_columns = true;
-            renderer_.SetDetailsColumns(next);
-            Relayout(); Invalidate();
+    void RefreshMediaRows() {
+        if (media_.Changed()) Invalidate();
+        if (!media_.PendingSort(snapshot_) || !SupportsMedia() || validating_ || operating_ ||
+            !rename_path_.empty() || GetCapture() || marquee_.pending || marquee_.active ||
+            places_drag_.pending || places_drag_.active || tree_active_ || column_resizing_ >= 0 ||
+            KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON)) return;
+        // Never flatten a live tree into a single sortable level.
+        if (tree_rows_) for (size_t i = 0; i < entries_.size(); ++i)
+            if (const auto* row = tree_rows_->At(static_cast<int>(i)); row && (row->depth || row->expanded)) return;
+        const auto order = media_.Permutation(snapshot_order_);
+        if (order.empty() || order.size() != entries_.size()) return;
+        auto rows = std::make_shared<std::vector<fs::DirEntry>>();
+        rows->reserve(order.size());
+        std::vector<PickerEntry> entries;
+        entries.reserve(order.size());
+        std::unordered_set<int> selection;
+        int caret = -1, anchor = -1;
+        for (const size_t source : order) {
+            const auto target = static_cast<int>(entries.size());
+            if (selected_set_.contains(static_cast<int>(source))) selection.insert(target);
+            if (static_cast<int>(source) == selected_) caret = target;
+            if (static_cast<int>(source) == anchor_) anchor = target;
+            rows->push_back((*snapshot_)[source]);
+            entries.push_back(entries_[source]);
         }
+        DismissHover();
+        entries_ = std::move(entries);
+        snapshot_ = std::move(rows);
+        selected_set_ = std::move(selection);
+        selected_ = caret;
+        anchor_ = anchor;
+        if (tree_rows_) {
+            PickerListing root;
+            root.path = current_;
+            root.entries = entries_;
+            root.snapshot = snapshot_;
+            tree_.Reset(root);
+            tree_rows_ = tree_.Build().rows;
+        }
+        media_.Reordered(snapshot_);
+        ++list_groups_rev_;
+        Invalidate();
+    }
+
+    bool SupportsMedia() const {
+        return !waiting_ && !InArchive() && !new_folder_draft_ &&
+            view_mode_ == ViewMode::Details && snapshot_ && snapshot_->size() == entries_.size() &&
+            !picker_shell::IsParsingName(current_) && app::browser_media::Eligible(current_);
+    }
+
+    void ShowColumnMenu(POINT point, int clicked) {
+        const auto path = current_;
+        const auto generation = generation_;
+        const auto key = app::FolderPrefKey(path);
+        DismissHover();
+        const HWND previous = GetFocus();
+        ClientToScreen(hwnd_, &point);
+        menu_.SetTheme(dark_, accent_);
+        ConfigurePickerMenu();
+        browser::ColumnHost host;
+        host.valid = [&] {
+            return !done_ && IsWindow(hwnd_) && generation == generation_ && current_ == path &&
+                   view_mode_ == ViewMode::Details;
+        };
+        host.profile = [&] { SyncVm(); return SupportsMedia() ? static_cast<int>(vm_.pane.media_columns) : -1; };
+        host.visible = [&] {
+            SyncVm();
+            return browser::VisibleColumns(renderer_.DetailsColumns(PaneBounds(), vm_.pane), vm_.pane);
+        };
+        host.repaint = [&] { Relayout(); Invalidate(); };
+        host.standard = [&](uint32_t mask) {
+            columns_.details_columns = mask;
+            renderer_.SetDetailsColumns(mask);
+        };
+        host.media = [&](app::MediaViews next) {
+            columns_.media_columns = true;
+            columns_.media_views = std::move(next);
+            media_.Reset();
+        };
+        host.reset_widths = [&](int profile) {
+            if (profile) media_widths_[profile - 1] = {};
+            else {
+                columns_.details_column_order = kDetailsColumnOrderDefault;
+                renderer_.SetDetailsColumnOrder(columns_.details_column_order);
+            }
+        };
+        browser::TrackColumns(menu_, point, clicked, key, columns_, host);
+        RestoreMenuFocus(previous);
     }
 
     void ShowRowMenu(int index, POINT client) {
@@ -8571,7 +8633,12 @@ private:
     void MoveFocus(int direction) {
         const auto order = FocusOrder();
         const auto it = std::find(order.begin(), order.end(), focus_);
+        // The initial, non-destructive Back-to-edit action has no button
+        // in the compact conflict strip. Enter the visible cycle at either
+        // end of the conflict actions, without skipping Rename or Replace.
         int index = it == order.end() ? 0 : static_cast<int>(it - order.begin());
+        if (chrome_.overwrite_pending && focus_ == kPickOverwriteBack && it == order.end())
+            index = static_cast<int>(order.size()) - 1;
         index = (index + direction + static_cast<int>(order.size())) % static_cast<int>(order.size());
         const int next = order[static_cast<size_t>(index)];
         PickerProofFocus("tab-transition", focus_, next);
@@ -9204,8 +9271,17 @@ private:
             return;
         case R::ColumnDivider:
             if (double_click) {
-                std::array<float,4> search{};
-                renderer_.AutoFitColumnDivider(PaneBounds(),layout_settings_.column_widths,false,search,hit.index,vm_.pane.cloud_status_column);
+                const auto layout = renderer_.DetailsColumns(PaneBounds(), vm_.pane);
+                if (hit.index < 0 || hit.index >= layout.count - 1) return;
+                for (const int side : {hit.index, hit.index + 1}) {
+                    const auto kind = layout.kinds[side];
+                    const int slot = MainRenderer::ManualColumnSlot(kind, false);
+                    if (slot >= 0) layout_settings_.column_widths[slot] = 0;
+                    else if (const int profile = vm_.pane.media_columns) {
+                        const int field = MainRenderer::MediaColumnSlot(kind, profile);
+                        if (field >= 0) media_widths_[profile - 1][field] = 0;
+                    }
+                }
                 Relayout();
             } else {
                 column_resizing_=hit.index;
@@ -9526,14 +9602,15 @@ private:
             wcsncpy_s(result.validation_notice, chrome_.notice.c_str(), _TRUNCATE);
             result.strict_type_rejected = chrome_.notice == l10n::Get(l10n::StringId::TheSelectedFileDoesNotMatchTheFileType);
             result.muted_count = static_cast<unsigned>(vm_.pane.muted_indices.size());
-            result.dimensions_column = image_dimensions_.Active() && !vm_.pane.extension_columns.empty();
+            result.dimensions_column = (media_.DimensionsOnly() && !vm_.pane.extension_columns.empty()) ||
+                vm_.pane.media_columns == static_cast<int>(app::media::Kind::Photo);
             wcsncpy_s(result.format_tooltip, vm_.tooltip_text.c_str(), _TRUNCATE);
             wcsncpy_s(result.format_note, chrome_.format_note.c_str(), _TRUNCATE);
             wcsncpy_s(result.format_static_text, chrome_.format_static_text.c_str(), _TRUNCATE);
             result.format_note_rect = rect(chrome_layout_.format_note);
             result.display_count = static_cast<unsigned>(std::min<size_t>(entries_.size(), 32));
             for (unsigned i = 0; i < result.display_count; ++i) {
-                wcsncpy_s(result.dimensions[i], image_dimensions_.Cell(static_cast<int>(i)).c_str(), _TRUNCATE);
+                wcsncpy_s(result.dimensions[i], media_.Cell(static_cast<int>(i)).c_str(), _TRUNCATE);
                 result.muted_rows[i] = vm_.pane.muted_indices.contains(static_cast<int>(i));
                 wcsncpy_s(result.raw_names[i], entries_[i].name.c_str(), _TRUNCATE);
                 if (vm_.pane.row_cache) {
@@ -9738,20 +9815,43 @@ private:
             if (!GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) ||
                 !GetEnvironmentVariableW(L"PULSE_TEST_PICKER_CLIENT_PERF", nullptr, 0)) return FALSE;
             if (waiting_ || !allow_multiselect_ || entries_.size() < 512 || !compositor_.Dc()) return 2;
-            ScrollPaneTo(0.0f);
-            ScrollPaneXTo(0.0f);
-            SyncVm();
+            if (!client_perf_hover_done_) {
+                ScrollPaneTo(0.0f);
+                ScrollPaneXTo(0.0f);
+                SyncVm();
+            }
             const auto row = renderer_.ItemRectInPane(vm_.pane, PaneBounds(), 0);
             const int x = static_cast<int>((row.left + row.right) * 0.5f);
             const int y = static_cast<int>((row.top + row.bottom) * 0.5f);
-            if (HitAt(static_cast<float>(x), static_cast<float>(y), true).main.index != 0) return FALSE;
-            SendMessageW(hwnd_, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+            if (!client_perf_hover_done_) {
+                if (HitAt(static_cast<float>(x), static_cast<float>(y), true).main.index != 0) return FALSE;
+                SendMessageW(hwnd_, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+                client_perf_probing_ = true;
+                client_perf_syncs_ = 0;
+                client_perf_count_visits_ = 0;
+                for (unsigned i = 0; i < 256; ++i)
+                    SendMessageW(hwnd_, WM_MOUSEMOVE, 0, MAKELPARAM(x + (i % 3), y));
+                DismissHover();
+                client_perf_probing_ = false;
+                client_perf_hover_done_ = true;
+                std::fprintf(stderr, "[picker-client] hover full_sync=%u visits=%zu\n",
+                    client_perf_syncs_, client_perf_count_visits_);
+                if (client_perf_syncs_ || client_perf_count_visits_) return FALSE;
+                // Require a clean window from the normal message loop, in
+                // addition to validating client and non-client paint below.
+                return 2;
+            }
+            if (GetUpdateRect(hwnd_, nullptr, FALSE)) return 2;
+            const BOOL validated = RedrawWindow(hwnd_, nullptr, nullptr,
+                RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME | RDW_INVALIDATE) &&
+                RedrawWindow(hwnd_, nullptr, nullptr,
+                    RDW_VALIDATE | RDW_NOFRAME | RDW_NOINTERNALPAINT | RDW_NOERASE | RDW_ALLCHILDREN);
+            RECT pending{};
+            const BOOL dirty_before = GetUpdateRect(hwnd_, &pending, FALSE);
+            if (dirty_before) std::fprintf(stderr, "[picker-client] prior damage %ld,%ld-%ld,%ld\n",
+                pending.left, pending.top, pending.right, pending.bottom);
             client_perf_probing_ = true;
-            client_perf_syncs_ = client_perf_count_visits_ = 0;
-            for (unsigned i = 0; i < 256; ++i)
-                SendMessageW(hwnd_, WM_MOUSEMOVE, 0, MAKELPARAM(x + (i % 3), y));
-            DismissHover();
-            ValidateRect(hwnd_, nullptr);
+            client_perf_redraws_ = 0;
             POINT wheel{x, y};
             ClientToScreen(hwnd_, &wheel);
             const auto delta = MAKEWPARAM(0, WHEEL_DELTA);
@@ -9762,10 +9862,13 @@ private:
             const auto previous_y = scroll_, previous_x = scroll_x_;
             SendMessageW(hwnd_, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), MAKELPARAM(wheel.x, wheel.y));
             const bool moved = previous_y != scroll_ || previous_x != scroll_x_;
+            std::fprintf(stderr, "[picker-client] validated=%d dirty_before=%d invalidations=%u y_before=%f y_after=%f\n",
+                validated, dirty_before, client_perf_redraws_, previous_y, scroll_);
             std::fprintf(stderr, "[picker-client] rows=%zu motions=256 edge_wheels=32 full_sync=%u visits=%zu redraw=%d moved=%d\n",
                 entries_.size(), client_perf_syncs_, client_perf_count_visits_, repainted, moved);
             std::fflush(stderr);
-            return !client_perf_syncs_ && !client_perf_count_visits_ && !repainted && moved;
+            return validated && !dirty_before && !client_perf_syncs_ && !client_perf_count_visits_ &&
+                   !client_perf_redraws_ && !repainted && moved;
         }
         case kPickerOleTestMessage: {
             auto* query = reinterpret_cast<PickerOleTestDrop*>(lparam);
@@ -9793,6 +9896,37 @@ private:
             auto* query = reinterpret_cast<PickerPlacesTestPoint*>(lparam);
             if (!query || waiting_ || !initial_show_allowed_) return FALSE;
             SyncVm();
+            if (query->kind == PickerPlacesTestPoint::Kind::Media) {
+                const auto& pane = vm_.pane;
+                query->profile = pane.media_columns;
+                query->fields = pane.media_layout.fields;
+                const auto layout = renderer_.DetailsColumns(PaneBounds(), pane);
+                using K = MainRenderer::ColumnKind;
+                for (int i = 0; i < layout.count; ++i) {
+                    const auto kind = layout.kinds[i];
+                    if (!MainRenderer::IsMediaColumn(kind)) continue;
+                    if (kind == K::MediaVertices || kind == K::MediaFaces) query->geometry_field = true;
+                    ++query->visible_fields;
+                    if (!query->clicked_field) {
+                        const float x = layout.DividerX(i - 1) + layout.widths[i] * 0.5f;
+                        const float y = renderer_.PaneListRect(pane, PaneBounds()).top - 8.0f * scale_;
+                        const auto hit = HitAt(x, y, true).main;
+                        const int slot = MainRenderer::MediaColumnSlot(kind, pane.media_columns);
+                        if (slot >= 0 && hit.region == HitTestResult::ColumnHeader && hit.sub_index == static_cast<int>(kind)) {
+                            query->point = {static_cast<LONG>(x), static_cast<LONG>(y)};
+                            query->clicked_field = 1u << slot;
+                        }
+                    }
+                    if (!pane.media_cell) continue;
+                    for (int row = 0; row < (std::min)(static_cast<int>(entries_.size()), 16); ++row) {
+                        if (!pane.media_cell(row, MainRenderer::MediaSortColumn(kind)).empty()) {
+                            ++query->populated_fields;
+                            break;
+                        }
+                    }
+                }
+                return TRUE;
+            }
             if (query->kind == PickerPlacesTestPoint::Kind::Row) {
                 for (size_t i = 0; i < entries_.size(); ++i) if (query->path && SamePickerPath(entries_[i].path, query->path)) {
                     const auto cell = renderer_.ItemRectInPane(vm_.pane, PaneBounds(), static_cast<int>(i));
@@ -9883,7 +10017,7 @@ private:
             menu_.SetTheme(dark_, accent_);
             Relayout();
             SetTimer(hwnd_, kSharedPlacesTimer, 1000, nullptr);
-            SetTimer(hwnd_, kImageDimensionsTimer, 250, nullptr);
+            SetTimer(hwnd_, kMediaColumnsTimer, 250, nullptr);
             if (spec_.poll_jump_context) SetTimer(hwnd_, kJumpContextTimer, 100, nullptr);
             if (mode_ == PickerMode::Save) SetTimer(hwnd_, kSaveDraftTimer, 100, nullptr);
             RegisterPickerDrop();
@@ -10098,6 +10232,7 @@ private:
             }
             SyncVm();
             request->ready = !waiting_ && !entries_.empty();
+            request->directory_ready = !waiting_ && snapshot_ && error_.empty();
             request->current = current_;
             request->selected_paths = OperationPaths();
             request->rename_edit = !rename_path_.empty() && rename_edit_ && IsWindowVisible(rename_edit_) ? rename_edit_ : nullptr;
@@ -10255,7 +10390,11 @@ private:
             if (wparam == kCutClipboardTimer) { PollCutClipboard(); return 0; }
             if (search_due_ && wparam != kSearchTimer && GetTickCount64() >= search_due_) ApplySearchNow();
             if (wparam == kBandizipReloadTimer) { ConsumeBandizipReload(true); return 0; }
-            if (wparam == kImageDimensionsTimer) { if (image_dimensions_.Changed()) Invalidate(); return 0; }
+            if (wparam == kMediaColumnsTimer) {
+                if (pending_drives_.valid()) AcceptSidebarDrives();
+                RefreshMediaRows();
+                return 0;
+            }
             if (wparam == kHoverTimer) { HoverTick(); return 0; }
             if (wparam == kCommonForgetTimer) { CommitCommonForget(); Relayout(); Invalidate(); return 0; }
             if (wparam == kSharedPlacesTimer) { RefreshSharedPlaces(); return 0; }
@@ -10598,7 +10737,7 @@ private:
                 else if (hit.main.path.starts_with(kCommonUndoToken) || hit.main.path.starts_with(kShowHiddenGroupsToken)) {}
                 else ShowSidebarMenu(hit.main.region==HitTestResult::SidebarItem || hit.main.region==HitTestResult::SidebarItemExpand ? hit.main.path : std::wstring(),point);
             } else if (hit.main.region == HitTestResult::ColumnHeader || hit.main.region == HitTestResult::ColumnDivider) {
-                ShowColumnMenu(point);
+                ShowColumnMenu(point, hit.main.region == HitTestResult::ColumnHeader ? hit.main.sub_index : -1);
             } else if (hit.main.region == HitTestResult::BreadcrumbSegment || hit.main.region == HitTestResult::AddressBar) {
                 ShowAddressMenu(hit.main.region == HitTestResult::BreadcrumbSegment ? hit.main.path : current_, point);
             } else if (hit.main.region == HitTestResult::Row && hit.main.index >= 0) {
@@ -10823,8 +10962,8 @@ private:
     int checkable_count_cache_ = -1;
     std::weak_ptr<const void> checkable_snapshot_, checkable_tree_;
 #ifdef PULSE_WITH_TEST_HOOKS
-    bool client_perf_probing_ = false;
-    unsigned client_perf_syncs_ = 0;
+    bool client_perf_probing_ = false, client_perf_hover_done_ = false;
+    unsigned client_perf_syncs_ = 0, client_perf_redraws_ = 0;
     size_t client_perf_count_visits_ = 0;
 #endif
     FluentMenu menu_;
@@ -10878,7 +11017,9 @@ private:
     uint64_t opened_at_ = 0;              // this dialog's start: next time's 新文件 boundary
     uint32_t picker_flags_ = 0, saved_flags_ = 0;  // picker_layout::kFlag*, per program and mode
     std::vector<std::wstring> saved_format_patterns_;
-    PickerImageDimensions image_dimensions_;
+    app::BrowserColumnPrefs columns_;
+    PickerBrowserMedia media_;
+    std::array<MediaWidths, kMediaProfileCount> media_widths_{};
     PickerListOrder snapshot_order_;   // the order snapshot_ was read in
     std::map<std::wstring, PickerListOrder> order_overrides_;  // chosen here, per folder, until close
     int default_group_by_ = 0;         // without the main window's order
@@ -10897,6 +11038,7 @@ private:
     std::vector<PickerPlace> standard_places_;     // 此电脑's everyday folders (RefreshKnownPlaces)
     std::vector<PickerPlace> quick_access_icons_;  // main-window icons of pinned known folders
     std::vector<SidebarItem> drives_;
+    std::future<std::vector<SidebarItem>> pending_drives_;
     bool collapsed_[kGroupCloud] = {};
     std::unordered_set<std::wstring> folded_favorite_groups_;
     std::future<picker_places::Snapshot> saved_places_;

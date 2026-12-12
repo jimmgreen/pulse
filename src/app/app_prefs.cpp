@@ -2,6 +2,7 @@
 #include "../common/app_runtime_paths.h"
 // app_prefs.cpp — Persist general settings; sync 开机自启 with the Run key.
 #include "app_prefs.h"
+#include "browser_column_prefs.h"
 #include "ui_layout.h"
 #include "status_items.h"
 #include "blank_pane_click.h"
@@ -831,15 +832,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     folder_card_fan = pulse::json::ExtractBool(json, L"folder_card_fan", true);
     folder_card_glass = pulse::json::ExtractInt(json, L"folder_card_glass", 55);
     if (folder_card_glass < 0 || folder_card_glass > 100) folder_card_glass = 55;
-    media_columns = pulse::json::ExtractBool(json, L"media_columns", true);
-    media_views = {};
-    for (size_t i = 0; i < media_views.profiles.size(); ++i) {
-        const auto key = L"media_fields_" + std::to_wstring(i + 1);
-        const int value = pulse::json::ExtractInt(json, key.c_str(), static_cast<int>(ui::kDefaultMediaMasks[i]));
-        media_views.profiles[i].common.fields = value < 0 ? ui::kDefaultMediaMasks[i] : static_cast<uint32_t>(value) & ui::kAllowedMediaMasks[i];
-    }
-    for (const auto& record : pulse::json::ExtractStringArray(json, L"media_views"))
-        media_views.LoadRecord(record);
+    ReadBrowserMediaPrefs(json, media_columns, media_views);
     list_mtime_hint = std::clamp(pulse::json::ExtractInt(json, L"list_mtime_hint", 1), 0, 3);
     list_mtime_range = ui::ClampMtimeRange(pulse::json::ExtractInt(json, L"list_mtime_range", 7));
     list_mtime_palette = std::clamp(pulse::json::ExtractInt(json, L"list_mtime_palette", 0), 0, ui::kMtimePaletteCount - 1);

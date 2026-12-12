@@ -9,10 +9,10 @@
 #include <cwchar>
 
 namespace pulse::picker_places {
-struct Entry { std::wstring path, label; bool open = false, pinned = false; };
-struct Workspace { std::wstring root, name; uint32_t color_rgb = 0; };
-struct StarredItem { std::wstring path; uint32_t kind = 0; std::wstring group; };
-struct StarredGroup { std::wstring id, name; };
+struct Entry { std::wstring path, label; bool open = false, pinned = false; bool operator==(const Entry&) const = default; };
+struct Workspace { std::wstring root, name; uint32_t color_rgb = 0; bool operator==(const Workspace&) const = default; };
+struct StarredItem { std::wstring path; uint32_t kind = 0; std::wstring group; bool operator==(const StarredItem&) const = default; };
+struct StarredGroup { std::wstring id, name; bool operator==(const StarredGroup&) const = default; };
 struct SelectedItem {
     std::wstring path;
     bool is_directory = false;
@@ -57,6 +57,9 @@ struct Snapshot {
     bool save_followup_available = false;
     bool auto_jump = false, remember = false, pinyin = false, index = false;
     std::wstring archive_worker;
+    std::vector<Entry> quick_access;
+    bool quick_access_available = false;
+    bool operator==(const Snapshot&) const = default;
 };
 void PublishArchiveRuntime(const Snapshot& snapshot);
 void ReadArchiveRuntime(Snapshot& snapshot);
@@ -151,6 +154,10 @@ inline void PublishRows(Writer& writer, const std::wstring& current, const std::
 }
 // A separate list keeps v1 pins and v2/v3 places byte-compatible with older
 // picker hosts. Its rows never displace user favorites or network locations.
+inline std::wstring QuickAccessName() {
+    const auto base = Name();
+    return base.empty() ? base : base + L".pins.1";
+}
 inline std::wstring CloudName() {
     const auto base = Name();
     return base.empty() ? base : base + L".cloud.1";
@@ -165,12 +172,19 @@ inline void Publish(const Snapshot& snapshot) {
     PublishSaveCapability(snapshot);
     static detail::Writer writer;
     detail::PublishRows(writer, snapshot.current, snapshot.folders);
+    static std::unique_ptr<detail::Writer> pins;
+    if (!snapshot.quick_access_available) pins.reset();
+    else {
+        if (!pins) pins = std::make_unique<detail::Writer>(detail::QuickAccessName());
+        detail::PublishRows(*pins, {}, snapshot.quick_access);
+    }
     static std::unique_ptr<detail::Writer> cloud;
     if (!cloud && !snapshot.cloud.empty()) cloud = std::make_unique<detail::Writer>(detail::CloudName());
     if (cloud) detail::PublishRows(*cloud, {}, snapshot.cloud);
 }
 namespace detail {
-inline Snapshot ReadMapping(const std::wstring& name, DWORD publisher = 0) {
+inline Snapshot ReadMapping(const std::wstring& name, DWORD publisher = 0, bool* available = nullptr) {
+    if (available) *available = false;
     Snapshot result;
     if (name.empty()) return result;
     HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
@@ -191,6 +205,7 @@ inline Snapshot ReadMapping(const std::wstring& name, DWORD publisher = 0) {
     }
     CloseHandle(mapping);
     if (!copied || (publisher && p->pid != publisher) || !detail::Valid(*p)) return result;
+    if (available) *available = true;
     result.current.assign(p->current, p->current_length);
     for (DWORD i = 0; i < p->count; ++i) {
         const auto& r = p->rows[i];

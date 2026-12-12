@@ -289,6 +289,43 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 2) { std::cerr << "usage: pulse_picker_sort_alignment_test UNIQUE_FIXTURE_DIRECTORY\n"; return 2; }
     const std::filesystem::path root = std::filesystem::absolute(argv[1]);
     if (std::filesystem::exists(root)) { std::cerr << "fixture directory must not exist\n"; return 2; }
+    {
+        auto prefs = app::ParsePickerListOrderPrefs(
+            LR"({"media_columns":false,"media_fields_1":0,"details_column_order":"4,3,2,5,6,7"})");
+        Check(!prefs->columns.media_columns && prefs->columns.media_views.Get({}, 1).fields == 0,
+              "media opt-out and empty photo field selection survive dialog preference parsing");
+        app::AppPrefs source;
+        source.details_column_order = {4, 3, 2, 5, 6, 7};
+        source.media_views.Select(L"folder", 3);
+        const auto snapshot = app::PickerListOrderPrefsFromPrefs(source);
+        source.media_views.Select(L"folder", -1);
+        Check(snapshot->columns.media_views.Override(L"folder") == 3 &&
+              snapshot->columns.details_column_order == source.details_column_order,
+              "dialog column order and folder profile are independent of later main-window edits");
+
+        std::vector<fs::DirEntry> files(3);
+        files[0].name = L"alpha.mp3";
+        files[1].name = L"beta.mp3";
+        files[2].name = L"gamma.mp3";
+        std::vector<ui::PickerEntry> projection(3);
+        for (size_t i = 0; i < projection.size(); ++i) projection[i].source = i;
+        const auto keys = [](const std::wstring&, const std::vector<fs::DirEntry>& rows, ui::SortColumn,
+                             std::vector<app::MediaSortKey>& values) {
+            values.resize(rows.size());
+            values[0].known = values[2].known = true;
+            values[0].number = 12;
+            values[2].number = 3;
+        };
+        for (bool descending : {false, true}) {
+            ui::PickerListOrder order{};
+            order.column = static_cast<int>(ui::SortColumn::MediaTrack);
+            order.descending = descending;
+            app::OrderPickerEntries(projection, files, L"", order, keys);
+            Check(projection[0].source == (descending ? 0u : 2u) && projection[1].source == (descending ? 2u : 0u) &&
+                  projection[2].source == 1, descending ? "numeric media sort descending, unknown last" :
+                                                          "numeric media sort ascending, unknown last");
+        }
+    }
     Preferences();
     const auto rows = RealRows(root);
     DottedFolders(root / L"dotted");

@@ -154,13 +154,7 @@ ScopedExtensionSortFolder::~ScopedExtensionSortFolder() {
 
 bool EntryLess(const fs::DirEntry& a, const fs::DirEntry& b,
                ui::SortColumn col, ui::SortDirection dir) {
-    if (const EntryGrouping* grouping = CurrentEntryGrouping()) {
-        GroupClock clock = grouping->clock;
-        clock.folders = CurrentFolderSortMode();
-        if (const int c = GroupCompare(a, b, grouping->by, clock, col, dir))
-            return c < 0;
-    }
-    return EntryLess(a, b, col, dir, CurrentFolderSortMode());
+    return EntryLessWithMedia(a, b, col, dir, nullptr, nullptr);
 }
 
 namespace {
@@ -284,6 +278,17 @@ bool Less(const fs::DirEntry& a, const fs::DirEntry& b, ui::SortColumn col,
 }
 
 } // namespace
+
+bool EntryLessWithMedia(const fs::DirEntry& a, const fs::DirEntry& b,
+               ui::SortColumn col, ui::SortDirection dir, const MediaSortKey* ma, const MediaSortKey* mb) {
+    if (const EntryGrouping* grouping = CurrentEntryGrouping()) {
+        GroupClock clock = grouping->clock;
+        clock.folders = CurrentFolderSortMode();
+        if (const int c = GroupCompare(a, b, grouping->by, clock, col, dir))
+            return c < 0;
+    }
+    return Less(a, b, col, dir, CurrentFolderSortMode(), nullptr, nullptr, nullptr, nullptr, ma, mb);
+}
 
 bool EntryLess(const fs::DirEntry& a, const fs::DirEntry& b,
                ui::SortColumn col, ui::SortDirection dir, FolderSortMode folders) {

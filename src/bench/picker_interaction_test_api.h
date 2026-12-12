@@ -15,6 +15,7 @@ struct PickerInteractionTest {
     bool ctrl = false, shift = false;
     bool folder = false;
     bool ready = false, visible = false, listing_ready = false;
+    bool directory_ready = false;  // Includes an empty, successfully loaded directory.
     int mode = 0;
     float dip = 0;
     POINT item{}, screen_item{}, blank{};
