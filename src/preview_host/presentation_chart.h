@@ -237,6 +237,8 @@ struct Scale {
 
 struct DataLabel {
     bool value = false, category = false, percent = false;
+    bool share = false, outside = false;
+    int percent_digits = -1;
 
     void Apply(const Node& options) {
         const auto on = [](const Node& flag) {
@@ -244,8 +246,19 @@ struct DataLabel {
         };
         if (options[L"showVal"]) value = on(options[L"showVal"]);
         if (options[L"showCatName"]) category = on(options[L"showCatName"]);
-        if (options[L"numFmt"]) percent = options[L"numFmt"].value.find(L'%') != std::wstring::npos;
-        if ((options[L"delete"] && on(options[L"delete"])) || options[L"tx"]) value = category = false;
+        if (options[L"showPercent"]) share = on(options[L"showPercent"]);
+        if (options[L"dLblPos"]) outside = options[L"dLblPos"].value == L"outEnd";
+        if (options[L"numFmt"]) {
+            const auto& code = options[L"numFmt"].value;
+            const size_t sign = code.find(L'%');
+            percent = sign != std::wstring::npos;
+            percent_digits = -1;
+            if (percent) {
+                const size_t dot = code.find(L'.');
+                percent_digits = dot < sign ? static_cast<int>((std::min)(sign - dot - 1, size_t{3})) : 0;
+            }
+        }
+        if ((options[L"delete"] && on(options[L"delete"])) || options[L"tx"]) value = category = share = false;
     }
 };
 
@@ -270,13 +283,14 @@ struct Model {
     bool dual = false, span_gaps = false, reverse_categories = false;
     bool labels_top = false, labels_right = false;
     double sum = 0;
-    size_t first_angle = 0, bars = 0;
+    size_t first_angle = 0, hole_size = 0, bars = 0;
+    bool vary_colors = true;
 
     uint32_t PointColor(size_t index) const {
         const auto& first = series.front();
         const auto found = first.point_colors.find(index);
         if (found != first.point_colors.end()) return found->second;
-        return index == 0 ? first.color : kPalette[index % std::size(kPalette)];
+        return (!vary_colors || index == 0) ? first.color : kPalette[index % std::size(kPalette)];
     }
 };
 
@@ -505,8 +519,18 @@ inline bool Parse(const Tree& tree, Model& model, auto read_color) {
         } else if (item.name == L"lineChart" && !lines) {
             if (!grouping.empty() && grouping != L"standard") return false;
             lines = &item;
-        } else if (item.name == L"pieChart" && !pie) {
+        } else if ((item.name == L"pieChart" || item.name == L"doughnutChart") && !pie) {
             if (item[L"firstSliceAng"] && !Index(item[L"firstSliceAng"].value, model.first_angle, 360)) return false;
+            if (item.name == L"doughnutChart") {
+                model.hole_size = 50;
+                if (item[L"holeSize"]) {
+                    auto size = item[L"holeSize"].value;
+                    if (size.ends_with(L'%')) size.pop_back();
+                    if (!Index(size, model.hole_size, 90) || model.hole_size < 10) return false;
+                }
+            }
+            const auto& vary = item[L"varyColors"].value;
+            model.vary_colors = vary != L"0" && vary != L"false";
             pie = &item;
         } else return false;
     }
@@ -559,6 +583,30 @@ inline std::wstring TickText(double value) {
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::general, 4);
     std::wstring text;
     for (const char* c = buffer; c != result.ptr; ++c) text.push_back(static_cast<wchar_t>(*c));
+    return text;
+}
+
+inline std::wstring PieCaption(const DataLabel& label, const std::wstring& category, double value, double sum,
+                               bool narrow) {
+    std::wstring text = label.category ? category : std::wstring{};
+    if (!label.value && !label.share) return text;
+    if (!text.empty()) text.push_back(L'\n');
+    const auto percentage = [&](double fraction) {
+        if (label.percent_digits < 0) return TickText(fraction * 100) + L"%";
+        char buffer[48];
+        const auto result = std::to_chars(buffer, buffer + sizeof(buffer), fraction * 100,
+                                          std::chars_format::fixed, label.percent_digits);
+        if (result.ec != std::errc{}) return TickText(fraction * 100) + L"%";
+        std::wstring digits;
+        for (const char* c = buffer; c != result.ptr; ++c) digits.push_back(static_cast<wchar_t>(*c));
+        return digits + L"%";
+    };
+    if (label.value) text += label.percent && !label.share ? percentage(value) : TickText(value);
+    if (label.share) {
+        if (label.value) text += narrow ? L"\n" : L" (";
+        text += percentage(value / sum);
+        if (label.value && !narrow) text.push_back(L')');
+    }
     return text;
 }
 
@@ -624,37 +672,150 @@ class Painter {
         else area.bottom -= extent;
     }
 
-    bool Pie(const Model& m, const D2D1_RECT_F& box) const {
-        auto center = D2D1::Point2F((box.left + box.right) / 2, (box.top + box.bottom) / 2);
-        const float radius = (std::min)(box.right - box.left, box.bottom - box.top) * 0.47f;
+    bool Pie(IDWriteFactory* dw, const Model& m, const D2D1_RECT_F& box) const {
+        const auto center = D2D1::Point2F((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+        const float width = box.right - box.left, height = box.bottom - box.top;
+        const float hole = static_cast<float>(m.hole_size) / 100.0f;
+        float radius = (std::min)(width, height) * 0.47f;
         constexpr double tau = 6.283185307179586;
-        double angle = (static_cast<double>(m.first_angle) / 360.0 - 0.25) * tau;
-        const auto point = [&](double a) {
-            return D2D1::Point2F(center.x + radius * static_cast<float>(std::cos(a)),
-                                  center.y + radius * static_cast<float>(std::sin(a)));
+        const double start = (static_cast<double>(m.first_angle) / 360.0 - 0.25) * tau;
+        const auto& series = m.series.front();
+        struct SliceLabel {
+            std::wstring text;
+            float x, y, width, height, clearance;
+            double share;
+            uint32_t color;
+            bool external;
+        };
+        std::vector<SliceLabel> labels;
+        const float middle = hole > 0 ? (1 + hole) * 0.5f : 0.59f;
+        auto fits = [&](const SliceLabel& label) {
+            // A disk enclosing the text must fit between the two radii and
+            // the bounding rays. Adjacent slices can then never share text.
+            const float reach = 0.5f * std::hypot(label.width, label.height);
+            return !label.external && reach <= radius * label.clearance;
+        };
+
+        double angle = start;
+        float rail = 0;
+        bool needs_rails = false;
+        for (size_t i = 0; i < m.categories.size() && labels.size() < 256; ++i) {
+            if (IsCurrentRequestCancelled()) return false;
+            const double value = series.values[i];
+            if (!(value > 0)) continue;
+            const double share = value / m.sum;
+            const double mid = angle + share * tau / 2;
+            angle += share * tau;
+            const auto point = series.point_labels.find(i);
+            const auto& options = point == series.point_labels.end() ? series.label : point->second;
+            if (!options.category && !options.value && !options.share) continue;
+            auto text = PieCaption(options, m.categories[i], value, m.sum, width < 30 * font);
+            if (text.empty()) continue;
+            ComPtr<IDWriteTextLayout> layout;
+            DWRITE_TEXT_METRICS metrics{};
+            if (FAILED(dw->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), normal.Get(),
+                                            width, height, &layout)) || FAILED(layout->GetMetrics(&metrics))) continue;
+            const float angular = share >= 0.5 ? middle : middle * static_cast<float>(std::sin(share * tau / 2));
+            const float clearance = (std::min)({1 - middle, middle - hole, angular});
+            labels.push_back({std::move(text), static_cast<float>(std::cos(mid)), static_cast<float>(std::sin(mid)),
+                              metrics.width + 0.5f * font, metrics.height + 0.3f * font, clearance, share,
+                              m.PointColor(i), options.outside});
+            if (!fits(labels.back())) needs_rails = true;
+            rail = (std::max)(rail, labels.back().width + 1.6f * font);
+        }
+        if (needs_rails) radius = (std::min)(radius, width / 2 - (std::min)(rail, width * 0.27f));
+        const float inner = radius * hole;
+        const auto point_at = [&](double a, float r) {
+            return D2D1::Point2F(center.x + r * static_cast<float>(std::cos(a)),
+                                  center.y + r * static_cast<float>(std::sin(a)));
         };
         ComPtr<ID2D1Factory> factory;
         rt->GetFactory(&factory);
+        angle = start;
         for (size_t i = 0; i < m.categories.size(); ++i) {
             if (IsCurrentRequestCancelled()) return false;
-            const double value = m.series[0].values[i];
+            const double value = series.values[i];
             if (!(value > 0)) continue;
             const double fraction = value / m.sum;
             if (fraction >= 1.0) {
-                rt->FillEllipse(D2D1::Ellipse(center, radius, radius), Ink(m.PointColor(i)));
-                return true;
+                if (inner > 0) {
+                    const float mid = (radius + inner) / 2;
+                    rt->DrawEllipse(D2D1::Ellipse(center, mid, mid), Ink(m.PointColor(i)), radius - inner);
+                } else rt->FillEllipse(D2D1::Ellipse(center, radius, radius), Ink(m.PointColor(i)));
+                break;
             }
             ComPtr<ID2D1PathGeometry> path;
             ComPtr<ID2D1GeometrySink> sink;
             if (FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return false;
-            sink->BeginFigure(center, D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddLine(point(angle));
-            angle += tau * fraction;
-            sink->AddArc(D2D1::ArcSegment(point(angle), D2D1::SizeF(radius, radius), 0,
-                D2D1_SWEEP_DIRECTION_CLOCKWISE, fraction > 0.5 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+            const auto arc = fraction > 0.5 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL;
+            const double end = angle + tau * fraction;
+            sink->BeginFigure(point_at(angle, inner), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(point_at(angle, radius));
+            sink->AddArc(D2D1::ArcSegment(point_at(end, radius), D2D1::SizeF(radius, radius), 0,
+                                          D2D1_SWEEP_DIRECTION_CLOCKWISE, arc));
+            if (inner > 0) {
+                sink->AddLine(point_at(end, inner));
+                sink->AddArc(D2D1::ArcSegment(point_at(angle, inner), D2D1::SizeF(inner, inner), 0,
+                                              D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, arc));
+            }
             sink->EndFigure(D2D1_FIGURE_END_CLOSED);
             if (FAILED(sink->Close())) return false;
             rt->FillGeometry(path.Get(), Ink(m.PointColor(i)));
+            angle = end;
+        }
+
+        std::vector<const SliceLabel*> sides[2];
+        for (const auto& label : labels) {
+            if (!fits(label)) {
+                sides[label.x < 0 ? 0 : 1].push_back(&label);
+                continue;
+            }
+            const float x = center.x + middle * radius * label.x;
+            const float y = center.y + middle * radius * label.y;
+            const auto linear = [](uint32_t channel) {
+                const double v = (channel & 255u) / 255.0;
+                return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+            };
+            const double luminance = 0.2126 * linear(label.color >> 16) + 0.7152 * linear(label.color >> 8) +
+                                     0.0722 * linear(label.color);
+            Label(label.text, D2D1::RectF(x - label.width / 2, y - label.height / 2,
+                                         x + label.width / 2, y + label.height / 2),
+                  DWRITE_TEXT_ALIGNMENT_CENTER, false, luminance < 0.179 ? 0xFFFFFF : 0x000000);
+        }
+
+        // Keep text outside thin slices, preserving vertical order so the
+        // leaders never cross. Reserve space for the largest slices first.
+        for (size_t side = 0; side < 2; ++side) {
+            auto& items = sides[side];
+            std::stable_sort(items.begin(), items.end(), [](auto a, auto b) { return a->share > b->share; });
+            float remaining = 0;
+            size_t kept = 0;
+            for (const auto* item : items) {
+                if (remaining + item->height > height) continue;
+                remaining += item->height;
+                items[kept++] = item;
+            }
+            items.resize(kept);
+            std::sort(items.begin(), items.end(), [](auto a, auto b) { return a->y < b->y; });
+            float cursor = box.top;
+            const float sign = side ? 1.0f : -1.0f;
+            const float bend = center.x + sign * (radius + 0.3f * font);
+            const float edge = bend + sign * 0.9f * font;
+            for (const auto* label : items) {
+                if (IsCurrentRequestCancelled()) return false;
+                const float y = center.y + radius * label->y;
+                const float limit = (std::max)(cursor, box.bottom - remaining);
+                const float top = (std::clamp)(y - label->height / 2, cursor, limit);
+                const auto joint = D2D1::Point2F(bend, y);
+                const auto end = D2D1::Point2F(edge, top + label->height / 2);
+                rt->DrawLine(D2D1::Point2F(center.x + radius * label->x, y), joint, Ink(0x788698), font * 0.07f);
+                rt->DrawLine(joint, end, Ink(0x788698), font * 0.07f);
+                cursor = top + label->height;
+                remaining -= label->height;
+                const float at = edge + sign * 0.25f * font;
+                Label(label->text, D2D1::RectF(side ? at : box.left, top, side ? box.right : at, cursor),
+                      side ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_TRAILING);
+            }
         }
         return true;
     }
@@ -904,7 +1065,7 @@ public:
             box.top += 2.2f * font;
         }
         if (!model.legend.empty()) Legend(model, box);
-        const bool ok = model.kind == Kind::Pie ? Pie(model, box) : Cartesian(model, box);
+        const bool ok = model.kind == Kind::Pie ? Pie(dw, model, box) : Cartesian(model, box);
         rt->PopAxisAlignedClip();
         return ok;
     }

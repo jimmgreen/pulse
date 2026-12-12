@@ -1,4 +1,4 @@
-// XLSX numeric conditional formatting. Evaluate only rules for which the
+// XLSX conditional formatting. Evaluate only rules for which the
 // workbook supplied all the required input, never guess from a visible page.
 #pragma once
 
@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -53,9 +54,38 @@ struct Number {
     uint32_t row, col;
 };
 
+struct TextCell {
+    uint32_t row, col, offset, length;
+};
+
+// Fold Latin letters for matching without changing the display text or
+// locale. Chinese, punctuation and UTF-16 surrogate pairs pass through.
+inline wchar_t Fold(wchar_t ch) {
+    return ch >= L'a' && ch <= L'z' ? static_cast<wchar_t>(ch - L'a' + L'A') : ch;
+}
+
 struct NumberHistory {
     std::vector<Number> cells;
     bool complete = true;
+    std::vector<TextCell> labels;
+    std::wstring strings;
+    bool labels_complete = true;
+
+    void RecordText(size_t row, size_t col, std::wstring_view value) {
+        if (value.empty()) return;
+        if (labels.size() >= 131072 || value.size() > 2000 || strings.size() + value.size() > 2u * 1024u * 1024u) {
+            labels_complete = false;
+            return;
+        }
+        labels.push_back({static_cast<uint32_t>(row), static_cast<uint32_t>(col),
+                          static_cast<uint32_t>(strings.size()), static_cast<uint32_t>(value.size())});
+        for (const auto ch : value) strings += Fold(ch);
+    }
+
+    std::wstring_view Text(const TextCell& cell) const {
+        return std::wstring_view(strings).substr(cell.offset, cell.length);
+    }
+
     void Record(size_t row, size_t col, double value) {
         if (cells.size() >= 262144) { complete = false; return; }
         cells.push_back({value, static_cast<uint32_t>(row), static_cast<uint32_t>(col)});
@@ -64,7 +94,8 @@ struct NumberHistory {
 
 struct Region {
     unsigned left = 0, top = 0, right = 0, bottom = 0;
-    bool Contains(const Number& cell) const {
+    template<class Cell>
+    bool Contains(const Cell& cell) const {
         return cell.row >= top && cell.row <= bottom && cell.col >= left && cell.col <= right;
     }
 };
@@ -119,12 +150,13 @@ struct Threshold {
     double value = 0;
 };
 
-// Parse only literal numbers, same-sheet A1 references, comparisons and
+// Parse only literal values, same-sheet A1 references, comparisons and
 // AND/OR. Nothing is handed to a spreadsheet engine or a script evaluator.
 struct Operand {
     double value = 0;
     unsigned row = 0, col = 0;
     bool ref = false, fixed_row = false, fixed_col = false;
+    std::optional<std::wstring> literal;
 
     bool Parse(std::string_view token) {
         if (const auto v = NumericLiteral(token)) { value = *v; return true; }
@@ -135,36 +167,75 @@ struct Operand {
         return true;
     }
 
-    std::optional<double> Resolve(const NumberHistory& history, const Region& anchor,
-                                  unsigned r, unsigned c) const {
-        if (!ref) return value;
+    template<class Cell>
+    const Cell* Lookup(const std::vector<Cell>& cells, const Region& anchor, unsigned r, unsigned c) const {
         const int y = static_cast<int>(row) + (fixed_row ? 0 : static_cast<int>(r) - static_cast<int>(anchor.top));
         const int x = static_cast<int>(col) + (fixed_col ? 0 : static_cast<int>(c) - static_cast<int>(anchor.left));
-        if (y < 0 || x < 0 || y >= 1048576 || x >= 16384) return {};
+        if (y < 0 || x < 0 || y >= 1048576 || x >= 16384) return nullptr;
         const auto key = std::pair{static_cast<uint32_t>(y), static_cast<uint32_t>(x)};
-        const auto it = std::lower_bound(history.cells.begin(), history.cells.end(), key,
-            [](const Number& n, auto k) { return std::pair{n.row, n.col} < k; });
-        if (it == history.cells.end() || it->row != key.first || it->col != key.second) return {};
-        return it->value;
+        const auto it = std::lower_bound(cells.begin(), cells.end(), key,
+            [](const Cell& n, auto k) { return std::pair{n.row, n.col} < k; });
+        if (it == cells.end() || it->row != key.first || it->col != key.second) return nullptr;
+        return &*it;
+    }
+
+    std::optional<double> Resolve(const NumberHistory& history, const Region& anchor,
+                                  unsigned r, unsigned c) const {
+        if (literal) return {};
+        if (!ref) return value;
+        const auto* cell = Lookup(history.cells, anchor, r, c);
+        if (!cell) return {};
+        return cell->value;
+    }
+
+    std::optional<std::wstring_view> ResolveText(const NumberHistory& history, const Region& anchor,
+                                                 unsigned r, unsigned c) const {
+        if (literal) return std::wstring_view(*literal);
+        if (!ref) return {};
+        const auto* cell = Lookup(history.labels, anchor, r, c);
+        if (!cell) return {};
+        return history.Text(*cell);
     }
 };
 
-inline void Trim(std::string_view& text) {
-    const auto pos = text.find_first_not_of(" \t\r\n");
+inline void Trim(std::wstring_view& text) {
+    const auto pos = text.find_first_not_of(L" \t\r\n");
     text.remove_prefix(pos == text.npos ? text.size() : pos);
 }
 
-inline bool Take(std::string_view& text, std::string_view token) {
+inline bool Take(std::wstring_view& text, std::string_view token) {
     Trim(text);
-    if (!text.starts_with(token)) return false;
+    if (text.size() < token.size()) return false;
+    for (size_t i = 0; i < token.size(); ++i)
+        if (Fold(text[i]) != static_cast<wchar_t>(token[i])) return false;
     text.remove_prefix(token.size());
     return true;
 }
 
-inline bool ReadOperand(std::string_view& text, Operand& operand) {
+inline bool ReadOperand(std::wstring_view& text, Operand& operand) {
     Trim(text);
-    const auto token = text.substr(0, text.find_first_of(" \t\r\n<>=(),"));
-    if (!operand.Parse(token)) return false;
+    if (text.starts_with(L'"')) {
+        text.remove_prefix(1);
+        auto& value = operand.literal.emplace();
+        while (!text.empty()) {
+            const auto ch = text.front();
+            text.remove_prefix(1);
+            if (ch == L'"') {
+                if (!text.starts_with(L'"')) return true;
+                text.remove_prefix(1);  // Excel encodes a literal quote as "".
+            }
+            value += Fold(ch);
+        }
+        return false;
+    }
+    const auto token = text.substr(0, text.find_first_of(L" \t\r\n<>=(),"));
+    if (token.empty() || token.size() > 96) return false;
+    std::string ascii;
+    for (const auto ch : token) {
+        if (ch > 127) return false;
+        ascii += static_cast<char>(Fold(ch));
+    }
+    if (!operand.Parse(ascii)) return false;
     text.remove_prefix(token.size());
     return true;
 }
@@ -174,7 +245,7 @@ struct Predicate {
     Operand left, right;
     std::vector<Predicate> terms;
 
-    bool Parse(std::string_view& text, unsigned depth, unsigned& nodes) {
+    bool Parse(std::wstring_view& text, unsigned depth, unsigned& nodes) {
         if (depth > 6 || ++nodes > 32) return false;
         if (Take(text, "AND")) op = "AND";
         else if (Take(text, "OR")) op = "OR";
@@ -207,7 +278,13 @@ struct Predicate {
         }
         const auto a = left.Resolve(history, origin, row, col);
         const auto b = right.Resolve(history, origin, row, col);
-        if (!a || !b) return {};
+        if (!a || !b) {
+            if (a || b || (op != "=" && op != "<>")) return {};
+            const auto lhs = left.ResolveText(history, origin, row, col);
+            const auto rhs = right.ResolveText(history, origin, row, col);
+            if (!lhs || !rhs) return {};
+            return op == "=" ? *lhs == *rhs : *lhs != *rhs;
+        }
         if (op == "<>") return *a != *b;
         if (op == ">=") return *a >= *b;
         if (op == "<=") return *a <= *b;
@@ -229,43 +306,55 @@ struct Rule {
     unsigned nodes = 0, rank = 0;
     bool bottom = false, percent = false;
     std::vector<Operand> operands;
+    std::wstring needle;
+
+    bool TextFilter() const {
+        return type == "containsText" || type == "notContainsText" || type == "beginsWith" || type == "endsWith";
+    }
+
+    bool MatchesText(const TextCell& cell, const NumberHistory& history) const {
+        const auto value = history.Text(cell);
+        if (type == "beginsWith") return value.starts_with(needle);
+        if (type == "endsWith") return value.ends_with(needle);
+        if (type == "containsText" || type == "notContainsText")
+            return (value.find(needle) != value.npos) == (type == "containsText");
+        if (type != "cellIs" || (op != "equal" && op != "notEqual")) return false;
+        const auto other = operands.front().ResolveText(history, regions.front(), cell.row, cell.col);
+        return other && ((value == *other) == (op == "equal"));
+    }
 
     // A cached worksheet tail may be present before all rows are decoded.
     // Comparisons need only the rows they reference. Rankings, bars and
     // scales need every number in the entire range.
-    bool ReadyForRows(size_t rows) const {
-        if (!rows || regions.empty()) return false;
-        unsigned last = 0;
-        bool visible = false;
-        for (const auto& area : regions) {
-            if (area.top >= rows) continue;
-            visible = true;
-            last = (std::max)(last, (std::min)(area.bottom, static_cast<unsigned>(rows - 1)));
-        }
-        if (!visible) return true;
+    size_t ReadyRowCount(size_t rows) const {
+        if (!rows || regions.empty()) return 0;
+        if (TextFilter()) return rows;
         if (type != "cellIs" && type != "expression")
-            return std::all_of(regions.begin(), regions.end(), [rows](const Region& r) { return r.bottom < rows; });
-        const auto ready = [&](const Operand& value) {
-            if (!value.ref) return true;
-            return value.fixed_row ? value.row < rows : value.row + last < rows + regions.front().top;
+            return std::all_of(regions.begin(), regions.end(),
+                [rows](const Region& r) { return r.bottom < rows; }) ? rows : 0;
+        size_t ready = rows;
+        const auto constrain = [&](const Operand& value) {
+            if (!value.ref) return;
+            if (value.fixed_row) {
+                if (value.row >= rows) ready = 0;
+            } else if (value.row > regions.front().top) {
+                const size_t ahead = value.row - regions.front().top;
+                ready = (std::min)(ready, ahead < rows ? rows - ahead : 0);
+            }
         };
-        const auto test = [&](const auto& self, const Predicate& node) -> bool {
-            if (!ready(node.left) || !ready(node.right)) return false;
-            for (const auto& term : node.terms)
-                if (!self(self, term)) return false;
-            return true;
+        const auto visit = [&](const auto& self, const Predicate& node) -> void {
+            constrain(node.left);
+            constrain(node.right);
+            for (const auto& term : node.terms) self(self, term);
         };
-        return test(test, predicate) && std::all_of(operands.begin(), operands.end(), ready);
+        visit(visit, predicate);
+        for (const auto& operand : operands) constrain(operand);
+        return ready;
     }
 
     bool AddFormula(const std::wstring& formula) {
         if (formula.empty() || formula.size() > 1024) return false;
-        std::string ascii;
-        for (const auto ch : formula) {
-            if (ch > 127) return false;
-            ascii += static_cast<char>(ch >= L'a' && ch <= L'z' ? ch - L'a' + L'A' : ch);
-        }
-        std::string_view text(ascii);
+        std::wstring_view text(formula);
         Take(text, "=");
         if (type == "expression") {
             if (nodes || !predicate.Parse(text, 0, nodes)) return false;
@@ -317,13 +406,23 @@ std::vector<Rule> ReadRules(Reader& x, const std::vector<Differential>& dxfs, Co
             active = !x.self_closing();
             formula = false;
             const bool ranked = rule.type == "top10" || rule.type == "duplicateValues" || rule.type == "uniqueValues";
-            if (rule.type == "cellIs" || rule.type == "expression" || ranked) {
+            if (rule.type == "cellIs" || rule.type == "expression" || ranked || rule.TextFilter()) {
                 rule.op = x.Attr("operator");
                 const auto id = parse(x.Attr("dxfId"));
                 if (x.Attr("dxfId").empty() || id >= dxfs.size()) active = false;
                 else {
                     rule.style = dxfs[id];
-                    if (ranked) {
+                    if (rule.TextFilter()) {
+                        // Excel also writes a SEARCH/LEFT/RIGHT helper formula.
+                        // The text attribute is sufficient and cannot execute anything.
+                        const auto value = x.Attr("text");
+                        if (!value.empty() && value.size() <= 4096) {
+                            rule.needle = Reader::Unescape(Reader::Utf8(value));
+                            for (auto& ch : rule.needle) ch = Fold(ch);
+                            if (!rule.needle.empty()) rules.push_back(std::move(rule));
+                        }
+                        active = false;
+                    } else if (ranked) {
                         rule.rank = parse(x.Attr("rank"));
                         rule.bottom = x.Attr("bottom") == "1" || x.Attr("bottom") == "true";
                         rule.percent = x.Attr("percent") == "1" || x.Attr("percent") == "true";
@@ -396,25 +495,56 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
     };
     std::map<std::pair<uint32_t, uint32_t>, Effect> applied;
     const size_t max_cells = (std::min)(budget / 64, size_t{32768});
-    const auto by_position = [](const Number& a, const Number& b) {
+    const auto by_position = [](const auto& a, const auto& b) {
         return std::pair{a.row, a.col} < std::pair{b.row, b.col};
     };
     if (!std::is_sorted(history.cells.begin(), history.cells.end(), by_position))
         std::sort(history.cells.begin(), history.cells.end(), by_position);
+    if (!std::is_sorted(history.labels.begin(), history.labels.end(), by_position))
+        std::sort(history.labels.begin(), history.labels.end(), by_position);
     const auto decorate = [](Effect& effect, const Rule& rule) {
         if (!effect.fill) effect.fill = rule.style.fill;
         if (!effect.ink) effect.ink = rule.style.ink;
         effect.bold |= rule.style.bold;
         effect.stopped = rule.stop;
     };
+    // Only the initial streamed page needs a mask (1000 rows x 256 columns).
+    // A match still contributes to a ranking or scale even if its own style
+    // must wait for a higher-priority condition, including stopIfTrue.
+    using ColumnMask = std::bitset<256>;
+    std::vector<ColumnMask> pending;
+    const auto deferred = [&](size_t row, size_t col) {
+        return !pending.empty() &&
+               (row >= pending.size() || col >= pending[row].size() || pending[row][col]);
+    };
     size_t work = 8u * 1024u * 1024u;
     for (const auto& rule : rules) {
         if (IsCurrentRequestCancelled() || !max_cells) break;
-        // Never let a lower-priority color win while an earlier rule or
-        // stopIfTrue decision still depends on an unread row.
-        if (partial && !rule.ReadyForRows(row_count)) break;
+        if (partial) {
+            const size_t ready = rule.ReadyRowCount(row_count);
+            if (ready < row_count) {
+                bool any_ready = false;
+                for (const auto& area : rule.regions) {
+                    if (area.left >= column_count || area.top >= row_count) continue;
+                    if (area.top < ready) any_ready = true;
+                    const size_t first = (std::max<size_t>)(area.top, ready);
+                    const size_t end = (std::min<size_t>)(area.bottom + 1u, row_count);
+                    if (first >= end) continue;
+                    if (end - first > work || IsCurrentRequestCancelled()) { work = 0; break; }
+                    work -= end - first;
+                    if (pending.empty()) pending.resize(row_count);
+                    ColumnMask all;
+                    all.set();
+                    const size_t right = (std::min<size_t>)(area.right + 1u, all.size());
+                    const auto columns = (all << area.left) & (all >> (all.size() - right));
+                    for (size_t r = first; r < end; ++r) pending[r] |= columns;
+                }
+                if (!work) break;
+                if (!any_ready) continue;
+            }
+        }
         if (rule.type == "expression") {
-            // A numeric predicate may format a text label or blank cell. Its
+            // A predicate may format a label or blank cell. Its
             // relative offsets originate at the first sqref area's top left.
             for (const auto& area : rule.regions) {
                 const size_t width = (std::min<size_t>)(column_count, area.right + 1u);
@@ -426,7 +556,8 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
                 for (unsigned r = area.top; r < height; ++r) {
                     if (IsCurrentRequestCancelled()) return {};
                     for (unsigned c = area.left; c < width; ++c) {
-                        if (!rule.predicate.Test(history, rule.regions.front(), r, c).value_or(false)) continue;
+                        if (deferred(r, c) ||
+                            !rule.predicate.Test(history, rule.regions.front(), r, c).value_or(false)) continue;
                         const auto key = std::pair{r, c};
                         if (applied.size() >= max_cells && !applied.contains(key)) continue;
                         auto& effect = applied[key];
@@ -437,6 +568,33 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
             if (!work) break;
             continue;
         }
+        const bool frequency = rule.type == "duplicateValues" || rule.type == "uniqueValues";
+        const bool text_compare = rule.type == "cellIs" &&
+                                  (rule.operands.front().literal || rule.operands.front().ref);
+        if (!history.labels.empty() && (rule.TextFilter() || text_compare || (frequency && history.labels_complete))) {
+            const size_t cost = history.labels.size() * rule.regions.size() + history.strings.size() / 16;
+            if (cost > work) break;
+            work -= cost;
+            std::vector<const TextCell*> hits;
+            std::map<std::wstring_view, unsigned> counts;
+            for (const auto& cell : history.labels) {
+                if (IsCurrentRequestCancelled()) return {};
+                if (!std::any_of(rule.regions.begin(), rule.regions.end(),
+                                 [&](const auto& area) { return area.Contains(cell); })) continue;
+                if (frequency) ++counts[history.Text(cell)];
+                else if (!rule.MatchesText(cell, history)) continue;
+                hits.push_back(&cell);
+            }
+            for (const auto* hit : hits) {
+                if (deferred(hit->row, hit->col)) continue;
+                if (frequency && ((counts[history.Text(*hit)] > 1) != (rule.type == "duplicateValues"))) continue;
+                const auto key = std::pair{hit->row, hit->col};
+                if (applied.size() >= max_cells && !applied.contains(key)) continue;
+                auto& effect = applied[key];
+                if (!effect.stopped) decorate(effect, rule);
+            }
+        }
+        if (rule.TextFilter()) continue;
         const bool relative = rule.type == "colorScale" || rule.type == "dataBar";
         const bool ranked = !relative && rule.type != "cellIs";
         if ((relative || ranked) && !history.complete) continue;
@@ -485,6 +643,7 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
         }
         for (const auto* hit : hits) {
             if (IsCurrentRequestCancelled()) return {};
+            if (deferred(hit->row, hit->col)) continue;
             if (ranked) {
                 if (rule.type == "top10") {
                     if (rule.bottom ? hit->value > cutoff : hit->value < cutoff) continue;

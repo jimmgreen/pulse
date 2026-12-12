@@ -1315,7 +1315,11 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
     size_t cut_pos = 0, row_start = 0, rows_seen = 0, start_attrs = 0;
     size_t row_chars = 0, content_chars = 0;
     const size_t base_row = s.next_abs_row;
-    size_t start_numbers = 0, cf_pos = std::string::npos;
+    size_t start_numbers = 0, start_labels = 0, start_strings = 0, cf_pos = std::string::npos;
+    bool labels_complete = true, keep_label = false;
+    // Text comparisons and duplicate highlights require a differential style.
+    // A plain workbook never allocates a text history.
+    const bool track_labels = !s.styles.dxfs.empty();
     std::string drawing_id;
     Row row;
     std::vector<uint16_t> row_formats;
@@ -1339,10 +1343,15 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
     unsigned formula_group = 0;
 
     auto store = [&] {
-        if (col >= kMaxColumns) { s.numbers.complete = false; truncated = true; return true; }
+        if (col >= kMaxColumns) {
+            s.numbers.complete = s.numbers.labels_complete = false;
+            truncated = true;
+            return true;
+        }
         std::wstring text;
         const std::vector<XlsxTextRun>* runs = nullptr;
         if (value.empty() && !formula.empty()) {
+            keep_label = false;
             text = L"=" + formula;
         } else if (type == CellType::Shared && !value.empty()) {
             unsigned idx = 0;
@@ -1375,6 +1384,7 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
             }
             if (std::isfinite(number)) s.numbers.Record(abs_row, col, number);
         }
+        if (keep_label) s.numbers.RecordText(abs_row, col, text);
         if (runs && !runs->empty())
             AppendTextRuns(row_runs, rel_row, col, std::wstring_view(text).substr(0, SafePrefix(text, kMaxCellChars)),
                            *runs, truncated);
@@ -1450,6 +1460,9 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
             formats.resize(mark);
             extras.cell_attrs.resize(start_attrs);
             s.numbers.cells.resize(start_numbers);
+            s.numbers.labels.resize(start_labels);
+            s.numbers.strings.resize(start_strings);
+            s.numbers.labels_complete = labels_complete;
             cut_pos = row_start;
             has_more = true;
             return false;
@@ -1531,6 +1544,9 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
                 row_chars = 0;
                 start_attrs = extras.cell_attrs.size();
                 start_numbers = s.numbers.cells.size();
+                start_labels = s.numbers.labels.size();
+                start_strings = s.numbers.strings.size();
+                labels_complete = s.numbers.labels_complete;
                 row.clear();
                 row_formats.clear();
                 row_runs.clear();
@@ -1548,6 +1564,8 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
                 type = t == "s" ? CellType::Shared : t == "b" ? CellType::Boolean :
                        (t == "str" || t == "inlineStr" || t == "d" || t == "e") ?
                        CellType::Text : CellType::Number;
+                keep_label = track_labels && (type == CellType::Shared ||
+                             (type == CellType::Text && t != "e" && t != "d"));
                 const auto xf = x.Attr("s");
                 style = !xf.empty() ? ToUnsigned(xf) :
                         row_style || col >= kMaxColumns ? row_style : s.column_styles[col];
@@ -1622,8 +1640,8 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
             }
         }
     }
-    // The rule XML follows sheetData. Evaluate against raw numbers across
-    // all delivered batches, never against the rounded display strings.
+    // The rule XML follows sheetData. Keep text and raw numbers distinct
+    // across batches so numeric formatting cannot change comparisons.
     const size_t used = required(rows.size(), s.columns, content_chars) + extras.merges.size() * 32;
     size_t remaining = payload_space > used ? payload_space - used : 0;
     if (first_batch && remaining) {

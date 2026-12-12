@@ -309,8 +309,13 @@ int wmain(int argc, wchar_t** argv) {
             images.SetDeviceContext(dc);
             images.SetNotifyWindow(window);
             view.SetNotifyWindow(window);
+            const auto started = std::chrono::steady_clock::now();
+            const auto elapsed = [&] {
+                return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+            };
             const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                 ipc::kPreviewRequestFlagRichText) && !first.response.status && view.SetPayload(first.text, path);
+            const double payload_ms = elapsed();
             check(ready && view.DocFormat() == L"pptx", "presentation opens with first canvas");
             WrlPtr<ID2D1Bitmap1> wide;
             if (FAILED(dc->CreateBitmap(D2D1::SizeU(2880, 1620), nullptr, 0, props, &wide))) return 2;
@@ -318,6 +323,7 @@ int wmain(int argc, wchar_t** argv) {
             const auto theme = ui::MakeTheme(false, ui::HexColor(0x0078d4));
             const auto deadline = GetTickCount64() + 20000;
             bool shown = false;
+            double base_ms = -1.0, probe_ms = 0.0;
             while (ready && GetTickCount64() < deadline) {
                 images.BeginFrame();
                 dc->BeginDraw();
@@ -327,13 +333,16 @@ int wmain(int argc, wchar_t** argv) {
                 if (FAILED(dc->EndDraw())) break;
                 if (ui::ThumbnailCacheTestAccess::Showing(view, hd.text)) { shown = true; break; }
                 if (const uint32_t edge = view.VisibleSlideRefinement()) {
+                    if (ui::ThumbnailCacheTestAccess::HasSheetImage(images)) base_ms = elapsed();
                     printf("request edge=%u\n", edge);
                     if (edge != 4096 || !host.Request(path, hd, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                         ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk,
                         preview::SlideCanvasToken(0, edge)) || hd.response.status) break;
                     pulse_test::Result decoded;
+                    const double decode_start = elapsed();
                     const bool got = host.Request(hd.text, decoded, MAXDWORD, edge, ipc::PreviewRequestKind::Content,
                                                   ipc::kPreviewRequestFlagDocumentImage);
+                    probe_ms = elapsed() - decode_start;
                     printf("decode=%d kind=%u size=%ux%u status=%d error=%ls\n", got,
                         static_cast<unsigned>(decoded.response.kind), decoded.response.width,
                         decoded.response.height, decoded.response.status, decoded.error.c_str());
@@ -344,6 +353,10 @@ int wmain(int argc, wchar_t** argv) {
                 Sleep(12);
             }
             if (!shown) ui::ThumbnailCacheTestAccess::TraceSlide(view, images);
+            // The extra synchronous decoder assertion above is test-only.
+            // Report it separately, before PNG readback, alongside total elapsed time.
+            if (shown) printf("slide-ms payload=%.3f base=%.3f probe=%.3f total=%.3f\n",
+                              payload_ms, base_ms, probe_ms, elapsed());
             const bool saved = SavePng(dc, wide.Get(), root / L"slide-screen.png");
             check(shown && saved,
                   "wide screen replaces base canvas with visible 4096 px refinement");

@@ -203,6 +203,40 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"ExternalHeader") == std::wstring::npos && first.text.find(L"B\tr\tpage\t") == std::wstring::npos,
           "DOCX continuous sections keep changed margins in order, inherit once, and reject an external header");
 
+    const auto striped = dir / L"striped.docx";
+    const auto stripe_table = [&](unsigned count) {
+        std::string rows;
+        for (unsigned i = 1; i <= count; ++i) {
+            rows += "<w:tr><w:tc>";
+            if (i == 4) rows += "<w:tcPr><w:shd w:fill=\"992211\"/></w:tcPr>";
+            rows += para("Row" + std::to_string(i)) + "</w:tc></w:tr>";
+        }
+        const std::string ns = " xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">";
+        Write(striped, ZipEntries({
+            {"word/document.xml", "<w:document" + ns + "<w:body><w:tbl><w:tblPr>"
+                "<w:tblStyle w:val=\"Child\"/><w:tblLook w:val=\"0460\"/></w:tblPr>" + rows +
+                "</w:tbl></w:body></w:document>"},
+            {"word/styles.xml", "<w:styles" + ns + R"(<w:style w:type="table" w:styleId="Parent">
+                <w:tblPr><w:tblStyleRowBandSize w:val="2"/></w:tblPr>
+                <w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:fill="BFEEDD"/></w:tcPr></w:tblStylePr>
+                <w:tblStylePr w:type="band2Horz"><w:tcPr><w:shd w:fill="FFDDCC"/></w:tcPr></w:tblStylePr>
+                </w:style><w:style w:type="table" w:styleId="Child"><w:basedOn w:val="Parent"/>
+                <w:tblStylePr w:type="firstRow"><w:tcPr><w:shd w:fill="115577"/></w:tcPr></w:tblStylePr>
+                <w:tblStylePr w:type="lastRow"><w:tcPr><w:shd w:fill="257777"/></w:tcPr></w:tblStylePr>
+                </w:style></w:styles>)"}}));
+        return request(striped, first);
+    };
+    const auto row_fill = [&](unsigned row, const wchar_t* color) {
+        const auto start = first.text.find(L"\tRow" + std::to_wstring(row) + L"\t");
+        return start != std::wstring::npos &&
+            std::wstring_view(first.text).substr(start, first.text.find(L'\n', start) - start).ends_with(color);
+    };
+    Check(stripe_table(250) && row_fill(1, L"115577") && row_fill(2, L"BFEEDD") && row_fill(3, L"BFEEDD") &&
+          row_fill(4, L"992211") && row_fill(5, L"FFDDCC") && row_fill(250, L"257777"),
+          "DOCX table inherits two-row bands, explicit fills and a footer exactly at the batch limit");
+    Check(stripe_table(251) && row_fill(250, L"BFEEDD") && row_fill(251, L"257777"),
+          "DOCX table applies the footer only to the real last row across batches");
+
     const auto xlsx = dir / L"shared.xlsx";
     std::string sheet = "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData>";
     std::string strings = "<sst><si/><si><r><t>R&amp;</t></r><r><t>D</t></r><rPh sb=\"0\" eb=\"1\"><t>phonetic</t></rPh></si>";
@@ -352,6 +386,8 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
         "<cfRule type=\"expression\" dxfId=\"0\" priority=\"4\" stopIfTrue=\"1\">"
         "<formula>$B$1001=1001</formula></cfRule>"
         "<cfRule type=\"expression\" dxfId=\"1\" priority=\"5\"><formula>$B2&gt;0</formula></cfRule>"
+        "</conditionalFormatting><conditionalFormatting sqref=\"A2:A4\">"
+        "<cfRule type=\"beginsWith\" text=\"lab\" dxfId=\"1\" priority=\"6\"/>"
         "</conditionalFormatting></worksheet>";
     Write(xlsx, ZipEntries({
         {"xl/workbook.xml", "<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
@@ -373,6 +409,43 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"J\t1\t0\t") == std::wstring::npos &&
           next.text.find(L"J\t1\t0\tFF338877\t") != std::wstring::npos,
           "XLSX first page shows known colors but defers a priority decision referencing the last page");
+    Check(first.text.find(L"J\t2\t0\tFFAA5511\t") != std::wstring::npos &&
+          first.text.find(L"J\t3\t0\tFFAA5511\t") != std::wstring::npos &&
+          first.text.find(L"J\t1\t0\t") == std::wstring::npos,
+          "XLSX a pending decision on A2 does not hide unrelated text highlights on the first page");
+    const auto tasks = dir / L"tasks.xlsx";
+    Write(tasks, ZipEntries({
+        {"xl/workbook.xml", R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Tasks" sheetId="1" r:id="rId1"/></sheets></workbook>)"},
+        {"xl/_rels/workbook.xml.rels", R"(<Relationships><Relationship Id="rId1"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+            Target="worksheets/sheet1.xml"/></Relationships>)"},
+        {"xl/styles.xml", R"(<styleSheet><dxfs count="2">
+            <dxf><fill><patternFill><bgColor rgb="FF338877"/></patternFill></fill></dxf>
+            <dxf><fill><patternFill><bgColor rgb="FFAA5511"/></patternFill></fill></dxf>
+            </dxfs></styleSheet>)"},
+        {"xl/worksheets/sheet1.xml", R"(<worksheet><sheetData>
+            <row r="1"><c r="A1"><v>92</v></c><c r="B1" t="inlineStr"><is><t>Done</t></is></c></row>
+            <row r="2"><c r="A2"><v>63</v></c><c r="B2" t="inlineStr"><is><t>dOnE</t></is></c></row>
+            <row r="3"><c r="A3"><v>80</v></c><c r="B3" t="inlineStr"><is><t>待办"A"</t></is></c></row>
+            <row r="4"><c r="B4" t="inlineStr"><is><t>待办"B"</t></is></c></row>
+            </sheetData><conditionalFormatting sqref="A1:B3">
+            <cfRule type="expression" dxfId="0" priority="1" stopIfTrue="1">
+            <formula>AND($A1&gt;=80,$B1="done")</formula></cfRule>
+            <cfRule type="expression" dxfId="0" priority="2"><formula>$B1="待办""A"""</formula></cfRule>
+            </conditionalFormatting><conditionalFormatting sqref="B1:B3">
+            <cfRule type="duplicateValues" dxfId="1" priority="3"/>
+            </conditionalFormatting><conditionalFormatting sqref="B2:B4">
+            <cfRule type="containsText" text="待办&quot;" dxfId="1" priority="4"/>
+            </conditionalFormatting></worksheet>)"}}));
+    Check(request(tasks, first) && first.text.find(L"J\t0\t0\tFF338877\t") != std::wstring::npos &&
+          first.text.find(L"J\t0\t1\tFF338877\t") != std::wstring::npos &&
+          first.text.find(L"J\t1\t0\t") == std::wstring::npos &&
+          first.text.find(L"J\t1\t1\tFFAA5511\t") != std::wstring::npos &&
+          first.text.find(L"J\t2\t0\tFF338877\t") != std::wstring::npos &&
+          first.text.find(L"J\t3\t1\tFFAA5511\t") != std::wstring::npos,
+          "XLSX text conditions preserve priority, case-insensitive duplicates and escaped literal quotes");
+
     const auto deck = dir / L"background.pptx";
     std::string bmp(70, '\0');
     bmp[0] = 'B'; bmp[1] = 'M'; bmp[2] = 70; bmp[10] = 54; bmp[14] = 40;
@@ -440,5 +513,43 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           last.pixels.size() == 4 * 2048 * 1152 && pixel(840, 353, 0xB86318) &&
           pixel(840, 690, 0x165E87) && pixel(1620, 450, 0x26864B),
           "PPTX group flip and rotation preserve both child fills and the following shape's geometry");
+
+    const auto ring = dir / L"ring.pptx";
+    Write(ring, ZipEntries({
+        {"_rels/.rels", R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="root" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+            Target="ppt/presentation.xml"/></Relationships>)"},
+        {"ppt/presentation.xml", R"(<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="one"/></p:sldIdLst>
+            <p:sldSz cx="12192000" cy="6858000"/></p:presentation>)"},
+        {"ppt/_rels/presentation.xml.rels", R"(<Relationships><Relationship Id="one"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+            Target="slides/slide1.xml"/></Relationships>)"},
+        {"ppt/slides/slide1.xml", R"(<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:cSld><p:spTree><p:graphicFrame><p:xfrm><a:off x="0" y="0"/>
+            <a:ext cx="12192000" cy="6858000"/></p:xfrm><a:graphic>
+            <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="chart"/>
+            </a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>)"},
+        {"ppt/slides/_rels/slide1.xml.rels", R"(<Relationships><Relationship Id="chart"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+            Target="../charts/chart1.xml"/></Relationships>)"},
+        {"ppt/charts/chart1.xml", R"(<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <c:chart><c:plotArea><c:doughnutChart><c:ser><c:idx val="0"/><c:order val="0"/>
+            <c:spPr><a:solidFill><a:srgbClr val="167687"/></a:solidFill></c:spPr>
+            <c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="C02A8A"/></a:solidFill></c:spPr></c:dPt>
+            <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt>
+            <c:pt idx="1"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser>
+            <c:firstSliceAng val="90"/><c:holeSize val="55"/></c:doughnutChart>
+            </c:plotArea></c:chart></c:chartSpace>)"}}));
+    Check(request(ring, first) && request(ring, next, pulse::preview::SlideCanvasToken(0, 2048), true) &&
+          request(next.text, last) && last.response.width == 2048 && last.response.height == 1152 &&
+          last.pixels.size() == 4 * 2048 * 1152 && pixel(1024, 576, 0xFFFFFF) &&
+          pixel(1024, 210, 0xC02A8A) && pixel(1024, 942, 0x167687),
+          "PPTX doughnut preserves its central hole, rotated first slice and point-specific color");
 }
 } // namespace

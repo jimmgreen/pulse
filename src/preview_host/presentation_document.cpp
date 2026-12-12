@@ -23,6 +23,9 @@
 #include <wrl/client.h>
 #include <xmllite.h>
 #include "preview_codec_utils.h"
+#if PULSE_HAS_RUST_ARCHIVE
+#include "slide_png.h"
+#endif
 
 namespace pulse::preview {
 namespace {
@@ -658,7 +661,12 @@ bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_p
     if (FAILED(rt->EndDraw())) return false;
     rt.Reset();
 
-    // Encode rendered bitmap as PNG into an in-memory IStream.
+    if (IsCurrentRequestCancelled()) return false;
+#if PULSE_HAS_RUST_ARCHIVE
+    if (slide_png::TryEncode(bitmap.Get(), w, h, png_out)) return true;
+    if (IsCurrentRequestCancelled()) return false;
+#endif
+    // WIC fallback for builds without the native library or a failed bitmap lock.
     ComPtr<IStream> mem;
     if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &mem))) return false;
     ComPtr<IWICBitmapEncoder> encoder;

@@ -364,29 +364,171 @@ struct Style {
     }
 };
 
+struct TableLook {
+    enum : unsigned { FirstRow = 0x20, LastRow = 0x40, FirstCol = 0x80, LastCol = 0x100,
+                      NoHBand = 0x200, NoVBand = 0x400 };
+    unsigned bits = 0, mask = 0;
+    int row_band = -1, col_band = -1;
+
+    void Apply(const TableLook& other) {
+        bits = (bits & ~other.mask) | other.bits;
+        mask |= other.mask;
+        if (other.row_band >= 0) row_band = other.row_band;
+        if (other.col_band >= 0) col_band = other.col_band;
+    }
+
+    void Read(const auto& x) {
+        if (x.name() == L"tblStyleRowBandSize") row_band = ToInt(x.Attr(L"val"), -1);
+        else if (x.name() == L"tblStyleColBandSize") col_band = ToInt(x.Attr(L"val"), -1);
+        else {
+            const auto val = x.Attr(L"val");
+            if (!val.empty() && val.size() <= 4) {
+                const auto value = WordRgb(std::wstring(6 - val.size(), L'0') + val);
+                if (value <= 0xffffu) {
+                    mask = 0x7e0;
+                    bits = value & mask;
+                }
+            }
+            // Word writes both the legacy mask and individual overrides.
+            static constexpr std::pair<std::wstring_view, unsigned> fields[] = {
+                {L"firstRow", FirstRow}, {L"lastRow", LastRow}, {L"firstColumn", FirstCol},
+                {L"lastColumn", LastCol}, {L"noHBand", NoHBand}, {L"noVBand", NoVBand}
+            };
+            for (const auto& [name, flag] : fields) {
+                const auto v = Lower(x.Attr(name));
+                if (v.empty()) continue;
+                mask |= flag;
+                if (v == L"1" || v == L"true" || v == L"on") bits |= flag;
+                else bits &= ~flag;
+            }
+        }
+    }
+};
+
+struct TableStyle {
+    // Increasing keys follow Word's overlay order (MS-OI29500 17.7.6).
+    enum : unsigned { Whole = 1, H1 = 2, H2 = 4, V1 = 8, V2 = 16, Left = 32, Right = 64,
+                      Top = 128, Bottom = 256, NW = 512, NE = 1024, SW = 2048, SE = 4096 };
+    TableLook look;
+    std::map<unsigned, Style> regions;
+    std::optional<XmlPull> pending;
+
+    static unsigned Region(std::wstring_view name) {
+        static constexpr std::pair<std::wstring_view, unsigned> names[] = {
+            {L"wholeTable", Whole}, {L"band1Horz", H1}, {L"band2Horz", H2},
+            {L"band1Vert", V1}, {L"band2Vert", V2}, {L"firstCol", Left}, {L"lastCol", Right},
+            {L"firstRow", Top}, {L"lastRow", Bottom}, {L"nwCell", NW}, {L"neCell", NE},
+            {L"swCell", SW}, {L"seCell", SE}
+        };
+        for (const auto& [type, bit] : names) if (name == type) return bit;
+        return 0;
+    }
+
+    void Decode(WordTheme& theme) {
+        if (!pending) return;
+        XmlPull x = std::move(*pending);
+        pending.reset();
+        Style* rule = nullptr;
+        bool paragraph = false;
+        for (auto k = XmlPull::Open; !IsCurrentRequestCancelled() && k != XmlPull::Eof; k = x.Next()) {
+            const auto& n = x.name();
+            if (k == XmlPull::Close) {
+                if (n == L"style") break;
+                if (n == L"tblStylePr") rule = nullptr;
+                if (n == L"pPr") paragraph = false;
+                continue;
+            }
+            if (k != XmlPull::Open || (x.self_closing() && !rule)) continue;
+            if (n == L"tblStylePr") {
+                const unsigned region = Region(x.Attr(L"type"));
+                if (region) rule = &regions[region];
+                else x.SkipPropertyTree();
+            } else if (!rule || n == L"tcPrChange" || n == L"pPrChange" || n == L"tblPrChange" ||
+                       n == L"trPrChange" || n == L"Fallback") {
+                x.SkipPropertyTree();
+            } else if (n == L"pPr") {
+                paragraph = !x.self_closing();
+            } else if (n == L"jc" && paragraph) {
+                rule->alignment = Alignment(x.Attr(L"val"));
+            } else if (n == L"shd") {
+                (paragraph ? rule->background : rule->cell_background) =
+                    x.Attr(L"val") == L"nil" ? kAutoColor : theme.Color(x, true);
+            } else if (n == L"rPr" && !paragraph) {
+                ReadRunProperties(x, rule->run, theme);
+            }
+        }
+    }
+
+    unsigned Conditions(size_t row, size_t col, bool last_row, bool last_col) const {
+        const unsigned bits = look.bits;
+        const bool top = !row && (bits & TableLook::FirstRow), bottom = last_row && (bits & TableLook::LastRow);
+        const bool left = !col && (bits & TableLook::FirstCol), right = last_col && (bits & TableLook::LastCol);
+        unsigned active = Whole;
+        if (!top && !bottom && !(bits & TableLook::NoHBand) && look.row_band != 0) {
+            const size_t index = row - ((bits & TableLook::FirstRow) ? 1u : 0u);
+            active |= (index / (std::max)(1, look.row_band)) % 2 ? H2 : H1;
+        }
+        if (!left && !right && !(bits & TableLook::NoVBand) && look.col_band != 0) {
+            const size_t index = col - ((bits & TableLook::FirstCol) ? 1u : 0u);
+            active |= (index / (std::max)(1, look.col_band)) % 2 ? V2 : V1;
+        }
+        if (left) active |= Left;
+        if (right) active |= Right;
+        if (top) active |= Top;
+        if (bottom) active |= Bottom;
+        if (top && left) active |= NW;
+        if (top && right) active |= NE;
+        if (bottom && left) active |= SW;
+        if (bottom && right) active |= SE;
+        return active;
+    }
+};
+
 struct Styles {
     std::map<std::wstring, Style> named;
+    // Pull cursors hold views into the bounded styles part. Keep it alive only
+    // when there are conditional properties to decode on first table use.
+    std::unique_ptr<std::wstring> source;
+    std::map<std::wstring, TableStyle> tables;
     Style defaults;
     std::wstring paragraph, character, table;
 
-    void Apply(Style& result, const std::wstring& id) const {
-        const Style* chain[10]{};
+    void Visit(const std::wstring& id, auto&& apply) const {
+        const decltype(named)::value_type* chain[10]{};
         size_t count = 0;
         for (auto next = &id; !next->empty() && count < std::size(chain);) {
             const auto it = named.find(*next);
             if (it == named.end()) break;
-            chain[count++] = &it->second;
+            chain[count++] = &*it;
             next = &it->second.based_on;
         }
-        while (count) result.Apply(*chain[--count]);
+        while (count) apply(*chain[--count]);
+    }
+
+    void Apply(Style& result, const std::wstring& id) const {
+        Visit(id, [&](const auto& entry) { result.Apply(entry.second); });
+    }
+
+    void ApplyTable(Style& base, TableStyle& rules, const std::wstring& id, WordTheme& theme) {
+        Visit(id, [&](const auto& entry) {
+            base.Apply(entry.second);
+            const auto it = tables.find(entry.first);
+            if (it == tables.end()) return;
+            auto& style = it->second;
+            style.Decode(theme);
+            rules.look.Apply(style.look);
+            for (const auto& [region, format] : style.regions) rules.regions[region].Apply(format);
+        });
     }
 };
 
 Styles ReadStyles(const std::wstring& path, const std::string& styles_part, WordTheme& theme) {
     Styles styles;
-    const std::wstring text = ReadXmlPartUtf8(path, styles_part);
-    XmlPull x(text, false);
+    auto text = std::make_unique<std::wstring>(ReadXmlPartUtf8(path, styles_part));
+    XmlPull x(*text, false);
     Style* cur = nullptr;
+    std::wstring id;
+    bool saved = false;
     bool paragraph = false;
     for (XmlPull::Kind k; !IsCurrentRequestCancelled() && (k = x.Next()) != XmlPull::Eof;) {
         if (k == XmlPull::Close) {
@@ -399,7 +541,8 @@ Styles ReadStyles(const std::wstring& path, const std::string& styles_part, Word
         if (n == L"latentStyles") { x.SkipPropertyTree(); continue; }
         if (n == L"docDefaults") { cur = x.self_closing() ? nullptr : &styles.defaults; continue; }
         if (n == L"style") {
-            const auto id = x.Attr(L"styleId");
+            id = x.Attr(L"styleId");
+            saved = false;
             cur = x.self_closing() ? nullptr : &styles.named[id];
             const auto def = x.Attr(L"default");
             if (def == L"1" || def == L"true" || def == L"on") {
@@ -434,12 +577,20 @@ Styles ReadStyles(const std::wstring& path, const std::string& styles_part, Word
         } else if (n == L"pageBreakBefore" && paragraph) {
             cur->page_before = On(x);
         } else if (n == L"shd") {
-            (paragraph ? cur->background : cur->cell_background) = theme.Color(x, true);
+            (paragraph ? cur->background : cur->cell_background) =
+                x.Attr(L"val") == L"nil" ? kAutoColor : theme.Color(x, true);
         } else if (n == L"rPr" && !paragraph) {
             ReadRunProperties(x, cur->run, theme, nullptr, cur == &styles.defaults);
+        } else if (n == L"tblLook" || n == L"tblStyleRowBandSize" || n == L"tblStyleColBandSize") {
+            if (cur != &styles.defaults) styles.tables[id].look.Read(x);
         } else if (n == L"tblStylePr") {
+            if (!saved && cur != &styles.defaults && !x.self_closing()) {
+                if (text) styles.source = std::move(text);
+                styles.tables[id].pending.emplace(x);
+                saved = true;
+            }
             x.SkipPropertyTree();
-        } else if (n == L"rPr" || n == L"pPrChange") {
+        } else if (n == L"rPr" || n == L"pPrChange" || n == L"tcPrChange" || n == L"tblPrChange") {
             x.SkipElement();
         }
     }
@@ -561,6 +712,7 @@ struct Piece {
     std::wstring target;
     DocTextStyle style;
     std::wstring east_asia;
+    unsigned explicit_flags = 0;
 
     size_t RunBudget() const {
         // Escaped target and font characters expand by at most 3x.
@@ -584,6 +736,7 @@ struct Para : ParagraphPart {
     int outline = 0;
     int num_id = -1, ilvl = -1;
     bool pageable = false, page_after = false;
+    bool deferred_style = false;
     std::vector<ParagraphPart> previous_pages;
 
     void BreakPage() {
@@ -594,7 +747,10 @@ struct Para : ParagraphPart {
     size_t size() const { size_t n = 0; for (const auto& p : pieces) n += p.text.size(); return n; }
 };
 struct FragmentCursor { size_t piece = 0, offset = 0; };
-struct Cell : Line { FragmentCursor cursor; };
+struct Cell : Line {
+    FragmentCursor cursor;
+    size_t span = 1;
+};
 
 size_t CountRunWords(std::wstring_view text, bool& in_word);
 
@@ -825,10 +981,11 @@ public:
                 ParseParagraph(p);
                 Queue(p);
             } else if (n == L"tbl" && !x_.self_closing()) {
-                table_columns_ = 0;
+                table_columns_ = table_rows_seen_ = 0;
                 table_style_ = {};
-                const auto& styles = StyleSheet();
-                styles.Apply(table_style_, styles.table);
+                table_rules_ = {};
+                auto& styles = StyleSheet();
+                styles.ApplyTable(table_style_, table_rules_, styles.table, theme_);
                 in_table_ = true;
             } else if (n == L"txbxContent") {
                 Para box;
@@ -953,7 +1110,7 @@ private:
         return {};  // An unreadable optional part must not invalidate the body.
     }
 
-    const Styles& StyleSheet() {
+    Styles& StyleSheet() {
         if (owner_) return owner_->StyleSheet();
         if (!styles_) styles_.emplace(ReadStyles(path_, parts_.styles, theme_));
         return *styles_;
@@ -962,11 +1119,13 @@ private:
     void AddText(Para& p, std::wstring_view text, const RunFormat& run) {
         if (text.empty()) return;
         const unsigned flags = run.flags | (link_.empty() ? 0u : kDocLink);
+        const unsigned mask = p.deferred_style ? run.mask : 0;
         if (!p.pieces.empty() && p.pieces.back().flags == flags && p.pieces.back().target == link_ &&
-            p.pieces.back().style == run.text && p.pieces.back().east_asia == run.east_asia)
+            p.pieces.back().style == run.text && p.pieces.back().east_asia == run.east_asia &&
+            p.pieces.back().explicit_flags == mask)
             p.pieces.back().text += text;
         else
-            p.pieces.push_back({std::wstring(text), flags, link_, run.text, run.east_asia});
+            p.pieces.push_back({std::wstring(text), flags, link_, run.text, run.east_asia, mask});
     }
 
     const std::map<std::wstring, Relationship>& Relationships() {
@@ -1112,8 +1271,13 @@ private:
 
     void ParseParagraph(Para& p, const Style* table = nullptr) {
         if (x_.self_closing()) return;
-        p.style = StyleSheet().defaults;
-        if (table) p.style.Apply(*table);
+        p.deferred_style = table && !table_rules_.regions.empty();
+        if (!p.deferred_style) {
+            p.style = StyleSheet().defaults;
+            if (table) p.style.Apply(*table);
+        } else if (owner_) {
+            p.style.run.hidden = table->run.hidden;
+        }
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close) {
@@ -1326,6 +1490,45 @@ private:
         }
     }
 
+    void FormatTableRows() {
+        std::map<unsigned, Style> resolved;
+        for (size_t i = 0; i < rows_.size() && !IsCurrentRequestCancelled(); ++i) {
+            auto& row = rows_[i];
+            const bool last_row = !in_table_ && i + 1 == rows_.size();
+            for (size_t c = 0; c < row.size(); c += row[c].span) {
+                auto& cell = row[c];
+                const unsigned active = table_rules_.Conditions(table_rows_seen_ + i, c, last_row,
+                                                                c + cell.span == table_columns_);
+                auto [it, inserted] = resolved.try_emplace(active);
+                auto& format = it->second;
+                if (inserted) {
+                    format = table_style_;
+                    for (const auto& [bit, rule] : table_rules_.regions)
+                        if (active & bit) format.Apply(rule);
+                }
+                if (!cell.alignment) cell.alignment = format.alignment;
+                if (cell.background == kDocNoColor)
+                    cell.background = format.cell_background != kDocNoColor ? format.cell_background : format.background;
+                for (size_t j = 1; j < cell.span; ++j) row[c + j].background = cell.background;
+                const auto& run = format.run;
+                // The generic header marker adds semibold and a gray wash
+                // across the row. Respect an explicit weight or cleared fill.
+                if (!i && ((run.mask & kDocBold) || cell.background == kAutoColor)) table_header_ = false;
+                // Named paragraph/character styles and direct formatting have
+                // already been applied. Fill in only the missing properties.
+                for (auto& piece : cell.pieces) {
+                    if (!i && (piece.explicit_flags & kDocBold)) table_header_ = false;
+                    piece.flags |= run.flags & ~piece.explicit_flags;
+                    if (piece.style.color == kDocNoColor) piece.style.color = run.text.color;
+                    if (piece.style.highlight == kDocNoColor) piece.style.highlight = run.text.highlight;
+                    if (!piece.style.half_points) piece.style.half_points = run.text.half_points;
+                    if (piece.style.font.empty()) piece.style.font = run.text.font;
+                    if (piece.east_asia.empty()) piece.east_asia = run.east_asia;
+                }
+            }
+        }
+    }
+
     void ParseTable() {
         // Split at a row boundary so each response contains complete tables.
         constexpr size_t kBatchRows = 250;
@@ -1334,12 +1537,13 @@ private:
         std::vector<Picture> table_pictures;
         size_t chars = 0;
         in_table_ = false;
-        bool header_look = false, header_row = false;
+        bool header_row = false;
         int nested = 0;
         std::vector<Cell>* row = nullptr;
         Cell* cell = nullptr;
         int span = 1;
         bool continued = false;
+        if (table_rows_seen_) row = &rows.emplace_back();  // Opening tr consumed by the previous batch.
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close) {
@@ -1349,39 +1553,39 @@ private:
                 } else if (nested == 0 && n == L"tc" && row && cell) {
                     if (continued) cell->pieces.clear();
                     const auto background = cell->background;
-                    for (int extra = 1; extra < span && row->size() < kMaxColumns; ++extra)
-                        row->emplace_back().background = background;
+                    const auto extra = (std::min)(static_cast<size_t>(span - 1), kMaxColumns - row->size());
+                    cell->span = 1 + extra;
+                    for (size_t j = 0; j < extra; ++j) row->emplace_back().background = background;
                     cell = nullptr;
                 } else if (nested == 0 && n == L"tr") {
                     row = nullptr;
                     cell = nullptr;
-                    if (rows.size() >= kBatchRows || chars >= kBatchChars) {
-                        in_table_ = true;
-                        break;
-                    }
                 }
                 continue;
             }
             if (k != XmlPull::Open) continue;
             if (n == L"tbl") { if (!x_.self_closing()) ++nested; continue; }
             if (nested == 0 && n == L"tblStyle") {
-                StyleSheet().Apply(table_style_, x_.Attr(L"val"));
+                StyleSheet().ApplyTable(table_style_, table_rules_, x_.Attr(L"val"), theme_);
             } else if (nested == 0 && n == L"shd") {
-                const auto fill = theme_.Color(x_, true);
+                const auto fill = x_.Attr(L"val") == L"nil" ? kAutoColor : theme_.Color(x_, true);
                 if (cell) cell->background = fill;
                 else if (!row) table_style_.cell_background = fill;
-            } else if (nested == 0 && n == L"tblLook") {
-                const std::wstring first = Lower(x_.Attr(L"firstRow"));
-                const std::wstring val = x_.Attr(L"val");
-                unsigned bits = 0;
-                for (wchar_t c : val) {
-                    bits <<= 4;
-                    if (c >= L'0' && c <= L'9') bits |= static_cast<unsigned>(c - L'0');
-                    else if (c >= L'a' && c <= L'f') bits |= static_cast<unsigned>(c - L'a' + 10);
-                    else if (c >= L'A' && c <= L'F') bits |= static_cast<unsigned>(c - L'A' + 10);
-                }
-                header_look = first == L"1" || first == L"true" || (first.empty() && (bits & 0x20));
+            } else if (!nested && (n == L"tblLook" || n == L"tblStyleRowBandSize" || n == L"tblStyleColBandSize")) {
+                table_rules_.look.Read(x_);
             } else if (nested == 0 && n == L"tr") {
+                // Looking ahead one row tag distinguishes a batch limit from
+                // the actual end of the table without reading the next row.
+                if (rows.size() >= kBatchRows || chars >= kBatchChars) {
+                    in_table_ = true;
+                    break;
+                }
+                if (!table_rows_seen_ && rows.empty() && !table_rules_.regions.empty()) {
+                    if (!table_rules_.look.mask) table_rules_.look.bits = 0x04a0;
+                    Style base = StyleSheet().defaults;
+                    base.Apply(table_style_);
+                    table_style_ = std::move(base);
+                }
                 rows.emplace_back();
                 row = &rows.back();
                 cell = nullptr;
@@ -1391,7 +1595,7 @@ private:
                 if (row->size() >= kMaxColumns) { x_.SkipElement(); continue; }
                 row->push_back(Cell{});
                 cell = &row->back();
-                cell->background = table_style_.cell_background;
+                if (table_rules_.regions.empty()) cell->background = table_style_.cell_background;
                 span = 1;
                 continued = false;
             } else if (nested == 0 && n == L"gridSpan") {
@@ -1427,14 +1631,18 @@ private:
                         cell->pieces.push_back(std::move(piece));
                     }
                 }
-            } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom") {
+            } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom" ||
+                       n == L"tcPrChange" || n == L"tblPrChange" || n == L"trPrChange") {
                 x_.SkipElement();
             }
         }
         QueuePictures(table_pictures, 0, 0);
         for (const auto& r : rows) table_columns_ = (std::max)(table_columns_, r.size());
+        const bool header_look = (table_rules_.look.bits & TableLook::FirstRow) != 0;
+        table_header_ = !table_rows_seen_ && (header_look || header_row) && (rows.size() > 1 || in_table_);
+        if (!table_rules_.regions.empty()) FormatTableRows();
+        table_rows_seen_ += rows.size();
         if (!table_columns_) rows.clear();
-        table_header_ = (header_look || header_row) && (rows.size() > 1 || in_table_);
         next_row_ = 0;
     }
 
@@ -1484,8 +1692,9 @@ private:
     std::deque<Leaf> leaves_;
     FragmentCursor leaf_cursor_;
     bool saw_document_ = false, in_table_ = false;
-    size_t table_columns_ = 0;
+    size_t table_columns_ = 0, table_rows_seen_ = 0;
     Style table_style_;
+    TableStyle table_rules_;
     std::vector<std::vector<Cell>> rows_;
     size_t next_row_ = 0;
     bool table_header_ = false;
