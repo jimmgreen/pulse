@@ -42,6 +42,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/window_material.cpp
     src/ui/ui_pane_zoom_motion.cpp
     src/ui/ui_renderer.cpp
+    src/ui/glass_capture.cpp
     src/ui/ui_column_strip.cpp
     src/ui/ui_address_search.cpp
     src/ui/ui_pane_header_icons.cpp

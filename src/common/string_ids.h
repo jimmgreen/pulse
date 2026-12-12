@@ -51,6 +51,8 @@
 #define IDS_WORKSPACE_PANES                                                              2081
 #define IDS_SETTINGS_VERTICAL_TABS                                                       2082
 #define IDS_SETTINGS_VERTICAL_TABS_DESC                                                  2083
+#define IDS_SETTINGS_TABS_PANEL_RIGHT                                                    8069
+#define IDS_SETTINGS_TABS_PANEL_RIGHT_DESC                                               8070
 #define IDS_SIDEBAR_TABS                                                                 2084
 #define IDS_TOGGLE_SIDEBAR                                                               2085
 #define IDS_ARC_FILES                                                                    2086
@@ -230,6 +232,7 @@
 #define IDS_EFFECT_ACRYLIC                                                               1010
 #define IDS_EFFECT_MICA                                                                  1011
 #define IDS_EFFECT_MICA_ALT                                                              1012
+#define IDS_EFFECT_GLASS                                                                 8071
 #define IDS_SETTINGS_ROW_HEIGHT                                                          1013
 #define IDS_SETTINGS_ROW_HEIGHT_DESC                                                     1014
 #define IDS_DENSITY_COMPACT                                                              1015

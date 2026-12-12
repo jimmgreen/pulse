@@ -174,9 +174,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
         }
     };
-    auto toggle=[&](D2D1_RECT_F r,I title,I desc,const wchar_t* icon,bool on,int hit,float text_right=0.0f) {
+    auto toggle=[&](D2D1_RECT_F r,I title,I desc,const wchar_t* icon,bool on,int hit,float text_right=0.0f,bool enabled=true) {
         if(r.bottom<=r.top) return;
-        if(IsHovered(vm,H::SettingsToggle,hit)) {
+        if(enabled && IsHovered(vm,H::SettingsToggle,hit)) {
             MakeBrush(dc,theme.fill_hover,brFillHover_);
             FillRoundedRect(dc,brFillHover_.get(),r.left+2*scale_,r.top+2*scale_,r.right-r.left-4*scale_,r.bottom-r.top-4*scale_,6*scale_);
         }
@@ -187,7 +187,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             painter_.DrawWrappedBody(l10n::Get(title),D2D1::Point2F(r.left+54*scale_,r.top+12*scale_),width,theme.text);
             painter_.DrawWrappedCaption(l10n::Get(desc),D2D1::Point2F(r.left+54*scale_,r.top+18*scale_+title_h),width,theme.text_secondary);
         } else label(r,l10n::Get(title),l10n::Get(desc),icon,text_right,hit==15 ? 43.0f : 21.0f);
-        fluent::ControlState state{}; state.checked=on; state.hovered=IsHovered(vm,H::SettingsToggle,hit);
+        fluent::ControlState state{}; state.checked=on; state.enabled=enabled; state.hovered=enabled && IsHovered(vm,H::SettingsToggle,hit);
         painter_.DrawSwitch(D2D1::RectF(r.right-60*scale_,r.top+16*scale_,r.right-16*scale_,r.top+48*scale_),L"",state);
     };
     auto button=[&](D2D1_RECT_F r,const std::wstring& value,H::Region region,int index,bool primary=false,bool enabled=true,const wchar_t* glyph=L"") {
@@ -447,7 +447,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
         }
         
-        const I effects[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt};
+        const I effects[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt,I::EffectGlass};
         const I languages[]={I::LanguageSystem,I::LanguageZhCN,I::LanguageZhTW,I::LanguageEnUS};
         const auto dropdown=[&](D2D1_RECT_F r,D2D1_RECT_F c,I title,I desc,const std::wstring& value,int id) {
             label(r,l10n::Get(title),l10n::Get(desc),id==0 ? L"\xE81E" : L"\xE775",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
@@ -463,7 +463,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const bool enabled=WindowEffectSupported(static_cast<WindowEffect>(i));
             const bool selected=i==static_cast<int>(SupportedWindowEffect(vm.window_effect));
             const bool hovered=enabled && IsHovered(vm,H::SettingsEffect,i);
-            const float tint[]={0.0f,0.22f,0.065f,0.16f};
+            const float tint[]={0.0f,0.22f,0.065f,0.16f,0.10f};
             auto background=BlendOver(WithAlpha(theme.accent,tint[i]),theme.surface_title);
             if(!enabled) background=BlendOver(WithAlpha(theme.surface_sheet,0.6f),background);
             MakeBrush(dc,background,brFillHover_);
@@ -1127,6 +1127,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             painter_.DrawSegmentedItem(item);
         }
         toggle(lay.vertical_tabs_row,I::SettingsVerticalTabs,I::SettingsVerticalTabsDesc,L"\xE8A0",vm.settings_vertical_tabs,23);
+        toggle(lay.tabs_panel_right_row,I::SettingsTabsPanelRight,I::SettingsTabsPanelRightDesc,L"\xE8A0",vm.settings_tabs_panel_right,91,0.0f,vm.settings_vertical_tabs);
         toggle(lay.pinned_names_row,I::PinnedNames,I::PinnedNamesDesc,L"\xE718",vm.show_pinned_tab_names,6);
         toggle(lay.close_tab_double_click_row,I::SettingsCloseTabDoubleClick,I::SettingsCloseTabDoubleClickDesc,L"\xEA39",vm.settings_close_tab_double_click,35);
         toggle(lay.sidebar_new_tab_row,I::SettingsSidebarNewTab,I::SettingsSidebarNewTabDesc,L"\xE8A7",vm.settings_sidebar_new_tab,85);

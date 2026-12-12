@@ -151,6 +151,8 @@ DWORD BackdropTypeForEffect(WindowEffect effect) noexcept {
     case WindowEffect::Acrylic: return DWMSBT_TRANSIENTWINDOW;
     case WindowEffect::Mica:    return DWMSBT_MAINWINDOW;
     case WindowEffect::MicaAlt: return DWMSBT_TABBEDWINDOW;
+    // Glass draws its own backdrop; DWM must not paint behind it.
+    case WindowEffect::Glass:   return DWMSBT_NONE;
     default:                    return DWMSBT_NONE;
     }
 }
@@ -360,6 +362,7 @@ const wchar_t* WindowEffectId(WindowEffect effect) noexcept {
     case WindowEffect::Acrylic: return L"acrylic-material";
     case WindowEffect::Mica:    return L"mica";
     case WindowEffect::MicaAlt: return L"mica-alt";
+    case WindowEffect::Glass:   return L"glass";
     default:                    return L"none";
     }
 }
@@ -369,6 +372,7 @@ const wchar_t* WindowEffectLabel(WindowEffect effect) noexcept {
     case WindowEffect::Acrylic: return L"\u4e9a\u514b\u529b";
     case WindowEffect::Mica:    return L"Mica";
     case WindowEffect::MicaAlt: return L"Mica Alt";
+    case WindowEffect::Glass:   return L"\u73bb\u7483";
     default:                    return L"\u65e0";
     }
 }
@@ -953,6 +957,14 @@ WindowMaterial::Recipe WindowMaterial::RecipeFor(WindowEffect effect, bool dark)
         recipe.tint_opacity = dark ? 0.0f : 0.5f;
         recipe.luminosity_opacity = 1.0f;
         recipe.tint = dark ? HexColor(0x0A0A0A) : HexColor(0xDADADA);
+        break;
+    case WindowEffect::Glass:
+        // The glass bakes its own blur; these numbers are only used when the
+        // effect is sampled from a wallpaper image.
+        recipe.blur_std = 60.0f;
+        recipe.tint_opacity = dark ? 0.42f : 0.42f;
+        recipe.luminosity_opacity = 1.0f;
+        recipe.tint = dark ? HexColor(0x121212) : HexColor(0xF2F2F2);
         break;
     case WindowEffect::Mica:
     default:

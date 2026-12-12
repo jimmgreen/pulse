@@ -29,7 +29,13 @@ inline ResponsiveNavigation MakeResponsiveNavigation(float width, float left, fl
         out.navigation[i] = {x, top + 6 * scale, x + step - 4 * scale, top + 38 * scale};
         x += step;
     }
-    const float field_left = x + margin, right = width - margin;
+    // Drag handles: the title row is packed with controls, so the address field
+    // starts a gap right of the nav pair and the search field ends a gap before
+    // the window buttons. Any empty point already answers HTCAPTION.
+    constexpr float kNavDragGap = 48.0f;
+    constexpr float kSearchDragGap = 48.0f;
+    const float field_left = x + margin + kNavDragGap * scale;
+    const float right = width - margin - kSearchDragGap * scale;
     const float y = top + 4 * scale, bottom = top + 40 * scale;
     out.address = {field_left, y, right, bottom};
     out.search = {right, y, right, bottom};

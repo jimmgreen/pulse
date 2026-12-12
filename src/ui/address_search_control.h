@@ -33,10 +33,11 @@ inline AddressSearchLayout LayoutAddressSearchControl(D2D1_RECT_F field, float s
 template<class Icon, class Text, class Measure>
 void DrawAddressSearchControl(fluent::Painter& painter, ID2D1DeviceContext* dc,
     const Theme& theme, D2D1_RECT_F field, const AddressSearchLayout& layout,
-    float scale, const AddressSearchControlState& state, Icon&& icon, Text&& text, Measure&& measure) {
+    float scale, const AddressSearchControlState& state, Icon&& icon, Text&& text, Measure&& measure,
+    bool glass_focus = false) {
     fluent::ControlState field_state{};
     field_state.focused = state.focused; field_state.hovered = state.hover == AddressSearchPart::Field;
-    painter.DrawTextFieldFrame(field, field_state, true);
+    painter.DrawTextFieldFrame(field, field_state, true, glass_focus);
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(theme.text, &brush))) return;
     const auto fill = [&](D2D1_RECT_F bounds, bool accent, AddressSearchPart part) {

@@ -113,6 +113,17 @@ inline D2D1_COLOR_F AutoAccentText(D2D1_COLOR_F accent) noexcept {
 inline constexpr float kTitleBarHeight = 48.0f;
 inline constexpr float kTabRowHeight = 44.0f;
 
+// Blank stretches in the title bar kept free of buttons so the window can be
+// grabbed there. Any title-bar point that hits no control already answers
+// HTCAPTION (see app_main.cpp), so these gaps are drag handles by construction.
+// Left: between the app mark/name and the sidebar toggle.
+inline constexpr float kTitleBrandDragGap = 32.0f;
+// Between the sidebar toggle and the back/forward pair: the row is packed, so a
+// dead strip there keeps a drag from landing on a button.
+inline constexpr float kTitleNavDragGap = 48.0f;
+// Right: between the command button group and the caption buttons.
+inline constexpr float kTitleRightDragGap = 48.0f;
+
 // ---------------------------------------------------------------------------
 // Resolved runtime theme (colors already premultiplied by desired alpha).
 // ---------------------------------------------------------------------------
@@ -304,6 +315,20 @@ inline Theme MakeTheme(bool dark, D2D1_COLOR_F accent) noexcept {
     t.danger_hover = WithAlpha(HexColor(0xC42B1C), 0.85f);
 
     if (dark) {
+        // A wallpaper-sampled accent can be a deep, muddy red: used as ink on
+        // the dark canvas (today's date, badges, tab marks, icons) it reads as
+        // brown and disappears. Raise its HSV value while keeping hue and
+        // saturation, so it stays the same colour family but is legible. Mixing
+        // toward white instead just desaturates it into the card.
+        float ah = 0.0f, as = 0.0f, av = 0.0f;
+        RgbToHsv(accent, ah, as, av);
+        if (av < 0.92f) {
+            t.accent = HsvToRgb(ah, std::min(1.0f, as * 1.10f), 0.92f);
+            const AccentShades lifted = DeriveAccentShades(t.accent);
+            t.accent_hover = lifted.light1;
+            t.accent_pressed = lifted.dark1;
+            t.accent_text = AutoAccentText(t.accent);
+        }
         t.bg = HexColor(0x1A1A1A);
         t.text = HexColor(0xFFFFFF);
         t.text_secondary = WithAlpha(HexColor(0xFFFFFF), 0.6063f);

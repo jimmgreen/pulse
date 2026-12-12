@@ -19,6 +19,7 @@ BEGIN
     IDS_EFFECT_ACRYLIC "亚克力"
     IDS_EFFECT_MICA "Mica"
     IDS_EFFECT_MICA_ALT "Mica Alt"
+    IDS_EFFECT_GLASS "玻璃"
     IDS_SETTINGS_ROW_HEIGHT "列表行高"
     IDS_SETTINGS_ROW_HEIGHT_DESC "调整文件列表每一行的高度，立即生效"
     IDS_DENSITY_COMPACT "紧凑（28 像素）"
@@ -6665,6 +6666,8 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用默认应用打开"
     IDS_STORE_SWITCH_TO_STORE_BUILD "换成商店版"
     IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
+    IDS_SETTINGS_TABS_PANEL_RIGHT "标签页放在右侧"
+    IDS_SETTINGS_TABS_PANEL_RIGHT_DESC "标签页悬浮在窗口右边缘，鼠标划过时显示；关闭则回到左侧侧栏。仅在标签页纵向排列时可用"
 END
 
 LANGUAGE 0x09, 0x01
@@ -6683,6 +6686,7 @@ BEGIN
     IDS_EFFECT_ACRYLIC "Acrylic"
     IDS_EFFECT_MICA "Mica"
     IDS_EFFECT_MICA_ALT "Mica Alt"
+    IDS_EFFECT_GLASS "Glass"
     IDS_SETTINGS_ROW_HEIGHT "List row height"
     IDS_SETTINGS_ROW_HEIGHT_DESC "Changes file-list density immediately"
     IDS_DENSITY_COMPACT "Compact (28 pixels)"
@@ -13329,6 +13333,8 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "Press Enter to open it in its default app"
     IDS_STORE_SWITCH_TO_STORE_BUILD "Switch to store build"
     IDS_STORE_INSTALL_STORE_BUILD "Install store build"
+    IDS_SETTINGS_TABS_PANEL_RIGHT "Tabs on the right"
+    IDS_SETTINGS_TABS_PANEL_RIGHT_DESC "The tab column floats over the right edge and shows when you point at it. Off keeps tabs in the left sidebar. Only available while tabs are vertical"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

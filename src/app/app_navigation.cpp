@@ -1644,6 +1644,9 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
         if (!saved && reason == PathLoadReason::RestoreSession)
             s.appPrefs.folder_views.Set(normalized, mode);
         const bool icons = ui::IsZoomIconMode(mode);
+        // 0 means "the view mode's own preset". A size that lands on a preset is stored as 0
+        // (see NormalizeIconDip), so falling back to DefaultIconDip() here dropped every such
+        // folder to the minimum size after a restart; falling back to 0 keeps the mode's preset.
         const float icon_dip = icons
             ? s.appPrefs.folder_views.FindIconDip(normalized).value_or(0.0f) : 0.0f;
         const bool wall = s.appPrefs.folder_views.FindWall(normalized);

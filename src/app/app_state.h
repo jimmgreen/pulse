@@ -305,6 +305,8 @@ struct AppState : AppCoreOwner {
     uint32_t sidebarQuickAccessHiddenMask = app::kDefaultQuickAccessHiddenMask;
     bool starredExpanded = true;
     float sidebarScroll = 0.0f;
+    // Scroll offset of the floating right-hand tabs column (its own).
+    float tabsPanelScroll = 0.0f;
     float sidebarFavoritesScroll = 0.0f;
     int settingsReleaseExpanded = 0;   // Settings > About release-note row that is open, -1 none
     app::TabController tabs;

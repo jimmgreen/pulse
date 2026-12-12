@@ -175,7 +175,7 @@ void AppPrefs::ResetToDefaults() {
     ui_rounded = false;
     ui_title_buttons = L"win,layout,settings,|,theme,-ai";
     language = L"system";
-    window_effect = L"mica-alt";
+    window_effect = L"glass";
     menu_acrylic = true;
     background_image.clear();
     wallpaper_look = 50;
@@ -313,6 +313,9 @@ std::wstring AppPrefs::ToJson() const {
     }
     out += L",\n  \"vertical_tabs\":";
     out += vertical_tabs ? L"true" : L"false";
+    out += L",\n  \"tabs_panel_right\":";
+    out += tabs_panel_right ? L"true" : L"false";
+    out += L",\n  \"tabs_panel_width\":" + std::to_wstring(tabs_panel_width);
     out += L",\n  \"tab_active_style\":" + std::to_wstring(tab_active_style);
     out += L",\n  \"tab_layout\":" + std::to_wstring(tab_layout);
     out += L",\n  \"tab_max_rows\":" + std::to_wstring(tab_max_rows);
@@ -717,6 +720,10 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     hover_select = pulse::json::ExtractBool(json, L"hover_select", false);
     item_checkboxes = pulse::json::ExtractBool(json, L"item_checkboxes", false);
     vertical_tabs = pulse::json::ExtractBool(json, L"vertical_tabs", false);
+    tabs_panel_right = pulse::json::ExtractBool(json, L"tabs_panel_right", false);
+    tabs_panel_width = pulse::json::ExtractInt(json, L"tabs_panel_width", 220);
+    if (tabs_panel_width < 140) tabs_panel_width = 140;
+    if (tabs_panel_width > 480) tabs_panel_width = 480;
     tab_active_style = std::clamp(pulse::json::ExtractInt(json, L"tab_active_style", 0), 0, 1);
     tab_layout = std::clamp(pulse::json::ExtractInt(json, L"tab_layout", 0), 0, 2);
     tab_max_rows = std::clamp(pulse::json::ExtractInt(json, L"tab_max_rows", 3), 2, 4);
@@ -852,9 +859,9 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     if (language != L"system" && language != L"zh-CN" && language != L"zh-TW" &&
         language != L"en-US")
         language = L"system";
-    window_effect = pulse::json::ExtractString(json, L"window_effect", L"mica-alt");
+    window_effect = pulse::json::ExtractString(json, L"window_effect", L"glass");
     if (window_effect == L"dwm-blur") window_effect = L"acrylic-material";
-    else if (window_effect.empty()) window_effect = L"mica-alt";
+    else if (window_effect.empty()) window_effect = L"glass";
     menu_acrylic = pulse::json::ExtractBool(json, L"menu_acrylic", true);
     background_image = pulse::json::ExtractString(json, L"background_image");
     row_height = pulse::json::ExtractInt(json, L"row_height", 34);

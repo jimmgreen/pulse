@@ -450,7 +450,11 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             fluent::ControlState address_state{};
             address_state.focused = vm.address_editing && !vm.address_searching;
             address_state.hovered = !vm.address_editing && IsHovered(vm, HitTestResult::AddressBar);
-            painter_.DrawTextFieldFrame(layout.address, address_state);
+            // 常驻玻璃: the hosted EDIT keeps the material under the field, so
+            // the frame's focus wash has to stay translucent (see
+            // MainRenderer::GlassFieldBack).
+            const bool glass_field = !IsHighContrast() && vm.window_effect == WindowEffect::Glass;
+            painter_.DrawTextFieldFrame(layout.address, address_state, false, glass_field);
         }
         const wchar_t* nav_glyphs[] = {kIconBack,kIconForward,kIconUp,kIconRefresh};
         const HitTestResult::Region nav_hits[] = {HitTestResult::NavBack,HitTestResult::NavForward,HitTestResult::NavUp,HitTestResult::NavRefresh};
@@ -792,6 +796,21 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     fluent::ButtonSpec create;
     create.bounds=layout.create; create.text=compact ? std::wstring_view{} : std::wstring_view{label};
     create.glyph=primary_glyph.c_str(); create.kind=fluent::ButtonKind::Primary;
+    // Over a translucent card a solid accent pill reads as a sticker. The
+    // button becomes a tinted standard face instead: the accent stays the
+    // identity, the sheet shows through, and the label uses body ink rather
+    // than the accent's own contrast colour.
+    const bool glass_faces = card_alpha_ < 0.999f;
+    if (glass_faces) {
+        // The accent at a low alpha, only barely lifted: mixing it toward white
+        // washed the hue out into a grey pill.
+        create.fill_override_on = true;
+        // The accent itself, laid down thin: stacked over the toolbar's own
+        // scrim it lands darker than the raw alpha suggests, which is what
+        // keeps it reading as "the primary one" without becoming a solid pill.
+        create.fill_override = WithAlpha(theme.accent, 0.22f);
+        create.bordered = true;
+    }
     create.drop_down=true;
     // This PC, Pulse views: nothing can be created there.
     create.state.enabled=primary_enabled;
@@ -811,12 +830,15 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         // The painter's primary-button glyph colour, in its glyph slot.
         const D2D1_COLOR_F primary_ink=IsHighContrast() ? (primary_enabled ? theme.accent_text : theme.text_disabled)
             : !primary_enabled ? D2D1::ColorF(1.0f,1.0f,1.0f,vm.dark ? 0.43f : 0.90f)
+            : glass_faces ? theme.text
             : vm.dark ? D2D1::ColorF(0.0f,0.0f,0.0f,1.0f) : D2D1::ColorF(1.0f,1.0f,1.0f,1.0f);
         DrawIconText(layout.create.left+8*scale_,layout.create.top,20*scale_,layout.create.bottom-layout.create.top,
                      primary_glyph.c_str(),L"",primary_ink);
     }
     if (newArrow.right > newArrow.left && newArrow.left > layout.create.left) {
-        auto divider=theme.accent_text;
+        // Same ink as the label: on a translucent face the accent's contrast
+        // colour is a black hairline that disappears into the card.
+        auto divider= glass_faces ? theme.text : theme.accent_text;
         divider.a*=0.35f;
         ComPtr<ID2D1SolidColorBrush> divider_brush;
         dc->CreateSolidColorBrush(divider,&divider_brush);

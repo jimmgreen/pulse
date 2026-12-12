@@ -269,6 +269,9 @@ void TabController::TogglePin(WindowTabs& tabs, int index) {
                  pin ? first_unpinned : (first_unpinned > 0 ? first_unpinned - 1 : 0));
     PruneEmptyGroups(tabs);
     Changed();
+    // Pin state and the reorder live only in session.json: wake the autosave,
+    // otherwise it sees no activity and the pin is gone after a restart.
+    if (callbacks_.session_dirty) callbacks_.session_dirty();
 }
 
 void TabController::ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt,

@@ -105,6 +105,9 @@ public:
     bool NeedsRecovery() const { return device_lost_; }
     bool SaveSnapshot(const wchar_t* path);
 
+    // The device every surface in this window shares (glass capture copies
+    // frames into a texture of its own).
+    ID3D11Device* D3dDevice() const { return d3dDevice_.get(); }
     ID2D1DeviceContext* Dc() const {
         const_cast<Compositor*>(this)->EnsureAwake();
         return dc_.get();

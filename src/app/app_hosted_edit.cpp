@@ -1073,7 +1073,16 @@ D2D1_COLOR_F HostedEditForeground(const AppState& s) {
     return ui::ColorFromRef(ui::EditTextColor(s.darkMode));
 }
 
-D2D1_COLOR_F HostedEditBackground(const AppState& s) {
+D2D1_COLOR_F HostedEditBackground(const AppState& s, HWND edit) {
+    // 常驻玻璃: LumaText blits an opaque face for the EDIT, so a dark input plate
+    // on top of the material read as a slab the moment the field took focus. The
+    // renderer samples what the glass shows under the field (GlassFieldBack), and
+    // that colour is used as the EDIT's face: the box keeps the glass instead of
+    // covering it. Alpha 0 means nothing was sampled (no glass, high contrast).
+    if (edit && edit == s.hwndAddressEdit) {
+        const auto back = s.renderer.GlassFieldBack(s.addressSearching ? 1 : 0);
+        if (back.a > 0.0f) return back;
+    }
     return ui::ColorFromRef(ui::EditBackColor(s.darkMode));
 }
 
@@ -1129,14 +1138,14 @@ bool HandleHostedEditMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wParam,
     }
     EnsureEditVisuals(s);
     return ui::HandleChildEditMessage(s.compositor, HostedEditFormat(s, hwnd),
-        HostedEditForeground(s), HostedEditBackground(s), ui::EditBackBrush(s.editBrush),
+        HostedEditForeground(s), HostedEditBackground(s, hwnd), ui::EditBackBrush(s.editBrush),
         hwnd, msg, wParam, lParam, result);
 }
 
 static LRESULT DefPresentedHostedEditProc(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (!s) return DefSubclassProc(hwnd, msg, wParam, lParam);
     return ui::DefPresentedChildEditProc(s->compositor, HostedEditFormat(*s, hwnd),
-        HostedEditForeground(*s), HostedEditBackground(*s), hwnd, msg, wParam, lParam);
+        HostedEditForeground(*s), HostedEditBackground(*s, hwnd), hwnd, msg, wParam, lParam);
 }
 
 namespace {

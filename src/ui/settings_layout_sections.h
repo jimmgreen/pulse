@@ -254,7 +254,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         }
         // The tiles reuse SettingsEffect's existing hit regions and controller.
         const int effect_columns = right-left < 440*scale ? 2 : 4;
-        const int effect_rows = kWindowEffectCount/effect_columns;
+        // Round up: a fifth material needs a second row, and the integer divide
+        // used to leave it outside the card.
+        const int effect_rows = (kWindowEffectCount + effect_columns - 1)/effect_columns;
         const float effect_top = 66.0f;
         l.effect_card=row(effect_top+82.0f*effect_rows+12.0f);
         l.effect_choice = {};
@@ -396,6 +398,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             for(int i=0;i<3;++i) l.tab_rows_choices[i]=D2D1::RectF(r.left+16*scale+i*cell,r.bottom-44*scale,r.left+16*scale+(i+1)*cell,r.bottom-12*scale);
         } else segments(l.tab_rows_card,l.tab_rows_choices,3,192);
         l.vertical_tabs_row=row(64);
+        l.tabs_panel_right_row=row(64);
         l.pinned_names_row=row(64);
         l.close_tab_double_click_row=row(64);
         l.sidebar_new_tab_row=row(64);

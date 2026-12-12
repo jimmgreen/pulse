@@ -43,7 +43,7 @@ bool SaveEditor(pulse::AppState& s, const std::filesystem::path& path) {
     }
     const auto old = SelectObject(dc, bitmap);
     bool ok = s.compositor.PaintLumaEdit(s.hwndAddressEdit, dc, s.compositor.TextFormat(),
-        pulse::HostedEditForeground(s), pulse::HostedEditBackground(s));
+        pulse::HostedEditForeground(s), pulse::HostedEditBackground(s, s.hwndAddressEdit));
     GdiFlush();
     FILE* file = nullptr;
     if (ok && _wfopen_s(&file, path.c_str(), L"wb") == 0 && file) {

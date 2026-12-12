@@ -995,10 +995,12 @@ void Painter::DrawButton(const ButtonSpec& spec) {
     } else if (primary) {
         const AccentShades shades = DeriveAccentShades(theme_->accent);
         if (!state.enabled) {
-            fill = dark_ ? HexColor(0x343434) : HexColor(0xCDCDCD);
-            border = fill;
-            edge = fill;
-            foreground = dark_ ? RgbaF(0xFFFFFF, 0.43f) : RgbaF(0xFFFFFF, 0.90f);
+            // Unavailable: a faint wash, not a solid grey plate. The pane under
+            // it stays visible, which is what reads as "disabled" here.
+            fill = RgbaF(dark_ ? 0xFFFFFF : 0x000000, dark_ ? 0.06f : 0.05f);
+            border = RgbaF(dark_ ? 0xFFFFFF : 0x000000, dark_ ? 0.10f : 0.10f);
+            edge = border;
+            foreground = dark_ ? RgbaF(0xFFFFFF, 0.38f) : RgbaF(0x000000, 0.38f);
         } else if (dark_) {
             fill = state.pressed ? shades.dark2 : state.hovered ? shades.dark1 : theme_->accent;
             border = state.pressed ? shades.dark2 : shades.light1;
@@ -1058,10 +1060,28 @@ void Painter::DrawButton(const ButtonSpec& spec) {
                      : state.pressed ? RgbaF(0x000000, 0.63f) : HexColor(0x000000);
     }
 
+    if (spec.fill_override_on) {
+        // The face was replaced by a translucent wash: the primary button's own
+        // accent-tinted border and edge would ring it in a bright accent line.
+        // Nothing under the label: the card shows straight through, which is
+        // what "transparent" means on a glass window. The accent lives in the
+        // border instead of in a wash.
+        fill = state.enabled ? spec.fill_override : WithAlpha(theme_->accent, 0.10f);
+        if (!high_contrast_) {
+            // Just above the face's own alpha: the rim still reads as the accent
+            // without ringing a harder line than the fill.
+            border = WithAlpha(theme_->accent, dark_ ? 0.28f : 0.36f);
+            edge = WithAlpha(theme_->accent, dark_ ? 0.13f : 0.17f);
+        }
+    }
     if (!high_contrast_) {
         if (primary && state.enabled) {
-            foreground = state.pressed ? MultiplyAlpha(theme_->accent_text, 0.63f)
-                                       : theme_->accent_text;
+            // A translucent override face is not the accent itself: the accent's
+            // contrast ink (black on a light accent) would sit dark-on-dark.
+            const D2D1_COLOR_F ink = spec.fill_override_on ? theme_->text : theme_->accent_text;
+            foreground = state.pressed ? MultiplyAlpha(ink, 0.63f) : ink;
+        } else if (primary && !state.enabled) {
+            foreground = WithAlpha(theme_->text, dark_ ? 0.38f : 0.45f);
         } else if (danger && state.enabled) {
             foreground = AutoAccentText(fill);
         } else if (!primary && !danger) {
@@ -1070,7 +1090,10 @@ void Painter::DrawButton(const ButtonSpec& spec) {
         }
     }
     if (draw_fill) {
-        FillRoundedRect(spec.bounds, radius, fill);
+        const D2D1_COLOR_F face = spec.fill_opacity < 0.999f
+            ? WithAlpha(fill, fill.a * std::clamp(spec.fill_opacity, 0.0f, 1.0f))
+            : fill;
+        FillRoundedRect(spec.bounds, radius, face);
     }
     if (draw_border) {
         StrokeElevationRect(spec.bounds, radius, border, edge, edge_on_top);
@@ -1156,14 +1179,22 @@ void Painter::DrawButton(const ButtonSpec& spec) {
 }
 
 void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& state,
-                                 bool hosted_edit) {
+                                 bool hosted_edit, bool glass_focus) {
     if (!theme_ || !dc_ || Width(bounds) <= 0.0f || Height(bounds) <= 0.0f) {
         return;
     }
 
     const float radius = Px(kControlCorner);
-    const D2D1_COLOR_F fill = TextFieldFillColor(*theme_, state, dark_, high_contrast_,
-                                                hosted_edit);
+    D2D1_COLOR_F fill = TextFieldFillColor(*theme_, state, dark_, high_contrast_,
+                                           hosted_edit);
+    if (glass_focus && !high_contrast_ && state.enabled && state.focused) {
+        // 常驻玻璃: TextFieldFillColor's focus token is an opaque plate, which on
+        // the material turns the field into a slab the moment it takes focus.
+        // Keep the rest wash instead: the hosted EDIT is filled with the colour
+        // sampled from exactly this wash (MainRenderer::GlassFieldBack), so the
+        // field stays the material, and the accent underline carries the focus.
+        fill = theme_->fill_input;
+    }
     D2D1_COLOR_F border;
     D2D1_COLOR_F bottom;
     if (high_contrast_) {

@@ -17,6 +17,7 @@ BEGIN
     IDS_EFFECT_ACRYLIC "壓克力"
     IDS_EFFECT_MICA "Mica"
     IDS_EFFECT_MICA_ALT "Mica Alt"
+    IDS_EFFECT_GLASS "玻璃"
     IDS_SETTINGS_ROW_HEIGHT "清單行高"
     IDS_SETTINGS_ROW_HEIGHT_DESC "調整檔案清單每一行的高度，立即生效"
     IDS_DENSITY_COMPACT "緊湊（28 像素）"
@@ -6663,4 +6664,6 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用預設應用程式開啟"
     IDS_STORE_SWITCH_TO_STORE_BUILD "換成商店版"
     IDS_STORE_INSTALL_STORE_BUILD "安裝商店版"
+    IDS_SETTINGS_TABS_PANEL_RIGHT "分頁放在右側"
+    IDS_SETTINGS_TABS_PANEL_RIGHT_DESC "分頁懸浮在視窗右邊緣，滑鼠移過時顯示；關閉則回到左側側欄。僅在分頁縱向排列時可用"
 END

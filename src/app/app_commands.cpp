@@ -3923,6 +3923,20 @@ void ShowStarredBadgeEditor(AppState& s, const std::wstring& path,
 void ShowCuratedItemMenu(AppState& s, const std::wstring& path,
                                 bool recent, POINT screen_pt, int builtin) {
     if (path.empty() || !EnsureMenu(s)) return;
+    {
+        // TEMP diagnostic: which row produced this menu.
+        HANDLE h = CreateFileW((app::GetPulseDataDir() + L"\\curated_menu_debug.log").c_str(),
+                               FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            wchar_t buf[640]{};
+            swprintf_s(buf, L"path='%s' builtin=%d recent=%d\r\n",
+                       path.c_str(), builtin, recent ? 1 : 0);
+            DWORD written = 0;
+            WriteFile(h, buf, static_cast<DWORD>(wcslen(buf) * sizeof(wchar_t)), &written, nullptr);
+            CloseHandle(h);
+        }
+    }
     constexpr int kCustomColor = 30100;
     // 收藏夹分组与分隔线: 放进分组 › (each group, 新建分组…, 移出分组) and the
     // separator after it.
@@ -4036,8 +4050,27 @@ void ShowCuratedItemMenu(AppState& s, const std::wstring& path,
         (recent_item && recent_item->kind == app::PlaceItemKind::Folder) ||
         (!fs::IsVirtualPath(path) && QuickAccessEntryForPath(s, path));
     if (known_folder) AppendQuickAccessCommand(s, items, {path});
+    // Built-in quick-access rows (桌面, 下载, 图片…) cannot be unpinned: they are
+    // part of the shell's own set. Offer the same outcome under its real name,
+    // hiding the row through the mask the editor writes, so the defaults are not
+    // stuck on the sidebar forever.
+    constexpr int kHideQuickAccessItem = 30199;
+    if (builtin >= 0) {
+        ui::FluentMenuItem hide;
+        hide.command = kHideQuickAccessItem;
+        hide.text = l10n::Get(l10n::StringId::UnpinQuickAccess);
+        hide.glyph = L"\xE77A";
+        items.push_back(std::move(hide));
+    }
     app::ApplyBuiltinMenuPrefs(items, s.ctxMenuPrefs, app::BuiltinMenuSurface::Item);
     const int cmd = s.menu->TrackPopup(screen_pt, std::move(items));
+    if (cmd == kHideQuickAccessItem && builtin >= 0) {
+        s.sidebarQuickAccessHiddenMask |= (1u << builtin);
+        s.core.sessionActivity = GetTickCount64();  // the mask lives in session.json
+        RefreshSidebarModel(s);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+        return;
+    }
     if (HandleQuickAccessCommand(s, cmd, known_folder ? std::vector<std::wstring>{path}
                                                                    : std::vector<std::wstring>{})) return;
     if (cmd >= kGroupBase && cmd < kGroupBase + static_cast<int>(group_ids.size())) {
@@ -4131,7 +4164,11 @@ bool ApplyViewToAllFolders(AppState& s, bool confirm) {
     }
     // Grouping keeps its own per-folder memory (Downloads defaults to Date).
     const int folder_mode = static_cast<int>(tab->EffectiveFolderSort());
-    s.appPrefs.folder_views.ApplyToAll(tab->view_mode);
+    // The icon size is part of "this view": 中图标 at 32 has to leave every
+    // folder at 32, not back at the mode's 48 preset.
+    const bool zoom_icons = ui::IsZoomIconMode(tab->view_mode);
+    const float icon_dip = zoom_icons ? tab->icon_dip : 0.0f;
+    s.appPrefs.folder_views.ApplyToAll(tab->view_mode, icon_dip);
     s.appPrefs.folder_sorts.ApplyToAll({ tab->sort_column, tab->sort_direction });
     const auto sort_column = tab->sort_column;
     const auto sort_direction = tab->sort_direction;
@@ -4150,6 +4187,12 @@ bool ApplyViewToAllFolders(AppState& s, bool confirm) {
             shown->sort_direction = sort_direction;
             shown->folder_sort = -1;
             shown->search_relevance = false;
+            if (zoom_icons && ui::IsZoomIconMode(shown->view_mode)) {
+                shown->icon_dip = icon_dip;
+                shown->last_icon_mode = shown->view_mode;
+                shown->last_icon_dip = icon_dip;
+                ++shown->view_generation;
+            }
             if (std::find(paths.begin(), paths.end(), shown->current_path) == paths.end())
                 paths.push_back(shown->current_path);
         });

@@ -1418,6 +1418,25 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         s->hoverPoint = POINT{ mx, my };
         s->bloom_accent.SetPointer(static_cast<float>(mx), static_cast<float>(my), true);
+        // A collapsed sidebar reveals itself while the pointer is on it. The
+        // REVEAL test uses the rail width only, so pointing at the file list
+        // never pops it open; once open, the wider band keeps it open so it does
+        // not snap shut under the pointer.
+        if (s->appPrefs.sidebar_collapsed && !s->renderer.SidebarUndocked()) {
+            const float rail_w = ui::kSidebarRailWidthDip * s->scale;
+            const float full_w = s->renderer.SidebarFullWidth(static_cast<float>(s->compositor.Width()));
+            const bool in_y = static_cast<float>(my) > s->renderer.TitleBarHeight() &&
+                              static_cast<float>(my) < static_cast<float>(s->compositor.Height());
+            const bool in_rail = static_cast<float>(mx) < rail_w && in_y;
+            const bool in_expanded = static_cast<float>(mx) < full_w && in_y;
+            const bool was = s->renderer.SidebarHoverExpanded();
+            s->renderer.SetSidebarHoverExpanded(in_rail || (was && in_expanded));
+        }
+        // Same for the tabs column on the right: a fast pointer crossing the
+        // panes fires no HitTest, so its reveal is driven from the move itself.
+        s->renderer.UpdateTabsPanelHover(static_cast<float>(mx), static_cast<float>(my),
+                                         static_cast<float>(s->compositor.Width()),
+                                         static_cast<float>(s->compositor.Height()));
         if (static_cast<float>(my) >= s->renderer.TitleBarHeight() && s->renderer.ReleaseTabWidths())
             InvalidateRect(hwnd, nullptr, FALSE);
         if (s->paneSizeDragging) {
@@ -4387,6 +4406,13 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                    IsDriveRootPath(hit.path)) {
             ShowSidebarDriveMenu(*s, hit.path, sp);
             shown = true;
+        } else if (hit.region == ui::HitTestResult::SidebarItem &&
+                   hit.path == app::MakeStarredPath()) {
+            // 收藏夹 is a header-less section: its single row IS the section, so
+            // the section menu (折叠 / 隐藏) belongs here instead of the folder
+            // menu, which has no way to hide an empty section.
+            ShowSidebarSectionMenu(*s, static_cast<int>(app::SidebarSectionId::Starred), sp);
+            shown = true;
         } else if (hit.region == ui::HitTestResult::SidebarItem) {
             // The 项目 row of the repository the tab is in: its Git menu.
             if (ShowGitProjectMenu(*s, hit.path, sp)) {
@@ -4525,6 +4551,26 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
         }
         if (msg == WM_MOUSEHWHEEL) return DefWindowProcW(hwnd, msg, wParam, lParam);
+        {
+            // Floating right-hand tabs column: its own wheel scroll, with the
+            // same reveal strip the column answers to.
+            POINT cp{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ScreenToClient(hwnd, &cp);
+            const float winW = static_cast<float>(s->compositor.Width());
+            const float winH = static_cast<float>(s->compositor.Height());
+            if (s->renderer.TabsPanelWidth(winW) > 0.0f) {
+                const D2D1_RECT_F panel = s->renderer.TabsPanelRect(winW, winH);
+                if (static_cast<float>(cp.x) >= panel.left &&
+                    static_cast<float>(cp.x) < panel.right &&
+                    static_cast<float>(cp.y) >= panel.top && static_cast<float>(cp.y) < panel.bottom) {
+                    const float notches =
+                        static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / static_cast<float>(WHEEL_DELTA);
+                    s->tabsPanelScroll = std::max(0.0f, s->tabsPanelScroll - notches * 54.0f * s->scale);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
+        }
         s->blankClickTab = nullptr;
         CancelFileClick(*s);
         if (IsSettingsTab(ActiveTab(*s))) {

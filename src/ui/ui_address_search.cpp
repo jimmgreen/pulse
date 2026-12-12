@@ -45,7 +45,8 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
                 DrawTextEndEllipsis(compositor_, compositor_->SmallFormat(), brText_.get(), text,
                     bounds.left, bounds.top, std::max(0.0f, bounds.right - bounds.left), bounds.bottom - bounds.top);
             },
-            [&](const std::wstring& text) { return MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), text); });
+            [&](const std::wstring& text) { return MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), text); },
+            !IsHighContrast() && vm.window_effect == WindowEffect::Glass);
         if (!vm.address_editing) {
             const auto text = vm.address_search_text.empty()
                 ? l10n::Get(vm.address_search_content ? l10n::StringId::SearchContentHint : l10n::StringId::SearchNameHint) : vm.address_search_text;

@@ -82,7 +82,7 @@ bool CaptureEditor(HWND edit, const wchar_t* path, AppState* rendered_state = nu
     DwmFlush();
     bool ok = rendered_state
         ? rendered_state->compositor.PaintLumaEdit(edit, dc, rendered_state->compositor.TextFormat(),
-            HostedEditForeground(*rendered_state), HostedEditBackground(*rendered_state))
+            HostedEditForeground(*rendered_state), HostedEditBackground(*rendered_state, edit))
         : BitBlt(dc, 0, 0, width, height, screen, rc.left, rc.top, SRCCOPY | CAPTUREBLT) != FALSE;
     GdiFlush();
     if (ok && sampled) {

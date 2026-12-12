@@ -102,6 +102,10 @@ struct AppPrefs {
     int tab_max_rows = 3;
     bool tab_overflow_list = false;   // with tab_layout 0: 收进列表 — one row, the rest in the 「⧉ N」 list
     bool vertical_tabs = false;       // tabs as the first sidebar section
+    // Tabs as their own panel docked to the right edge: the tab list leaves the
+    // sidebar (everything else stays there) and gets a column of its own.
+    bool tabs_panel_right = false;
+    int tabs_panel_width = 220;       // DIPs; only read while tabs_panel_right
     bool tray_hide_when_empty = false; // staging tray folds away while empty (drags still show it)
     // Floating staging shelf (Dropshelf fusion):
     bool shelf_shake_enabled = true;   // shake mouse while dragging to summon shelf
@@ -247,7 +251,7 @@ struct AppPrefs {
     std::wstring ui_title_buttons = L"win,layout,settings,|,theme,-ai"; // title_buttons.h
     std::wstring language = L"system";
     // none / acrylic-material / mica / mica-alt  (legacy dwm-blur → acrylic)
-    std::wstring window_effect = L"mica-alt";
+    std::wstring window_effect = L"glass";
     // Menus blur the window under them (WinUI in-app acrylic); see FluentMenu.
     bool menu_acrylic = true;
     std::wstring background_image;

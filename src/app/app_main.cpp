@@ -1138,9 +1138,12 @@ static void CloseMainWindow(AppState& s) {
     }
     SuspendContentSearches(s);
     s.globalSearchWindow.Hide();
-    if (s.appPrefs.KeepsRunningInBackground() || extensions::native::BackgroundPackageEnabled())
+    if (s.appPrefs.KeepsRunningInBackground() || extensions::native::BackgroundPackageEnabled()) {
+        // A hidden window gets no timer ticks, so the 3 s autosave never comes.
+        // Write the session now, or a pin made just before closing is lost.
+        SaveWindowSession(s, hwnd, false);
         HideMainWindowToTray(s);
-    else DestroyWindow(hwnd);
+    } else DestroyWindow(hwnd);
 }
 
 // Exit steps report their milliseconds in runtime events (numbers only), so a
@@ -1760,6 +1763,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             [s] { return s->appPrefs.close_window_with_last_tab; },
             [hwnd] { PostMessageW(hwnd, WM_CLOSE, 0, 0); },
             [s](const std::vector<size_t>& indices) { RememberClosingTabs(*s, indices); },
+            // session_dirty: mark the session as touched so the 3 s autosave
+            // gate lets the write through (pin state and tab order live only in
+            // session.json, and 固定 used to be lost on the next launch).
+            [s] { s->core.sessionActivity = GetTickCount64(); },
         });
         if (init_core) {
             if (s->isolatedTest) {

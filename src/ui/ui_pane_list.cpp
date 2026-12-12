@@ -4935,10 +4935,18 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         auto drawCol = [&](const std::wstring& label, SortColumn col, float cw, bool right = false,
                            bool sortable = true) {
             const bool active = sortable && !pane.curated_order && pane.sort_column == col;
+            // On a dark card the raw accent is a deep, low-contrast ink (a dark
+            // red accent on a dark card is nearly unreadable); lift it the same
+            // way the pane's other accent text is lifted.
+            // The sorted column reads at full text ink and the others step back;
+            // the accent only marks the arrow. A dark accent used as label ink on
+            // a dark card was unreadable.
+            const D2D1_COLOR_F arrow_ink = (!IsHighContrast() && vm.dark)
+                ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.55f) : theme.accent;
             const D2D1_COLOR_F col_ink = split
                 ? (active ? lerp_rgba(theme.text_secondary, theme.text, focus_t)
                           : lerp_rgba(theme.text_disabled, theme.text_secondary, focus_t))
-                : (active ? theme.accent : theme.text);
+                : (active ? theme.text : theme.text_secondary);
             MakeBrush(dc, col_ink, brText_);
             IDWriteTextFormat* fmt = split
                 ? (active ? (compositor_->TabActiveFormat() ? compositor_->TabActiveFormat() : compositor_->HeaderFormat())
@@ -4979,7 +4987,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                              pane.sort_direction == SortDirection::Asc
                                  ? kIconChevronUp : kIconChevronDown,
                              pane.sort_direction == SortDirection::Asc ? L"^" : L"v",
-                             split ? col_ink : theme.accent, 0.75f);
+                             arrow_ink, 0.75f);
             }
             fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             cx += cw;
@@ -5216,8 +5224,11 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             frameColor = lerp_rgba(line_color, WithAlpha(accent_ink, 0.55f), focus_t);
         }
     } else {
-        if (focused) frameColor = IsHighContrast() ? theme.accent : WithAlpha(theme.accent, 0.24f);
-        else if (target) frameColor = WithAlpha(theme.accent, 0.22f);
+        // Single pane: no accent rim on focus. Against neighbouring cards it
+        // read as a stray blue frame rather than a focus cue; high contrast
+        // keeps it (there the rim is the only focus signal).
+        if (IsHighContrast() && focused) frameColor = theme.accent;
+        else if (IsHighContrast() && target) frameColor = WithAlpha(theme.accent, 0.22f);
     }
     const float strokeW = focused && IsHighContrast() ? 1.5f * scale_ : 1.0f * scale_;
     const float strokeHalf = strokeW * 0.5f;
@@ -5225,7 +5236,17 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         D2D1::RectF(pane_rect.left + strokeHalf, card_top + strokeHalf,
                     pane_rect.right - strokeHalf, pane_rect.bottom - strokeHalf),
         std::max(0.0f, card_radius - strokeHalf), std::max(0.0f, card_radius - strokeHalf));
+    // A single pane on a translucent card gets no rim at all: the card edge is
+    // already a material boundary, and a hairline around it cut the list out of
+    // the glass like a stray frame. Split panes, high contrast and a drag target
+    // keep theirs (there the line carries meaning).
+    const bool rimless = !split && !IsHighContrast() && !target &&
+                         pane_alpha_ < 0.0f && card_alpha_ < 0.999f;
     MakeBrush(dc, frameColor, brAccent_);
+    if (rimless) {
+        dc->PopAxisAlignedClip();
+        return;
+    }
     if (target && !focused) {
         if (!dashStroke_.get() && dc) {
             ID2D1Factory* factory = nullptr;
@@ -7037,28 +7058,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     DrawSpringRing(dc, iconRect, vm.drop_spring_progress, theme);
                     if (vm.drop_spring_progress < 1.0f) spring_ring_until_ = motion_now_ + 60;
                 }
-            }
-            if (draw_shapes && ((i == 0 && vm.focus_first_hint) || src == vm.focus_ring_source) &&
-                !selected && pane_focused) {
-                // Folder just opened: keyboard focus without a selection, so a
-                // stray Ctrl+C / Ctrl+X cannot collect the first item.
-                if (!dashStroke_.get()) {
-                    ID2D1Factory* factory = nullptr;
-                    dc->GetFactory(&factory);
-                    if (factory) {
-                        D2D1_STROKE_STYLE_PROPERTIES props{};
-                        props.dashStyle = D2D1_DASH_STYLE_DASH;
-                        props.dashCap = D2D1_CAP_STYLE_FLAT;
-                        factory->CreateStrokeStyle(props, nullptr, 0, &dashStroke_);
-                        factory->Release();
-                    }
-                }
-                MakeBrush(dc, IsHighContrast() ? theme.text : WithAlpha(theme.accent, 0.75f), brFillInput_);
-                const D2D1_RECT_F rc = D2D1::RectF(bg.left + inset, bg.top + scale_,
-                                                   bg.right - inset, bg.bottom - scale_);
-                dc->DrawRoundedRectangle(
-                    D2D1::RoundedRect(rc, theme.radius_control * scale_, theme.radius_control * scale_),
-                    brFillInput_.get(), 1.0f * scale_, dashStroke_.get());
             }
 
             if (draw_shapes && treeRow) {

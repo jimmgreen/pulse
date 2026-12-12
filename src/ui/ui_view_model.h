@@ -581,6 +581,7 @@ struct SidebarItem {
     bool tab_row = false;          // vertical tabs: row stands for a window tab
     int tab_number = 0;            // 1-based position, badged on the icon rail
     bool tab_active = false;
+    bool tab_pinned = false;       // vertical tabs: the tab is pinned (图钉 at the row's end)
     float flash = 0.0f;            // tab rows: attention pulse, see TabView::flash
     bool selected_override = false; // picker: force active selection highlight (e.g. save-to-tray)
     bool accent_label = false;      // picker: tint label & icon in accent
@@ -1605,6 +1606,14 @@ struct WindowViewModel {
     bool settings_hover_select = false;
     bool settings_item_checkboxes = false;
     bool settings_vertical_tabs = false;
+    // Tabs column docked to the right edge (settings switch, needs vertical tabs).
+    bool settings_tabs_panel_right = false;
+    // Tabs docked to the right edge instead of living in the sidebar.
+    bool tabs_panel_right = false;
+    int tabs_panel_width = 220;
+    // Scroll offset of the floating right-hand tabs column (its own, so the
+    // left sidebar's scroll never moves it).
+    float tabs_panel_scroll = 0.0f;
     bool settings_tray_hide_empty = false;
     bool settings_shelf_shake = true;
     int settings_shelf_sensitivity = 1;  // 0 low, 1 med, 2 high

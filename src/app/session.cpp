@@ -488,10 +488,29 @@ bool SaveSession(const SessionSnapshot& snap) {
 
 bool LoadSession(SessionSnapshot& snap) {
     std::wstring dir = GetPulseDataDir();
-    if (dir.empty()) return false;
+    auto diag = [&dir](const std::wstring& line) {
+        if (dir.empty()) return;
+        HANDLE h = CreateFileW((dir + L"\\load_session_debug.log").c_str(), FILE_APPEND_DATA,
+                               FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        const std::wstring text = line + L"\r\n";
+        DWORD written = 0;
+        WriteFile(h, text.c_str(), static_cast<DWORD>(text.size() * sizeof(wchar_t)), &written, nullptr);
+        CloseHandle(h);
+    };
+    if (dir.empty()) { diag(L"FAIL: empty data dir"); return false; }
     std::wstring json;
-    if (!ReadUtf8File(dir + L"\\session.json", json) || json.empty()) return false;
-    return ParseSessionJson(json, snap);
+    if (!ReadUtf8File(dir + L"\\session.json", json) || json.empty()) {
+        diag(L"FAIL: read/empty, len=" + std::to_wstring(json.size()));
+        return false;
+    }
+    const bool ok = ParseSessionJson(json, snap);
+    diag(L"ParseSessionJson=" + std::wstring(ok ? L"true" : L"false") +
+         L" size=" + std::to_wstring(json.size()) +
+         L" valid=" + std::wstring(pulse::json::ValidConfigObject(json) ? L"true" : L"false") +
+         L" tabs=" + std::to_wstring(snap.layout_tabs.size()) +
+         L" windows=" + std::to_wstring(snap.windows.size()));
+    return ok;
 }
 
 // One windows[] or closedWindows[] element (version 8).

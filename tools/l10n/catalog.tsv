@@ -58,6 +58,8 @@ WorkspaceLayoutUpdated	IDS_WORKSPACE_LAYOUT_UPDATED	2080	已用当前分栏更�
 WorkspacePanes	IDS_WORKSPACE_PANES	2081	%d 栏	%d panes	%d 欄
 SettingsVerticalTabs	IDS_SETTINGS_VERTICAL_TABS	2082	标签页放在侧栏	Show tabs in the sidebar	分頁放在側欄
 SettingsVerticalTabsDesc	IDS_SETTINGS_VERTICAL_TABS_DESC	2083	标签页纵向排列在侧栏顶部，地址栏移到标题栏；Ctrl+B 收起侧栏	Tabs stack at the top of the sidebar and the address bar moves into the title bar. Ctrl+B collapses the sidebar	分頁縱向排列在側欄頂部，網址列移到標題列；Ctrl+B 收起側欄
+SettingsTabsPanelRight	IDS_SETTINGS_TABS_PANEL_RIGHT	8069	标签页放在右侧	Tabs on the right	分頁放在右側
+SettingsTabsPanelRightDesc	IDS_SETTINGS_TABS_PANEL_RIGHT_DESC	8070	标签页悬浮在窗口右边缘，鼠标划过时显示；关闭则回到左侧侧栏。仅在标签页纵向排列时可用	The tab column floats over the right edge and shows when you point at it. Off keeps tabs in the left sidebar. Only available while tabs are vertical	分頁懸浮在視窗右邊緣，滑鼠移過時顯示；關閉則回到左側側欄。僅在分頁縱向排列時可用
 SidebarTabs	IDS_SIDEBAR_TABS	2084	标签页	Tabs	分頁
 ToggleSidebar	IDS_TOGGLE_SIDEBAR	2085	收起/展开侧栏 (Ctrl+B)	Collapse or expand sidebar (Ctrl+B)	收起/展開側欄 (Ctrl+B)
 ArcFiles	IDS_ARC_FILES	2086	个文件	files	個檔案

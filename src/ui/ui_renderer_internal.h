@@ -5,6 +5,7 @@
 #pragma once
 #include <list>
 #include "ui_renderer.h"
+#include "FluentTokens.h"
 #include "store_icons.h"
 #include "settings_dialog_records.h"
 #include "layer_alphas.h"
@@ -723,7 +724,8 @@ void ClearTextWidthCache() {
         float height = m.pad;
         for (const auto& group : vm.sidebar) {
             if (group.hidden) continue;
-            if (group.items.empty() && group.add_action == SidebarAddAction::None) continue;
+            if (group.items.empty() && group.add_action == SidebarAddAction::None &&
+                group.header.empty()) continue;
             // A header-less section (the starred root) is its own first row: it
             // has nothing to fold, so it never carries the header height.
             const bool has_header = !group.header.empty();
@@ -766,7 +768,8 @@ void ClearTextWidthCache() {
     void LayoutSidebar(const WindowViewModel& vm, const D2D1_RECT_F& sb, float scale,
                        std::vector<SidebarSlot>& out,
                        std::vector<SidebarGroupBand>* bands = nullptr,
-                       SidebarFavoritesLayout* favorites = nullptr) {
+                       SidebarFavoritesLayout* favorites = nullptr,
+                       int only_group = -1, int skip_group = -1) {
         out.clear();
         if (favorites) *favorites = {};
         const float width = sb.right - sb.left;
@@ -783,8 +786,13 @@ void ClearTextWidthCache() {
             for (int g = 0; g < static_cast<int>(vm.sidebar.size()); ++g) {
                 const auto& group = vm.sidebar[g];
                 if (group.hidden) continue;
-                // Empty sections stay invisible, exactly as in the wide layout.
-                if (group.items.empty() && group.add_action == SidebarAddAction::None) continue;
+                if (only_group >= 0 && g != only_group) continue;
+                if (skip_group >= 0 && g == skip_group) continue;
+                // Empty sections still get their title row: it is the only place
+                // to right-click and hide the section again. Skipping it made an
+                // empty 收藏夹 un-hideable (clicks fell through to the next row).
+                if (group.items.empty() && group.add_action == SidebarAddAction::None &&
+                    group.header.empty()) continue;
                 // Header-less sections (starred root, OneDrive accounts) are
                 // their own rows and cannot fold; every other section gets a
                 // short title row (shorter than an icon row) that folds and
@@ -797,7 +805,7 @@ void ClearTextWidthCache() {
                     y += gap;
                     SidebarSlot slot;
                     slot.kind = SidebarSlot::Rail;
-                    slot.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + headH);
+            slot.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + headH);
                     slot.group = g;
                     slot.item = -1;
                     slot.sub = 0;
@@ -813,7 +821,7 @@ void ClearTextWidthCache() {
                         if (y + foldH > sb.bottom - trayH) break;
                         SidebarSlot fold = slot;
                         fold.sub = 1;
-                        fold.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + foldH);
+                        fold.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + foldH);
                         fold.run = run++;
                         out.push_back(fold);
                         y += foldH;
@@ -835,7 +843,7 @@ void ClearTextWidthCache() {
                             } else if (y + 26.0f * scale <= sb.bottom - trayH) {
                                 SidebarSlot more;
                                 more.kind = SidebarSlot::RailMore;
-                                more.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale,
+                                more.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale,
                                                       y + 26.0f * scale);
                                 more.group = g;
                                 more.batch = rest;
@@ -847,7 +855,7 @@ void ClearTextWidthCache() {
                     SidebarSlot slot;
                     slot.kind = group.items[i].is_drive ? SidebarSlot::Drive
                               : group.items[i].is_tag ? SidebarSlot::Tag : SidebarSlot::Item;
-                    slot.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + itemH);
+                    slot.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + itemH);
                     slot.group = g;
                     slot.item = i;
                     slot.run = run++;
@@ -857,26 +865,56 @@ void ClearTextWidthCache() {
             }
             SidebarSlot tray;
             tray.kind = SidebarSlot::TrayPanel;
-            tray.rc = D2D1::RectF(4.0f * scale, sb.bottom - trayH,
-                                  width - 4.0f * scale, sb.bottom - 4.0f * scale);
+            tray.rc = D2D1::RectF(sb.left + 4.0f * scale, sb.bottom - trayH,
+                                  sb.right - 4.0f * scale, sb.bottom - 4.0f * scale);
             if (!tray_gone) out.push_back(tray);
             return;
         }
 
-        float trayH = ExpandedTrayHeight(vm, m);
+        // The tabs column has no staging tray above it and keeps its own scroll
+        // origin; only the left sidebar (only_group < 0) feeds those in.
+        const bool column_mode = only_group >= 0;
+        float trayH = column_mode ? 0.0f : ExpandedTrayHeight(vm, m);
         trayH = std::min(trayH, TrayHeightCap(vm, sb, scale));
         const float trayGap = TrayGap(trayH, m);
         const float trayTop = sb.bottom - trayGap - trayH;
-        const float contentBottom = trayTop - trayGap;
+        // The pinend "new tab" row at the column's bottom reserves its own line,
+        // so the scrolling rows stop above it instead of running underneath.
+        const float pinned_reserve = column_mode ? (m.itemH + m.itemGap) : 0.0f;
+        const float contentBottom = column_mode ? (sb.bottom - m.pad - pinned_reserve)
+                                                : (trayTop - trayGap);
         const float innerL = sb.left + m.pad;
         const float innerR = sb.right - m.pad;
 
-        float y = sb.top + m.pad - std::max(0.0f, vm.sidebar_scroll);
+        // The right-hand tabs column pins its title on top and scrolls only the
+        // rows below it, so the header never rides the scroll offset.
+        const float base_y = sb.top + m.pad;
+        const float header_advance = column_mode ? (m.headerH + 4.0f * scale) : 0.0f;
+        float scroll = column_mode ? std::max(0.0f, vm.tabs_panel_scroll)
+                                   : std::max(0.0f, vm.sidebar_scroll);
+        if (column_mode) {
+            // Clamp so the last row can stop at the bottom instead of scrolling
+            // past it and sliding under the pinned title. Only the group this
+            // column shows counts; the other sidebar groups are not in it.
+            float total = header_advance + pinned_reserve;
+            for (int gi = 0; gi < static_cast<int>(vm.sidebar.size()); ++gi) {
+                if (only_group >= 0 && gi != only_group) continue;
+                const auto& g = vm.sidebar[static_cast<size_t>(gi)];
+                if (g.hidden) continue;
+                for (const auto& item : g.items) total += SidebarItemHeight(item, m) + m.itemGap;
+            }
+            const float viewport = std::max(0.0f, contentBottom - (base_y + header_advance));
+            scroll = std::min(scroll, std::max(0.0f, total - viewport));
+        }
+        float y = base_y + header_advance - scroll;
         int run = 0;
         for (int g = 0; g < static_cast<int>(vm.sidebar.size()); ++g) {
             const auto& group = vm.sidebar[g];
             if (group.hidden) continue;
-            if (group.items.empty() && group.add_action == SidebarAddAction::None) continue;
+            if (only_group >= 0 && g != only_group) continue;
+            if (skip_group >= 0 && g == skip_group) continue;
+            if (group.items.empty() && group.add_action == SidebarAddAction::None &&
+                group.header.empty()) continue;
             if (y >= contentBottom) break;
             const float band_top = y;
             // Sections without a header (the starred root) show their rows
@@ -885,12 +923,13 @@ void ClearTextWidthCache() {
             if (has_header) {
                 SidebarSlot header;
                 header.kind = SidebarSlot::Header;
-                header.rc = D2D1::RectF(innerL, y, innerR, y + m.headerH);
+                const float header_y = column_mode ? base_y : y;
+                header.rc = D2D1::RectF(innerL, header_y, innerR, header_y + m.headerH);
                 header.group = g;
                 header.content_bottom = contentBottom;
                 if (header.rc.bottom > sb.top && header.rc.top < contentBottom)
                     out.push_back(header);
-                y += m.headerH + 4.0f * scale;
+                if (!column_mode) y += m.headerH + 4.0f * scale;
             }
             if (has_header && group.collapsed) {
                 if (group.tabs_section) y += kSidebarTabsDividerGapDip * scale;
@@ -953,14 +992,24 @@ void ClearTextWidthCache() {
                 slot.kind = item.is_drive ? SidebarSlot::Drive
                           : item.is_tag ? SidebarSlot::Tag : SidebarSlot::Item;
                 const int depth = item.indent + (has_header ? 1 : 0);
-                slot.rc = D2D1::RectF(innerL + depth * 16.0f * scale, y, innerR, y + h);
+                // The column's "new tab" row is pinned to the bottom, out of the
+                // scroll flow, so it stays reachable however many tabs are open.
+                const bool pinned_new = column_mode && item.path == L"pulse:tab:new";
+                if (pinned_new) {
+                    const float pin_y = sb.bottom - m.pad - h;
+                    slot.rc = D2D1::RectF(innerL + depth * 16.0f * scale, pin_y, innerR, pin_y + h);
+                } else {
+                    slot.rc = D2D1::RectF(innerL + depth * 16.0f * scale, y, innerR, y + h);
+                }
                 slot.group = g;
                 slot.item = i;
                 slot.run = run++;
                 slot.content_bottom = contentBottom;
-                if (slot.rc.bottom > sb.top && slot.rc.top < contentBottom)
+                // The pinned row sits below contentBottom by design; it must not
+                // be filtered out by the scroll-viewport test.
+                if (pinned_new || (slot.rc.bottom > sb.top && slot.rc.top < contentBottom))
                     out.push_back(slot);
-                y += h + m.itemGap;
+                if (!pinned_new) y += h + m.itemGap;
             }
             y += m.groupGap - m.itemGap;
             if (group.tabs_section) y += kSidebarTabsDividerGapDip * scale;
@@ -2678,6 +2727,8 @@ TitleChrome MakeTitleChrome(float window_w, float scale, float title_h, const st
         ++n;
     }
     const float group_pad = 2.0f * scale;
+    // The drag strip now lives before the search field (responsive_chrome_layout
+    // adds it), so the button group sits right against the caption buttons.
     c.group_right = c.chrome_left - 14.0f * scale;
     c.windows_left = c.group_left = c.cmd_left = c.group_right;
     if (n == 0) return c;
@@ -3172,6 +3223,7 @@ struct SettingsLayout {
     D2D1_RECT_F thumb_cache_row{};     // 缩略图缓存: usage bar and 清除缓存
     D2D1_RECT_F thumb_cache_button{};
     D2D1_RECT_F vertical_tabs_row{};
+    D2D1_RECT_F tabs_panel_right_row{};
     D2D1_RECT_F tray_hide_row{};
     D2D1_RECT_F lan_discovery_row{}, network_recent_row{}, hidden_shares_row{};
     D2D1_RECT_F recent_items_row{};

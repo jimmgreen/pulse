@@ -50,9 +50,13 @@ public:
     bool SetLastIcon(const std::wstring& path, ui::ViewMode mode, float dip);
     // Mode for folders without a saved choice.
     ui::ViewMode Default() const { return default_; }
+    // Icon size for folders without a saved one; 0 = the mode's preset. Set by
+    // "apply to all", which has to carry the size along with the view or every
+    // other folder falls back to its preset (中图标 = 48) whatever the slider says.
+    float DefaultIconDip() const { return default_icon_dip_; }
     // "Apply to all folders": `mode` becomes the default, per-folder choices go.
     // This PC is not a folder, so its own choice stays.
-    void ApplyToAll(ui::ViewMode mode);
+    void ApplyToAll(ui::ViewMode mode, float icon_dip = 0.0f);
     void Clear() {
         views_.clear();
         icon_dips_.clear();
@@ -61,6 +65,7 @@ public:
         last_icon_.reset();
         this_pc_.reset();
         default_ = ui::ViewMode::Details;
+        default_icon_dip_ = 0.0f;
     }
     void AppendJson(std::wstring& out) const;
     void ReadJson(const std::wstring& json);
@@ -76,6 +81,7 @@ private:
     std::optional<LastIcon> last_icon_;
     std::optional<ui::ViewMode> this_pc_;
     ui::ViewMode default_ = ui::ViewMode::Details;
+    float default_icon_dip_ = 0.0f;
 };
 
 } // namespace pulse::app

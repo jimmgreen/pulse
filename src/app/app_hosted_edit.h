@@ -69,7 +69,10 @@ void LayoutTagRenameOverlay(AppState& s);
 void ShowTagRenameOverlay(AppState& s, const app::TagId& tag_id);
 void HideTagRenameOverlay(AppState& s, bool commit);
 D2D1_COLOR_F HostedEditForeground(const AppState& s);
-D2D1_COLOR_F HostedEditBackground(const AppState& s);
+// edit: the field being painted. The address bar and the search field stay on
+// 常驻玻璃 (the renderer hands over the colour sampled under them); everything
+// else keeps the plain input face.
+D2D1_COLOR_F HostedEditBackground(const AppState& s, HWND edit);
 IDWriteTextFormat* HostedEditFormat(AppState& s, HWND hwnd);
 bool HandleHostedEditMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wParam,
                                     LPARAM lParam, LRESULT& result);

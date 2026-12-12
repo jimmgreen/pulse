@@ -39,6 +39,7 @@
 #include <shlwapi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cwchar>
 #include <cwctype>
 #include <string_view>
@@ -263,12 +264,69 @@ float MainRenderer::EffectiveSidebarWidth(float window_width) const {
     return SidebarOwnWidth(window_width) + AiDockWidth(window_width);
 }
 
+// Tabs docked to the right edge: their own column, so the panes lose that
+// width on the right and the details panel slides left of it. Capped by a
+// share of the window so a wide column cannot eat the file list on a narrow
+// window, and gone entirely while the tab list lives in the sidebar.
+float MainRenderer::TabsPanelWidth(float window_width) const {
+    if (!tabs_panel_right_) return 0.0f;
+    const float dip = std::clamp(tabs_panel_width_dip_, 140.0f, 480.0f);
+    const float rail = kSidebarRailWidthDip * scale_;
+    // Cap the column by a share of the window, but never below its rail: shrinking
+    // the window must not make the tab rail itself disappear (it only stops being
+    // able to open to the full column).
+    const float full = (std::max)(rail, (std::min)(dip * scale_, window_width * 0.35f));
+    // Eased between the rail and the full column so the reveal animates.
+    return rail + (full - rail) * std::clamp(tabs_panel_expand_, 0.0f, 1.0f);
+}
+
+D2D1_RECT_F MainRenderer::TabsPanelRect(float w, float h) const {
+    const float panel = TabsPanelWidth(w);
+    if (panel <= 0.0f) return {};
+    return D2D1::RectF(w - panel - margin_, title_bar_height_ + toolbar_height_ + margin_,
+                       w - margin_, h - status_height_ - margin_);
+}
+
+// The rail reveals the column; the expanded width keeps it open, so it does not
+// snap shut the moment the pointer lands past the rail. Both bands are computed
+// from the TARGET widths, not the eased one, or a mid-animation frame would
+// decide the pointer is outside and cancel the reveal that just started.
+void MainRenderer::UpdateTabsPanelHover(float x, float y, float w, float h) const {
+    if (TabsPanelWidth(w) <= 0.0f) return;
+    const float rail = kSidebarRailWidthDip * scale_;
+    const float dip = std::clamp(tabs_panel_width_dip_, 140.0f, 480.0f);
+    const float full = (std::max)(rail, (std::min)(dip * scale_, w * 0.35f));
+    // Slack on the inner edge: a fast pointer drops events, and stopping a few
+    // px short of the rail used to mean "never opens". The outer edge runs to
+    // the window edge: hitting exactly w - margin_ used to flicker shut.
+    const float slop = 20.0f * scale_;
+    const float top = title_bar_height_ + toolbar_height_ + margin_;
+    const float bottom = h - status_height_ - margin_;
+    const bool in_y = y >= top && y < bottom;
+    const bool in_rail = x >= w - margin_ - rail - slop && x < w && in_y;
+    const bool in_full = x >= w - margin_ - full - slop && x < w && in_y;
+    const bool was = tabs_panel_expanded_;
+    tabs_panel_expanded_ = in_rail || (was && in_full);
+    tabs_panel_hover_ = tabs_panel_expanded_;
+}
+
+
+
 // The title bar (brand, toggle, tabs) keeps the user's sidebar: the docked
 // assistant folding the sidebar to its rail does not move it.
 float MainRenderer::TitleSidebarWidth(float window_width) const {
     if (ai_rail_ && !user_sidebar_collapsed_ && window_width / scale_ >= kSidebarRailWindowDip)
         return SidebarFullWidth(window_width);
-    return SidebarOwnWidth(window_width);
+    const float own = SidebarOwnWidth(window_width);
+    // A hover reveal floats OVER the panes, so the title bar keeps the collapsed
+    // offset: otherwise the brand and the nav buttons slide every time the
+    // pointer crosses the sidebar. `collapse_anim_` keeps that offset for the
+    // whole fold animation too, so releasing the pointer no longer makes the
+    // title bar jitter while the widths ease back. A sidebar the user pinned
+    // open still counts once it has settled.
+    if (sidebar_hover_expanded_ || collapse_anim_)
+        return (std::min)(own, kSidebarRailWidthDip * scale_);
+    return own;
 }
 
 float MainRenderer::AiDockWidth(float window_width) const {
@@ -297,7 +355,9 @@ void MainRenderer::SetSidebarCollapsed(bool on, bool animate) {
 }
 
 void MainRenderer::ApplySidebarCollapse(bool animate) {
-    const bool on = user_sidebar_collapsed_ || ai_rail_;
+    // A pointer parked on a collapsed sidebar reveals it, but the user's own
+    // choice stays collapsed underneath, so leaving puts the rail back.
+    const bool on = (user_sidebar_collapsed_ && !sidebar_hover_expanded_) || ai_rail_;
     if (on == sidebar_collapsed_) return;
     sidebar_collapsed_ = on;
     if (on) SetSidebarPeek(false);
@@ -309,6 +369,12 @@ void MainRenderer::ApplySidebarCollapse(bool animate) {
         collapse_anim_ = false;
         collapse_value_ = on ? 1.0f : 0.0f;
     }
+}
+
+void MainRenderer::SetSidebarHoverExpanded(bool on) {
+    if (sidebar_hover_expanded_ == on) return;
+    sidebar_hover_expanded_ = on;
+    ApplySidebarCollapse(true);
 }
 
 float MainRenderer::SidebarFullWidth(float window_width) const {
@@ -345,10 +411,19 @@ float MainRenderer::DetailsMaxWidthDip(float window_w) const {
 }
 
 D2D1_RECT_F MainRenderer::ContentRect(float w, float h) const {
-    float left = EffectiveSidebarWidth(w) + margin_;
+    // Both side columns reserve only their COLLAPSED width. Expanding them floats
+    // the panel over the panes instead of pushing the list around, so the file
+    // grid never reflows just because the pointer crossed a sidebar.
+    const float rail = kSidebarRailWidthDip * scale_;
+    const float left = (std::min)(EffectiveSidebarWidth(w), rail) + margin_;
     float top = title_bar_height_ + toolbar_height_ + margin_;
     float bottom = h - status_height_ - margin_;
-    float right = w - margin_ - DetailsPanelWidth(w);
+    const float tabs_reserve = tabs_panel_right_ ? rail : 0.0f;
+    // The tabs column sits at w - rail - margin_, so the panes stop a further
+    // margin_ short of it: the same gap the left sidebar leaves, instead of the
+    // 0 the plain subtraction produced.
+    float right = w - margin_ - DetailsPanelWidth(w) - tabs_reserve -
+                  (tabs_reserve > 0.0f ? margin_ : 0.0f);
     if (extension_dock_visible_ && right - left >= 688.0f * scale_) right -= 328.0f * scale_;
     return D2D1::RectF(left, top, right, bottom);
 }
@@ -552,7 +627,7 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
     title_brand_name_ = true;
     if (BrandAligned() || embedded_ || !compositor_) return aligned;
     if (w < 360.0f*scale_) { title_brand_name_ = false; return title_brand_width_ = 54.0f*scale_; }
-    const float logo = 78 * scale_; // 12 + 24 mark + 4 + 34 toggle + 4
+    const float logo = (78 + kTitleBrandDragGap) * scale_; // 12 + 24 mark + 4 + gap + 34 toggle + 4
     const bool rail = user_sidebar_collapsed_ || SidebarAutoCollapsed(w);
     if (rail) {
         title_brand_name_ = false;
@@ -1514,6 +1589,105 @@ bool MainRenderer::HoverMotionDamage(D2D1_RECT_F* out) const {
     return true;
 }
 
+namespace {
+// First failing HRESULT of the field read-back, for the one-shot diagnostic.
+HRESULT g_field_sample_hr = S_OK;
+// Average of a rectangle already painted on the target. A hosted EDIT blits an
+// opaque face and cannot be transparent (see edit_host.h), so under 常驻玻璃 it
+// is filled with the colour the material really shows there and reads as part
+// of the glass instead of a slab on top of it. The read-back costs a GPU sync,
+// so the caller throttles it.
+bool SampleAverageColor(ID2D1DeviceContext* dc, const D2D1_RECT_F& area,
+                        D2D1_COLOR_F& out) {
+    if (!dc) return false;
+    const D2D1_SIZE_U surface = dc->GetPixelSize();
+    if (!surface.width || !surface.height) return false;
+    const float l = std::max(0.0f, std::floor(area.left));
+    const float t = std::max(0.0f, std::floor(area.top));
+    const float r = std::min(static_cast<float>(surface.width), std::ceil(area.right));
+    const float b = std::min(static_cast<float>(surface.height), std::ceil(area.bottom));
+    if (r - l < 2.0f || b - t < 2.0f) return false;
+    const UINT32 w = static_cast<UINT32>(r - l);
+    const UINT32 h = static_cast<UINT32>(b - t);
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        // The alpha mode has to match the target's, or CopyFromRenderTarget
+        // rejects the copy outright (and the fields silently fall back to the
+        // opaque input face).
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    ComPtr<ID2D1Bitmap1> shot;
+    if (FAILED(dc->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, props, &shot)) || !shot.get())
+        return false;
+    const D2D1_RECT_U src{static_cast<UINT32>(l), static_cast<UINT32>(t),
+                          static_cast<UINT32>(l) + w, static_cast<UINT32>(t) + h};
+    if (const HRESULT hr = shot->CopyFromRenderTarget(nullptr, dc, &src); FAILED(hr)) {
+        g_field_sample_hr = hr;
+        return false;
+    }
+    D2D1_MAPPED_RECT mapped{};
+    if (const HRESULT hr = shot->Map(D2D1_MAP_OPTIONS_READ, &mapped); FAILED(hr)) {
+        g_field_sample_hr = hr;
+        return false;
+    }
+    uint64_t sum_r = 0, sum_g = 0, sum_b = 0, n = 0;
+    for (UINT32 y = 0; y < h; ++y) {
+        const BYTE* row = mapped.bits + static_cast<size_t>(y) * mapped.pitch;
+        for (UINT32 x = 0; x < w; x += 2) {
+            sum_b += row[x * 4 + 0];
+            sum_g += row[x * 4 + 1];
+            sum_r += row[x * 4 + 2];
+            ++n;
+        }
+    }
+    shot->Unmap();
+    if (!n) return false;
+    const float den = static_cast<float>(n) * 255.0f;
+    out = D2D1::ColorF(static_cast<float>(sum_r) / den,
+                       static_cast<float>(sum_g) / den,
+                       static_cast<float>(sum_b) / den, 1.0f);
+    return true;
+}
+}  // namespace
+
+void MainRenderer::SampleGlassFields(const WindowViewModel& vm, float w) {
+    if (IsHighContrast() || vm.window_effect != WindowEffect::Glass) return;
+    const uint64_t now = GetTickCount64();
+    // The material only changes when the window moves or the desktop behind it
+    // does; a few samples a second keep up without a read-back every frame.
+    if (glass_field_sample_ms_ && now - glass_field_sample_ms_ < 150) return;
+    glass_field_sample_ms_ = now;
+    ID2D1DeviceContext* dc = compositor_ ? compositor_->Dc() : nullptr;
+    if (!dc) return;
+    const D2D1_RECT_F fields[2] = {AddressBarRect(w), SearchBarRect(w)};
+    for (int i = 0; i < 2; ++i) {
+        // Inset: the field's own hairline must not drag the average.
+        const float inset = 3.0f * scale_;
+        const D2D1_RECT_F inner{fields[i].left + inset, fields[i].top + inset,
+                                fields[i].right - inset, fields[i].bottom - inset};
+        D2D1_COLOR_F back{};
+        if (SampleAverageColor(dc, inner, back)) glass_field_back_[i] = back;
+    }
+    // One-shot diagnostic: a rejected read-back leaves both fields on the old
+    // opaque face, which looks exactly like "nothing changed".
+    if (FAILED(g_field_sample_hr)) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            wchar_t path[MAX_PATH]{};
+            if (GetTempPathW(MAX_PATH, path)) {
+                std::wstring file = std::wstring(path) + L"pulse-glass-field.txt";
+                FILE* out = nullptr;
+                if (_wfopen_s(&out, file.c_str(), L"w") == 0 && out) {
+                    std::fprintf(out, "CopyFromRenderTarget/Map failed: 0x%08lX\n",
+                                 static_cast<unsigned long>(g_field_sample_hr));
+                    std::fclose(out);
+                }
+            }
+        }
+    }
+}
+
 void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                           const Theme& base_theme) {
     Theme theme = base_theme;
@@ -1608,6 +1782,14 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     } else if (image_mode) {
         backdrop_drawn = material_.DrawSourceCover(dc, rect, vm.background_image,
                                                    WallpaperBlurDip(vm.wallpaper_blur) * scale_);
+    } else if (vm.window_effect == WindowEffect::Glass) {
+        // 常驻玻璃: our own capture of the desktop behind the window, blurred.
+        // Kept out of backdrop_drawn so the layers scrim exactly as they do
+        // over DWM's material; failure falls back to the solid canvas.
+        if (!glass_.Draw(dc, rect, compositor_->Hwnd(), compositor_->D3dDevice(), vm.dark, scale_)) {
+            MakeBrush(dc, theme.bg, brBg_);
+            dc->FillRectangle(rect, brBg_.get());
+        }
     } else {
         backdrop_drawn = material_.DrawBackdrop(
             dc, rect, vm.window_effect, vm.dark,
@@ -1615,7 +1797,8 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     }
     PULSE_SCENE_MARK("scene_backdrop");
     const LayerAlphas layers = ComputeLayerAlphas(image_mode, backdrop_drawn,
-        vm.backdrop_enabled, vm.dark, vm.wallpaper_look, vm.wallpaper_blur, vm.frame_transparency);
+        vm.backdrop_enabled, vm.dark, vm.wallpaper_look, vm.wallpaper_blur, vm.frame_transparency,
+        vm.window_effect == WindowEffect::Glass);
     if (!backdrop_drawn && !vm.backdrop_enabled) {
         // Lower pane opacity must reveal the theme canvas when no material or
         // wallpaper exists, instead of exposing an unpainted transparent base.
@@ -1690,9 +1873,14 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     } else {
         DrawToolbar(vm, rect, theme);
         PULSE_SCENE_MARK("scene_toolbar");
+        // 常驻玻璃: the two title fields are framed now, so what the material
+        // shows under them can be read back for their hosted EDITs.
+        SampleGlassFields(vm, rect.right);
         if (favorites_bar_) DrawFavoritesBar(vm, rect, theme);
         const bool peek = SidebarPeekVisible(rect.right);
-        if (!peek && !SidebarUndocked()) DrawSidebar(vm, rect, theme);
+        // The left sidebar is painted LAST (see below), after the panes: it now
+        // floats over them when it expands, so painting it first would leave the
+        // file grid on top of it.
         PULSE_SCENE_MARK("scene_sidebar");
         const auto pane_start = std::chrono::steady_clock::now();
         const bool layoutPreview=PaneLayoutControlsVisible(vm, embedded_ || !StatusBarShown()) && vm.layout_controls.preview_preset>=0;
@@ -1720,6 +1908,12 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         else if (!embedded_) DrawFloatingTaskPill(vm, rect, theme);
         if (!peek) DrawTrayCompareCard(vm, theme);
         DrawWorkspacePreview(vm, rect, theme);
+        // Floating side columns last: both reserve only their rail width in the
+        // content rect, so their expanded panels must paint over the panes.
+        if (!peek && !SidebarUndocked()) DrawSidebar(vm, rect, theme);
+        // The tabs column is on the far right; a left-edge peek does not cover
+        // it, so it must not vanish just because the sidebar is hovering open.
+        DrawTabsPanel(vm, rect, theme);
     }
 
     // A tab dragged from another window over the content (multi-window M6d):

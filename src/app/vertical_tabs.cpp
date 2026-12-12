@@ -89,7 +89,11 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
     group.header = l10n::Get(l10n::StringId::SidebarTabs);
     group.icon_glyph = L"\xE7C4";  // task view: stacked windows
     group.add_action = ui::SidebarAddAction::NewTab;
-    group.collapsed = ((s.sidebarCollapsedMask >> kVerticalTabsSectionId) & 1u) != 0;
+    // The docked/floating right-hand column always shows its rows: the sidebar's
+    // fold state belongs to the left place, not to this column.
+    group.collapsed = s.appPrefs.tabs_panel_right
+        ? false
+        : ((s.sidebarCollapsedMask >> kVerticalTabsSectionId) & 1u) != 0;
     group.tabs_section = true;
     group.items.reserve(vm.tabs.size() + 1);
     const std::wstring settings_title = l10n::Get(l10n::StringId::Settings);
@@ -100,6 +104,7 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
         item.path = kTabPrefix + std::to_wstring(i);
         item.tab_row = true;
         item.tab_active = tab.active;
+        item.tab_pinned = tab.pinned;
         item.flash = tab.flash;
         item.tab_number = static_cast<int>(i) + 1;
         item.fallback_text = L"Tab";
@@ -393,6 +398,17 @@ bool HandleTabMiddleClick(AppState& s, int x, int y) {
     } else if ((hit.region == R::SidebarItem || hit.region == R::SidebarItemAction) &&
                IsVerticalTabPath(hit.path, &index)) {
     } else {
+        // Empty space in the tabs column: middle click opens a tab there and
+        // focuses it. Rows keep the usual middle-click-to-close.
+        const D2D1_RECT_F panel = s.renderer.TabsPanelRect(bounds.right, bounds.bottom);
+        if (panel.right > panel.left && static_cast<float>(x) >= panel.left &&
+            static_cast<float>(x) < panel.right && static_cast<float>(y) >= panel.top &&
+            static_cast<float>(y) < panel.bottom) {
+            // Same entry as the ＋ row: it honours 新标签页打开 (当前文件夹 or
+            // 默认位置), where NewTab(path) would pin the current folder always.
+            OpenNewTab(s);
+            return true;
+        }
         return false;
     }
     if (index >= s.window_tabs.items.size()) return true;

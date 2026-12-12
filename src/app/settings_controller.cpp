@@ -1500,6 +1500,10 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 23) {
         prefs_->vertical_tabs = !prefs_->vertical_tabs;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 91) {
+        // Right-hand tabs column; only meaningful while tabs are vertical.
+        if (prefs_->vertical_tabs) prefs_->tabs_panel_right = !prefs_->tabs_panel_right;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 37) {
         prefs_->tray_hide_when_empty = !prefs_->tray_hide_when_empty;
         SaveAndApply(SettingsEffect::None);

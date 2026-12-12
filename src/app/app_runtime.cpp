@@ -3068,6 +3068,13 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_hover_select = s.appPrefs.hover_select;
     vm.settings_item_checkboxes = s.appPrefs.item_checkboxes;
     vm.settings_vertical_tabs = s.appPrefs.vertical_tabs;
+    vm.settings_tabs_panel_right = s.appPrefs.tabs_panel_right;
+    vm.tabs_panel_right = s.appPrefs.tabs_panel_right;
+    vm.tabs_panel_width = s.appPrefs.tabs_panel_width;
+    vm.tabs_panel_scroll = s.tabsPanelScroll;
+    // The renderer reads its own copy for ContentRect/TabsPanelRect.
+    s.renderer.SetTabsPanelRight(s.appPrefs.tabs_panel_right);
+    s.renderer.SetTabsPanelWidth(s.appPrefs.tabs_panel_width);
     vm.tab_active_style = s.appPrefs.tab_active_style;
     vm.window_active = !s.hwnd || s.shot.active || GetForegroundWindow() == s.hwnd;
     vm.tab_layout = s.appPrefs.tab_layout;
@@ -3980,7 +3987,7 @@ std::wstring TooltipForHover(AppState& s) {
     case R::SettingsEffect: {
         if (s.hoverControlIndex >= 0 && s.hoverControlIndex < ui::kWindowEffectCount) {
             static constexpr I effects[] = {
-                I::EffectNone, I::EffectAcrylic, I::EffectMica, I::EffectMicaAlt,
+                I::EffectNone, I::EffectAcrylic, I::EffectMica, I::EffectMicaAlt, I::EffectGlass,
             };
             wchar_t label[128]{};
             swprintf_s(label, text(I::WindowEffectFormat).c_str(),

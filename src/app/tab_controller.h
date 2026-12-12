@@ -23,6 +23,10 @@ public:
         // Right before the tabs at these indices are closed by hand (M7f:
         // Ctrl+Shift+T brings them back). Only the tabs that will close.
         std::function<void(const std::vector<size_t>&)> closing_tabs;
+        // The session changed in a way only session.json records (pin, order).
+        // Without it the autosave's activity gate skips the write, and a pin
+        // then vanishes on the next launch: hiding to the tray never saves.
+        std::function<void()> session_dirty;
     };
 
     explicit TabController(Callbacks callbacks = {}) : callbacks_(std::move(callbacks)) {}

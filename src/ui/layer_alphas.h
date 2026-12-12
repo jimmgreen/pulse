@@ -32,7 +32,7 @@ inline float LerpStops(float t, const float (&v)[5]) noexcept {
 inline LayerAlphas ComputeLayerAlphas(bool image_mode, bool backdrop_drawn,
                                       bool backdrop_enabled, bool dark,
                                       int transparency, int wallpaper_blur,
-                                      int frame = 10) noexcept {
+                                      int frame = 10, bool glass = false) noexcept {
     LayerAlphas a;
     const float t = static_cast<float>(std::clamp(transparency, 0, 90)) / 100.0f;
     if (image_mode) {
@@ -59,6 +59,19 @@ inline LayerAlphas ComputeLayerAlphas(bool image_mode, bool backdrop_drawn,
             a.sheet = (std::min)(1.0f, a.sheet + 0.08f);
             a.card = (std::min)(1.0f, a.card + 0.06f);
         }
+        return a;
+    }
+    if (glass) {
+        // The backdrop is our own blurred capture, painted into this swapchain,
+        // so the cards have to stay translucent for it to show: no cut-through
+        // pane (that would go near-opaque and hide the desktop behind it),
+        // and thinner layers than the DWM materials.
+        static constexpr float kGlassScale[5] = {1.40f, 1.20f, 1.0f, 0.80f, 0.60f};
+        const float k = LerpStops(t, kGlassScale);
+        a.title = (std::min)(1.0f, (dark ? 0.58f : 0.62f) * k);
+        a.sheet = (std::min)(1.0f, (dark ? 0.44f : 0.50f) * k);
+        a.card = (std::min)(1.0f, (dark ? 0.52f : 0.58f) * k);
+        a.pane = -1.0f;
         return a;
     }
     if (backdrop_drawn) a.title = 0.0f;

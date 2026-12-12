@@ -78,6 +78,14 @@ struct ButtonSpec {
     bool drop_down = false;
     bool bordered = true;
     bool skip_glyph = false;
+    // Filled faces (Primary/Danger): 1 = solid, lower lets the card under it
+    // show through, so the New button does not read as an opaque sticker over
+    // a translucent pane.
+    float fill_opacity = 1.0f;
+    // Replaces the face colour (Primary/Danger) when set: on glass the raw
+    // accent is too dark to read as a control over a translucent card.
+    bool fill_override_on = false;
+    D2D1_COLOR_F fill_override{};
     // Drop-down chevron turn, 0..1 = 0..180 degrees (its menu opening).
     float chevron_turn = 0.0f;
     // Key that does the same (L"Enter", L"Esc"): a faint keycap after the
@@ -525,8 +533,11 @@ public:
     void DrawButton(const ButtonSpec& spec);
     // Main toolbar and file picker command buttons share 20-DIP vector icons.
     void DrawCommandButton(const ButtonSpec& spec);
+    // glass_focus: the frame sits on 常驻玻璃 and its hosted EDIT keeps the
+    // material (see MainRenderer::GlassFieldBack), so focus must not swap the
+    // translucent rest wash for the opaque focus token.
     void DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& state,
-                           bool hosted_edit = false);
+                           bool hosted_edit = false, bool glass_focus = false);
     void DrawTextField(const TextFieldSpec& spec);
     void DrawCheckBox(const D2D1_RECT_F& bounds, std::wstring_view text,
                       const ControlState& state);

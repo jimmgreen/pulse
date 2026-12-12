@@ -25,6 +25,8 @@
 #include "window_overview_view.h"
 #include "window_switcher_view.h"
 #include "tab_mru_view.h"
+#include "window_material.h"
+#include "glass_capture.h"
 
 namespace pulse::ui {
 
@@ -125,6 +127,14 @@ public:
     float EffectiveSidebarWidth(float window_width) const;
     // The sidebar alone (title bar brand, tab strip, the sidebar itself).
     float SidebarOwnWidth(float window_width) const;
+    // Tabs column docked to the right edge (WindowViewModel::tabs_panel_right).
+    // 0 when the tab list still lives in the sidebar.
+    float TabsPanelWidth(float window_width) const;
+    D2D1_RECT_F TabsPanelRect(float w, float h) const;
+    // Auto-hide driver for the tabs column. HitTest alone is not enough: a
+    // pointer crossing the panes produces no hit test, so the column would only
+    // open on the next click. The mouse-move path calls this on every move.
+    void UpdateTabsPanelHover(float x, float y, float w, float h) const;
     float TitleSidebarWidth(float window_width) const;
     float TitleBrandWidth(const WindowViewModel& vm, float window_width) const;
     // Pulse 助手 (ai_panel_view.h). Docked it is a column right of the
@@ -145,6 +155,10 @@ public:
         vertical_tabs_ = on && !embedded_;
         toolbar_height_ = ToolbarHeightDip() * scale_;
     }
+    // Vertical-tabs column docked to the right edge instead of inside the
+    // sidebar. Mirrors WindowViewModel::tabs_panel_right / tabs_panel_width.
+    void SetTabsPanelRight(bool right) { tabs_panel_right_ = right; }
+    void SetTabsPanelWidth(int dip) { tabs_panel_width_dip_ = static_cast<float>(dip); }
     // 界面布局 (app_prefs ui_*): which chrome rows the window keeps. Settings
     // and embedded hosts pass the defaults (everything shown).
     struct UiChromeFlags {
@@ -251,6 +265,11 @@ public:
     // Collapse/expand; `animate` eases the width (skipped when the system
     // turns animations off). Re-setting the current state is a no-op.
     void SetSidebarCollapsed(bool on, bool animate = false);
+    // Hover reveal: a collapsed sidebar expands while the pointer is on it. It
+    // rides on top of the user's own choice, so the persisted setting is never
+    // touched.
+    void SetSidebarHoverExpanded(bool on);
+    bool SidebarHoverExpanded() const { return sidebar_hover_expanded_; }
     bool SidebarCollapsed() const { return sidebar_collapsed_; }
     bool SidebarAutoCollapsed(float window_width) const {
         return window_width / scale_ < kSidebarRailWindowDip;
@@ -876,6 +895,13 @@ public:
     int FilterTagSuggestionAt(const D2D1_RECT_F& anchor, float w, size_t count, float x, float y) const;
     D2D1_RECT_F SearchBarRect(float w) const;
     D2D1_RECT_F NewCommandRect(float w) const;
+    // 常驻玻璃: colour the material shows under the address (0) / search (1)
+    // field. A hosted EDIT paints an opaque face of its own, so it is filled
+    // with this instead of the opaque input token and keeps the glass under it.
+    // Alpha 0 until the first successful sample.
+    D2D1_COLOR_F GlassFieldBack(int which) const noexcept {
+        return glass_field_back_[which ? 1 : 0];
+    }
     // Chevron segment of the split New button (opens the New menu); the rest creates a folder.
     D2D1_RECT_F NewArrowRect(float w) const;
     D2D1_RECT_F SplitCommandRect(float w) const;
@@ -1077,11 +1103,18 @@ private:
     void DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawToolbarApps(const WindowViewModel& vm, const ToolbarLayout& layout, const Theme& theme);
     void DrawSidebar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+    // Vertical-tabs column docked to the right edge (window.tabs_panel_right).
+    void DrawTabsPanel(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     // One sidebar paint. While the sidebar folds, `glide` (0..1) moves each wide
     // row onto its rail cell and `rail_pass` paints the rail itself; `opacity`
     // crossfades the two so the icons land instead of jumping when it settles.
+    // `override_rect` lets the vertical-tabs column paint itself at the right
+    // edge; `only_group`/`skip_group` split the vertical-tabs group out of the
+    // left sidebar and into that column.
     void DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme,
-                         bool rail_pass, float glide, float opacity);
+                         bool rail_pass, float glide, float opacity,
+                         const D2D1_RECT_F* override_rect = nullptr,
+                         int only_group = -1, int skip_group = -1);
     void DrawPane(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawSpringRing(ID2D1DeviceContext* dc, const D2D1_RECT_F& icon, float progress, const Theme& theme);
     void DrawSplitterKnob(int index, const SplitterView& sp, bool hovered, bool pressed, bool dark,
@@ -1317,6 +1350,14 @@ private:
     ID2D1Bitmap* LogoBitmap();
 
     WindowMaterial material_;
+    // 常驻玻璃: the live desktop behind the window, baked and drawn as the backdrop.
+    GlassCapture glass_;
+    // 常驻玻璃: what the material shows under the address / search field, read
+    // back each frame so their hosted EDITs can keep the glass (see
+    // GlassFieldBack). Alpha 0 = not sampled yet.
+    D2D1_COLOR_F glass_field_back_[2]{{0, 0, 0, 0}, {0, 0, 0, 0}};
+    uint64_t glass_field_sample_ms_ = 0;
+    void SampleGlassFields(const WindowViewModel& vm, float w);
     Compositor* compositor_ = nullptr;
     float expanded_overflow_px_ = 0.0f;
     int expanded_overflow_index_ = -1;
@@ -1353,6 +1394,19 @@ private:
     float sidebar_width_ = 224.0f;
     float sidebar_width_dip_ = 224.0f;
     bool vertical_tabs_ = false;
+    // Tabs column on the right edge (mirrors WindowViewModel::tabs_panel_right).
+    bool tabs_panel_right_ = false;
+    float tabs_panel_width_dip_ = 220.0f;
+    // Set from HitTest: true while the pointer is on the column or on the strip
+    // inside the right edge that reveals it (auto-hide).
+    mutable bool tabs_panel_hover_ = false;
+    // Collapsed by default: the column shows a rail of icons and expands to full
+    // width while the pointer is on it.
+    mutable bool tabs_panel_expanded_ = false;
+    // 0 = rail, 1 = full column. Eased in DrawTabsPanel, so the reveal matches
+    // the left sidebar's motion instead of snapping.
+    mutable float tabs_panel_expand_ = 0.0f;
+    mutable int64_t tabs_panel_anim_ms_ = 0;
     UiChromeFlags ui_chrome_{};
     float search_min_dip_ = 0.0f;
     bool navigation_can_forward_ = false;
@@ -1386,6 +1440,7 @@ private:
     int selection_actions_ = 0;
     bool sidebar_collapsed_ = false;   // effective: the user's choice or the docked assistant
     bool user_sidebar_collapsed_ = false;
+    bool sidebar_hover_expanded_ = false;  // pointer parked on a collapsed sidebar
     bool ai_rail_ = false;             // docked Pulse 助手 holds the sidebar on its rail
     AiPanelView ai_panel_;
     void ApplySidebarCollapse(bool animate);

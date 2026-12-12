@@ -152,18 +152,25 @@ bool FolderViewPrefs::SetLastIcon(const std::wstring& path, ui::ViewMode mode, f
     return changed;
 }
 
-void FolderViewPrefs::ApplyToAll(ui::ViewMode mode) {
+void FolderViewPrefs::ApplyToAll(ui::ViewMode mode, float icon_dip) {
     views_.clear();
     std::erase_if(icon_dips_, [](const auto& item) { return !item.first.empty(); });
     std::erase_if(walls_, [](const auto& item) { return !item.first.empty(); });
     std::erase_if(icon_modes_, [](const auto& item) { return !item.first.empty(); });
     default_ = ui::ViewModeFromIndex(ui::ViewModeIndex(mode));
+    // The size travels with the view. Without this, clearing the per-folder
+    // sizes just sent every folder back to the mode's preset, so a 32 DIP
+    // 中图标 became 48 everywhere the moment it was applied.
+    default_icon_dip_ = icon_dip > 0.0f
+        ? static_cast<float>(StoredDip(icon_dip)) : 0.0f;
 }
 
 void FolderViewPrefs::AppendJson(std::wstring& out) const {
     out += L",\n  \"folder_view_default\":" + std::to_wstring(ui::ViewModeIndex(default_));
     out += L",\n  \"folder_view_this_pc\":" +
            std::to_wstring(this_pc_ ? ui::ViewModeIndex(*this_pc_) : -1);
+    out += L",\n  \"folder_view_default_icon_dip\":" +
+           std::to_wstring(StoredDip(default_icon_dip_));
     // Group paths by stable view names, using the existing string-array codec.
     for (int i = 0; i < 8; ++i) {
         const auto mode = ui::ViewModeFromIndex(i);
@@ -229,6 +236,8 @@ void FolderViewPrefs::ReadJson(const std::wstring& input) {
         input, L"folder_view_default", ui::ViewModeIndex(ui::ViewMode::Details)));
     const int this_pc = json::ExtractInt(input, L"folder_view_this_pc", -1);
     if (this_pc >= 0 && this_pc < 8) this_pc_ = ui::ViewModeFromIndex(this_pc);
+    default_icon_dip_ = static_cast<float>(StoredDip(static_cast<float>(
+        json::ExtractInt(input, L"folder_view_default_icon_dip", 0))));
     for (int i = 0; i < 8; ++i) {
         const auto mode = ui::ViewModeFromIndex(i);
         for (const auto& path : json::ExtractStringArray(input, JsonKey(mode)))

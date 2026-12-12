@@ -193,6 +193,8 @@ D2D1_RECT_F MainRenderer::SidebarRect(float w, float h) const {
         : (FullWidthRows() ? toolbar_height_ : 0.0f) + margin_);
     float bottom = h - status_height_ - margin_;
     const float right = SidebarPeekVisible(w) ? SidebarFullWidth(w) : SidebarOwnWidth(w);
+    // margin_ on the left as well, so the window edge and the three gaps read
+    // equal. The rows inside are laid out from sb, so they follow.
     return D2D1::RectF(0.0f, top, right, bottom);
 }
 
@@ -217,6 +219,13 @@ int MainRenderer::TrayDeckCapacity(float window_w) const {
     (void)window_w;
     return 4;
 }
+namespace {
+// Defined below: blurs whatever is already painted under a card so a floating
+// column can stay translucent without the list reading through it.
+bool FrostUnder(ID2D1DeviceContext* dc, const D2D1_RECT_F& card, float corner,
+                float blur, float tint_alpha, D2D1_COLOR_F tint);
+}  // namespace
+
 // Hover peek: the expanded sidebar floats over the panes on a raised card.
 void MainRenderer::DrawSidebarPeek(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                    const Theme& theme) {
@@ -236,17 +245,16 @@ void MainRenderer::DrawSidebarPeek(const WindowViewModel& vm, const D2D1_RECT_F&
     // outside what is painted.
     const D2D1_RECT_F card = D2D1::RectF(gap, sb.top - 2.0f * scale_, sb.right,
                                          (std::max)(sb.bottom, sb.top));
-    // Soft Gaussian elevation, lighter than a menu: the card is wide and tall,
-    // so the mockup's 40 px key shadow read as a heavy smudge along the list.
-    if (!IsHighContrast()) {
-        DrawElevationShadow(dc, card, r, 9.0f * scale_, 4.0f * scale_,
-                            vm.dark ? D2D1::ColorF(0x000000, 0.34f) : D2D1::ColorF(0x303B50, 0.10f));
-        DrawElevationShadow(dc, card, r, 1.0f * scale_, 0.5f * scale_,
-                            vm.dark ? D2D1::ColorF(0x000000, 0.28f) : D2D1::ColorF(0x303B50, 0.07f));
-    }
-    MakeBrush(dc, BlendOver(theme.surface_flyout, theme.bg), brFillSelected_);
-    FillRoundedRect(dc, brFillSelected_.get(), card.left, card.top,
-                    card.right - card.left, card.bottom - card.top, r);
+    // A soft outer glow only, drawn outside the card: a blurred drop shadow lays
+    // dark pixels *under* the face, and against a translucent column that reads
+    // as an opaque slab no matter how light the fill is.
+    // No drop shadow: a blurred shadow rect covers the card's own interior too,
+    // and the frost below copies whatever is on the target — so the shadow got
+    // baked into the face and the translucent column came out dark. The rim and
+    // the blur already separate it from the panes.
+    (void)vm;
+    // The column's surface is DrawSidebar's job (it frosts the floating card);
+    // painting a face here as well stacked two tints and the pair read as solid.
     MakeBrush(dc, theme.stroke_card, brStrokeCard_);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(card.left + 0.5f, card.top + 0.5f,
         card.right - 0.5f, card.bottom - 0.5f), r, r), brStrokeCard_.get(), 1.0f);
@@ -269,20 +277,111 @@ void MainRenderer::DrawSidebarEdgeHint(const D2D1_RECT_F& rect, const Theme& the
 }
 
 namespace {
+// Blurred copy of what is already painted under the card: a floating column
+// stays translucent but the file list behind it stops reading through its
+// labels. Failure is not fatal - the caller falls back to a solid fill.
+bool FrostUnder(ID2D1DeviceContext* dc, const D2D1_RECT_F& card, float corner,
+                float blur, float tint_alpha, D2D1_COLOR_F tint) {
+    if (!dc) return false;
+    const UINT pw = static_cast<UINT>(std::ceil(card.right - card.left));
+    const UINT ph = static_cast<UINT>(std::ceil(card.bottom - card.top));
+    if (!pw || !ph) return false;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    ComPtr<ID2D1Bitmap1> shot;
+    if (FAILED(dc->CreateBitmap(D2D1::SizeU(pw, ph), nullptr, 0, props, &shot)) || !shot.get())
+        return false;
+    const D2D1_RECT_U src{ static_cast<UINT32>(card.left), static_cast<UINT32>(card.top),
+                           static_cast<UINT32>(card.left) + pw, static_cast<UINT32>(card.top) + ph };
+    if (FAILED(shot->CopyFromRenderTarget(nullptr, dc, &src))) return false;
+
+    constexpr GUID kGaussianBlurCs = { 0x1feb6d69, 0x2fe6, 0x4ac9,
+        { 0x8c, 0x58, 0x1d, 0x7f, 0x93, 0xe7, 0xa6, 0xa5 } };
+    ComPtr<ID2D1Effect> blurfx;
+    if (FAILED(dc->CreateEffect(kGaussianBlurCs, &blurfx)) || !blurfx.get()) return false;
+    blurfx->SetInput(0, shot.get());
+    blurfx->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur);
+    blurfx->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+    ComPtr<ID2D1Image> out;
+    blurfx->GetOutput(&out.p);
+    if (!out.get()) return false;
+
+    ComPtr<ID2D1Factory> factory;
+    dc->GetFactory(&factory.p);
+    if (!factory.get()) return false;
+    ComPtr<ID2D1RoundedRectangleGeometry> shape;
+    if (FAILED(factory->CreateRoundedRectangleGeometry(
+            D2D1::RoundedRect(card, corner, corner), &shape)) || !shape.get())
+        return false;
+    const D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(
+        D2D1::InfiniteRect(), shape.get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    dc->PushLayer(lp, nullptr);
+    dc->DrawImage(out.get(), D2D1::Point2F(card.left, card.top),
+                  D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    ComPtr<ID2D1SolidColorBrush> tintbr;
+    if (SUCCEEDED(dc->CreateSolidColorBrush(WithAlpha(tint, tint_alpha), &tintbr)) && tintbr.get())
+        dc->FillRectangle(card, tintbr.get());
+    dc->PopLayer();
+    return true;
+}
+}  // namespace
+
+namespace {
 // Motion v2 "rail": up to this collapse value the wide rows glide onto their
 // rail cells; past it the wide paint crossfades into the rail paint in place.
 constexpr float kRailGlideEnd = 0.7f;
 }  // namespace
 
 void MainRenderer::DrawSidebar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+    // When it expands it floats over the panes (ContentRect only reserves the
+    // rail width), so the column needs a surface of its own to hide them. It
+    // matches the pane card: same fill, same corner radius, so the three
+    // columns read as one row of cards.
+    {
+        const D2D1_RECT_F sb = SidebarRect(rect.right, rect.bottom);
+        if (sb.right > sb.left) {
+            ID2D1DeviceContext* bgdc = compositor_->Dc();
+            ComPtr<ID2D1SolidColorBrush> bgbr;
+            // Floating over the panes it must not let the file list read through
+            // its labels, but it should still be glass: blur what is already
+            // painted under the card, then lay the card's own tint over that.
+            const bool floating = sb.right - sb.left > kSidebarRailWidthDip * scale_ + 1.0f;
+            if (floating) {
+                // The blur carries the surface; the card colour is only a light
+                // wash. At full card alpha the tint re-opaqued the column.
+                // Blur only — no tint. The card fill below is the same material as
+                // the pane card, so tinting here too made the column darker than its
+                // neighbours and it read as a solid slab.
+                FrostUnder(bgdc, sb, theme.radius_control * scale_, 18.0f * scale_, 0.0f,
+                           theme.surface_card);
+            }
+            // Floating: the blur already carries the pane's own surface, so the
+            // tint only has to seal the labels. At full card alpha it stacked on
+            // top of that surface and the column came out darker than the panes.
+            const float fill_alpha = floating ? card_alpha_ * 0.35f : card_alpha_;
+            if (SUCCEEDED(bgdc->CreateSolidColorBrush(WithAlpha(theme.surface_card, fill_alpha), &bgbr)) && bgbr.get()) {
+                // The pane card's radius, so the three columns share one shape.
+                const float r = theme.radius_control * scale_;
+                bgdc->FillRoundedRectangle(D2D1::RoundedRect(sb, r, r), bgbr.get());
+            }
+        }
+    }
 #if defined(PULSE_PICKER_INPROCESS_PROOF) || defined(PULSE_WITH_TEST_HOOKS)
     if (notify_hwnd_) for (const auto* key : {L"Pulse.SidebarThumb.Ready", L"Pulse.SidebarThumb.Pending",
             L"Pulse.SidebarThumb.Failed", L"Pulse.SidebarThumb.Checks", L"Pulse.SidebarThumb.Checked"})
         RemovePropW(notify_hwnd_, key);
 #endif
+    // The vertical-tabs column paints on the right edge instead of inside the
+    // sidebar, so the sidebar pass skips that group while the panel is docked.
+    int tabs_idx = -1;
+    if (TabsPanelWidth(rect.right - rect.left) > 0.0f) {
+        for (int i = 0; i < static_cast<int>(vm.sidebar.size()); ++i)
+            if (vm.sidebar[i].tabs_section) { tabs_idx = i; break; }
+    }
     const bool folding = collapse_anim_ && rect.right / scale_ >= kSidebarRailWindowDip;
     if (!folding) {
-        DrawSidebarPass(vm, rect, theme, false, 0.0f, 1.0f);
+        DrawSidebarPass(vm, rect, theme, false, 0.0f, 1.0f, nullptr, -1, tabs_idx);
         return;
     }
     // The wide layout and the rail layout place icons differently (row
@@ -294,14 +393,212 @@ void MainRenderer::DrawSidebar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     const float glide = (std::min)(1.0f, v / kRailGlideEnd);
     float mix = std::clamp((v - kRailGlideEnd) / (1.0f - kRailGlideEnd), 0.0f, 1.0f);
     mix = mix * mix * (3.0f - 2.0f * mix);
-    if (mix < 1.0f) DrawSidebarPass(vm, rect, theme, false, glide, 1.0f - mix);
-    if (mix > 0.0f) DrawSidebarPass(vm, rect, theme, true, 1.0f, mix);
+    if (mix < 1.0f) DrawSidebarPass(vm, rect, theme, false, glide, 1.0f - mix, nullptr, -1, tabs_idx);
+    if (mix > 0.0f) DrawSidebarPass(vm, rect, theme, true, 1.0f, mix, nullptr, -1, tabs_idx);
+}
+
+// The floating vertical-tabs column is painted on its own: it shares no code
+// with DrawSidebarPass. That pass carries the sidebar's tray, folding rail,
+// hover plate and scroll machinery, and every attempt to reuse it leaked one of
+// them into this column (a title sliding under the rows, the pinned new-tab row
+// being clipped away). Three fixed bands are all this needs:
+//   title (pinned) / rows (clipped + scrolled) / new tab (pinned).
+void MainRenderer::DrawTabsPanel(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+    // Ease the reveal, the same way the left sidebar eases its own fold.
+    {
+        const int64_t now = motion::NowMs();
+        const int64_t dt = (tabs_panel_anim_ms_ > 0 && now > tabs_panel_anim_ms_)
+            ? (now - tabs_panel_anim_ms_) : 16;
+        tabs_panel_anim_ms_ = now;
+        const float target = tabs_panel_expanded_ ? 1.0f : 0.0f;
+        if (tabs_panel_expand_ != target) {
+            const float step = static_cast<float>((std::min<int64_t>)(dt, 50)) / 140.0f;
+            tabs_panel_expand_ = (tabs_panel_expand_ < target)
+                ? (std::min)(target, tabs_panel_expand_ + step)
+                : (std::max)(target, tabs_panel_expand_ - step);
+            RequestMotionFrame();
+        }
+    }
+    if (TabsPanelWidth(rect.right - rect.left) <= 0.0f) return;
+    int tabs_idx = -1;
+    for (int i = 0; i < static_cast<int>(vm.sidebar.size()); ++i)
+        if (vm.sidebar[i].tabs_section) { tabs_idx = i; break; }
+    if (tabs_idx < 0) return;
+    const D2D1_RECT_F panel_full = TabsPanelRect(rect.right - rect.left, rect.bottom - rect.top);
+    if (panel_full.right - panel_full.left < 1.0f || panel_full.bottom - panel_full.top < 1.0f) return;
+    // Collapsed: the rail stays up permanently (icons only). Expanded: the full
+    // column only while the pointer is on it.
+    const bool rail_mode = !tabs_panel_expanded_;
+    if (rail_mode) {
+        // The card is pinned to the rail's own width, never the easing width: a
+        // mid-animation value left a wide, empty card on the right edge with no
+        // content and no way to close it.
+        const float rail_w = kSidebarRailWidthDip * scale_;
+        const D2D1_RECT_F panel = D2D1::RectF(panel_full.right - rail_w, panel_full.top,
+                                              panel_full.right, panel_full.bottom);
+        // Same card as the expanded column and the pane: the rail is part of the
+        // same row of cards, not a bare strip.
+        ID2D1DeviceContext* rdc = compositor_->Dc();
+        {
+            ComPtr<ID2D1SolidColorBrush> rbr;
+            if (SUCCEEDED(rdc->CreateSolidColorBrush(WithAlpha(theme.surface_card, card_alpha_), &rbr)) && rbr.get()) {
+                const float r = theme.radius_control * scale_;
+                rdc->FillRoundedRectangle(D2D1::RoundedRect(panel, r, r), rbr.get());
+            }
+        }
+        const SidebarGroup& rgroup = vm.sidebar[static_cast<size_t>(tabs_idx)];
+        const float rrowH = 32.0f * scale_;
+        const float rgap = 2.0f * scale_;
+        const float cx = (panel.left + panel.right) * 0.5f;
+        painter_.BeginFrame(theme, IsHighContrast());
+        // Section title, as the left rail shows 快速 / 磁盘 above its icons: same
+        // SmallFormat, so the two rails read alike.
+        const float title_h = 22.0f * scale_;
+        painter_.DrawText(L"标签",
+                          D2D1::RectF(panel.left, panel.top + 4.0f * scale_,
+                                      panel.right, panel.top + 4.0f * scale_ + title_h),
+                          compositor_->SmallFormat(), theme.text_secondary,
+                          fluent::HorizontalAlignment::Center);
+        float ry = panel.top + 4.0f * scale_ + title_h + 4.0f * scale_;
+        for (const auto& item : rgroup.items) {
+            if (item.path == L"pulse:tab:new") continue;
+            if (ry + rrowH > panel.bottom - 8.0f * scale_) break;
+            const float cy = ry + rrowH * 0.5f;
+            if (item.tab_active) {
+                // Same plate as the left rail's drive tiles: a 9% white lift in
+                // dark, 6.5% black in light, so both columns read as one system
+                // instead of this one sitting darker than everything else.
+                const D2D1_COLOR_F fill = vm.dark ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.09f}
+                                                  : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.065f};
+                painter_.FillRoundedRect(
+                    D2D1::RectF(cx - 15.0f * scale_, cy - 15.0f * scale_,
+                                cx + 15.0f * scale_, cy + 15.0f * scale_),
+                    6.0f * scale_, fill);
+            }
+            // Centred glyph: the rail is icon-only, so it must not hug the left
+            // edge the way a full row with a label does.
+            painter_.DrawGlyph(item.icon_glyph,
+                               D2D1::RectF(cx - 9.0f * scale_, cy - 9.0f * scale_,
+                                           cx + 9.0f * scale_, cy + 9.0f * scale_),
+                               item.icon_color.a > 0.0f ? item.icon_color : theme.text);
+            ry += rrowH + rgap;
+        }
+        return;
+    }
+    if (!tabs_panel_hover_) return;
+    {
+        // Nothing to show once open: draw no card at all. A group with no rows
+        // and no header used to leave an empty, unclosable card on the edge.
+        const SidebarGroup& g = vm.sidebar[static_cast<size_t>(tabs_idx)];
+        bool any_row = false;
+        for (const auto& it : g.items)
+            if (it.path != L"pulse:tab:new") { any_row = true; break; }
+        if (!any_row && g.header.empty()) return;
+    }
+    const D2D1_RECT_F panel = panel_full;
+    ID2D1DeviceContext* dc = compositor_->Dc();
+    // Expanded, the column floats over the panes (ContentRect reserves only the
+    // rail width), so it paints its own surface to hide them: same card fill and
+    // corner radius as the pane, so all three columns match.
+    {
+        ComPtr<ID2D1SolidColorBrush> bgbr;
+        // Expanded, the column floats over the panes and must not let their text
+        // read through: blur what is under it, then tint (same as the sidebar).
+        FrostUnder(dc, panel, theme.radius_control * scale_, 18.0f * scale_,
+                   card_alpha_ > 0.0f ? card_alpha_ : 0.55f, theme.surface_card);
+        if (SUCCEEDED(dc->CreateSolidColorBrush(WithAlpha(theme.surface_card, 0.10f), &bgbr)) && bgbr.get()) {
+            const float r = theme.radius_control * scale_;
+            dc->FillRoundedRectangle(D2D1::RoundedRect(panel, r, r), bgbr.get());
+        }
+    }
+
+    const SidebarGroup& group = vm.sidebar[static_cast<size_t>(tabs_idx)];
+    const auto& items = group.items;
+    const float pad = 8.0f * scale_;
+    const float innerL = panel.left + pad;
+    const float innerR = panel.right - pad;
+    const float headerH = 36.0f * scale_;
+    const float rowH = 32.0f * scale_;
+    const float gap = 2.0f * scale_;
+
+    painter_.BeginFrame(theme, IsHighContrast());
+
+    // ---- 1. Title, pinned to the top ----
+    {
+        fluent::SidebarSectionHeaderSpec spec;
+        spec.bounds = D2D1::RectF(innerL, panel.top + pad, innerR, panel.top + pad + headerH);
+        spec.text = group.header;
+        spec.glyph = group.icon_glyph;
+        spec.has_trailing_action = group.add_action != SidebarAddAction::None;
+        spec.expanded = true;
+        painter_.DrawSidebarSectionHeader(spec);
+    }
+
+    // ---- 2. Rows: clipped to their band, offset by the column's own scroll ----
+    const float contentTop = panel.top + pad + headerH + 4.0f * scale_;
+    const float contentBottom = panel.bottom - pad - rowH;
+
+    int new_row = -1;
+    float rowsH = 0.0f;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        if (items[static_cast<size_t>(i)].path == L"pulse:tab:new") { new_row = i; continue; }
+        rowsH += rowH + gap;
+    }
+    const float viewport = (std::max)(0.0f, contentBottom - contentTop);
+    const float max_scroll = (std::max)(0.0f, rowsH - viewport);
+    const float scroll = (std::min)((std::max)(0.0f, vm.tabs_panel_scroll), max_scroll);
+
+    if (contentBottom > contentTop) {
+        dc->PushAxisAlignedClip(D2D1::RectF(innerL, contentTop, innerR, contentBottom),
+                                D2D1_ANTIALIAS_MODE_ALIASED);
+        float y = contentTop - scroll;
+        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+            if (i == new_row) continue;
+            const SidebarItem& item = items[static_cast<size_t>(i)];
+            if (y + rowH <= contentTop) { y += rowH + gap; continue; }  // above the band
+            if (y >= contentBottom) break;                              // below the band
+            fluent::SidebarItemSpec spec;
+            spec.bounds = D2D1::RectF(innerL, y, innerR, y + rowH);
+            spec.text = item.label;
+            spec.glyph = item.icon_glyph;
+            spec.icon_color = item.icon_color;
+            spec.state.selected = item.tab_active;
+            spec.ellipsize = true;
+            spec.trailing_reserve = 18.0f * scale_;  // room for the close button
+            painter_.DrawSidebarItem(spec);
+            if (item.tab_pinned) {
+                // Pinned marker: vertical tabs otherwise look identical after
+                // 固定, which is why the toggle seemed to do nothing.
+                const float gs = 12.0f * scale_;
+                const float gy = y + (rowH - gs) * 0.5f;
+                painter_.DrawGlyph(L"\xE718",
+                                   D2D1::RectF(innerR - gs - 5.0f * scale_, gy,
+                                               innerR - 5.0f * scale_, gy + gs),
+                                   theme.text_secondary);
+            }
+            y += rowH + gap;
+        }
+        dc->PopAxisAlignedClip();
+    }
+
+    // ---- 3. New tab, pinned to the bottom ----
+    if (new_row >= 0) {
+        const SidebarItem& item = items[static_cast<size_t>(new_row)];
+        fluent::SidebarItemSpec spec;
+        spec.bounds = D2D1::RectF(innerL, panel.bottom - pad - rowH, innerR, panel.bottom - pad);
+        spec.text = item.label;
+        spec.glyph = item.icon_glyph;
+        spec.icon_color = item.icon_color;
+        spec.ellipsize = true;
+        painter_.DrawSidebarItem(spec);
+    }
 }
 
 void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme,
-                                   bool rail_pass, float glide, float opacity) {
+                                   bool rail_pass, float glide, float opacity,
+                                   const D2D1_RECT_F* override_rect, int only_group, int skip_group) {
     ID2D1DeviceContext* dc = compositor_->Dc();
-    D2D1_RECT_F sb = SidebarRect(rect.right, rect.bottom);
+    D2D1_RECT_F sb = override_rect ? *override_rect : SidebarRect(rect.right, rect.bottom);
     const D2D1_RECT_F sb_clip = sb;
     // Collapse/expand: lay out at the expanded width and reveal it through
     // the easing width, so labels slide rather than re-wrap every frame. The
@@ -351,7 +648,30 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
     std::vector<SidebarSlot> slots;
     PULSE_SIDEBAR_MARK("sidebar_layout_begin");
     SidebarFavoritesLayout favorites;
-    LayoutSidebar(vm, sb, scale_, slots, nullptr, &favorites);
+    LayoutSidebar(vm, sb, scale_, slots, nullptr, &favorites, only_group, skip_group);
+    // TEMP DIAG (remove once the column is confirmed on screen).
+    {
+        std::wstring m = L"pass slots=" + std::to_wstring(slots.size()) +
+            L" only=" + std::to_wstring(only_group) +
+            L" skip=" + std::to_wstring(skip_group) +
+            L" sb=" + std::to_wstring(static_cast<int>(sb.left)) + L"," +
+            std::to_wstring(static_cast<int>(sb.top)) + L"," +
+            std::to_wstring(static_cast<int>(sb.right)) + L"," +
+            std::to_wstring(static_cast<int>(sb.bottom));
+        if (!slots.empty()) {
+            m += L" first=" + std::to_wstring(static_cast<int>(slots[0].rc.top)) + L".." +
+                 std::to_wstring(static_cast<int>(slots[0].rc.bottom));
+        }
+        m += L"\n";
+        const HANDLE h = CreateFileW(L"I:\\DSHU\\logs\\tabs-diag2.log", FILE_APPEND_DATA,
+                                     FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(h, m.c_str(), static_cast<DWORD>(m.size() * sizeof(wchar_t)), &written, nullptr);
+            CloseHandle(h);
+        }
+    }
     PULSE_SIDEBAR_MARK("sidebar_layout_end");
     const bool compact = SidebarRailLayout(w, scale_);
     painter_.BeginFrame(theme, IsHighContrast());
@@ -369,7 +689,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         D2D1_RECT_F rail_sb = sb_clip;
         rail_sb.right = rail_sb.left + kSidebarRailWidthDip * scale_;
         std::vector<SidebarSlot> rail;
-        LayoutSidebar(vm, rail_sb, scale_, rail);
+        LayoutSidebar(vm, rail_sb, scale_, rail, nullptr, nullptr, only_group, skip_group);
         const auto is_row = [](const SidebarSlot& slot) {
             return slot.kind == SidebarSlot::Item || slot.kind == SidebarSlot::Drive ||
                    slot.kind == SidebarSlot::Tag;
@@ -523,8 +843,9 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
     }
     // Vertical tabs: the block sits in a recessed well so open tabs read as
     // their own thing, apart from the places below; the active tab's card
-    // rises out of it.
-    for (int g = 0; g < static_cast<int>(vm.sidebar.size()); ++g) {
+    // rises out of it. The floating right-hand column is already its own card,
+    // so it skips the well (no box inside a box).
+    for (int g = 0; only_group < 0 && g < static_cast<int>(vm.sidebar.size()); ++g) {
         if (!vm.sidebar[static_cast<size_t>(g)].tabs_section) continue;
         float top = 1e9f, bottom = -1.0f, left = 1e9f, right = -1.0f;
         for (const auto& slot : slots) {

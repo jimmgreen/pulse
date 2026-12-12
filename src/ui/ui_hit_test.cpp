@@ -104,7 +104,10 @@ float MainRenderer::AssistantThinkPositionAt(const WindowViewModel& vm, const D2
 
 HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect, float x, float y) const {
     HitTestResult r;
-    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return r;
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) {
+        const_cast<MainRenderer*>(this)->tabs_panel_hover_ = false;
+        return r;
+    }
     // Embedded hosts own the title strip and footer controls.
     if (embedded_ && (y < title_bar_height_ || y >= rect.bottom - status_height_)) return r;
 
@@ -679,6 +682,11 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 }
                 if (ContainsPt(lay.vertical_tabs_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 23; return r;
+                }
+                if (ContainsPt(lay.tabs_panel_right_row, x, y)) {
+                    // Disabled while tabs are horizontal: the row still swallows
+                    // the click so it never falls through to the pane.
+                    r.region = HitTestResult::SettingsToggle; r.index = 91; return r;
                 }
                 if (ContainsPt(lay.tray_hide_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 37; return r;
@@ -1299,6 +1307,102 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         return r;
     }
 
+    // Docked vertical-tabs column on the right edge. Handled before the sidebar
+    // so a click inside the panel never falls through to the pane beneath it.
+    if (const float tabs_panel_w = TabsPanelWidth(rect.right - rect.left); tabs_panel_w > 0.0f) {
+        const D2D1_RECT_F panel = TabsPanelRect(rect.right - rect.left, rect.bottom - rect.top);
+        // Auto-hide: a 24 DIP strip just inside the right edge brings the column
+        // out; leaving both it and the column hides it again.
+        const bool in_column = x >= panel.left && x < panel.right && y >= panel.top && y < panel.bottom;
+        // Collapsed: the panel rect IS the rail, so being on it expands the
+        // column. Expanded: the rect is the full column, so staying on it keeps
+        // it open and leaving drops it back to the rail. Shared with the
+        // mouse-move path (UpdateTabsPanelHover) so both agree on the bands.
+        const_cast<MainRenderer*>(this)->UpdateTabsPanelHover(
+            x, y, rect.right - rect.left, rect.bottom - rect.top);
+        if (in_column) {
+            int tabs_idx = -1;
+            for (int i = 0; i < static_cast<int>(vm.sidebar.size()); ++i)
+                if (vm.sidebar[i].tabs_section) { tabs_idx = i; break; }
+            if (tabs_idx >= 0) {
+                // Same geometry as DrawTabsPanel. This used to run LayoutSidebar,
+                // which stopped matching the moment the column got its own
+                // renderer: clicks landed on the wrong row, so the tab path never
+                // reached the context menu and 固定标签页 looked dead.
+                const SidebarGroup& group = vm.sidebar[static_cast<size_t>(tabs_idx)];
+                const auto& items = group.items;
+                const float pad = 8.0f * scale_;
+                const float headerH = 36.0f * scale_;
+                const float rowH = 32.0f * scale_;
+                const float gap = 2.0f * scale_;
+                auto item_hit = [&](int i, float top, float bottom) {
+                    r.region = HitTestResult::SidebarItem;
+                    r.index = i;
+                    r.sidebar_section = group.id;
+                    r.label = items[static_cast<size_t>(i)].label;
+                    r.path = items[static_cast<size_t>(i)].path;
+                    (void)top; (void)bottom;
+                    return r;
+                };
+                if (!tabs_panel_expanded_) {
+                    // Rail: centred icons from the top padding down.
+                    float ry = panel.top + 8.0f * scale_;
+                    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+                        if (items[static_cast<size_t>(i)].path == L"pulse:tab:new") continue;
+                        if (ry + rowH > panel.bottom - 8.0f * scale_) break;
+                        if (y >= ry && y < ry + rowH && x >= panel.left && x < panel.right)
+                            return item_hit(i, ry, ry + rowH);
+                        ry += rowH + gap;
+                    }
+                } else {
+                    // Expanded: title, clipped rows, then the pinned new-tab row.
+                    const D2D1_RECT_F head = D2D1::RectF(panel.left + pad, panel.top + pad,
+                                                         panel.right - pad, panel.top + pad + headerH);
+                    if (ContainsPt(head, x, y)) {
+                        const float action_left = head.right - 56.0f * scale_;
+                        const float action_right = head.right - 28.0f * scale_;
+                        r.sidebar_action = group.add_action;
+                        r.region = group.add_action != SidebarAddAction::None &&
+                                   x >= action_left && x < action_right
+                            ? HitTestResult::SidebarHeaderAction : HitTestResult::SidebarHeader;
+                        r.index = tabs_idx;
+                        r.sidebar_section = group.id;
+                        r.label = group.header;
+                        return r;
+                    }
+                    int new_row = -1;
+                    float rowsH = 0.0f;
+                    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+                        if (items[static_cast<size_t>(i)].path == L"pulse:tab:new") { new_row = i; continue; }
+                        rowsH += rowH + gap;
+                    }
+                    const float contentTop = panel.top + pad + headerH + 4.0f * scale_;
+                    const float contentBottom = panel.bottom - pad - rowH;
+                    const float viewport = (std::max)(0.0f, contentBottom - contentTop);
+                    const float max_scroll = (std::max)(0.0f, rowsH - viewport);
+                    const float scroll = (std::min)((std::max)(0.0f, vm.tabs_panel_scroll), max_scroll);
+                    if (y >= contentTop && y < contentBottom) {
+                        float ry = contentTop - scroll;
+                        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+                            if (i == new_row) continue;
+                            if (ry + rowH <= contentTop) { ry += rowH + gap; continue; }
+                            if (ry >= contentBottom) break;
+                            if (y >= ry && y < ry + rowH && x >= panel.left + pad && x < panel.right - pad)
+                                return item_hit(i, ry, ry + rowH);
+                            ry += rowH + gap;
+                        }
+                    }
+                    if (new_row >= 0) {
+                        const float top = panel.bottom - pad - rowH;
+                        if (y >= top && y < panel.bottom - pad && x >= panel.left + pad && x < panel.right - pad)
+                            return item_hit(new_row, top, panel.bottom - pad);
+                    }
+                }
+            }
+            return r;  // empty space inside the column swallows the click
+        }
+    }
+
     // Sidebar.
     D2D1_RECT_F sb = SidebarRect(rect.right, rect.bottom);
     if (x >= sb.left && x < sb.right && y >= sb.top && y < sb.bottom) {
@@ -1313,7 +1417,13 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         std::vector<SidebarSlot> slots;
         std::vector<SidebarGroupBand> bands;
         SidebarFavoritesLayout favorites;
-        LayoutSidebar(vm, sb, scale_, slots, &bands, &favorites);
+        // The vertical-tabs group lives in the right-hand column when docked.
+        int tabs_skip = -1;
+        if (TabsPanelWidth(rect.right - rect.left) > 0.0f) {
+            for (int i = 0; i < static_cast<int>(vm.sidebar.size()); ++i)
+                if (vm.sidebar[i].tabs_section) { tabs_skip = i; break; }
+        }
+        LayoutSidebar(vm, sb, scale_, slots, &bands, &favorites, -1, tabs_skip);
         if (ContainsPt(favorites.clip, x, y) && fluent::ScrollbarHitTest(favorites.bar, x, y)) {
             r.region = HitTestResult::Scrollbar;
             r.sub_index = kSidebarFavoritesScrollbar;
