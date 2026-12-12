@@ -101,11 +101,13 @@ SlidePalette LoadPalette(PptxSession& session, const std::wstring& part) {
     return palette;
 }
 
-// SmartArt's saved drawing contains the producer's final layout, including
-// manual node positions. Never substitute a guessed arrangement for a missing drawing.
-bool ReadDiagram(PptxSession& session, const Slide& source, const SlideChart& frame,
-                 const SlideRels& rels, Slide& diagram, size_t& budget, std::vector<std::wstring>* text) {
-    auto read = [&](const std::wstring& part, std::vector<uint8_t>& bytes) {
+#include "presentation_diagram.h"
+
+bool ReadDiagram(PptxSession& session, const Slide& source, const SlideDiagram& frame,
+                 const SlideRels& rels, Slide& diagram, size_t& budget, bool& partial,
+                 std::vector<std::wstring>* text) {
+    std::vector<uint8_t> bytes;
+    auto read = [&](const std::wstring& part) {
         if (part.empty() || !budget || IsCurrentRequestCancelled() ||
             !ReadZipEntry(session.path, ToUtf8(part), (std::min)(budget, size_t{4} << 20), bytes, nullptr))
             return false;
@@ -113,46 +115,35 @@ bool ReadDiagram(PptxSession& session, const Slide& source, const SlideChart& fr
         return true;
     };
     const auto data = LinkedPart(rels, source.part_w, L"/diagramData", frame.rel_id);
-    std::vector<uint8_t> bytes;
-    std::wstring rid;
-    std::vector<std::wstring> labels;
-    bool node = false, run = false;
-    if (!read(data, bytes) || !Xml(bytes, [&](IXmlReader* r, XmlNodeType type, std::wstring_view n) {
-            if (type == XmlNodeType_Element && n == L"dataModelExt") {
-                rid = Attr(r, L"relId");
-                if (rid.empty()) rid = RelIdAttr(r);
-            } else if (text && n == L"pt") {
-                const auto kind = type == XmlNodeType_Element ? Attr(r, L"type") : L"";
-                node = type == XmlNodeType_Element && !r->IsEmptyElement() &&
-                       (kind.empty() || kind == L"node" || kind == L"asst");
-            } else if (node && n == L"t") {
-                run = type == XmlNodeType_Element && !r->IsEmptyElement();
-            } else if (node && type == XmlNodeType_Element && n == L"p") {
-                labels.emplace_back();
-            } else if (node && run && !labels.empty() && (type == XmlNodeType_Text || type == XmlNodeType_CDATA)) {
-                const wchar_t* p = nullptr;
-                UINT len = 0;
-                if (SUCCEEDED(r->GetValue(&p, &len)) && p) labels.back().append(p, len);
-            }
-        })) return false;
-    const size_t initial = text ? text->size() : 0;
-    if (text) {
-        for (auto& label : labels)
-            if (HasVisibleText(label)) text->push_back(std::move(label));
-    }
+    diagram_preview::Model model;
+    if (!read(data) || !model.Parse(bytes)) return false;
     const auto data_rels = ReadPartRels(session.path, data);
-    diagram.part_w = LinkedPart(data_rels, data, L"/diagramDrawing", rid);
-    if (diagram.part_w.empty() && !rid.empty())
-        diagram.part_w = LinkedPart(rels, source.part_w, L"/diagramDrawing", rid);
-    if (!read(diagram.part_w, bytes)) return false;
+    diagram.part_w = LinkedPart(data_rels, data, L"/diagramDrawing", model.drawing_id);
+    if (diagram.part_w.empty() && !model.drawing_id.empty())
+        diagram.part_w = LinkedPart(rels, source.part_w, L"/diagramDrawing", model.drawing_id);
+    const auto box = frame.box;
+    const double width = session.slide_w_pt * box.w, height = session.slide_h_pt * box.h;
     size_t style_bytes = 0;
     bool cut = false;
-    const auto box = frame.box;
-    if (!ReadSlideTree(bytes, diagram, L"drawing", session.slide_w_pt * 12700 * box.w,
-                       session.slide_h_pt * 12700 * box.h, style_bytes, cut) || diagram.layers.empty())
-        return false;
-    if (text && initial == text->size())
-        text->insert(text->end(), diagram.text.begin(), diagram.text.end());
+    const bool cached = read(diagram.part_w) &&
+        ReadSlideTree(bytes, diagram, L"drawing", width * 12700, height * 12700, style_bytes, cut) &&
+        !diagram.layers.empty();
+    // Index one representation only. Presentation nodes and the saved drawing
+    // can repeat each logical label from the data model.
+    if (text) {
+        if (model.order.empty() && cached) text->insert(text->end(), diagram.text.begin(), diagram.text.end());
+        else for (auto i : model.order) text->push_back(model.nodes[i].text);
+    }
+    if (!cached) {
+        partial = true;
+        diagram = {};
+        if (model.order.empty() || IsCurrentRequestCancelled()) return false;
+        if (!frame.layout_id.empty() && read(LinkedPart(rels, source.part_w, L"/diagramLayout", frame.layout_id)))
+            model.Layout(bytes);
+        if (!frame.colors_id.empty() && read(LinkedPart(rels, source.part_w, L"/diagramColors", frame.colors_id)))
+            model.Colors(bytes);
+        if (!model.Draw(diagram, width, height)) return false;
+    }
     auto place = [box](SlideBox& b) {
         if (b.x < 0) return;
         b.Place(box, box.w, box.h, box.x, box.y);
@@ -176,7 +167,7 @@ void AddLayer(SlideResources& resources, const Slide& source, SlideLayer layer, 
     resources.layers.push_back({&source, layer});
 }
 
-void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources) {
+void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources, bool& partial) {
     const auto rels = ReadPartRels(session.path, slide.part_w);
     const auto* layout = LoadDesign(session, LinkedPart(rels, slide.part_w, L"/slideLayout"), false);
     const auto* master = layout ? LoadDesign(session, layout->parent, true) : nullptr;
@@ -231,9 +222,9 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources)
                 !source.pictures[layer.index].placeholder.empty()) continue;
             if (layer.kind == SlideLayer::Diagram && resources.diagrams.size() < 8) {
                 auto& drawing = resources.diagrams.emplace_back();
-                if (ReadDiagram(session, source, source.diagrams[layer.index], links, drawing, budget,
+                if (ReadDiagram(session, source, source.diagrams[layer.index], links, drawing, budget, partial,
                                 &source == &slide ? &slide.diagram_text : nullptr)) {
-                    const auto images = ReadPartRels(session.path, drawing.part_w);
+                    const auto images = drawing.part_w.empty() ? SlideRels{} : ReadPartRels(session.path, drawing.part_w);
                     for (auto child : drawing.layers) AddLayer(resources, drawing, child, images);
                     continue;
                 }

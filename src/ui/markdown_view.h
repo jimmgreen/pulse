@@ -150,6 +150,11 @@ private:
         int columns = 0, quote = 0, indent = 0;
         std::vector<int> cells;  // block indices, row-major
         int rows = 0;
+        int header_rows = 0;
+        std::vector<int> page_breaks, page_starts;
+        float header_height = 0;
+        void BeginRow(const std::vector<std::wstring_view>& fields, bool docx, int& row, int& col);
+        void PositionRows(const std::vector<Block>& blocks, float scale);
         bool merged = false;
         bool vertical = false;
         std::vector<int> merge_roots;  // Column -> local index in cells.
@@ -167,7 +172,7 @@ private:
     float RowBottom(const Block& b) const {
         if (b.row_span <= 1) return b.box_bottom;
         const auto& t = tables_[b.table];
-        return t.y + t.row_y[b.row + 1];
+        return t.y + t.row_y[b.row] + t.row_h[b.row];
     }
     struct Section {
         std::wstring name;
@@ -202,7 +207,7 @@ private:
     std::shared_ptr<DocumentImageSession> image_session_;
     void DrawRanges(ID2D1DeviceContext* dc, const Block& block, float ox, float oy,
                     uint32_t start, uint32_t end, const D2D1_COLOR_F& color);
-    int BlockAt(float x, float doc_y) const;
+    int BlockAt(float x, float& doc_y) const;
     void ClampScroll();
     struct ScrollbarGeometry {
         D2D1_RECT_F hit{}, thumb{};

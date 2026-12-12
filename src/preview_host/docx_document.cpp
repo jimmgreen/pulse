@@ -70,7 +70,7 @@ int ToInt(const std::wstring& s, int fallback) {
     return any ? v : fallback;
 }
 
-enum class RelationshipKind { Other, Header, Footer, Image, Hyperlink };
+enum class RelationshipKind { Other, Header, Footer, Image, Hyperlink, Settings };
 struct Relationship {
     std::wstring target;
     bool external = false;
@@ -87,6 +87,7 @@ RelationshipKind RelationshipType(std::wstring_view type) {
     if (type == L"footer") return RelationshipKind::Footer;
     if (type == L"image") return RelationshipKind::Image;
     if (type == L"hyperlink") return RelationshipKind::Hyperlink;
+    if (type == L"settings") return RelationshipKind::Settings;
     return RelationshipKind::Other;
 }
 
@@ -757,6 +758,7 @@ struct Para : ParagraphPart {
     int outline = 0;
     int num_id = -1, ilvl = -1;
     bool pageable = false, page_after = false;
+    bool in_cell = false, cell_page = false;
     bool deferred_style = false;
     std::vector<ParagraphPart> previous_pages;
 
@@ -972,6 +974,7 @@ public:
             }
             // Paragraph sectPr precedes the paragraph runs in XML. Drain
             // those runs before closing the section or emitting its footer.
+            if (resolve_margins_) ResolveMargins();
             if (!section_header_.empty()) {
                 block = std::exchange(section_header_, {});
                 if (need_anchor_) {
@@ -982,9 +985,18 @@ public:
                 }
                 return true;
             }
+            if (!page_margins_.empty()) {
+                auto& margin = page_margins_.front();
+                if (header_section) *header_section = margin.first;
+                block = std::move(margin.second);
+                page_margins_.pop_front();
+                return true;
+            }
             if (end_section_) {
                 end_section_ = false;
-                ++section_;
+                section_ = ++last_anchor_;
+                section_start_ += page_breaks_;
+                page_breaks_ = 0;
                 need_anchor_ = true;
                 if (!section_footer_.empty()) {
                     block = std::exchange(section_footer_, {});
@@ -1040,6 +1052,7 @@ public:
                 table_columns_ = table_rows_seen_ = 0;
                 table_grid_.clear();
                 preserve_grid_ = false;
+                leading_headers_ = true;
                 table_style_ = {};
                 table_rules_ = {};
                 auto& styles = StyleSheet();
@@ -1061,6 +1074,7 @@ public:
         // the marker with the next block also prevents a dangling page end
         // when the response size or block count crosses a stream boundary.
         if (out.blocks()) {
+            const bool starts_section = need_anchor_;
             if (need_anchor_) {
                 out.str().insert(0, SectionAnchor(section_));
                 need_anchor_ = false;
@@ -1070,6 +1084,21 @@ public:
                 page.str().clear();
                 page.Begin(L'r', L"page");
                 page.End(true);
+                if (starts_section) {
+                    ++section_start_;
+                } else {
+                    // Section properties are at the *end* of a section. Keep
+                    // only enough insertion points for first, even and default
+                    // margins, using the same anchors as late section headers.
+                    if (page_breaks_ < std::size(page_anchors_)) {
+                        auto& anchors = page_anchors_[page_breaks_];
+                        anchors.before = ++last_anchor_;
+                        anchors.after = ++last_anchor_;
+                        page.str().insert(0, SectionAnchor(anchors.before));
+                        page.str() += SectionAnchor(anchors.after);
+                    }
+                    ++page_breaks_;
+                }
                 out.str().insert(0, page.str());
             }
             pending_page_ = false;
@@ -1095,12 +1124,43 @@ private:
     }
 
     struct MarginState {
-        std::wstring standard, title;
+        std::wstring standard, title, even;
         std::wstring active_id, active_content;
     };
 
-    std::wstring ChangedMargin(MarginState& state, bool title_page, RelationshipKind kind) {
-        const auto& id = title_page ? state.title : state.standard;
+    bool EvenAndOddHeaders() {
+        if (even_and_odd_) return *even_and_odd_;
+        even_and_odd_ = false;
+        const Relationship* settings = nullptr;
+        for (const auto& entry : Relationships()) {
+            const auto& rel = entry.second;
+            if (rel.kind != RelationshipKind::Settings) continue;
+            if (settings || rel.external || rel.target.empty() || rel.target.find(L':') != std::wstring::npos)
+                return false;
+            settings = &rel;
+        }
+        if (!settings || IsCurrentRequestCancelled()) return false;
+        const auto xml = ReadXmlPartUtf8(path_, ToUtf8(settings->target), kMarginPartBytes);
+        XmlPull x(xml, false);
+        bool root = false;
+        for (XmlPull::Kind k; !IsCurrentRequestCancelled() && (k = x.Next()) != XmlPull::Eof;) {
+            if (k == XmlPull::Close && x.name() == L"settings") break;
+            if (k != XmlPull::Open) continue;
+            if (!root) {
+                if (x.name() != L"settings" || x.self_closing()) return false;
+                root = true;
+            } else if (x.name() == L"evenAndOddHeaders") {
+                even_and_odd_ = On(x);
+                break;
+            } else x.SkipPropertyTree();
+        }
+        return *even_and_odd_;
+    }
+
+    enum class PageType { Standard, Title, Even };
+
+    std::wstring ChangedMargin(MarginState& state, PageType type, RelationshipKind kind) {
+        const auto& id = type == PageType::Title ? state.title : type == PageType::Even ? state.even : state.standard;
         if (id == state.active_id) return {};
         state.active_id = id;
         auto content = ReadMargin(id, kind);
@@ -1109,11 +1169,58 @@ private:
         return content;
     }
 
+    void ResolveMargins() {
+        resolve_margins_ = false;
+        // A short section without alternate page styles retains the old
+        // one-header / one-footer path, including inherited content suppression.
+        const bool alternate = (page_breaks_ || !(section_start_ & 1u)) &&
+            (!headers_.even.empty() || !footers_.even.empty() || !headers_.standard.empty() ||
+             !footers_.standard.empty()) && EvenAndOddHeaders();
+        const auto page_type = [&](uint32_t index) {
+            if (!index && title_page_) return PageType::Title;
+            if (alternate && !((section_start_ + index) & 1u)) return PageType::Even;
+            return PageType::Standard;
+        };
+        const auto last = page_type(page_breaks_);
+        const auto place = [&](MarginState& state, RelationshipKind kind) {
+            const bool header = kind == RelationshipKind::Header;
+            bool seen[3]{};
+            std::wstring first_content, last_id, last_content;
+            for (uint32_t index = 0; index <= page_breaks_ && index < 3 && !IsCurrentRequestCancelled(); ++index) {
+                const auto type = page_type(index);
+                auto& done = seen[static_cast<unsigned>(type)];
+                if (done) continue;
+                done = true;
+                auto content = ChangedMargin(state, type, kind);
+                if (type == last) {
+                    last_id = state.active_id;
+                    last_content = state.active_content;
+                }
+                if (!index) first_content = state.active_content;
+                if (content.empty() || (index && first_content == content)) continue;
+                if (header && !index) {
+                    (section_ == 1 ? first_header_ : section_header_) = std::move(content);
+                } else if (!header && type == last) {
+                    section_footer_ = std::move(content);
+                } else {
+                    const auto anchor = header ? page_anchors_[index - 1].after : page_anchors_[index].before;
+                    page_margins_.emplace_back(anchor, std::move(content));
+                }
+            }
+            // The next section inherits the margin visible on the final page,
+            // even if its content was emitted on an earlier page of this one.
+            state.active_id = std::move(last_id);
+            state.active_content = std::move(last_content);
+        };
+        place(headers_, RelationshipKind::Header);
+        place(footers_, RelationshipKind::Footer);
+    }
+
     bool ReadSection(bool final_section) {
         // Missing references link to the previous section by type. An
         // explicitly invalid or external relationship must not inherit.
         struct References { std::optional<std::wstring> header, footer; };
-        References standard, title;
+        References standard, title, even;
         bool title_page = false, next_page = false;
         bool closed = x_.self_closing();
         while (!closed) {
@@ -1127,10 +1234,14 @@ private:
             if (k != XmlPull::Open) continue;
             if (n == L"titlePg") title_page = title_page || On(x_);
             else if (n == L"type") next_page = x_.Attr(L"val") == L"nextPage";
+            else if (n == L"pgNumType") {
+                const int start = ToInt(x_.Attr(L"start"), -1);
+                if (start >= 0) section_start_ = static_cast<uint32_t>(start);
+            }
             else if (n == L"headerReference" || n == L"footerReference") {
                 const auto type = x_.Attr(L"type");
-                if (type == L"default" || type == L"first") {
-                    auto& refs = type == L"first" ? title : standard;
+                if (type == L"default" || type == L"first" || type == L"even") {
+                    auto& refs = type == L"first" ? title : type == L"even" ? even : standard;
                     auto& id = n == L"headerReference" ? refs.header : refs.footer;
                     id = id ? std::wstring{} : x_.QAttr(L"r:id");
                 }
@@ -1141,9 +1252,10 @@ private:
         if (standard.footer) footers_.standard = std::move(*standard.footer);
         if (title.header) headers_.title = std::move(*title.header);
         if (title.footer) footers_.title = std::move(*title.footer);
-        auto& header = section_ == 1 ? first_header_ : section_header_;
-        header = ChangedMargin(headers_, title_page, RelationshipKind::Header);
-        section_footer_ = ChangedMargin(footers_, title_page, RelationshipKind::Footer);
+        if (even.header) headers_.even = std::move(*even.header);
+        if (even.footer) footers_.even = std::move(*even.footer);
+        title_page_ = title_page;
+        resolve_margins_ = true;
         end_section_ = !final_section;
         return !final_section && next_page;
     }
@@ -1283,10 +1395,13 @@ private:
                 in_text_ = false;
             } else if (n == L"tab" || n == L"ptab") {
                 AddText(p, L"\t", run);
-            } else if (n == L"br") {
-                const std::wstring type = x_.Attr(L"type");
-                if (type == L"page" && p.pageable && !run.hidden) p.BreakPage();
-                else if (type != L"column" && type != L"page") AddText(p, L"\n", run);
+            } else if (n == L"br" || n == L"lastRenderedPageBreak") {
+                const auto type = n == L"br" ? x_.Attr(L"type") : L"page";
+                if (type == L"page") {
+                    if (run.hidden || formula) continue;
+                    if (p.pageable) p.BreakPage();
+                    else if (p.in_cell) p.cell_page = true;
+                } else if (type != L"column") AddText(p, L"\n", run);
             } else if (n == L"cr") {
                 AddText(p, L"\n", run);
             } else if (n == L"noBreakHyphen") {
@@ -1701,11 +1816,14 @@ private:
         }
     }
 
+    struct RowMetadata { bool page = false, header = false; };
+
     void ParseTable() {
         // Split at a row boundary so each response contains complete tables.
         constexpr size_t kBatchRows = 250;
         constexpr size_t kBatchChars = 256u * 1024u;
         auto& rows = rows_;
+        row_metadata_.clear();
         std::vector<Picture> table_pictures;
         size_t chars = 0;
         in_table_ = false;
@@ -1714,7 +1832,10 @@ private:
         std::vector<Cell>* row = nullptr;
         Cell* cell = nullptr;
         int span = 1;
-        if (table_rows_seen_) row = &rows.emplace_back();  // Opening tr consumed by the previous batch.
+        if (table_rows_seen_) {
+            row = &rows.emplace_back();  // Opening tr consumed by the previous batch.
+            row_metadata_.emplace_back();
+        }
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close) {
@@ -1766,10 +1887,12 @@ private:
                     table_style_ = std::move(base);
                 }
                 rows.emplace_back();
+                row_metadata_.emplace_back();
                 row = &rows.back();
                 cell = nullptr;
-            } else if (nested == 0 && n == L"tblHeader" && rows.size() == 1) {
-                header_row = On(x_);
+            } else if (nested == 0 && n == L"tblHeader" && row) {
+                row_metadata_.back().header = On(x_);
+                if (rows.size() == 1) header_row = row_metadata_.back().header;
             } else if (nested == 0 && n == L"tc" && row) {
                 if (row->size() >= kMaxColumns) { x_.SkipElement(); continue; }
                 row->push_back(Cell{});
@@ -1786,9 +1909,12 @@ private:
                 preserve_grid_ = true;
             } else if (n == L"p") {
                 Para p;
+                p.in_cell = !owner_ && in_body_ && !nested && cell;
                 ParseParagraph(p, &table_style_);
                 for (auto& pic : p.pictures) table_pictures.push_back(std::move(pic));
                 if (!cell) continue;
+                if (p.in_cell && (p.cell_page || p.style.page_before.value_or(false)))
+                    row_metadata_.back().page = true;
                 Count(p.pieces);
                 if (!p.pieces.empty()) {
                     if (cell->pieces.empty()) {
@@ -1822,6 +1948,12 @@ private:
         if (table_columns_) table_columns_ = (std::max)(table_columns_, table_grid_.size());
         const bool header_look = (table_rules_.look.bits & TableLook::FirstRow) != 0;
         table_header_ = !table_rows_seen_ && (header_look || header_row) && (rows.size() > 1 || in_table_);
+        for (auto& meta : row_metadata_) {
+            leading_headers_ = leading_headers_ && meta.header;
+            meta.header = leading_headers_ && !owner_;
+        }
+        if (!table_rows_seen_ && !row_metadata_.empty() && (pending_page_ || !emitted_body_))
+            row_metadata_.front().page = false;
         if (!table_rules_.regions.empty()) FormatTableRows();
         table_rows_seen_ += rows.size();
         if (!table_columns_) rows.clear();
@@ -1844,7 +1976,8 @@ private:
             out.TableBegin(table_columns_);
         while (next_row_ < rows_.size() && out.str().size() < kDocxPayloadChars / 2) {
             if (out.full() || IsCurrentRequestCancelled()) return;
-            out.TableRow();
+            const auto meta = std::exchange(row_metadata_[next_row_], RowMetadata{});
+            out.TableRow(meta.page, meta.header);
             auto& row = rows_[next_row_];
             bool complete = true;
             for (size_t c = 0; c < table_columns_; ++c) {
@@ -1874,6 +2007,12 @@ private:
     Converter* owner_ = nullptr;
     std::wstring_view root_ = L"document";
     MarginState headers_, footers_;
+    struct PageAnchors { uint32_t before = 0, after = 0; };
+    PageAnchors page_anchors_[3]{};
+    std::deque<std::pair<uint32_t, std::wstring>> page_margins_;
+    std::optional<bool> even_and_odd_;
+    bool title_page_ = false, resolve_margins_ = false;
+    uint32_t section_start_ = 1, page_breaks_ = 0, last_anchor_ = 1;
     std::wstring first_header_, section_header_, section_footer_;
     uint32_t section_ = 1;
     bool end_section_ = false, need_anchor_ = false;
@@ -1890,6 +2029,8 @@ private:
     Style table_style_;
     TableStyle table_rules_;
     std::vector<std::vector<Cell>> rows_;
+    std::vector<RowMetadata> row_metadata_;
+    bool leading_headers_ = true;
     size_t next_row_ = 0;
     bool table_header_ = false;
     bool note_rule_ = false;

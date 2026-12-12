@@ -15,6 +15,8 @@
 //                        [\t vertical merge: 1 restart, 2 continue]]
 //   DOCX tables: T may append \t comma-separated column widths in twips.
 //   A final \t v continues a vertical merge from the preceding table batch.
+//   R may append tab-separated page (break before row) and header (repeat
+//   this leading row) tags. They do not change the number of cells.
 //   A spanning B t cell is followed by span - 1 empty physical cells.
 //   Runs: start,length,flags[,target[,color,highlight,half_points,font]].
 //   A DOCX math run covers the original linear text of exactly one equation.
@@ -79,7 +81,7 @@ public:
     // Tables: every row must get exactly `columns` cells (Begin('t') ... End(true)).
     void TableBegin(size_t columns, int quote = 0, int indent = 0, const std::vector<int>& grid = {},
                     bool continue_merge = false);
-    void TableRow();
+    void TableRow(bool page_before = false, bool repeat_header = false);
     void TableEnd();
 
 private:

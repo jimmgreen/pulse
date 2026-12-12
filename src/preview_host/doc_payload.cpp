@@ -276,9 +276,10 @@ void DocPayload::TableBegin(size_t columns, int quote, int indent, const std::ve
     Record(line);
 }
 
-void DocPayload::TableRow() {
+void DocPayload::TableRow(bool page_before, bool repeat_header) {
     if (open_) End(true);
-    Record(L"R");
+    if (page_before) Record(repeat_header ? L"R\tpage\theader" : L"R\tpage");
+    else Record(repeat_header ? L"R\theader" : L"R");
 }
 
 void DocPayload::TableEnd() {

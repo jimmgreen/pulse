@@ -166,6 +166,7 @@ struct SlideShape : SlideTextFrame, SlideFrame {
     uint32_t line_rgb = 0;
     double line_pt = 1.0;
     uint8_t anchor = 0;
+    bool diagram_label = false;
 };
 
 struct SlidePicture : SlideFrame {
@@ -191,6 +192,11 @@ struct SlideChart {
     std::wstring rel_id;
 };
 
+struct SlideDiagram {
+    SlideBox box;
+    std::wstring rel_id, layout_id, colors_id;
+};
+
 struct SlideLayer {
     enum Kind { Shape, Picture, Table, Chart, Diagram } kind;
     size_t index;
@@ -214,7 +220,8 @@ struct Slide : SlidePage {
     std::vector<SlideShape> shapes;
     std::vector<SlidePicture> pictures;
     std::vector<SlideTable> tables;
-    std::vector<SlideChart> charts, diagrams;
+    std::vector<SlideChart> charts;
+    std::vector<SlideDiagram> diagrams;
     bool show_master = true;
     std::vector<SlideLayer> layers;
     bool has_text = false;
@@ -404,7 +411,7 @@ struct SlideResources {
 
 void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT_F dst,
                    SlidePhKind kind, uint32_t surface, float scale, float unit, uint8_t anchor, bool cell,
-                   const SlidePalette& palette) {
+                   const SlidePalette& palette, bool auto_fit = false) {
     const float width = dst.right - dst.left, height = dst.bottom - dst.top;
     if (frame.paragraphs.empty() || width <= 0.0f || height <= 0.0f) return;
     const bool title = kind == SlidePhKind::Title || kind == SlidePhKind::CenterTitle;
@@ -482,7 +489,15 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
         for (const auto& run : para.runs) apply_style(run.style, run.range);
         DWRITE_TEXT_METRICS metrics{};
         if (FAILED(line.layout->GetMetrics(&metrics))) continue;
-        if (frame.paragraphs.size() == 1 && metrics.height > available * 1.08f) {
+        if (auto_fit) {
+            float size = px;
+            for (int step = 0; step < 10 && (metrics.height > available || metrics.width > width); ++step) {
+                if (IsCurrentRequestCancelled()) return;
+                size = (std::max)(1.f, size * .84f);
+                if (FAILED(line.layout->SetFontSize(size, {0, length})) ||
+                    FAILED(line.layout->GetMetrics(&metrics)) || size == 1.f) break;
+            }
+        } else if (frame.paragraphs.size() == 1 && metrics.height > available * 1.08f) {
             const float fit = (std::max)(0.62f, std::sqrt(available / metrics.height));
             line.layout->SetFontSize(px * fit, {0, length});
             for (const auto& run : para.runs)
@@ -691,8 +706,10 @@ bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_p
                 else rt->DrawRectangle(dst, line.Get(), stroke);
             }
         }
-        const float pad = (shape.has_fill ? 10.0f : 4.0f) * unit;
-        const auto inner = D2D1::RectF(dst.left + pad, dst.top + 4 * unit, dst.right - pad, dst.bottom);
+        const float pad = shape.diagram_label ? width * .07f : (shape.has_fill ? 10.0f : 4.0f) * unit;
+        const float inset = shape.diagram_label ? height * .06f : 0;
+        const auto inner = D2D1::RectF(dst.left + pad, dst.top + (shape.diagram_label ? inset : 4 * unit),
+                                       dst.right - pad, dst.bottom - inset);
         if ((shape.box.flip_h || shape.box.flip_v) && !shape.paragraphs.empty()) {
             // Flipping the shape must not mirror its text.
             const auto center = D2D1::Point2F((dst.left + dst.right) * .5f, (dst.top + dst.bottom) * .5f);
@@ -701,7 +718,7 @@ bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_p
             rt->SetTransform(undo * shape.box.Pixels(W, H));
         }
         DrawSlideText(rt.Get(), shape, inner, shape.kind, shape.has_fill ? palette.Resolve(shape.fill_rgb) : bg,
-                      scale, unit, shape.anchor, false, palette);
+                      scale, unit, shape.anchor, false, palette, shape.diagram_label);
     };
     bool painted = resources.painted;
     auto draw_picture = [&](const SlidePicture& pic) {
@@ -1242,11 +1259,16 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                          cur_pic.inset_r = CropFraction(Attr(r, L"r"));
                          cur_pic.inset_b = CropFraction(Attr(r, L"b"));
                      } else if (n == L"relIds" && in_gframe && !frame_drawn && !hidden) {
-                         auto id = Attr(r, L"dm", L"http://schemas.openxmlformats.org/officeDocument/2006/relationships");
-                         if (id.empty()) id = Attr(r, L"dm", L"http://purl.oclc.org/ooxml/officeDocument/relationships");
-                         if (!id.empty() && id.size() <= 256 && gframe_box.Valid() && slide.diagrams.size() < 8) {
+                         auto relation = [&](const wchar_t* key) {
+                             auto id = Attr(r, key, L"http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+                             if (id.empty()) id = Attr(r, key, L"http://purl.oclc.org/ooxml/officeDocument/relationships");
+                             if (id.size() > 256) id.clear();
+                             return id;
+                         };
+                         auto id = relation(L"dm");
+                         if (!id.empty() && gframe_box.Valid() && slide.diagrams.size() < 8) {
                              slide.layers.push_back({SlideLayer::Diagram, slide.diagrams.size()});
-                             slide.diagrams.push_back({gframe_box, std::move(id)});
+                             slide.diagrams.push_back({gframe_box, std::move(id), relation(L"lo"), relation(L"cs")});
                              frame_drawn = true;
                          }
                      } else if (n == L"chart" && in_gframe && !frame_drawn && !hidden &&

@@ -84,6 +84,43 @@ static bool FirstDraw(pulse_test::Host& host, pulse::ui::Compositor& comp, ID2D1
 }
 
 namespace pulse::ui {
+struct TableViewTestAccess {
+    static bool FrozenGrid(TableView& table) {
+        auto* sheet = table.Current();
+        if (!sheet || sheet->col_x.size() != 30 || sheet->cells.size() != 138 ||
+            sheet->sx <= 0 || sheet->sy <= 0) return false;
+        const auto g = table.Measure();
+        if (g.frozen_w != sheet->col_x[2] || g.frozen_h != table.RowTop(*sheet, 2)) return false;
+        const auto hit = [&](float x, float y, int row, int col) {
+            int r = -1, c = -1;
+            return table.CellAt(g.body.left + x, g.body.top + y, r, c, false) && r == row && c == col;
+        };
+        const float x = sheet->col_x[28] - sheet->sx + 4.f;
+        const float y = table.RowTop(*sheet, 137) - sheet->sy + 4.f;
+        if (!hit(5, 5, 0, 0) || !hit(x, 5, 0, 28) || !hit(5, y, 137, 0) ||
+            !hit(x, y, 137, 28)) return false;
+        const float sx = sheet->sx, sy = sheet->sy;
+        table.EnsureVisible(0, 0);
+        if (sheet->sx != sx || sheet->sy != sy) return false;
+        table.EnsureVisible(2, 2);
+        return hit(g.frozen_w + 2, g.frozen_h + 2, 2, 2);
+    }
+    static bool IconRules(const TableView& table, bool complete) {
+        const auto* s = table.Current();
+        if (!s || s->cells.size() <= 20 || s->icons.size() < 85) return false;
+        const auto* a = s->IconAt(1, 1);
+        const auto* b = s->IconAt(1, 5);
+        const auto* flag = s->IconAt(14, 2);
+        if (!a || !b || !flag || a->level != 0 || b->level != 2 || !a->show_value || flag->show_value ||
+            flag->set != preview::WorksheetIcon::Flags3 || s->cells[14][2] != L"25") return false;
+        if (!complete) return !s->IconAt(21, 1);
+        const auto* reverse = s->IconAt(18, 1);
+        const auto* start = s->IconAt(21, 1);
+        const auto* end = s->IconAt(1087, 1);
+        return reverse && reverse->level == 2 && start && end && end->level == 0 &&
+               start->set == preview::WorksheetIcon::Rating4 && s->icons.size() == 1167;
+    }
+};
 struct ThumbnailCacheTestAccess {
     static bool HasSheetImage(ThumbnailCache& cache, unsigned needed = 1, std::wstring_view leaf = {}) {
         std::lock_guard lock(cache.mutex_);
@@ -98,6 +135,27 @@ struct ThumbnailCacheTestAccess {
             if (paths.size() >= needed) return true;
         }
         return false;
+    }
+    static bool RepeatedHeaders(const MarkdownView& view) {
+        if (view.tables_.size() != 1) return false;
+        const auto& t = view.tables_.front();
+        const auto& text = view.PlainText();
+        if (t.header_rows != 2 || t.header_height <= 0 || t.page_starts != std::vector<int>{5, 10} ||
+            text.find(L"Quarter0") == text.npos || text.find(L"Quarter0") != text.rfind(L"Quarter0")) return false;
+        for (int row : t.page_starts) {
+            const auto gap = t.row_y[row] - t.row_y[row - 1] - t.row_h[row - 1];
+            if (std::abs(gap - t.header_height - 14 * view.scale_) > .1f) return false;
+            for (const auto& b : view.blocks_) {
+                if (b.table != 0 || b.row >= t.header_rows || b.text.empty()) continue;
+                const float x = view.origin_x_ + b.x + 3 * view.scale_;
+                const float y = view.view_.top + b.y + b.h * .5f - view.scroll_;
+                uint32_t original = 0, copy = 0;
+                if (!view.HitTest(x, y, original) || original < b.plain_start ||
+                    original > b.plain_start + b.text.size() ||
+                    !view.HitTest(x, y + t.row_y[row] - t.header_height, copy) || copy != original) return false;
+            }
+        }
+        return true;
     }
     static bool WordFormulas(const MarkdownView& view) {
         unsigned display = 0, embedded = 0;
@@ -230,7 +288,8 @@ int wmain(int argc, wchar_t** argv) {
     const bool word_grid = argc == 5 && std::wstring_view(argv[2]) == L"--word-grid";
     const bool word_merge = argc == 5 && std::wstring_view(argv[2]) == L"--word-merge";
     const bool formulas = argc == 5 && std::wstring_view(argv[2]) == L"--word-formulas";
-    const bool formatted = formulas || word_grid || word_table || word_merge ||
+    const bool repeated = argc == 5 && std::wstring_view(argv[2]) == L"--word-pages";
+    const bool formatted = repeated || formulas || word_grid || word_table || word_merge ||
                            (argc == 5 && std::wstring_view(argv[2]) == L"--format");
     const bool tail_slide = argc == 4 && std::wstring_view(argv[2]) == L"--slide-tail";
     const bool slides = tail_slide || (argc == 4 && std::wstring_view(argv[2]) == L"--slide-view");
@@ -241,8 +300,11 @@ int wmain(int argc, wchar_t** argv) {
     const bool sheet = charts || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-pictures");
     const bool header = argc == 6 && std::wstring_view(argv[2]) == L"--header-stream";
     const bool sections = argc == 5 && std::wstring_view(argv[2]) == L"--section-stream";
-    const bool rules = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules";
-    const bool read_tail = sections || header || (argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream");
+    const bool icons = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-icons";
+    const bool freeze = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-freeze";
+    const bool rules = freeze || icons || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules");
+    const bool margins = argc == 5 && std::wstring_view(argv[2]) == L"--word-margin-pages";
+    const bool read_tail = sections || header || margins || (argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream");
     if (argc != 2 && !timed && !read_tail && !formatted && !slides && !letterhead && !sheet && !rules) return 2;
     OleInitialize(nullptr);
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
@@ -279,7 +341,11 @@ int wmain(int argc, wchar_t** argv) {
             const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                 ipc::kPreviewRequestFlagRichText) && !first.response.status &&
                 table.SetPayload(first.text) && table.IsSpreadsheet();
-            check(ready && first.text.find(L"J\t2\t0\tFFB7E7C8\t") != std::wstring::npos &&
+            if (freeze) check(ready && first.text.find(L"\nZ\t2\t2\n") != std::wstring::npos,
+                              "workbook specifies two frozen rows and columns");
+            else if (icons) check(ready && ui::TableViewTestAccess::IconRules(table, false),
+                             "known icon thresholds apply immediately and icon-only numbers stay selectable");
+            else check(ready && first.text.find(L"J\t2\t0\tFFB7E7C8\t") != std::wstring::npos &&
                   first.text.find(L"J\t4\t3\tFF83B9E8\t") != std::wstring::npos &&
                   first.text.find(L"J\t1040\t") == std::wstring::npos &&
                   first.text.find(L"FF437C95") == std::wstring::npos,
@@ -293,16 +359,30 @@ int wmain(int argc, wchar_t** argv) {
                 return SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / name);
             };
             check(ready && draw_rules(false, L"rules-first.png"), "first viewport paints before any continuation");
-            const bool applied = ready && host.Request(path, second, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
-                ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk, ipc::PackStreamSheetChunk(0, 1)) &&
-                !second.response.status && table.AppendChunkPayload(second.text);
-            check(applied && second.text.find(L"J\t2\t0\tFFB7E7C8\t") != std::wstring::npos &&
-                  second.text.find(L"J\t1040\t0\tFF48D7A9\t") != std::wstring::npos &&
-                  second.text.find(L"J\t3\t4\tFF437C95\t") != std::wstring::npos &&
-                  second.text.find(L"FFDEAD00") == std::wstring::npos && second.text.find(L"FFABCD00") == std::wstring::npos,
-                  "formula on a later page decorates text on both pages, external references stay inactive");
-            check(draw_rules(false, L"rules.png") && draw_rules(true, L"rules-dark.png"),
-                  "real table view draws the updated rules in light and high-DPI dark themes");
+            if (freeze) {
+                for (bool dark : {false, true}) {
+                    check(draw_rules(dark, dark ? L"freeze-dark.png" : L"freeze.png") &&
+                          table.Scroll(-10000.f, true) && table.Scroll(-10000.f, false) &&
+                          draw_rules(dark, dark ? L"frozen-end-dark.png" : L"frozen-end.png") &&
+                          ui::TableViewTestAccess::FrozenGrid(table),
+                          "all four frozen quadrants map to the correct cells after scrolling and reveal");
+                }
+            } else {
+                const bool applied = ready && host.Request(path, second, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                    ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk, ipc::PackStreamSheetChunk(0, 1)) &&
+                    !second.response.status && table.AppendChunkPayload(second.text);
+                if (icons) check(applied && ui::TableViewTestAccess::IconRules(table, true),
+                                 "absolute icon records cover both ends of a streamed percentile range");
+                else check(applied && second.text.find(L"J\t2\t0\tFFB7E7C8\t") != std::wstring::npos &&
+                      second.text.find(L"J\t1040\t0\tFF48D7A9\t") != std::wstring::npos &&
+                      second.text.find(L"J\t3\t4\tFF437C95\t") != std::wstring::npos &&
+                      second.text.find(L"FFDEAD00") == std::wstring::npos && second.text.find(L"FFABCD00") == std::wstring::npos,
+                      "formula on a later page decorates text on both pages, external references stay inactive");
+                check(draw_rules(false, L"rules.png") && draw_rules(true, L"rules-dark.png"),
+                      "real table view draws the updated rules in light and high-DPI dark themes");
+                if (icons) check(table.Scroll(-10000.f, false) && draw_rules(true, L"last-icons.png"),
+                                 "icon sets survive a jump to the bottom of the updated sheet");
+            }
         } else if (sheet) {
             ui::TableView table;
             pulse_test::Result first;
@@ -513,6 +593,9 @@ int wmain(int argc, wchar_t** argv) {
                                                   (scale > 1 ? L"-150.png" : L"-100.png");
                     check(SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / filename),
                           "formatted DOCX draws in light/dark and narrow high-DPI layouts");
+                    if (repeated)
+                        check(ui::ThumbnailCacheTestAccess::RepeatedHeaders(view),
+                              "repeated Word title rows reserve space and do not duplicate copied text");
                     if (formulas)
                         check(ui::ThumbnailCacheTestAccess::WordFormulas(view),
                               "Word inline and display fractions use 2D DirectWrite objects with searchable text");
@@ -581,7 +664,23 @@ int wmain(int argc, wchar_t** argv) {
             }
             check(ok && !view.IsStreamTruncated() && view.WordCount() &&
                   view.PlainText().find(argv[4]) != std::wstring::npos, "final chunk supplies total and selectable tail");
-            if (sections) {
+            if (margins) {
+                const auto& text = view.PlainText();
+                size_t next = 0;
+                bool ordered = true;
+                for (const std::wstring_view marker : {L"FirstHeader", L"DocumentTitle", L"PageOneEnd",
+                     L"FirstFooter", L"EvenHeader", L"PageTwoStart", L"PageTwoEnd", L"EvenFooter",
+                     L"DefaultHeader", L"PageThreeStart", L"LastBody", L"DefaultFooter"}) {
+                    const auto at = text.find(marker);
+                    if (at == text.npos || at < next || text.find(marker, at + 1) != text.npos) {
+                        std::wprintf(L"Unexpected position of %ls at %zu, expected >= %zu\n", marker.data(), at, next);
+                        ordered = false;
+                        break;
+                    }
+                    next = at + marker.size();
+                }
+                check(ordered, "streamed Word first, even and default headers and footers enclose their own page text");
+            } else if (sections) {
                 const auto& text = view.PlainText();
                 size_t prev = 0;
                 bool ordered = inserted_headers == 2;

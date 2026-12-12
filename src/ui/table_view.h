@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "FluentTokens.h"
+#include "table_icons.h"
 
 namespace pulse::ui {
 
@@ -136,11 +137,17 @@ private:
         uint32_t requested_drawing = 0;
         bool drawings_incomplete = false;
         std::map<std::pair<size_t, size_t>, DataBar> bars;
+        std::map<std::pair<size_t, size_t>, TableIcon> icons;
+        const TableIcon* IconAt(size_t r, size_t c) const {
+            if (icons.empty()) return nullptr;
+            const auto it = icons.find({r, c});
+            return it == icons.end() ? nullptr : &it->second;
+        }
         std::vector<RowFormat> row_formats;
         std::vector<float> row_y;       // variable-height XLSX rows, including trailing boundary
         std::vector<bool> measure_wrap;
         size_t cols = 0;
-        size_t frozen_rows = 0;
+        size_t frozen_rows = 0, frozen_cols = 0;
         std::vector<std::vector<std::wstring>> cells;  // display text, header row included
         std::vector<std::vector<unsigned>> fills;
         std::vector<std::vector<unsigned>> text_colors;
@@ -160,6 +167,7 @@ private:
         D2D1_RECT_F grid{}, body{}, tabs{};
         float row_h = 0, head_h = 0, pad = 0, content_w = 0, content_h = 0;
         float max_sx = 0, max_sy = 0;
+        float frozen_w = 0, frozen_h = 0;
     };
     struct ScrollbarGeometry {
         D2D1_RECT_F hit{}, thumb{};
@@ -190,7 +198,11 @@ private:
     float Estimate(const std::wstring& text) const;
     D2D1_RECT_F DrawingBounds(const Sheet& sheet, const Drawing& item) const;
     void DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Geometry& geometry,
-                     const Theme& theme, const ImageDrawer& draw_image) const;
+                     const Theme& theme, const ImageDrawer& draw_image, float sx, float sy,
+                     const D2D1_RECT_F& clip) const;
+    void DrawGrid(ID2D1DeviceContext* dc, const Sheet& s, const Geometry& g, const Theme& theme,
+                  bool dark, const D2D1_COLOR_F& background, SearchHighlights matches,
+                  const ImageDrawer& draw_image, float sx, float sy, const D2D1_RECT_F& clip);
     Geometry Measure() const;
     void Clamp();
     void SwitchSheet(size_t index);

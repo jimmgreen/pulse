@@ -357,7 +357,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         } else if (f[0] == L"T" && f.size() >= 4) {
             BeginTable(f, table, row);
         } else if (f[0] == L"R") {
-            if (table >= 0) { ++row; col = 0; tables_[table].rows = row + 1; }
+            if (table >= 0) tables_[table].BeginRow(f, format_ == L"docx", row, col);
         } else if (f[0] == L"E") {
             table = -1;
         } else if (f[0] == L"B" && f.size() >= 8) {
@@ -468,6 +468,50 @@ void MarkdownView::BeginTable(const std::vector<std::wstring_view>& f, int& tabl
     tables_.push_back(std::move(t));
     table = static_cast<int>(tables_.size()) - 1;
     row = -1;
+}
+
+void MarkdownView::Table::BeginRow(const std::vector<std::wstring_view>& fields, bool docx,
+                                    int& row, int& col) {
+    ++row;
+    col = 0;
+    rows = row + 1;
+    if (!docx) return;
+    for (size_t i = 1; i < fields.size(); ++i) {
+        if (fields[i] == L"header" && row == header_rows) ++header_rows;
+        if (fields[i] == L"page" && row && (page_breaks.empty() || page_breaks.back() != row))
+            page_breaks.push_back(row);
+    }
+}
+
+void MarkdownView::Table::PositionRows(const std::vector<Block>& blocks, float scale) {
+    page_starts.clear();
+    header_height = 0;
+    // A saved break can fall inside a vertically merged cell. Move it to
+    // the next intact row instead of painting the header through the merge.
+    std::vector<bool> continuation;
+    if (vertical && !page_breaks.empty()) {
+        continuation.resize(rows);
+        for (int i : cells) {
+            const auto& b = blocks[i];
+            for (int r = b.row + 1; r < rows && r < b.row + b.row_span; ++r) continuation[r] = true;
+        }
+    }
+    if (!page_breaks.empty() && header_rows < rows &&
+        (continuation.empty() || !continuation[header_rows])) {
+        for (int r = 0; r < header_rows; ++r) header_height += row_h[r];
+    }
+    size_t next = 0;
+    h = 0.f;
+    for (int r = 0; r < rows; ++r) {
+        if (next < page_breaks.size() && r >= page_breaks[next] && r >= header_rows &&
+            (continuation.empty() || !continuation[r])) {
+            while (next < page_breaks.size() && page_breaks[next] <= r) ++next;
+            page_starts.push_back(r);
+            h += 14.f * scale + header_height;
+        }
+        row_y[r] = h;
+        h += row_h[r];
+    }
 }
 
 bool MarkdownView::AddTableCell(Block& b, int table, int row, int& col) {
@@ -688,7 +732,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
         } else if (f[0] == L"T" && f.size() >= 4) {
             BeginTable(f, table, row);
         } else if (f[0] == L"R") {
-            if (table >= 0) { ++row; col = 0; tables_[table].rows = row + 1; }
+            if (table >= 0) tables_[table].BeginRow(f, format_ == L"docx", row, col);
         } else if (f[0] == L"E") {
             table = -1;
         } else if (f[0] == L"B" && f.size() >= 8) {
@@ -1222,9 +1266,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                     for (int j = 0; j < c.row_span; ++j) t.row_h[c.row + j] += extra;
                 }
             }
-            float ry = 0.0f;
-            for (int r = 0; r < t.rows; ++r) { t.row_y[r] = ry; ry += t.row_h[r]; }
-            t.h = ry;
+            t.PositionRows(blocks_, s);
             for (int cell : t.cells) {
                 Block& c = blocks_[cell];
                 c.x = t.x + t.col_x[c.col] + padx;
@@ -1232,7 +1274,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 c.w = t.CellWidth(c) - padx * 2.0f;
                 c.box_top = t.y + t.row_y[c.row];
                 const int end = c.row + (std::max)(1, c.row_span);
-                c.box_bottom = t.y + (end == t.rows ? t.h : t.row_y[end]);
+                c.box_bottom = t.y + t.row_y[end - 1] + t.row_h[end - 1];
                 c.h = (c.row_span > 1 ? c.box_bottom - c.box_top : t.row_h[c.row]) - pady * 2.0f;
             }
             y += t.h + 16.0f * s;
@@ -1524,7 +1566,14 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         for (int c = 0; c <= t.columns; ++c) {
             if (t.merged && c && c < t.columns) continue;
             const float xx = tx + (c < t.columns ? t.col_x[c] : t.w);
-            dc->FillRectangle(R(xx, ty, xx + 1.0f, ty + t.h), brush_.Get());
+            float start_y = ty;
+            for (int row : t.page_starts) {
+                const float end_y = ty + t.row_y[row - 1] + t.row_h[row - 1];
+                if (end_y >= rect.top && start_y < rect.bottom)
+                    dc->FillRectangle(R(xx, start_y, xx + 1.f, end_y), brush_.Get());
+                start_y = ty + t.row_y[row];
+            }
+            dc->FillRectangle(R(xx, start_y, xx + 1.0f, ty + t.h), brush_.Get());
         }
         if (t.merged || t.vertical) {
             for (int index : t.cells) {
@@ -1536,6 +1585,48 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
                     dc->FillRectangle(R(xx, yy, xx + 1.0f, oy + cell.box_bottom), brush_.Get());
                 if (t.vertical && cell.row)
                     dc->FillRectangle(R(xx, yy, xx + t.CellWidth(cell), yy + 1.0f), brush_.Get());
+            }
+        }
+        // Repeat the original layouts at page boundaries without creating
+        // extra searchable text, records, or copies of the DirectWrite runs.
+        for (int row : t.page_starts) {
+            const float start = ty + t.row_y[row - 1] + t.row_h[row - 1];
+            const float header_y = ty + t.row_y[row] - t.header_height;
+            if (start > rect.bottom) break;
+            if (ty + t.row_y[row] < rect.top) continue;
+            brush_->SetColor(subtle);
+            dc->FillRectangle(R(rect.left, start, rect.right, header_y), brush_.Get());
+            brush_->SetColor(line);
+            dc->FillRectangle(R(rect.left, start, rect.right, start + 1.f), brush_.Get());
+            dc->FillRectangle(R(rect.left, header_y - 1.f, rect.right, header_y), brush_.Get());
+            if (t.header_height <= 0) continue;
+            for (int i : t.cells) {
+                const auto& cell = blocks_[i];
+                if (cell.row >= t.header_rows) break;
+                if (!cell.row_span) continue;
+                const float left = tx + t.col_x[cell.col];
+                const float top = header_y + t.row_y[cell.row];
+                const float bottom = header_y + (cell.box_bottom - t.y);
+                if (top > rect.bottom || bottom < rect.top) continue;
+                const auto bounds = R(left, top, left + t.CellWidth(cell), bottom);
+                brush_->SetColor(cell.fill == UINT32_MAX ? subtle : HexColor(cell.fill));
+                dc->FillRectangle(bounds, brush_.Get());
+                brush_->SetColor(line);
+                dc->DrawRectangle(bounds, brush_.Get(), 1.f);
+                if (!cell.layout) continue;
+                const float bx = origin_x_ + cell.x, by = header_y + (cell.y - t.y);
+                for (const auto& run : cell.runs) {
+                    if (run.highlight == UINT32_MAX || !run.length) continue;
+                    const auto offset = cell.plain_start + run.start;
+                    DrawRanges(dc, cell, bx, by, offset, offset + run.length, HexColor(run.highlight));
+                }
+                for (const auto& hit : matches.Intersecting(cell.plain_start, uint64_t{cell.plain_start} + cell.text.size()))
+                    DrawRanges(dc, cell, bx, by, hit.start, hit.start + hit.length,
+                               hit.current ? HexColor(0xF59E0B, .75f) : HexColor(0xFACC15, dark ? .35f : .45f));
+                DrawRanges(dc, cell, bx, by, sel_start, sel_end, selection_color);
+                brush_->SetColor(cell.fill == UINT32_MAX ? theme.text :
+                                 HexColor(DocumentInk(UINT32_MAX, cell.fill, dark)));
+                DrawMathTextLayout(dc, cell.layout.Get(), D2D1::Point2F(bx, by), brush_.Get());
             }
         }
     }
@@ -1900,7 +1991,20 @@ bool MarkdownView::Key(UINT vk) {
     return scroll_ != before;
 }
 
-int MarkdownView::BlockAt(float x, float doc_y) const {
+int MarkdownView::BlockAt(float x, float& doc_y) const {
+    // Repeated headers use the same character offsets and links as the
+    // original row. Translate the pointer before testing the text layout.
+    for (const auto& t : tables_) {
+        if (t.header_height <= 0 || doc_y < t.y || doc_y >= t.y + t.h ||
+            x < origin_x_ + t.x || x > origin_x_ + t.x + t.w) continue;
+        const auto it = std::upper_bound(t.page_starts.begin(), t.page_starts.end(), doc_y - t.y,
+            [&](float y, int row) { return y < t.row_y[row]; });
+        if (it != t.page_starts.end()) {
+            const auto shift = t.row_y[*it] - t.header_height;
+            if (doc_y >= t.y + shift) doc_y -= shift;
+        }
+        break;
+    }
     int best = -1;
     float best_distance = 1.0e9f;
     for (size_t i = 0; i < blocks_.size(); ++i) {
@@ -1922,7 +2026,7 @@ int MarkdownView::BlockAt(float x, float doc_y) const {
 
 bool MarkdownView::HitTest(float x, float y, uint32_t& offset) const {
     if (!parsed_ || blocks_.empty()) return false;
-    const float doc_y = y - view_.top + scroll_;
+    float doc_y = y - view_.top + scroll_;
     const int index = BlockAt(x, doc_y);
     if (index < 0) return false;
     const Block& b = blocks_[index];
@@ -1941,7 +2045,7 @@ bool MarkdownView::HitTest(float x, float y, uint32_t& offset) const {
 
 std::wstring MarkdownView::LinkAt(float x, float y) const {
     if (!parsed_) return {};
-    const float doc_y = y - view_.top + scroll_;
+    float doc_y = y - view_.top + scroll_;
     const int index = BlockAt(x, doc_y);
     if (index < 0) return {};
     const Block& b = blocks_[index];

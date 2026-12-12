@@ -2,6 +2,7 @@
 // workbook supplied all the required input, never guess from a visible page.
 #pragma once
 
+#include "../common/worksheet_icons.h"
 #include "request_cancel.h"
 
 #include <algorithm>
@@ -148,7 +149,16 @@ inline std::optional<double> NumericLiteral(std::string_view v) {
 struct Threshold {
     std::string type;
     double value = 0;
+    bool inclusive = true;
 };
+
+inline bool ReadIconFlag(std::string_view value, bool& flag) {
+    if (value.empty()) return true;
+    if (value == "1" || value == "true") flag = true;
+    else if (value == "0" || value == "false") flag = false;
+    else return false;
+    return true;
+}
 
 // Parse only literal values, same-sheet A1 references, comparisons and
 // AND/OR. Nothing is handed to a spreadsheet engine or a script evaluator.
@@ -302,6 +312,9 @@ struct Rule {
     Differential style;
     std::vector<Threshold> points;
     std::vector<unsigned> colors;
+    std::wstring icon_name;
+    unsigned icon_count = 0;
+    bool reverse = false, show_value = true;
     Predicate predicate;
     unsigned nodes = 0, rank = 0;
     bool bottom = false, percent = false;
@@ -329,6 +342,11 @@ struct Rule {
     size_t ReadyRowCount(size_t rows) const {
         if (!rows || regions.empty()) return 0;
         if (TextFilter()) return rows;
+        // The first cfvo denotes the lowest bucket, not a decision boundary.
+        // Fixed numeric cutoffs don't depend on values in later row packets.
+        if (icon_count && points.size() == icon_count &&
+            std::all_of(points.begin() + 1, points.end(), [](const Threshold& t) { return t.type == "num"; }))
+            return rows;
         if (type != "cellIs" && type != "expression")
             return std::all_of(regions.begin(), regions.end(),
                 [rows](const Region& r) { return r.bottom < rows; }) ? rows : 0;
@@ -390,7 +408,7 @@ std::vector<Rule> ReadRules(Reader& x, const std::vector<Differential>& dxfs, Co
     std::vector<Rule> rules;
     std::vector<Region> regions;
     Rule rule;
-    bool active = false, formula = false;
+    bool active = false, formula = false, in_icons = false;
     std::wstring expression;
     for (auto k = x.Next(); k != K::End && !IsCurrentRequestCancelled(); k = x.Next()) {
         const auto n = x.name();
@@ -404,14 +422,17 @@ std::vector<Rule> ReadRules(Reader& x, const std::vector<Differential>& dxfs, Co
             rule.stop = x.Attr("stopIfTrue") == "1" || x.Attr("stopIfTrue") == "true";
             rule.regions = regions;
             active = !x.self_closing();
-            formula = false;
+            formula = in_icons = false;
             const bool ranked = rule.type == "top10" || rule.type == "duplicateValues" || rule.type == "uniqueValues";
             if (rule.type == "cellIs" || rule.type == "expression" || ranked || rule.TextFilter()) {
                 rule.op = x.Attr("operator");
                 const auto id = parse(x.Attr("dxfId"));
-                if (x.Attr("dxfId").empty() || id >= dxfs.size()) active = false;
+                // A stop-only rule can suppress lower-priority icons even
+                // when the workbook supplies no differential style.
+                const bool styled = !x.Attr("dxfId").empty();
+                if (styled ? id >= dxfs.size() : !rule.stop) active = false;
                 else {
-                    rule.style = dxfs[id];
+                    if (styled) rule.style = dxfs[id];
                     if (rule.TextFilter()) {
                         // Excel also writes a SEARCH/LEFT/RIGHT helper formula.
                         // The text attribute is sufficient and cannot execute anything.
@@ -431,12 +452,13 @@ std::vector<Rule> ReadRules(Reader& x, const std::vector<Differential>& dxfs, Co
                         active = false;
                     }
                 }
-            } else if (rule.type != "colorScale" && rule.type != "dataBar") active = false;
+            } else if (rule.type != "colorScale" && rule.type != "dataBar" && rule.type != "iconSet") active = false;
         } else if (k == K::Close && n == "cfRule") {
             const bool pair = rule.op == "between" || rule.op == "notBetween";
             if (active && !formula &&
                 ((rule.type == "cellIs" && rule.operands.size() == (pair ? 2u : 1u)) ||
                  (rule.type == "expression" && rule.nodes) ||
+                 (rule.type == "iconSet" && !in_icons && rule.icon_count && rule.points.size() == rule.icon_count) ||
                  (rule.type == "colorScale" && rule.points.size() >= 2 && rule.colors.size() == rule.points.size()) ||
                  (rule.type == "dataBar" && rule.points.size() == 2 && rule.colors.size() == 1)))
                 rules.push_back(std::move(rule));
@@ -456,13 +478,33 @@ std::vector<Rule> ReadRules(Reader& x, const std::vector<Differential>& dxfs, Co
                 if (expression.size() > 1024) active = false;
             } else if (formula) {
                 active = false;
+            } else if (k == K::Open && n == "iconSet" && rule.type == "iconSet") {
+                auto name = x.Attr("iconSet");
+                if (name.empty()) name = "3TrafficLights1";
+                const auto count = WorksheetIconCount(ParseWorksheetIcon(name));
+                bool custom = false;
+                if (!count || count > 5 || rule.icon_count || x.self_closing() ||
+                    !ReadIconFlag(x.Attr("custom"), custom) || custom ||
+                    !ReadIconFlag(x.Attr("showValue"), rule.show_value) ||
+                    !ReadIconFlag(x.Attr("reverse"), rule.reverse)) {
+                    active = false;
+                    continue;
+                }
+                rule.icon_name = Reader::Utf8(name);
+                rule.icon_count = count;
+                in_icons = true;
+            } else if (k == K::Close && n == "iconSet") {
+                in_icons = false;
             } else if (k == K::Open && n == "cfvo") {
                 const std::string type(x.Attr("type"));
                 const auto value = NumericLiteral(x.Attr("val"));
-                if (rule.points.size() >= 3) active = false;
-                else if (type == "min" || type == "max") rule.points.push_back({type, 0});
-                else if (value && (type == "num" || type == "percentile" || type == "percent"))
-                    rule.points.push_back({type, *value});
+                const bool percent = type == "percentile" || type == "percent";
+                bool inclusive = true;
+                if (rule.points.size() >= (in_icons ? rule.icon_count : 3u) ||
+                    (rule.type == "iconSet" && (!in_icons || !ReadIconFlag(x.Attr("gte"), inclusive) ||
+                     (percent && value && (*value < 0 || *value > 100))))) active = false;
+                else if (type == "min" || type == "max") rule.points.push_back({type, 0, inclusive});
+                else if (value && (type == "num" || percent)) rule.points.push_back({type, *value, inclusive});
                 else active = false;
             } else if (k == K::Open && n == "color") {
                 const unsigned c = color(x);
@@ -491,6 +533,8 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
     if (rules.empty() || (partial && !history.complete)) return {};
     struct Effect : Differential {
         unsigned bar = 0, from = 0, to = 0;
+        const Rule* icon = nullptr;
+        unsigned level = 0;
         bool stopped = false;
     };
     std::map<std::pair<uint32_t, uint32_t>, Effect> applied;
@@ -595,7 +639,7 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
             }
         }
         if (rule.TextFilter()) continue;
-        const bool relative = rule.type == "colorScale" || rule.type == "dataBar";
+        const bool relative = rule.type == "colorScale" || rule.type == "dataBar" || rule.icon_count;
         const bool ranked = !relative && rule.type != "cellIs";
         if ((relative || ranked) && !history.complete) continue;
         const size_t cost = history.cells.size() * rule.regions.size();
@@ -620,12 +664,13 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
                 cutoff = samples[rule.bottom ? count - 1 : samples.size() - count];
             }
         }
-        std::array<double, 3> stops{};
+        std::array<double, 5> stops{};
         if (relative) {
             const auto bounds = std::minmax_element(samples.begin(), samples.end());
             const double lo = *bounds.first, hi = *bounds.second;
             bool sorted = false;
-            for (size_t i = 0; i < rule.points.size(); ++i) {
+            const size_t first = rule.icon_count ? 1 : 0;
+            for (size_t i = first; i < rule.points.size(); ++i) {
                 const auto& point = rule.points[i];
                 const double t = std::clamp(point.value / 100.0, 0.0, 1.0);
                 if (point.type == "min") stops[i] = lo;
@@ -639,7 +684,7 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
                                          pos - static_cast<double>(j));
                 } else stops[i] = point.value;
             }
-            if (stops[0] > stops[1] || (rule.points.size() == 3 && stops[1] > stops[2])) continue;
+            if (!std::is_sorted(stops.data() + first, stops.data() + rule.points.size())) continue;
         }
         for (const auto* hit : hits) {
             if (IsCurrentRequestCancelled()) return {};
@@ -664,6 +709,13 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
             };
             if (!relative) {
                 decorate(effect, rule);
+            } else if (rule.icon_count && !effect.icon) {
+                effect.icon = &rule;
+                for (unsigned i = 1; i < rule.icon_count; ++i) {
+                    if (hit->value > stops[i] || (rule.points[i].inclusive && hit->value == stops[i]))
+                        effect.level = i;
+                }
+                if (rule.reverse) effect.level = rule.icon_count - 1 - effect.level;
             } else if (rule.type == "colorScale" && !effect.fill) {
                 const size_t i = rule.points.size() == 3 && hit->value > stops[1] ? 1 : 0;
                 effect.fill = Interpolate(rule.colors[i], rule.colors[i + 1], fraction(hit->value, i));
@@ -677,11 +729,19 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
     }
     std::wstring records;
     for (const auto& [position, e] : applied) {
-        wchar_t line[96];
-        swprintf_s(line, L"J\t%u\t%u\t%08X\t%08X\t%u\t%08X\t%u\t%u\n",
-                   position.first, position.second, e.fill, e.ink, e.bold ? 1u : 0u, e.bar, e.from, e.to);
-        if (records.size() + std::wcslen(line) > budget) break;
+        if (IsCurrentRequestCancelled()) return {};
+        wchar_t line[96], icon[64];
+        line[0] = icon[0] = 0;
+        if (e.fill || e.ink || e.bold || e.bar)
+            swprintf_s(line, L"J\t%u\t%u\t%08X\t%08X\t%u\t%08X\t%u\t%u\n",
+                       position.first, position.second, e.fill, e.ink, e.bold ? 1u : 0u, e.bar, e.from, e.to);
+        if (e.icon)
+            swprintf_s(icon, L"I\t%u\t%u\t%ls\t%u\t%u\n", position.first, position.second,
+                       e.icon->icon_name.c_str(), e.level, e.icon->show_value ? 1u : 0u);
+        // Keep the fill, data bar and icon of a cell together at the IPC limit.
+        if (records.size() + std::wcslen(line) + std::wcslen(icon) > budget) break;
         records += line;
+        records += icon;
     }
     return records;
 }

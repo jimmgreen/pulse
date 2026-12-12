@@ -205,7 +205,26 @@ void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
     const auto argb = [](std::wstring_view v) {
         return IsHex8(v) ? static_cast<unsigned>(std::wcstoul(std::wstring(v).c_str(), nullptr, 16)) : 0u;
     };
-    if (line[0] == L'J' && fields.size() == 8) {
+    if (line[0] == L'I' && fields.size() == 5) {
+        // Icons, like J records, can arrive in a later row packet.
+        if (sheet.icons.size() >= 32768 || fields[2].size() > 32 || fields[3].size() != 1 ||
+            (fields[4] != L"0" && fields[4] != L"1")) return;
+        for (auto field : {fields[0], fields[1], fields[3]}) {
+            if (field.empty() || field.size() > 7 || field.find_first_not_of(L"0123456789") != field.npos) return;
+        }
+        const size_t r = ToSize(fields[0]), c = ToSize(fields[1]);
+        if (r >= sheet.cells.size() || c >= sheet.cols) return;
+        char name[32]{};
+        for (size_t i = 0; i < fields[2].size(); ++i) {
+            if (fields[2][i] > 127) return;
+            name[i] = static_cast<char>(fields[2][i]);
+        }
+        const auto family = preview::ParseWorksheetIcon({name, fields[2].size()});
+        const auto level = static_cast<uint8_t>(fields[3][0] - L'0');
+        if (level >= preview::WorksheetIconCount(family)) return;
+        sheet.icons[{r, c}] = {family, level, fields[4] == L"1"};
+        if (base && r < kMeasureRows) sheet.measured_scale = 0;
+    } else if (line[0] == L'J' && fields.size() == 8) {
         // Conditional rules follow the data. The final packet can decorate
         // earlier packets in the same sheet using absolute row coordinates.
         const size_t r = ToSize(fields[0]), c = ToSize(fields[1]);
@@ -409,7 +428,7 @@ bool TableView::SetPayloadImpl(const std::wstring& payload,
                 }
             }
         } else if (!sheets.empty() && (line[0] == L'Y' || line[0] == L'B' || line[0] == L'D' ||
-                   line[0] == L'U' || line[0] == L'J' || line[0] == L'G')) {
+                   line[0] == L'U' || line[0] == L'J' || line[0] == L'I' || line[0] == L'G')) {
             ReadFormat(sheets.back(), line, 0);
         } else if (line[0] == L'M' && !sheets.empty()) {
             const auto f = Split(line.substr(2), L'\t');
@@ -434,6 +453,7 @@ bool TableView::SetPayloadImpl(const std::wstring& payload,
         } else if (line[0] == L'Z' && !sheets.empty()) {
             const auto f = Split(line.substr(2), L'\t');
             if (f.size() >= 1) sheets.back().frozen_rows = (std::min)(ToSize(f[0]), size_t{16});
+            if (f.size() >= 2) sheets.back().frozen_cols = (std::min)(ToSize(f[1]), size_t{8});
         } else if (line[0] == L'W') {
             const auto f = Split(line.substr(2), L'\t');
             if (f.size() >= 2) { total_sheets = ToSize(f[0]); loaded_sheets = ToSize(f[1]); }
@@ -699,6 +719,8 @@ void TableView::EnsureWidths(Sheet& s) {
                 }
             }
             if ((s.flags[r][c] & kBold) || (s.header && r == 0)) w *= 1.08f;
+            if (const auto* icon = s.IconAt(r, c))
+                w = icon->show_value ? w + icon->Inset(scale_) : 16.f * scale_;
             widths[c] = (std::max)(widths[c], w);
         }
     }
@@ -802,7 +824,9 @@ void TableView::EnsureRowHeights(Sheet& s) {
             size_t last = c;
             for (const auto& merge : s.merges)
                 if (merge.r0 == r && merge.c0 == c) { last = merge.c1; break; }
-            const float width = (std::max)(1.0f, s.col_x[last + 1] - s.col_x[c] - 20.0f * scale_);
+            const auto* icon = s.IconAt(r, c);
+            const float width = (std::max)(1.0f, s.col_x[last + 1] - s.col_x[c] - 20.0f * scale_ -
+                                                 (icon ? icon->Inset(scale_) : 0.f));
             if (measure) {
                 const auto layout = BodyLayout(s, r, c, width, 65536.0f);
                 DWRITE_TEXT_METRICS metrics{};
@@ -857,9 +881,9 @@ D2D1_RECT_F TableView::DrawingBounds(const Sheet& sheet, const Drawing& item) co
 }
 
 void TableView::DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Geometry& geometry,
-                            const Theme& theme, const ImageDrawer& draw_image) const {
-    const auto& clip = geometry.body;
-    const float dx = clip.left - sheet.sx, dy = clip.top - sheet.sy;
+                            const Theme& theme, const ImageDrawer& draw_image, float sx, float sy,
+                            const D2D1_RECT_F& clip) const {
+    const float dx = geometry.body.left - sx, dy = geometry.body.top - sy;
     auto* ink = brush_.Get();
     for (const auto& item : sheet.drawings) {
         const auto bounds = DrawingBounds(sheet, item);
@@ -946,6 +970,19 @@ TableView::Geometry TableView::Measure() const {
     }
     g.max_sx = (std::max)(0.0f, g.content_w - (g.body.right - g.body.left));
     g.max_sy = (std::max)(0.0f, g.content_h - (g.body.bottom - g.body.top));
+    // Always leave room for scrolling, including when a high DPI or narrow
+    // window would otherwise let the frozen cells cover the entire grid.
+    if (s->xlsx) {
+        const float cap_x = g.body.right - g.body.left - 64.f * k;
+        const float cap_y = g.body.bottom - g.body.top - 40.f * k;
+        for (size_t i = 1; i <= s->frozen_cols && i < s->col_x.size() && s->col_x[i] <= cap_x; ++i)
+            g.frozen_w = s->col_x[i];
+        for (size_t i = 1; i + HeaderRows() <= s->frozen_rows && i <= BodyRows(); ++i) {
+            const float y = RowTop(*s, i);
+            if (y > cap_y) break;
+            g.frozen_h = y;
+        }
+    }
     return g;
 }
 
@@ -996,6 +1033,80 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
     const size_t hdr = HeaderRows();
     const size_t body_rows = BodyRows();
     ID2D1SolidColorBrush* b = brush_.Get();
+    dc->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    const float split_x = g.body.left + g.frozen_w, split_y = g.body.top + g.frozen_h;
+    const bool fixed_x = g.frozen_w > 0 && s.sx > 0;
+    const bool fixed_y = g.frozen_h > 0 && s.sy > 0;
+    // Render the same grid with independent origins. A cell, a merged
+    // range or a drawing straddling a split remains clipped to its pane.
+    const auto pane = [&](D2D1_RECT_F clip, float sx, float sy) {
+        if (clip.right > clip.left && clip.bottom > clip.top)
+            DrawGrid(dc, s, g, theme, dark, background, matches, draw_image, sx, sy, clip);
+    };
+    const float split_left = fixed_x ? split_x : g.grid.left;
+    const float split_top = fixed_y ? split_y : g.grid.top;
+    pane(R(split_left, split_top, g.grid.right, g.grid.bottom), s.sx, s.sy);
+    if (fixed_x) pane(R(g.grid.left, split_top, split_x, g.grid.bottom), 0, s.sy);
+    if (fixed_y) pane(R(split_left, g.grid.top, g.grid.right, split_y), s.sx, 0);
+    if (fixed_x && fixed_y) pane(R(g.grid.left, g.grid.top, split_x, split_y), 0, 0);
+    b->SetColor(WithAlpha(theme.text, .35f));
+    if (g.frozen_w > 0)
+        dc->DrawLine(D2D1::Point2F(split_x, g.grid.top), D2D1::Point2F(split_x, g.grid.bottom), b, 1.5f * k);
+    if (g.frozen_h > 0)
+        dc->DrawLine(D2D1::Point2F(g.grid.left, split_y), D2D1::Point2F(g.grid.right, split_y), b, 1.5f * k);
+
+    // Scroll indicators (draggable thumbs, inset clear of Quick Look's outer 3 DIP resize edge).
+    vthumb_ = hthumb_ = D2D1_RECT_F{};
+    for (bool horizontal : {false, true}) {
+        const auto bar = Scrollbar(horizontal);
+        if (bar.maximum <= 0.0f) continue;
+        const Drag axis = horizontal ? Drag::HThumb : Drag::VThumb;
+        if (horizontal) hthumb_ = bar.thumb;
+        else vthumb_ = bar.thumb;
+        const float alpha = drag_ == axis ? 0.45f : scrollbar_hover_ == axis ? 0.36f : 0.28f;
+        b->SetColor(WithAlpha(theme.text, alpha));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(bar.thumb, 2.0f * k, 2.0f * k), b);
+    }
+
+    // Workbook sheet tabs (the window may draw them in its footer instead).
+    if (spreadsheet_ && !footer_tabs_) DrawTabsIn(dc, factory, g.tabs, theme, dark, true);
+    else if (!spreadsheet_) tab_rects_.clear();
+
+    // Full text of a clipped cell.
+    if (tip_shown_ && tip_row_ >= 0 && tip_col_ >= 0 &&
+        static_cast<size_t>(tip_row_) < body_rows && static_cast<size_t>(tip_col_) < s.cols) {
+        const std::wstring& text = s.cells[static_cast<size_t>(tip_row_) + hdr][static_cast<size_t>(tip_col_)];
+        WrlPtr<IDWriteTextLayout> layout;
+        factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), tip_.Get(), 420.0f * k, 2000.0f * k, &layout);
+        if (layout) {
+            DWRITE_TEXT_METRICS m{};
+            layout->GetMetrics(&m);
+            const float h = (std::min)(m.height, 300.0f * k);
+            float x = tip_x_ + 12.0f * k, y = tip_y_ + 20.0f * k;
+            const float w = m.width + 20.0f * k, bh = h + 14.0f * k;
+            if (x + w > rect.right - 6.0f * k) x = (std::max)(rect.left + 6.0f * k, rect.right - 6.0f * k - w);
+            if (y + bh > rect.bottom - 6.0f * k) y = (std::max)(rect.top + 6.0f * k, tip_y_ - 8.0f * k - bh);
+            const D2D1_RECT_F box = R(x, y, x + w, y + bh);
+            b->SetColor(ThemePackColorOr("surfaceFlyout", dark, dark ? HexColor(0x2C2C2C) : HexColor(0xFFFFFF)));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(box, 6.0f * k, 6.0f * k), b);
+            b->SetColor(ThemePackColorOr("strokeCard", dark, dark ? HexColor(0x454545) : HexColor(0xD0D0D0)));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(box, 6.0f * k, 6.0f * k), b, 1.0f);
+            dc->PushAxisAlignedClip(R(box.left + 10.0f * k, box.top + 7.0f * k, box.right - 10.0f * k, box.bottom - 7.0f * k), D2D1_ANTIALIAS_MODE_ALIASED);
+            b->SetColor(theme.text);
+            dc->DrawTextLayout(D2D1::Point2F(box.left + 10.0f * k, box.top + 7.0f * k), layout.Get(), b);
+            dc->PopAxisAlignedClip();
+        }
+    }
+    dc->PopAxisAlignedClip();
+}
+
+void TableView::DrawGrid(ID2D1DeviceContext* dc, const Sheet& s, const Geometry& g, const Theme& theme,
+                         bool dark, const D2D1_COLOR_F& background, SearchHighlights matches,
+                         const ImageDrawer& draw_image, float sx, float sy, const D2D1_RECT_F& clip) {
+    const float k = scale_;
+    const size_t hdr = HeaderRows(), body_rows = BodyRows();
+    auto* b = brush_.Get();
+    TableIcon::Paths icon_paths;
     const auto fill = [&](const D2D1_RECT_F& r, const D2D1_COLOR_F& c) { b->SetColor(c); dc->FillRectangle(r, b); };
     const D2D1_COLOR_F zebra = dark ? D2D1::ColorF(1, 1, 1, 0.025f) : D2D1::ColorF(0, 0, 0, 0.022f);
     const D2D1_COLOR_F divider = dark ? D2D1::ColorF(1, 1, 1, 0.05f) : D2D1::ColorF(0, 0, 0, 0.05f);
@@ -1005,7 +1116,7 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
     const D2D1_COLOR_F sel_fill = WithAlpha(sel_line, dark ? 0.16f : 0.12f);
     const D2D1_COLOR_F dim = WithAlpha(theme.text, 0.45f);
 
-    dc->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
     if ((s.cols == 0 || s.cells.empty()) && s.drawings.empty()) {
         std::wstring empty = pulse::l10n::Get(pulse::l10n::StringId::EmptySheet).c_str();
         if (spreadsheet_ && !s.detail.empty()) {
@@ -1028,15 +1139,16 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
     }
 
     // Visible ranges.
-    const float view_w = g.body.right - g.body.left;
-    const size_t r0 = RowAt(s, s.sy);
-    const size_t r1 = (std::min)(body_rows, RowAt(s, s.sy + (g.body.bottom - g.body.top)) + 1);
+    const float view_w = clip.right - g.body.left;
+    const size_t r0 = RowAt(s, sy + (std::max)(0.f, clip.top - g.body.top));
+    const size_t r1 = (std::min)(body_rows, RowAt(s, sy + (clip.bottom - g.body.top)) + 1);
     size_t c0 = 0;
-    while (c0 < s.cols && s.col_x[c0 + 1] <= s.sx) ++c0;
+    const float start_x = sx + (std::max)(0.f, clip.left - g.body.left);
+    while (c0 < s.cols && s.col_x[c0 + 1] <= start_x) ++c0;
     size_t c1 = c0;
-    while (c1 < s.cols && s.col_x[c1] < s.sx + view_w) ++c1;
-    const auto row_top = [&](size_t r) { return g.body.top + RowTop(s, r) - s.sy; };
-    const auto col_left = [&](size_t c) { return g.body.left + s.col_x[c] - s.sx; };
+    while (c1 < s.cols && s.col_x[c1] < sx + view_w) ++c1;
+    const auto row_top = [&](size_t r) { return g.body.top + RowTop(s, r) - sy; };
+    const auto col_left = [&](size_t c) { return g.body.left + s.col_x[c] - sx; };
 
     // Body: zebra, highlights, selection, text, dividers.
     dc->PushAxisAlignedClip(g.body, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1125,7 +1237,13 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
             return bold ? bold_right_.Get() : text_right_.Get();
         return bold ? bold_.Get() : text_.Get();
     };
-    const auto draw_cell = [&](size_t row, size_t col, const D2D1_RECT_F& box) {
+    const auto draw_cell = [&](size_t row, size_t col, D2D1_RECT_F box) {
+        if (const auto* icon = s.IconAt(row, col)) {
+            const unsigned bg = row < s.fills.size() && col < s.fills[row].size() ? s.fills[row][col] : 0;
+            icon->Paint(dc, b, icon_paths, box, scale_, bg ? RelativeLuma(HexColor(bg & 0xffffff)) < .45f : dark);
+            box.left += icon->Inset(scale_);
+            if (!icon->show_value || box.left >= box.right) return;
+        }
         const auto& text = s.cells[row][col];
         const auto* format = FormatAt(s, row, col);
         if (format || !RunsAt(s, row, col).empty() || (s.multiline && text.find(L'\n') != std::wstring::npos)) {
@@ -1231,15 +1349,8 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
             draw_cell(m.r0, m.c0, R(ml + g.pad, mt, mr - g.pad, mb));
         }
     }
-    if (s.frozen_rows > hdr && s.frozen_rows - hdr <= body_rows) {
-        const float fy = std::floor(row_top(s.frozen_rows - hdr)) - 0.5f;
-        if (fy > g.body.top && fy < g.body.bottom) {
-            b->SetColor(header_line);
-            dc->DrawLine(D2D1::Point2F(g.body.left, fy), D2D1::Point2F(g.body.right, fy), b, 1.5f);
-        }
-    }
     // Below the last row: how many rows there are and whether that is all.
-    const float end_y = g.body.top + g.content_h - 48.0f * k - s.sy;
+    const float end_y = g.body.top + g.content_h - 48.0f * k - sy;
     if (body_rows > 0 && end_y < g.body.bottom) {
         wchar_t line[160];
         swprintf_s(line, pulse::l10n::Get(s.truncated ? pulse::l10n::StringId::PreviewTablePartialRows
@@ -1247,7 +1358,7 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
                    Grouped(body_rows).c_str());
         b->SetColor(dim);
         dc->DrawTextW(line, static_cast<UINT32>(wcslen(line)), small_.Get(),
-                      R(g.body.left + 2.0f * g.pad - s.sx, end_y + 4.0f * k,
+                      R(g.body.left + 2.0f * g.pad - sx, end_y + 4.0f * k,
                         g.body.right + 2000.0f * k, end_y + 40.0f * k), b);
     }
     if (sel_valid_) {
@@ -1256,7 +1367,7 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
         b->SetColor(sel_line);
         dc->DrawRectangle(box, b, 2.0f * k);
     }
-    if (!s.drawings.empty()) DrawObjects(dc, s, g, theme, draw_image);
+    if (!s.drawings.empty()) DrawObjects(dc, s, g, theme, draw_image, sx, sy, clip);
     dc->PopAxisAlignedClip();
 
     // Pinned row-number column.
@@ -1340,49 +1451,6 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
         }
         b->SetColor(header_line);
         dc->DrawLine(D2D1::Point2F(head.left, head.bottom - 0.5f), D2D1::Point2F(head.right, head.bottom - 0.5f), b, 1.0f);
-    }
-
-    // Scroll indicators (draggable thumbs, inset clear of Quick Look's outer 3 DIP resize edge).
-    vthumb_ = hthumb_ = D2D1_RECT_F{};
-    for (bool horizontal : {false, true}) {
-        const auto bar = Scrollbar(horizontal);
-        if (bar.maximum <= 0.0f) continue;
-        const Drag axis = horizontal ? Drag::HThumb : Drag::VThumb;
-        if (horizontal) hthumb_ = bar.thumb;
-        else vthumb_ = bar.thumb;
-        const float alpha = drag_ == axis ? 0.45f : scrollbar_hover_ == axis ? 0.36f : 0.28f;
-        b->SetColor(WithAlpha(theme.text, alpha));
-        dc->FillRoundedRectangle(D2D1::RoundedRect(bar.thumb, 2.0f * k, 2.0f * k), b);
-    }
-
-    // Workbook sheet tabs (the window may draw them in its footer instead).
-    if (spreadsheet_ && !footer_tabs_) DrawTabsIn(dc, factory, g.tabs, theme, dark, true);
-    else if (!spreadsheet_) tab_rects_.clear();
-
-    // Full text of a clipped cell.
-    if (tip_shown_ && tip_row_ >= 0 && tip_col_ >= 0 &&
-        static_cast<size_t>(tip_row_) < body_rows && static_cast<size_t>(tip_col_) < s.cols) {
-        const std::wstring& text = s.cells[static_cast<size_t>(tip_row_) + hdr][static_cast<size_t>(tip_col_)];
-        WrlPtr<IDWriteTextLayout> layout;
-        factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), tip_.Get(), 420.0f * k, 2000.0f * k, &layout);
-        if (layout) {
-            DWRITE_TEXT_METRICS m{};
-            layout->GetMetrics(&m);
-            const float h = (std::min)(m.height, 300.0f * k);
-            float x = tip_x_ + 12.0f * k, y = tip_y_ + 20.0f * k;
-            const float w = m.width + 20.0f * k, bh = h + 14.0f * k;
-            if (x + w > rect.right - 6.0f * k) x = (std::max)(rect.left + 6.0f * k, rect.right - 6.0f * k - w);
-            if (y + bh > rect.bottom - 6.0f * k) y = (std::max)(rect.top + 6.0f * k, tip_y_ - 8.0f * k - bh);
-            const D2D1_RECT_F box = R(x, y, x + w, y + bh);
-            b->SetColor(ThemePackColorOr("surfaceFlyout", dark, dark ? HexColor(0x2C2C2C) : HexColor(0xFFFFFF)));
-            dc->FillRoundedRectangle(D2D1::RoundedRect(box, 6.0f * k, 6.0f * k), b);
-            b->SetColor(ThemePackColorOr("strokeCard", dark, dark ? HexColor(0x454545) : HexColor(0xD0D0D0)));
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(box, 6.0f * k, 6.0f * k), b, 1.0f);
-            dc->PushAxisAlignedClip(R(box.left + 10.0f * k, box.top + 7.0f * k, box.right - 10.0f * k, box.bottom - 7.0f * k), D2D1_ANTIALIAS_MODE_ALIASED);
-            b->SetColor(theme.text);
-            dc->DrawTextLayout(D2D1::Point2F(box.left + 10.0f * k, box.top + 7.0f * k), layout.Get(), b);
-            dc->PopAxisAlignedClip();
-        }
     }
     dc->PopAxisAlignedClip();
 }
@@ -1515,12 +1583,16 @@ void TableView::EnsureVisible(int row, int col) {
     const float top = RowTop(*s, static_cast<size_t>(row));
     const float bottom = RowTop(*s, static_cast<size_t>(row) + 1);
     const float view_h = g.body.bottom - g.body.top - (spreadsheet_ ? 0.0f : 40.0f * scale_);
-    if (top < s->sy) s->sy = top;
-    else if (bottom > s->sy + view_h) s->sy = (std::min)(top, bottom - view_h);
+    if (top >= g.frozen_h) {
+        if (top < s->sy + g.frozen_h) s->sy = top - g.frozen_h;
+        else if (bottom > s->sy + view_h) s->sy = (std::min)(top - g.frozen_h, bottom - view_h);
+    }
     const float left = s->col_x[static_cast<size_t>(col)], right = s->col_x[static_cast<size_t>(col) + 1];
     const float view_w = g.body.right - g.body.left;
-    if (left < s->sx) s->sx = left;
-    else if (right > s->sx + view_w) s->sx = (std::min)(left, right - view_w);
+    if (left >= g.frozen_w) {
+        if (left < s->sx + g.frozen_w) s->sx = left - g.frozen_w;
+        else if (right > s->sx + view_w) s->sx = (std::min)(left - g.frozen_w, right - view_w);
+    }
     Clamp();
 }
 
@@ -1611,8 +1683,8 @@ bool TableView::CellAt(float x, float y, int& row, int& col, bool clamp) const {
     const size_t rows = BodyRows();
     if (!rows) return false;
     if (!clamp && (x < g.body.left || x >= g.body.right || y < g.body.top || y >= g.body.bottom)) return false;
-    const float doc_x = x - g.body.left + s->sx;
-    const float doc_y = y - g.body.top + s->sy;
+    const float doc_x = x - g.body.left + (x < g.body.left + g.frozen_w ? 0 : s->sx);
+    const float doc_y = y - g.body.top + (y < g.body.top + g.frozen_h ? 0 : s->sy);
     int r = doc_y < 0.0f ? -1 : static_cast<int>(RowAt(*s, doc_y));
     if (!clamp && (r < 0 || static_cast<size_t>(r) >= rows)) return false;
     r = std::clamp(r, 0, static_cast<int>(rows) - 1);
@@ -1672,8 +1744,10 @@ bool TableView::NeedsStreamChunk(uint32_t& sheet_index, uint32_t& chunk_index) n
     for (const auto& item : s->drawings) {
         if (!item.deferred || item.retry_at > now) continue;
         const auto box = DrawingBounds(*s, item);
-        if (box.right < s->sx || box.left > s->sx + view_w) continue;
-        if (box.bottom >= s->sy && box.top <= s->sy + view_h) {
+        const bool pinned_x = box.left < g.frozen_w && box.right >= 0;
+        const bool pinned_y = box.top < g.frozen_h && box.bottom >= 0;
+        if (!pinned_x && (box.right < s->sx + g.frozen_w || box.left > s->sx + view_w)) continue;
+        if (pinned_y || (box.bottom >= s->sy + g.frozen_h && box.top <= s->sy + view_h)) {
             s->requested_drawing = item.deferred;
             break;
         }
@@ -1800,7 +1874,7 @@ bool TableView::AppendChunkPayload(const std::wstring& payload) {
             sheet.cells.push_back(std::move(row));
             sheet.flags.push_back(std::move(flags));
         } else if (got_header && (line[0] == L'Y' || line[0] == L'B' || line[0] == L'D' ||
-                   line[0] == L'U' || line[0] == L'J' || line[0] == L'G')) {
+                   line[0] == L'U' || line[0] == L'J' || line[0] == L'I' || line[0] == L'G')) {
             ReadFormat(sheets_[target_sheet], line, base_row);
         } else if (got_header && line[0] == L'F') {
             const auto f = Split(line.substr(2), L'\t');

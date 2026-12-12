@@ -144,6 +144,26 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"AnotherPage") != std::wstring::npos &&
           first.text.find(L"B\tr\tpage\t", page2 + 1) == std::wstring::npos,
           "DOCX explicit and paragraph page breaks separate content without trailing blank pages");
+    Write(doc, word("<w:p><w:r><w:t>FirstEnd</w:t><w:lastRenderedPageBreak/><w:t>SecondStart</w:t>"
+                    "<w:br w:type=\"page\"/><w:lastRenderedPageBreak/><w:t>ThirdStart</w:t></w:r></w:p>"
+                    "<w:tbl><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc>" + para("Heading") +
+                    "</w:tc></w:tr><w:tr><w:tc>" + para("RowOne") + "</w:tc></w:tr>"
+                    "<w:tr><w:tc><w:p><w:r><w:lastRenderedPageBreak/><w:t>RowTwo</w:t></w:r></w:p></w:tc>"
+                    "</w:tr></w:tbl>"));
+    const bool saved_breaks = request(doc, first);
+    const auto p2 = first.text.find(L"B\tr\tpage\t");
+    const auto p3 = first.text.find(L"B\tr\tpage\t", p2 + 1);
+    Check(saved_breaks && first.text.find(L"FirstEnd") < p2 && p2 < first.text.find(L"SecondStart") &&
+          first.text.find(L"SecondStart") < p3 && p3 < first.text.find(L"ThirdStart") &&
+          first.text.find(L"ThirdStart") != std::wstring::npos &&
+          first.text.find(L"B\tr\tpage\t", p3 + 1) == std::wstring::npos,
+          "DOCX saved breaks divide a run and do not double an adjacent explicit page break");
+    Check(saved_breaks && first.text.find(L"\nR\theader\n") < first.text.find(L"Heading") &&
+          first.text.find(L"Heading") < first.text.find(L"RowOne") &&
+          first.text.find(L"RowOne") < first.text.find(L"\nR\tpage\n") &&
+          first.text.find(L"\nR\tpage\n") < first.text.find(L"RowTwo") &&
+          first.text.find(L"RowTwo") != std::wstring::npos,
+          "DOCX passes saved row boundaries and a distinct repeat-header flag");
     Write(doc, ZipEntries({
         {"word/document.xml", "<w:document><w:body>" + para("Start") +
             "<w:p><w:pPr><w:pStyle w:val=\"Chapter\"/></w:pPr><w:r><w:t>ChapterTitle</w:t></w:r></w:p>"
@@ -629,6 +649,28 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           request(long_deck, last, pulse::preview::SlideCanvasToken(512, 4096), true) && !last.text.empty() &&
           request(long_deck, next, pulse::preview::SlideCanvasToken(1, 2048), true) && !next.text.empty(),
           "PPTX section references never inflate the page count and slide 513 opens directly at high resolution");
+    const auto icons = dir / L"conditional-icons.xlsx";
+    Write(icons, ZipEntries({
+        {"xl/workbook.xml", R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Icons" sheetId="1" r:id="s"/></sheets></workbook>)"},
+        {"xl/_rels/workbook.xml.rels", R"(<Relationships><Relationship Id="s"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+            Target="worksheets/sheet1.xml"/></Relationships>)"},
+        {"xl/worksheets/sheet1.xml", R"(<worksheet><sheetData>
+            <row r="1"><c r="A1"><v>49</v></c><c r="B1"><v>50</v></c><c r="C1"><v>51</v></c>
+            <c r="D1"><v>79</v></c><c r="E1"><v>80</v></c></row></sheetData>
+            <conditionalFormatting sqref="A1"><cfRule type="cellIs" operator="lessThan" priority="1" stopIfTrue="1">
+            <formula>50</formula></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="A1:E1"><cfRule type="iconSet" priority="2">
+            <iconSet iconSet="3Arrows" reverse="1" showValue="0"><cfvo type="num" val="0"/>
+            <cfvo type="num" val="50" gte="0"/><cfvo type="num" val="80"/></iconSet></cfRule>
+            </conditionalFormatting></worksheet>)"}}));
+    Check(request(icons, first) && first.text.find(L"\nI\t0\t0\t") == std::wstring::npos &&
+          first.text.find(L"\nI\t0\t1\t3Arrows\t2\t0\n") != std::wstring::npos &&
+          first.text.find(L"\nI\t0\t2\t3Arrows\t1\t0\n") != std::wstring::npos &&
+          first.text.find(L"\nI\t0\t3\t3Arrows\t1\t0\n") != std::wstring::npos &&
+          first.text.find(L"\nI\t0\t4\t3Arrows\t0\t0\n") != std::wstring::npos,
+          "XLSX stop-only rules, exclusive cutoffs, reversal and icon-only display preserve threshold order");
     const auto deck = dir / L"background.pptx";
     std::string bmp(70, '\0');
     bmp[0] = 'B'; bmp[1] = 'M'; bmp[2] = 70; bmp[10] = 54; bmp[14] = 40;
@@ -711,6 +753,44 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           request(next.text, last) && last.response.width == 2048 && last.response.height == 1152 &&
           last.pixels.size() == 4 * 2048 * 1152 && pixel(1280, 690, 0x008769) && !pixel(1900, 1050, 0x008769),
           "PPTX quadratic freeform paints beyond the diagonal and leaves the outer corner unfilled");
+    const auto smart = dir / L"smartart-process.pptx";
+    Write(smart, ZipEntries({
+        {"_rels/.rels", R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="root" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+            Target="ppt/presentation.xml"/></Relationships>)"},
+        {"ppt/presentation.xml", R"(<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="one"/></p:sldIdLst>
+            <p:sldSz cx="12192000" cy="6858000"/></p:presentation>)"},
+        {"ppt/_rels/presentation.xml.rels", R"(<Relationships><Relationship Id="one"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+            Target="slides/slide1.xml"/></Relationships>)"},
+        {"ppt/slides/slide1.xml", R"(<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:cSld><p:spTree><p:graphicFrame><p:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/>
+            </p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+            <dgm:relIds r:dm="data"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>)"},
+        {"ppt/slides/_rels/slide1.xml.rels", R"(<Relationships><Relationship Id="data"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+            Target="../diagrams/data.xml"/></Relationships>)"},
+        {"ppt/diagrams/data.xml", R"(<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dgm:ptLst>
+            <dgm:pt modelId="root" type="doc"><dgm:prSet loTypeId="urn:test/process"/></dgm:pt>
+            <dgm:pt modelId="b"><dgm:spPr><a:solidFill><a:srgbClr val="1E6091"/></a:solidFill></dgm:spPr>
+            <dgm:t><a:p><a:r><a:t>Review</a:t></a:r></a:p></dgm:t></dgm:pt>
+            <dgm:pt modelId="a"><dgm:spPr><a:solidFill><a:srgbClr val="146C60"/></a:solidFill></dgm:spPr>
+            <dgm:t><a:p><a:r><a:t>Research</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst><dgm:cxnLst>
+            <dgm:cxn modelId="first" type="parOf" srcId="root" destId="b" srcOrd="1"/>
+            <dgm:cxn modelId="second" type="parOf" srcId="root" destId="a" srcOrd="0"/>
+            </dgm:cxnLst></dgm:dataModel>)"}}));
+    Check(request(smart, first) && first.text.find(L"Research") < first.text.find(L"Review") &&
+          first.text.find(L"Review") != std::wstring::npos &&
+          request(smart, next, pulse::preview::SlideCanvasToken(0, 2048), true) &&
+          request(next.text, last) && last.response.width == 2048 && last.response.height == 1152 &&
+          last.pixels.size() == 4 * 2048 * 1152 && pixel(320, 400, 0x146C60) && pixel(1400, 400, 0x1E6091),
+          "PPTX SmartArt without a drawing retains ordered, searchable, colored process nodes");
     const auto ring = dir / L"ring.pptx";
     Write(ring, ZipEntries({
         {"_rels/.rels", R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">

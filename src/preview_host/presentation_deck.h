@@ -113,7 +113,7 @@ bool RenderSinglePptxSlide(PptxSession& session, SlidePage& slide, UINT edge, bo
     bool missing_content = session.drawing_partial;
     std::vector<unsigned char> png;
     SlideResources resources;
-    PrepareSlide(session, session.drawing, resources);
+    PrepareSlide(session, session.drawing, resources, missing_content);
     if (&slide == &session.slides.front() && !session.indexed)
         slide.diagram_text = std::move(session.drawing.diagram_text);
     if (IsCurrentRequestCancelled()) return false;
