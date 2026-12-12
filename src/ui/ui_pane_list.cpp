@@ -4345,14 +4345,18 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     const bool split = !embedded_ && (vm.pane_slots.size() > 1 || vm.layout_controls.pane_names.size() > 1);
     const bool multi_pane = !embedded_ && vm.pane_slots.size() > 1 && vm.layout_controls.zoom_index < 0;
     const bool glass_pane = (!embedded_ || external_glass_backdrop_) && glass_backdrop_active_ && !IsHighContrast();
+    const auto& glass_settings = glass_luma_grid_.GlassSettings();
+    const bool clear_surface = glass_pane && !embedded_ && external_glass_backdrop_ &&
+        !glass_settings.custom && glass_settings.preset == 5;
+    const bool clear_pane = clear_surface && glass_luma_grid_.Valid();
+    const GlassZoneId pane_zone = pane_index == 0 ? GlassZoneId::FilePane : GlassZoneId::FilePane2;
     const float card_top = split ? pane_rect.top : (std::min)(pane_rect.bottom, pane_rect.top + pane_header_height_);
 
     GlassBackdropZoneMetrics pane_glass{};
     Theme pane_theme_storage = base_theme;
     if (glass_pane) {
-        const GlassZoneId zone = pane_index == 0 ? GlassZoneId::FilePane : GlassZoneId::FilePane2;
         const D2D1_RECT_F card_rect = D2D1::RectF(pane_rect.left, card_top, pane_rect.right, pane_rect.bottom);
-        pane_glass = glass_luma_grid_.SampleZonePx(card_rect, frame_rect_, vm.dark, zone);
+        pane_glass = glass_luma_grid_.SampleZonePx(card_rect, frame_rect_, vm.dark, pane_zone);
         pane_theme_storage = MakeGlassZoneTheme(base_theme, pane_glass, true, GlassZoneRole::FilePane);
     }
     const Theme& theme = pane_theme_storage;
@@ -4460,21 +4464,25 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     if (multi_pane && focus_t > 0.004f && !IsHighContrast()) {
         // Active card elevation (--shadow) and outer accent halo (3px -> 4px on toolbar hover),
         // drawn before PushAxisAlignedClip(bounds) so the outer ring and drop shadow are unclipped.
-        const float contact_alpha = (dark_ui ? 0.22f : 0.045f) * focus_t;
-        MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, contact_alpha), brFillHover_);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(
-            D2D1::RectF(bounds.left - 0.5f * scale_, bounds.top + 1.0f * scale_,
-                        bounds.right + 0.5f * scale_, bounds.bottom + 1.5f * scale_),
-            card_radius + 0.5f * scale_, card_radius + 0.5f * scale_), brFillHover_.get());
-        const float soft_alpha = (dark_ui ? 0.13f : 0.032f) * focus_t;
-        MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, soft_alpha), brFillHover_);
-        for (int k = 3; k >= 1; --k) {
-            const float dy = (0.4f + static_cast<float>(k) * 1.25f) * scale_;
-            const float pad = static_cast<float>(k) * 0.75f * scale_;
+        // A clear pane has no opaque card to hide the four shadow fills.
+        // Keep its focus halo without darkening the sampled glass under the text.
+        if (!clear_surface) {
+            const float contact_alpha = (dark_ui ? 0.22f : 0.045f) * focus_t;
+            MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, contact_alpha), brFillHover_);
             dc->FillRoundedRectangle(D2D1::RoundedRect(
-                D2D1::RectF(bounds.left - pad * 0.5f, bounds.top + dy,
-                            bounds.right + pad * 0.5f, bounds.bottom + dy + pad * 0.5f),
-                card_radius + pad * 0.5f, card_radius + pad * 0.5f), brFillHover_.get());
+                D2D1::RectF(bounds.left - 0.5f * scale_, bounds.top + 1.0f * scale_,
+                            bounds.right + 0.5f * scale_, bounds.bottom + 1.5f * scale_),
+                card_radius + 0.5f * scale_, card_radius + 0.5f * scale_), brFillHover_.get());
+            const float soft_alpha = (dark_ui ? 0.13f : 0.032f) * focus_t;
+            MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, soft_alpha), brFillHover_);
+            for (int k = 3; k >= 1; --k) {
+                const float dy = (0.4f + static_cast<float>(k) * 1.25f) * scale_;
+                const float pad = static_cast<float>(k) * 0.75f * scale_;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(
+                    D2D1::RectF(bounds.left - pad * 0.5f, bounds.top + dy,
+                                bounds.right + pad * 0.5f, bounds.bottom + dy + pad * 0.5f),
+                    card_radius + pad * 0.5f, card_radius + pad * 0.5f), brFillHover_.get());
+            }
         }
         const float halo_w = (3.0f + split_target_t_) * scale_ * focus_t;
         const float halo_alpha = (0.12f + 0.12f * split_target_t_) * focus_t;
@@ -4497,10 +4505,11 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     const D2D1_COLOR_F resolved_card_rgb = (multi_pane && dim_inactive_panes_ && !IsHighContrast())
         ? MixColor(dim_card, theme.surface_card, focus_t)
         : theme.surface_card;
+    float glass_dim_alpha = 0.f;
     if (glass_pane) {
         if (multi_pane && dim_inactive_panes_ && focus_t < 0.996f) {
-            const float dim_a = (dark_ui ? 0.10f : 0.055f) * (1.0f - focus_t);
-            MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, dim_a), brFillHover_);
+            glass_dim_alpha = (dark_ui ? 0.10f : 0.055f) * (1.0f - focus_t);
+            MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, glass_dim_alpha), brFillHover_);
             FillRoundedRect(dc, brFillHover_.get(), pane_rect.left, card_top,
                             pane_rect.right - pane_rect.left, pane_rect.bottom - card_top,
                             card_radius);
@@ -4589,10 +4598,17 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             // 分屏时淡化非活动窗格 off: the halo and bold title still mark the focused pane.
             const float fade_t = dim_inactive_panes_ ? focus_t : 1.0f;
             DrawSplitHeaderFolderIcon(hdr.icon, fade_t, pane_theme);
+            const auto header_ink = [&](D2D1_COLOR_F ink, D2D1_RECT_F area) {
+                if (!clear_pane) return ink;
+                auto plate = glass_luma_grid_.ClearBackdropAt(area, frame_rect_, pane_zone);
+                if (plate.a > 0.f && glass_dim_alpha > 0.f)
+                    plate = BlendOver({0.f, 0.f, 0.f, glass_dim_alpha}, plate);
+                return ClearGlassReadableInk(ink, plate);
+            };
             if (!hdr.prefix.empty()) {
                 IDWriteTextFormat* pre_fmt = compositor_->FileNameFormat()
                     ? compositor_->FileNameFormat() : compositor_->SmallFormat();
-                MakeBrush(dc, theme.text_disabled, brTextSecondary_);
+                MakeBrush(dc, header_ink(theme.text_disabled, hdr.prefix_rect), brTextSecondary_);
                 DrawTextEndEllipsis(compositor_, pre_fmt, brTextSecondary_.get(), hdr.prefix,
                                     hdr.prefix_rect.left, hdr.prefix_rect.top,
                                     hdr.prefix_rect.right - hdr.prefix_rect.left, pane_header_height_);
@@ -4601,7 +4617,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             IDWriteTextFormat* title_fmt = strong_title
                 ? (compositor_->TabActiveFormat() ? compositor_->TabActiveFormat() : compositor_->HeaderFormat())
                 : (compositor_->TabFormat() ? compositor_->TabFormat() : compositor_->TextFormat());
-            MakeBrush(dc, lerp_rgba(theme.text_secondary, theme.text, fade_t), brText_);
+            MakeBrush(dc, header_ink(lerp_rgba(theme.text_secondary, theme.text, fade_t), hdr.title_rect), brText_);
             DrawGlassTextEndEllipsis(title_fmt, brText_.get(), title,
                                      hdr.title_rect.left, hdr.title_rect.top,
                                      hdr.title_rect.right - hdr.title_rect.left, pane_header_height_);
@@ -5138,9 +5154,14 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             const float hdr_bottom = y + column_header_height_;
             const float rows_top = hdr_bottom;
             const float rows_bottom = (std::max)(rows_top + 1.0f, pane_rect.bottom);
-            const GlassZoneId host_zone = pane_index == 0 ? GlassZoneId::FilePane : GlassZoneId::FilePane2;
-
+            const GlassZoneId host_zone = pane_zone;
+            const bool clear_list = clear_pane && pane.view_mode == ViewMode::Details;
+            const bool use_group_ink = clear_list || (external_glass_backdrop_ && flyout_settings_.rate != 0 &&
+                pane.view_mode == ViewMode::Details && !IsHighContrast() && glass_luma_grid_.Valid());
+            cols_cache.dim_alpha = glass_dim_alpha;
             uint64_t cols_key = glass_zone_cache_ctx_.sig;
+            cols_key = GlassCacheHashMix(cols_key, use_group_ink);
+            cols_key = GlassCacheHashMix(cols_key, clear_list);
             cols_key = GlassCacheHashMix(cols_key, static_cast<uint64_t>(host_zone));
             cols_key = GlassCacheHashMix(cols_key, static_cast<uint64_t>(pane_index & 1));
             cols_key = GlassCacheHashMix(cols_key, static_cast<uint64_t>(col_count));
@@ -5159,14 +5180,15 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 cols_cache.cache_tint_key == glass_zone_cache_ctx_.tint_key &&
                 cols_cache.cache_key == cols_key;
             if (!cache_hit) {
+                const int previous_columns = cols_cache.clear_list_ink && cols_cache.host_zone == host_zone
+                    ? cols_cache.count : 0;
                 cols_cache.active = true;
                 cols_cache.host_zone = host_zone;
                 cols_cache.split_polarity = false;
                 cols_cache.count = col_count;
                 cols_cache.rows_top = rows_top;
                 cols_cache.rows_bottom = rows_bottom;
-                const bool use_group_ink = external_glass_backdrop_ && flyout_settings_.rate != 0 &&
-                    pane.view_mode == ViewMode::Details && !IsHighContrast() && glass_luma_grid_.Valid();
+                cols_cache.clear_list_ink = clear_list;
                 if (use_group_ink) {
                     // Use stationary column geometry, not per-row text. The
                     // filename's leading footprint must not be outvoted by
@@ -5220,16 +5242,22 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                         const float by0 = rows_top + static_cast<float>(b) * band_h;
                         const float by1 = (std::max)(by0 + 1.0f, rows_top + static_cast<float>(b + 1) * band_h);
                         const D2D1_RECT_F band_rc = D2D1::RectF(col_left, by0, sr, by1);
-                        const int z_id = row_base_id + b * PaneGlassColumns::kMax + c;
-                        const auto bm = glass_luma_grid_.SampleZoneOverPanelPx(
-                            band_rc, frame_rect_, vm.dark, z_id, host_zone);
-                        cols_cache.row_themes[static_cast<size_t>(b)][static_cast<size_t>(c)] =
-                            MakeGlassZoneTheme(base_theme, bm, true, GlassZoneRole::FilePane);
-                        cols_cache.row_veils[static_cast<size_t>(b)][static_cast<size_t>(c)] =
-                            bm.recommended_veil_alpha;
-                        if (ThemeIsDark(cols_cache.row_themes[static_cast<size_t>(b)][static_cast<size_t>(c)]) != base_dark) {
-                            cols_cache.split_polarity = true;
+                        auto& row_theme = cols_cache.row_themes[b][c];
+                        auto& row_veil = cols_cache.row_veils[b][c];
+                        if (clear_list) {
+                            const bool group = c == 0 ? cols_cache.list_light_ink : cols_cache.metadata_light_ink;
+                            const bool previous = c < previous_columns ? ThemeIsDark(row_theme) : group;
+                            const auto band = glass_luma_grid_.SampleClearListBand(band_rc, frame_rect_, host_zone, previous);
+                            row_theme = band.metrics.valid ? ClearListBandTheme(base_theme, band) : theme;
+                            row_veil = pane_glass.recommended_veil_alpha;
+                        } else {
+                            const int z_id = row_base_id + b * PaneGlassColumns::kMax + c;
+                            const auto bm = glass_luma_grid_.SampleZoneOverPanelPx(
+                                band_rc, frame_rect_, vm.dark, z_id, host_zone);
+                            row_theme = MakeGlassZoneTheme(base_theme, bm, true, GlassZoneRole::FilePane);
+                            row_veil = bm.recommended_veil_alpha;
                         }
+                        if (ThemeIsDark(row_theme) != base_dark) cols_cache.split_polarity = true;
                     }
                 }
                 cols_cache.cache_luma_gen = glass_zone_cache_ctx_.luma_gen;
@@ -7846,6 +7874,18 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             const int row_glass_band = col_glass
                 ? active_pane_glass_cols_->BandForY((cell.top + cell.bottom) * 0.5f)
                 : 0;
+            const bool clear_ink = col_glass && active_pane_glass_cols_->clear_list_ink;
+            const auto readable_ink = [&](D2D1_COLOR_F ink, float left, float right) {
+                const D2D1_RECT_F area{left, cell.top, right, cell.bottom};
+                auto plate = glass_luma_grid_.ClearBackdropAt(area, frame_rect_, active_pane_glass_cols_->host_zone);
+                if (!plate.a) return ink;
+                const float dim = active_pane_glass_cols_->dim_alpha;
+                if (dim > 0.f) plate = BlendOver({0.f, 0.f, 0.f, dim}, plate);
+                if (hover) plate = BlendOver(theme.fill_hover, plate);
+                else if (list_zebra_ && (i & 1) && !selected) plate = BlendOver(zebraColor, plate);
+                if (selected) plate = BlendOver(selection_painter.SelectionFillAt(bg, (left + right) * 0.5f), plate);
+                return ClearGlassReadableInk(ink, plate);
+            };
             const Theme& row_col0_t = col_glass
                 ? active_pane_glass_cols_->RowTheme(row_glass_band, 0)
                 : col0_t;
@@ -7968,7 +8008,11 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     list_tag_names_ && tagDotCount > 0);
                 const bool grouped_name = col_glass && active_pane_glass_cols_->list_ink_valid &&
                     !selected && nameSrc == NameColorSource::DefaultText;
-                if (grouped_name) {
+                if (clear_ink && nameSrc == NameColorSource::DefaultText) {
+                    const float end = trail.name_x + (std::min)(trail.name_w, 168.f * scale_);
+                    nameColor = readable_ink(WithAlpha(row_name_base.text, dim_pane && !selected ? 0.90f : 1.f),
+                                             trail.name_x, end);
+                } else if (grouped_name) {
                     const bool light = active_pane_glass_cols_->list_light_ink;
                     nameColor = light ? D2D1::ColorF(0xFBFCFE, dim_pane ? 0.90f : 1.0f)
                                       : D2D1::ColorF(0x090B11, dim_pane ? 0.90f : 1.0f);
@@ -8421,7 +8465,16 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     detail_bg = col_t.bg;
                     detail_veil = col_veil;
                     auto secondary = make_meta_ink(col_t);
-                    if (grouped_meta_ink) {
+                    const float colX = detailsColumns.DividerX(col - 1);
+                    const float colW = detailsColumns.widths[static_cast<size_t>(col)];
+                    const float left = colX + textInset;
+                    const float avail = std::max(0.0f, colW - textInset * 2.0f);
+                    if (avail <= 1.0f) continue;
+                    if (clear_ink) {
+                        secondary = readable_ink(WithAlpha(col_t.text_secondary,
+                            dim_pane && !selected ? 0.80f : col_t.text_secondary.a), left, left + avail);
+                        if (cut) secondary.a *= 0.55f;
+                    } else if (grouped_meta_ink) {
                         const float opacity = (dim_pane ? 0.80f : 0.91f) * (cut ? 0.55f : 1.0f);
                         secondary = active_pane_glass_cols_->metadata_light_ink
                             ? D2D1::ColorF(0xF0F3F8, opacity) : D2D1::ColorF(0x191C24, opacity);
@@ -8431,11 +8484,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         text_background_ = col_t.bg;
                         painter_.SetGlassMode(true, col_veil);
                     }
-                    const float colX = detailsColumns.DividerX(col - 1);
-                    const float colW = detailsColumns.widths[static_cast<size_t>(col)];
-                    const float left = colX + textInset;
-                    const float avail = std::max(0.0f, colW - textInset * 2.0f);
-                    if (avail <= 1.0f) continue;
                     if (vm.this_pc_columns) {
                         const ColumnKind pc_kind = detailsColumns.kinds[static_cast<size_t>(col)];
                         if ((e.device & fs::kPcDevicePlaceholder) && !e.drive_row) {
