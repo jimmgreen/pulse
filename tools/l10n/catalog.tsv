@@ -7125,3 +7125,65 @@ LibraryManageHint	IDS_LIBRARY_MANAGE_HINT	8728	与资源管理器的库同步；
 LibrarySaveLocation	IDS_LIBRARY_SAVE_LOCATION	8729	保存位置	Save location	儲存位置
 LibraryChooseFolder	IDS_LIBRARY_CHOOSE_FOLDER	8730	选择要加入库的文件夹	Choose a folder to include	選擇要加入媒體櫃的資料夾
 LibrarySaveFailed	IDS_LIBRARY_SAVE_FAILED	8731	无法保存库	Couldn't save the library	無法儲存媒體櫃
+DockStackAppsFailed	IDS_DOCK_STACK_APPS_FAILED	8601	无法读取应用列表	Can't load the app list	無法讀取套用清單
+DesktopDockAllWindows	IDS_DESKTOP_DOCK_ALL_WINDOWS	8602	查看全部窗口	Show all windows	檢視全部視窗
+DesktopDockSearchWindows	IDS_DESKTOP_DOCK_SEARCH_WINDOWS	8603	搜索窗口标题	Search window titles	搜尋視窗標題
+DesktopDockNoMatchingWindows	IDS_DESKTOP_DOCK_NO_MATCHING_WINDOWS	8604	没有匹配的窗口	No matching windows	沒有符合的視窗
+DesktopRuleAdvanced	IDS_DESKTOP_RULE_ADVANCED	8605	高级整理规则	Advanced rules	進階整理規則
+DesktopRuleExtensions	IDS_DESKTOP_RULE_EXTENSIONS	8606	扩展名	Extensions	副檔名
+DesktopRuleStartsWith	IDS_DESKTOP_RULE_STARTS_WITH	8607	文件名开头	Name starts with	檔名開頭
+DesktopRuleContains	IDS_DESKTOP_RULE_CONTAINS	8608	文件名包含	Name contains	檔名包含
+DesktopRuleEndsWith	IDS_DESKTOP_RULE_ENDS_WITH	8609	文件名结尾	Name ends with	檔名結尾
+DesktopRuleExcludes	IDS_DESKTOP_RULE_EXCLUDES	8610	排除含有	Exclude names with	排除含有
+DesktopRulePriority	IDS_DESKTOP_RULE_PRIORITY	8611	优先级	Priority	優先順序
+DesktopRulePriorityHint	IDS_DESKTOP_RULE_PRIORITY_HINT	8612	0–99，数值越大越优先，同级按分组顺序。	0–99. Higher wins. Ties follow group order.	0–99，數值越大越優先，同級按分組順序。
+DesktopRuleHelp	IDS_DESKTOP_RULE_HELP	8613	同一栏用逗号分隔，满足任一项即可。各栏需同时满足。	Separate alternatives with commas. All filled fields must match.	同一欄用逗號分隔，滿足任一項即可。各欄需同時滿足。
+DesktopRulePreview	IDS_DESKTOP_RULE_PREVIEW	8614	归属预览	Preview	歸屬預覽
+DesktopRuleAssigned	IDS_DESKTOP_RULE_ASSIGNED	8615	归入本组	In this group	歸入本組
+DesktopRuleConflict	IDS_DESKTOP_RULE_CONFLICT	8616	规则冲突	Conflicts	規則衝突
+DesktopRuleManual	IDS_DESKTOP_RULE_MANUAL	8617	保留手动归属	Manual overrides	保留手動歸屬
+DesktopRuleEmpty	IDS_DESKTOP_RULE_EMPTY	8618	暂无匹配项	No matching items	暫無符合項
+DesktopRuleInvalid	IDS_DESKTOP_RULE_INVALID	8619	请检查扩展名和优先级（0–99）。	Check the extensions and priority (0–99).	請檢查副檔名和優先順序（0–99）。
+DesktopRuleLoose	IDS_DESKTOP_RULE_LOOSE	8620	桌面	Desktop	桌面
+DesktopRuleFallback	IDS_DESKTOP_RULE_FALLBACK	8621	兜底规则仅处理其他分组未匹配的项目。	Fallback rules only collect items left unmatched by other groups.	兜底規則僅處理其他分組未符合的項目。
+DesktopRuleBasic	IDS_DESKTOP_RULE_BASIC	8622	保留原有的类型、标签和时间条件。	File type, tag and date filters still apply.	保留原有的類型、標籤和時間條件。
+DesktopRuleChange	IDS_DESKTOP_RULE_CHANGE	8623	修改整理规则	Edit rules	修改整理規則
+DesktopMappedReadFailed	IDS_DESKTOP_MAPPED_READ_FAILED	8624	无法读取文件夹，请检查连接或权限	Check the connection or folder permissions	無法讀取資料夾，請檢查連線或權限
+DesktopMappedMoved	IDS_DESKTOP_MAPPED_MOVED	8625	文件夹已移动或离线，右键标题可重新连接	Folder moved or offline. Right-click the title to reconnect	資料夾已移動或離線，右鍵標題可重新連線
+DesktopMappedRetry	IDS_DESKTOP_MAPPED_RETRY	8626	重新读取文件夹	Reload folder	重新讀取資料夾
+DesktopQuickAccess	IDS_DESKTOP_QUICK_ACCESS	8627	桌面速取	Desktop quick access	桌面速取
+DesktopQuickSearch	IDS_DESKTOP_QUICK_SEARCH	8628	搜索分组、暂存区和文件	Search groups, staging and files	搜尋分組、暫存區和檔案
+DesktopQuickHelp	IDS_DESKTOP_QUICK_HELP	8629	双击打开，空格预览，拖出即可使用	Double-click to open, press Space to preview or drag out	按兩下開啟，空格預覽，拖出即可使用
+DesktopQuickShortcut	IDS_DESKTOP_QUICK_SHORTCUT	8630	快捷键已被占用，仍可从桌面菜单打开速取	Shortcut unavailable. Open quick access from the desktop menu	快速鍵已被佔用，仍可從桌面選單開啟速取
+DesktopQuickTray	IDS_DESKTOP_QUICK_TRAY	8631	暂存区	Staging	暫存區
+DesktopQuickAll	IDS_DESKTOP_QUICK_ALL	8632	全部文件	All files	全部檔案
+DesktopProjects	IDS_DESKTOP_PROJECTS	8633	项目栈	Projects	項目棧
+DesktopProjectNew	IDS_DESKTOP_PROJECT_NEW	8634	新建项目栈	New project	新增項目棧
+DesktopProjectAdd	IDS_DESKTOP_PROJECT_ADD	8635	加入项目栈	Add to project	加入項目棧
+DesktopProjectRemove	IDS_DESKTOP_PROJECT_REMOVE	8636	从项目栈移除	Remove from project	從項目棧移除
+DesktopProjectDelete	IDS_DESKTOP_PROJECT_DELETE	8637	解散项目栈	Remove project	解散項目棧
+DesktopProjectName	IDS_DESKTOP_PROJECT_NAME	8638	项目名称	Project name	項目名稱
+DesktopProjectOpen	IDS_DESKTOP_PROJECT_OPEN	8639	打开项目中的全部项目	Open all items	開啟項目中的全部項目
+DesktopModeLabel	IDS_DESKTOP_MODE_LABEL	8640	桌面体验	Desktop experience	桌面體驗
+DesktopModeHint	IDS_DESKTOP_MODE_HINT	8641	选择要启用的功能，已有布局与固定项会保留。	Choose which features to enable. Your layout and pins are kept.	選擇要啟用的功能，已有版面配置與固定項會保留。
+DesktopModeOnly	IDS_DESKTOP_MODE_ONLY	8642	仅整理	Organize only	僅整理
+DesktopModeDock	IDS_DESKTOP_MODE_DOCK	8643	整理与程序坞	With Dock	整理與程式塢
+DesktopModeFull	IDS_DESKTOP_MODE_FULL	8644	完整增强	Full	完整增強
+DesktopModeCustom	IDS_DESKTOP_MODE_CUSTOM	8645	自定义	Custom	自訂
+DesktopModeDetails	IDS_DESKTOP_MODE_DETAILS	8646	仅整理保留 Windows 任务栏，完整增强会隐藏任务栏并启用台前调度。	Organize keeps the Windows taskbar. Full hides it and enables Stage Manager.	僅整理保留 Windows 工作列，完整增強會隱藏工作列並啟用臺前排程。
+DesktopLayoutSave	IDS_DESKTOP_LAYOUT_SAVE	8647	保存当前布局为…	Save layout as…	儲存目前版面配置為…
+DesktopLayoutName	IDS_DESKTOP_LAYOUT_NAME	8648	布局名称	Layout name	版面配置名稱
+DesktopLayoutSwitch	IDS_DESKTOP_LAYOUT_SWITCH	8649	切换布局	Switch layout	切換版面配置
+DesktopLayoutRemember	IDS_DESKTOP_LAYOUT_REMEMBER	8650	按显示器组合记忆布局	Remember layout per display setup	按顯示器組合記憶版面配置
+DesktopLayoutDelete	IDS_DESKTOP_LAYOUT_DELETE	8651	删除已保存的布局	Remove saved layout	刪除已儲存的版面配置
+DesktopLooks	IDS_DESKTOP_LOOKS	8652	外观预设	Appearance presets	外觀預設
+DesktopLookClean	IDS_DESKTOP_LOOK_CLEAN	8653	极简	Minimal	極簡
+DesktopLookSoft	IDS_DESKTOP_LOOK_SOFT	8654	通透	Translucent	通透
+DesktopLookGlass	IDS_DESKTOP_LOOK_GLASS	8655	液态玻璃	Liquid glass	液態玻璃
+DesktopStageManager	IDS_DESKTOP_STAGE_MANAGER	8656	台前调度	Stage Manager	臺前排程
+DesktopQuickToggle	IDS_DESKTOP_QUICK_TOGGLE	8657	启用桌面速取快捷键	Enable quick access shortcut	啟用桌面速取快速鍵
+DesktopQuickToggleHint	IDS_DESKTOP_QUICK_TOGGLE_HINT	8658	按 Ctrl+Alt+空格键，随时打开桌面分组和暂存区。	Press Ctrl+Alt+Space to open your groups and staged files.	按 Ctrl+Alt+空格鍵，隨時開啟桌面分組和暫存區。
+DesktopLayoutUpdate	IDS_DESKTOP_LAYOUT_UPDATE	8673	更新当前布局	Update current layout	更新目前版面配置
+DesktopLayoutInvalid	IDS_DESKTOP_LAYOUT_INVALID	8674	未保存。请使用不重复的名称（最多 40 个字符），最多可保存 12 套布局。	Couldn't save. Use a unique name of up to 40 characters. You can save up to 12 layouts.	未儲存。請使用不重複的名稱（最多 40 個字元），最多可儲存 12 套版面配置。
+DesktopProjectHint	IDS_DESKTOP_PROJECT_HINT	8675	输入项目名称或从列表选择	Enter or choose a project	輸入項目名稱或從清單選擇
+DesktopQuickEmpty	IDS_DESKTOP_QUICK_EMPTY	8676	这里还没有文件	No files here yet	這裡還沒有檔案

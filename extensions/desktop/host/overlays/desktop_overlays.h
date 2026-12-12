@@ -243,6 +243,12 @@ struct ContextMenuSpec {
 
     // BlankDesktop 布局快照: snapshot file name and its menu label, newest first.
     std::vector<std::pair<std::wstring, std::wstring>> layout_snapshots;
+    bool quick_access_hotkey = false;
+    bool quick_hotkey_conflict = false;
+    std::vector<std::wstring> project_names;
+    std::vector<std::wstring> layout_names;
+    std::wstring active_profile;
+    bool remember_layout = false;
 };
 
 struct OverlayCallbacks {

@@ -14,6 +14,8 @@ public:
     void Hide() noexcept;
     HWND Hwnd() const noexcept;
 private:
+    friend struct DockNameTipTestAccess;
+    HBITMAP SurfaceBitmap() const noexcept;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

@@ -1,8 +1,7 @@
 // dock_window_preview.cpp - see dock_window_preview.h. A minimised window shows its last frame, not just its icon.
 #include "host/overlays/dock_window_preview.h"
 #include "host/overlays/dock_preview_icons.h"
-
-#include "../../../../src/common/localization.h"
+#include "host/overlays/dock_window_picker.h"
 
 #include <dwmapi.h>
 
@@ -16,7 +15,8 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"PulseDockWindowPreview";
 constexpr UINT_PTR kTimerWatch = 1;
-constexpr size_t kMaxWindows = 12;
+constexpr size_t kMaxThumbnails = 12;
+constexpr int kHitAll = -2;
 // DWM window attributes by value, so older SDK headers build too (unknown ones fail harmlessly).
 constexpr DWORD kDwmaUseDarkMode = 20;
 constexpr DWORD kDwmaCornerPreference = 33;
@@ -38,13 +38,13 @@ DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes,
                                           const RECT& work_screen, float scale, uint8_t dock_edge,
                                           float thumb_factor) {
     DockPreviewLayout out;
-    const size_t n = source_sizes.size();
+    const size_t n = std::min(source_sizes.size(), kMaxThumbnails);
     if (n == 0) return out;
     const float s = std::clamp(scale, 0.5f, 4.0f);
     const float pad = 8.0f * s, gap = 6.0f * s, cp = 6.0f * s, title_h = 28.0f * s, margin = 8.0f * s;
     const bool vertical = dock_edge == 1 || dock_edge == 2;
-    const float avail = vertical ? static_cast<float>(work_screen.bottom - work_screen.top) - 2.0f * margin
-                                 : static_cast<float>(work_screen.right - work_screen.left) - 2.0f * margin;
+    float avail = vertical ? static_cast<float>(work_screen.bottom - work_screen.top) - 2.0f * margin
+                           : static_cast<float>(work_screen.right - work_screen.left) - 2.0f * margin;
     const float big = std::clamp(thumb_factor, 1.0f, 2.5f);
     const float box_w0 = kDockPreviewThumbW * s * big, box_h0 = kDockPreviewThumbH * s * big;
     // Length of one card along the row (or column) for a box factor f.
@@ -58,14 +58,16 @@ DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes,
         const float box_room = per - (vertical ? title_h + 2.0f * cp : 2.0f * cp);
         f = std::clamp(box_room / (vertical ? box_h0 : box_w0), kDockPreviewMinFactor, 1.0f);
     }
+    const float footer = n < source_sizes.size() || total(n, f) > avail + 0.01f ? 36.0f * s : 0.0f;
+    if (vertical) avail -= footer;
     size_t shown = n;
-    while (shown > 1 && total(shown, f) > avail) --shown;
+    while (shown > 1 && total(shown, f) > avail + 0.01f) --shown;
     out.shown = shown;
 
     const float box_w = box_w0 * f, box_h = box_h0 * f;
     const float card_w = box_w + 2.0f * cp, card_h = title_h + box_h + 2.0f * cp;
     const float panel_w = vertical ? card_w + 2.0f * pad : total(shown, f);
-    const float panel_h = vertical ? total(shown, f) : card_h + 2.0f * pad;
+    const float panel_h = (vertical ? total(shown, f) : card_h + 2.0f * pad) + footer;
     const float icon_cx = (icon_screen.left + icon_screen.right) * 0.5f;
     const float icon_cy = (icon_screen.top + icon_screen.bottom) * 0.5f;
     const float wl = static_cast<float>(work_screen.left) + margin, wr = static_cast<float>(work_screen.right) - margin;
@@ -80,6 +82,10 @@ DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes,
         y = std::clamp(icon_cy - panel_h * 0.5f, wt, std::max(wt, wb - panel_h));
     }
     out.panel = RECT{Px(x), Px(y), Px(x + panel_w), Px(y + panel_h)};
+    if (footer > 0.0f) {
+        out.all_windows = {Px(x + pad), Px(y + panel_h - pad - footer + gap),
+                           Px(x + panel_w - pad), Px(y + panel_h - pad)};
+    }
 
     for (size_t i = 0; i < shown; ++i) {
         const float step = static_cast<float>(i) * (along(f) + gap);
@@ -114,52 +120,44 @@ DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes,
 DockPreviewHover::Action DockPreviewHover::Update(std::wstring_view target, bool over_preview, uint64_t now, bool revealed) {
     if (!suppressed_.empty() && target != suppressed_) suppressed_.clear();
     const std::wstring_view t = (!suppressed_.empty() && target == suppressed_) ? std::wstring_view{} : target;
-    if (!shown_.empty()) {
-        if (revealed && !t.empty() && t != shown_) {   // gliding along the Dock swaps the preview at once
-            shown_.assign(t);
-            candidate_.clear();
-            leave_at_ = 0;
-            return Action::Show;
-        }
-        if (t == shown_ || over_preview) {
-            leave_at_ = 0;
-            return Action::None;
-        }
-        if (!leave_at_) {
-            leave_at_ = now + kLeaveMs;
-            return Action::None;
-        }
+    const bool open = !shown_.empty();
+    if (open && (t == shown_ || over_preview)) {
+        candidate_.clear();
+        enter_at_ = leave_at_ = 0;
+        return Action::None;
+    }
+
+    if (t.empty() || (open && !revealed)) {
+        candidate_.clear();
+        enter_at_ = 0;
+    } else if (candidate_ != t) {
+        candidate_.assign(t);
+        enter_at_ = now + (open ? kSwitchMs : kEnterMs);
+    } else if (revealed && now >= enter_at_) {
+        shown_ = candidate_;
+        candidate_.clear();
+        enter_at_ = leave_at_ = 0;
+        return Action::Show;
+    }
+
+    // A long sweep must not leave an unrelated preview floating indefinitely.
+    // Keep the latest candidate's deadline if the old preview expires mid-switch.
+    if (open) {
+        if (!leave_at_) leave_at_ = now + kLeaveMs;
         if (now >= leave_at_) {
             shown_.clear();
             leave_at_ = 0;
             return Action::Close;
         }
-        return Action::None;
-    }
-    if (t.empty()) {
-        candidate_.clear();
-        enter_at_ = 0;
-        return Action::None;
-    }
-    if (candidate_ != t) {
-        candidate_.assign(t);
-        enter_at_ = now + kEnterMs;
-        return Action::None;
-    }
-    if (revealed && now >= enter_at_) {
-        shown_ = candidate_;
-        candidate_.clear();
-        enter_at_ = 0;
-        return Action::Show;
     }
     return Action::None;
 }
 
 void DockPreviewHover::Dismissed(std::wstring_view key) {
+    suppressed_.assign(key);   // key can be Shown() when the last window closes
     shown_.clear();
     candidate_.clear();
     enter_at_ = leave_at_ = 0;
-    suppressed_.assign(key);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -170,14 +168,15 @@ struct DockWindowPreview::Impl {
     HWND hwnd = nullptr;
     WindowFn activate_fn, close_fn;
     DockPreviewIcons icons;
+    DockWindowPicker picker;
     DockWindowPreviewRequest req;
-    std::vector<HWND> windows;
     std::vector<HTHUMBNAIL> thumbs;
     std::vector<bool> iconic;
     std::vector<DockPreviewImage> snaps;   // minimised windows' frames from the host (empty = none)
     std::vector<std::wstring> titles;
     DockPreviewLayout layout;
     bool open = false;
+    bool picking = false;
     int hover = -1;
     bool hover_close = false;
     bool tracking = false;
@@ -203,7 +202,7 @@ struct DockWindowPreview::Impl {
             atom = RegisterClassExW(&wc);
             if (!atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
         }
-        hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kClassName, L"", WS_POPUP,
+        hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kClassName, L"", WS_POPUP | WS_CLIPCHILDREN,
                                0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), this);
         if (!hwnd) return false;
         const DWORD corner = kDwmCornerRound;
@@ -231,33 +230,82 @@ struct DockWindowPreview::Impl {
     static std::wstring Title(HWND w) {
         wchar_t buf[512]{};
         const int n = GetWindowTextW(w, buf, static_cast<int>(std::size(buf)));
+        if (n == static_cast<int>(std::size(buf)) - 1) {
+            const int length = std::min(GetWindowTextLengthW(w), 32767);
+            if (length > n) {
+                std::wstring title(static_cast<size_t>(length) + 1, L'\0');
+                title.resize(static_cast<size_t>(GetWindowTextW(w, title.data(), length + 1)));
+                return title;
+            }
+        }
         return n > 0 ? std::wstring(buf, static_cast<size_t>(n)) : std::wstring{};
     }
 
-    bool Show(const DockWindowPreviewRequest& r) {
+    std::wstring PickerTitle(size_t i) const {
+        auto title = req.headless ? std::wstring{} : Title(req.windows[i]);
+        return title.empty() ? L"#" + std::to_wstring(i + 1) : std::move(title);
+    }
+
+    void ReadPickerTitles() {
+        titles.clear();
+        titles.reserve(req.windows.size());
+        for (size_t i = 0; i < req.windows.size(); ++i) titles.push_back(PickerTitle(i));
+    }
+
+    bool Show(const DockWindowPreviewRequest& r, bool as_picker = false) {
+        if (picking) Close();
         icons.Clear();
         ReleaseThumbnails();
         req = r;
         if (req.scale < 0.5f) req.scale = 1.0f;
-        windows.assign(r.windows.begin(), r.windows.begin() + static_cast<std::ptrdiff_t>(std::min(r.windows.size(), kMaxWindows)));
+        req.scale = std::min(req.scale, 4.0f);
         hover = -1;
         hover_close = false;
-        if (windows.empty()) {
+        if (req.windows.empty() || (!req.headless && !EnsureWindow())) {
             Close();
             return false;
         }
-        std::vector<SIZE> sizes(windows.size(), SIZE{0, 0});
-        iconic.assign(windows.size(), false);
-        snaps.assign(windows.size(), DockPreviewImage{});
-        titles.assign(windows.size(), std::wstring{});
         if (!req.headless) {
-            if (!EnsureWindow()) return false;
             const BOOL dark = req.dark ? TRUE : FALSE;
             DwmSetWindowAttribute(hwnd, kDwmaUseDarkMode, &dark, sizeof(dark));
-            thumbs.assign(windows.size(), nullptr);
         }
-        for (size_t i = 0; i < windows.size(); ++i) {
-            HWND w = windows[i];
+        if (as_picker) {
+            snaps.clear();
+            layout = {};
+            layout.panel = picker.Layout(req);
+            ReadPickerTitles();
+            if (IsRectEmpty(&layout.panel) || (!req.headless && !picker.Open(hwnd, req, titles))) {
+                Close();
+                return false;
+            }
+            open = picking = true;
+            if (req.headless) return true;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
+            const RECT& p = layout.panel;
+            SetWindowPos(hwnd, HWND_TOPMOST, p.left, p.top, p.right - p.left, p.bottom - p.top,
+                         SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            SetForegroundWindow(hwnd);
+            picker.Focus();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            SetTimer(hwnd, kTimerWatch, 600, nullptr);
+            return true;
+        }
+
+        // Card capacity depends only on the available space. Load snapshots, icons and DWM
+        // thumbnails only for visible cards, keeping every HWND for the list and subsequent closes.
+        // One extra entry signals overflow even when the monitor could fit more than the DWM budget.
+        std::vector<SIZE> sizes(std::min(req.windows.size(), kMaxThumbnails + 1), SIZE{0, 0});
+        auto compute = [&] {
+            return LayoutDockWindowPreview(sizes, req.icon_screen, req.work_screen, req.scale, req.dock_edge,
+                                           req.thumb_factor);
+        };
+        const size_t shown = compute().shown;
+        iconic.assign(shown, false);
+        snaps.assign(shown, DockPreviewImage{});
+        titles.assign(shown, std::wstring{});
+        thumbs.assign(shown, nullptr);
+        for (size_t i = 0; i < shown; ++i) {
+            HWND w = req.windows[i];
             iconic[i] = IsIconic(w) != FALSE;
             if (!req.headless) {
                 titles[i] = Title(w);
@@ -283,15 +331,9 @@ struct DockWindowPreview::Impl {
                 }
             }
         }
-        layout = LayoutDockWindowPreview(sizes, req.icon_screen, req.work_screen, req.scale, req.dock_edge,
-                                         req.thumb_factor);
+        layout = compute();
         open = true;
         if (req.headless) return true;
-        // Windows that did not fit give their thumbnails back.
-        for (size_t i = layout.shown; i < thumbs.size(); ++i) {
-            if (thumbs[i]) DwmUnregisterThumbnail(thumbs[i]);
-            thumbs[i] = nullptr;
-        }
         const RECT& p = layout.panel;
         SetWindowPos(hwnd, HWND_TOPMOST, p.left, p.top, p.right - p.left, p.bottom - p.top,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -308,7 +350,7 @@ struct DockWindowPreview::Impl {
         }
         std::vector<DockPreviewIcons::Source> icon_sources;
         for (size_t i = 0; i < layout.shown; ++i)
-            icon_sources.push_back({windows[i], !snaps[i].Valid() && (iconic[i] || !thumbs[i])});
+            icon_sources.push_back({req.windows[i], !snaps[i].Valid() && (iconic[i] || !thumbs[i])});
         icons.Load(hwnd, icon_sources);
         InvalidateRect(hwnd, nullptr, FALSE);
         SetTimer(hwnd, kTimerWatch, 600, nullptr);
@@ -316,14 +358,19 @@ struct DockWindowPreview::Impl {
     }
 
     void Close() noexcept {
+        open = false;   // hiding an active picker sends WM_ACTIVATE synchronously
         icons.Clear();
         ReleaseThumbnails();
         snaps.clear();
         if (hwnd) {
             KillTimer(hwnd, kTimerWatch);
             ShowWindow(hwnd, SW_HIDE);
+            if (picking) {
+                picker.Hide();
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+            }
         }
-        open = false;
+        picking = false;
         hover = -1;
         hover_close = false;
         tracking = false;
@@ -332,29 +379,33 @@ struct DockWindowPreview::Impl {
     // Closed windows leave; changed titles repaint.
     void Watch() {
         if (!open) return;
-        std::vector<HWND> alive;
-        for (HWND w : windows)
-            if (IsWindow(w) && IsWindowVisible(w)) alive.push_back(w);
-        if (alive.size() != windows.size()) {
-            DockWindowPreviewRequest again = req;
-            again.windows = alive;
-            if (!Show(again)) Close();
+        auto& windows = req.windows;
+        const bool removed = std::erase_if(windows, [](HWND w) { return !IsWindow(w) || !IsWindowVisible(w); }) != 0;
+        if (windows.empty()) {
+            Close();
+            return;
+        }
+        if (removed) {
+            if (picking) {
+                ReadPickerTitles();
+                picker.Filter(windows, titles, picker.Selection());
+            } else Show(req);
             return;
         }
         bool changed = false;
-        for (size_t i = 0; i < windows.size(); ++i) {
-            const bool now_iconic = IsIconic(windows[i]) != FALSE;
-            if (now_iconic != iconic[i]) {   // minimised or restored meanwhile: rebuild its thumbnail
+        for (size_t i = 0; i < titles.size(); ++i) {
+            if (!picking && (IsIconic(windows[i]) != FALSE) != iconic[i]) {
                 Show(req);
                 return;
             }
-            std::wstring t = Title(windows[i]);
+            std::wstring t = picking ? PickerTitle(i) : Title(windows[i]);
             if (t != titles[i]) {
                 titles[i] = std::move(t);
                 changed = true;
             }
         }
-        if (changed) InvalidateRect(hwnd, nullptr, FALSE);
+        if (changed && picking) picker.Filter(windows, titles, picker.Selection());
+        else if (changed) InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     int HitCard(POINT client, bool* on_close) const {
@@ -365,14 +416,13 @@ struct DockWindowPreview::Impl {
             return static_cast<int>(i);
         }
         if (on_close) *on_close = false;
+        if (PtInRect(&layout.all_windows, sp)) return kHitAll;
         return -1;
     }
 
     void RemoveWindow(size_t i) {
-        DockWindowPreviewRequest again = req;
-        again.windows = windows;
-        again.windows.erase(again.windows.begin() + static_cast<std::ptrdiff_t>(i));
-        if (again.windows.empty() || !Show(again)) Close();
+        req.windows.erase(req.windows.begin() + static_cast<std::ptrdiff_t>(i));
+        Show(req);
     }
 
     void Paint(HDC dc) {
@@ -383,12 +433,8 @@ struct DockWindowPreview::Impl {
         HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
         HGDIOBJ old_bmp = SelectObject(mem, bmp);
         const float s = req.scale;
-        const COLORREF bg = req.dark ? RGB(0x24, 0x24, 0x26) : RGB(0xF4, 0xF4, 0xF5);
-        const COLORREF card_hover = req.dark ? RGB(0x3A, 0x3A, 0x3D) : RGB(0xE2, 0xE3, 0xE6);
-        const COLORREF ink = req.dark ? RGB(0xF2, 0xF2, 0xF2) : RGB(0x1A, 0x1A, 0x1C);
-        const COLORREF ink2 = req.dark ? RGB(0xA8, 0xA8, 0xAD) : RGB(0x60, 0x60, 0x66);
-        const COLORREF box = req.dark ? RGB(0x1A, 0x1A, 0x1C) : RGB(0xE9, 0xE9, 0xEC);
-        HBRUSH bg_brush = CreateSolidBrush(bg);
+        const DockPreviewPalette colors{req.dark};
+        HBRUSH bg_brush = CreateSolidBrush(colors.background);
         const RECT all{0, 0, w, h};
         FillRect(mem, &all, bg_brush);
         DeleteObject(bg_brush);
@@ -405,10 +451,25 @@ struct DockWindowPreview::Impl {
 
         auto local = [&](const RECT& r) { return RECT{r.left - p.left, r.top - p.top, r.right - p.left, r.bottom - p.top}; };
         const int radius = Px(12.0f * s);
+        const auto& windows = req.windows;
+        if (picking) {
+            picker.Paint(mem, windows.size());
+        } else if (!IsRectEmpty(&layout.all_windows)) {
+            RECT more = local(layout.all_windows);
+            auto ob = SelectObject(mem, GetStockObject(DC_BRUSH));
+            auto op = SelectObject(mem, GetStockObject(NULL_PEN));
+            SetDCBrushColor(mem, hover == kHitAll ? colors.highlight : colors.field);
+            RoundRect(mem, more.left, more.top, more.right, more.bottom, radius, radius);
+            SelectObject(mem, op);
+            SelectObject(mem, ob);
+            const auto label = l10n::Get(l10n::StringId::DesktopDockAllWindows) + L" (" + std::to_wstring(windows.size()) + L")";
+            SetTextColor(mem, colors.ink);
+            DrawTextW(mem, label.c_str(), -1, &more, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
         for (size_t i = 0; i < layout.shown && i < windows.size(); ++i) {
             const RECT card = local(layout.cards[i]);
             if (static_cast<int>(i) == hover) {
-                HBRUSH hb = CreateSolidBrush(card_hover);
+                HBRUSH hb = CreateSolidBrush(colors.highlight);
                 HGDIOBJ ob = SelectObject(mem, hb);
                 HGDIOBJ op = SelectObject(mem, GetStockObject(NULL_PEN));
                 RoundRect(mem, card.left, card.top, card.right, card.bottom, radius, radius);
@@ -421,7 +482,7 @@ struct DockWindowPreview::Impl {
             DrawIconEx(mem, title.left - Px(22.0f * s), (title.top + title.bottom - icon_px) / 2, icons.ForPaint(i, windows[i], false),
                        icon_px, icon_px, 0, nullptr, DI_NORMAL);
             RECT tr = title;
-            SetTextColor(mem, ink);
+            SetTextColor(mem, colors.ink);
             const std::wstring& t = titles[i];
             DrawTextW(mem, t.c_str(), static_cast<int>(t.size()), &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 
@@ -443,7 +504,7 @@ struct DockWindowPreview::Impl {
             } else if (iconic[i] || !thumbs.size() || !thumbs[i]) {
                 // Minimised (or DWM refused): a quiet tile with the app's big icon. DWM's kept frame of a
                 // minimised window, when it has one, is composed over it.
-                HBRUSH bb = CreateSolidBrush(box);
+                HBRUSH bb = CreateSolidBrush(colors.field);
                 HGDIOBJ ob = SelectObject(mem, bb);
                 HGDIOBJ op = SelectObject(mem, GetStockObject(NULL_PEN));
                 RoundRect(mem, thumb.left, thumb.top, thumb.right, thumb.bottom, Px(8.0f * s), Px(8.0f * s));
@@ -455,7 +516,7 @@ struct DockWindowPreview::Impl {
                 DrawIconEx(mem, cx - big / 2, cy - big / 2, icons.ForPaint(i, windows[i], true), big, big, 0, nullptr, DI_NORMAL);
                 if (iconic[i]) {
                     RECT mr{thumb.left, cy + big / 2 + Px(4.0f * s), thumb.right, cy + big / 2 + Px(22.0f * s)};
-                    SetTextColor(mem, ink2);
+                    SetTextColor(mem, colors.muted);
                     const std::wstring& m = l10n::Get(l10n::StringId::DockPreviewMinimized);
                     DrawTextW(mem, m.c_str(), static_cast<int>(m.size()), &mr, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
                 }
@@ -471,7 +532,7 @@ struct DockWindowPreview::Impl {
                     SelectObject(mem, ob);
                     DeleteObject(rb);
                 }
-                HPEN pen = CreatePen(PS_SOLID, std::max(1, Px(1.2f * s)), hover_close ? RGB(255, 255, 255) : ink);
+                HPEN pen = CreatePen(PS_SOLID, std::max(1, Px(1.2f * s)), hover_close ? RGB(255, 255, 255) : colors.ink);
                 HGDIOBJ op = SelectObject(mem, pen);
                 const int cx = (cr.left + cr.right) / 2, cy = (cr.top + cr.bottom) / 2, k = Px(4.5f * s);
                 MoveToEx(mem, cx - k, cy - k, nullptr);
@@ -491,6 +552,8 @@ struct DockWindowPreview::Impl {
     }
 
     void OnMouse(UINT msg, POINT pt) {
+        if (!open || picking) return;
+        const auto& windows = req.windows;
         bool on_close = false;
         const int hit = HitCard(pt, &on_close);
         switch (msg) {
@@ -506,6 +569,10 @@ struct DockWindowPreview::Impl {
             }
             break;
         case WM_LBUTTONUP:
+            if (hit == kHitAll) {
+                Show(req, true);
+                break;
+            }
             if (hit < 0) break;
             if (on_close) {
                 const HWND w = windows[static_cast<size_t>(hit)];
@@ -538,6 +605,36 @@ struct DockWindowPreview::Impl {
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
         if (!self) return DefWindowProcW(h, msg, wp, lp);
         switch (msg) {
+        case WM_COMMAND:
+            if (!self->open || !self->picking) break;
+            if (LOWORD(wp) == DockWindowPicker::kEdit && HIWORD(wp) == EN_CHANGE) {
+                self->picker.Filter(self->req.windows, self->titles);
+            } else if (LOWORD(wp) == IDCANCEL) {
+                self->Close();
+            } else if (LOWORD(wp) == IDOK) {
+                const HWND w = self->picker.Selection();
+                if (!w) return 0;
+                if (!IsWindow(w) || !IsWindowVisible(w)) {
+                    self->Watch();
+                    return 0;
+                }
+                self->Close();
+                if (self->activate_fn) self->activate_fn(w);
+            }
+            return 0;
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+            return self->picker.ControlColor(reinterpret_cast<HDC>(wp), reinterpret_cast<HWND>(lp));
+        case WM_DRAWITEM:
+            if (wp != DockWindowPicker::kList) break;
+            self->picker.DrawRow(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
+            return TRUE;
+        case WM_ACTIVATE:
+            if (self->picking && self->open && LOWORD(wp) == WA_INACTIVE) self->Close();
+            break;
+        case WM_CLOSE:
+            self->Close();
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC dc = BeginPaint(h, &ps);
@@ -567,7 +664,7 @@ struct DockWindowPreview::Impl {
             }
             return 0;
         case WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE;
+            return self->picking ? MA_ACTIVATE : MA_NOACTIVATE;
         default:
             break;
         }
@@ -580,6 +677,8 @@ DockWindowPreview::~DockWindowPreview() = default;
 void DockWindowPreview::SetActivateHandler(WindowFn fn) { impl_->activate_fn = std::move(fn); }
 void DockWindowPreview::SetCloseHandler(WindowFn fn) { impl_->close_fn = std::move(fn); }
 bool DockWindowPreview::Show(const DockWindowPreviewRequest& request) { return impl_->Show(request); }
+bool DockWindowPreview::ShowPicker(const DockWindowPreviewRequest& request) { return impl_->Show(request, true); }
+bool DockWindowPreview::IsPickerOpen() const noexcept { return impl_->open && impl_->picking; }
 void DockWindowPreview::Close() noexcept { impl_->Close(); }
 bool DockWindowPreview::IsOpen() const noexcept { return impl_->open; }
 bool DockWindowPreview::IsOpenFor(std::wstring_view key) const noexcept { return impl_->open && impl_->req.key == key; }
@@ -603,7 +702,7 @@ bool DockWindowPreview::KeepsHoverAtScreenPoint(POINT pt) const noexcept {
 }
 HWND DockWindowPreview::Hwnd() const noexcept { return impl_->hwnd; }
 const DockPreviewLayout& DockWindowPreview::Layout() const noexcept { return impl_->layout; }
-const std::vector<HWND>& DockWindowPreview::Windows() const noexcept { return impl_->windows; }
+const std::vector<HWND>& DockWindowPreview::Windows() const noexcept { return impl_->req.windows; }
 bool DockWindowPreview::ShowsSnapshot(size_t index) const noexcept {
     return impl_->open && index < impl_->snaps.size() && impl_->snaps[index].Valid();
 }

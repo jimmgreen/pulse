@@ -1,5 +1,7 @@
 // Only the Dock gets a temporary topmost HWND; never reparent or raise the desktop.
 #pragma once
+
+#include <utility>
 #include <windows.h>
 #include <windowsx.h>
 #include <cstdlib>
@@ -65,6 +67,7 @@ public:
 
     using Paint = std::function<bool(void* pixels, unsigned w, unsigned h)>;
     using Click = std::function<void(POINT screen, bool menu)>;
+    void SetMotionWake(std::function<void()> wake) { motion_wake_ = std::move(wake); }
     bool Show(RECT rc, const Paint& paint, Click click) {
         const LONG w = rc.right - rc.left, h = rc.bottom - rc.top;
         if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return false;
@@ -108,14 +111,14 @@ public:
         return true;
     }
     void Close() noexcept {
-        if (hwnd_) DestroyWindow(hwnd_);
-        hwnd_ = nullptr;
+        if (HWND old = std::exchange(hwnd_, nullptr)) DestroyWindow(old);
         FreeDib();
         candidate_ = nullptr;
         since_ = -1;
         leaving_ = false;
         bounds_ = {};
         click_ = {};
+        tracking_ = false;
         pressed_ = 0;
     }
     // A screen's own Dock (所有屏幕) lives at the desktop layer, just above `desktop_layer` and under every app
@@ -162,6 +165,16 @@ private:
                 reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
         auto* self = reinterpret_cast<EdgeDock*>(GetWindowLongPtrW(w, GWLP_USERDATA));
         if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+        if (self && self->hwnd_ == w && self->motion_wake_) {
+            if (m == WM_MOUSEMOVE && !self->tracking_) {
+                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, w, 0};
+                self->tracking_ = TrackMouseEvent(&track) != FALSE;
+            }
+            if (m == WM_MOUSELEAVE) self->tracking_ = false;
+            if (m == WM_MOUSEMOVE || m == WM_MOUSELEAVE || m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN ||
+                m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_CAPTURECHANGED)
+                self->motion_wake_();
+        }
         if (self && (m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN)) {
             self->pressed_ = m;
             self->down_ = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -196,6 +209,8 @@ private:
     HWND desktop_layer_ = nullptr;
     RECT bounds_{};
     Click click_;
+    std::function<void()> motion_wake_;
+    bool tracking_ = false;
     UINT pressed_ = 0;
     POINT down_{};
     HDC mem_dc_ = nullptr;

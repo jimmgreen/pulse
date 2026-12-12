@@ -132,6 +132,8 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/render/liquid_dock_bar.cpp
     host/render/dock_genie.cpp
     host/overlays/desktop_overlays.cpp
+    host/overlays/group_rule_editor.cpp
+    host/overlays/desktop_quick_access.cpp
     host/overlays/app_drawer_scanner.cpp
     host/overlays/app_catalog_disk_cache.cpp
     host/overlays/dock_app_drawer.cpp
@@ -821,3 +823,26 @@ target_compile_options(pulse_desktop_dock_hover_layer_test PRIVATE /W4 /WX /perm
 target_compile_definitions(pulse_desktop_dock_hover_layer_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_desktop_dock_hover_layer_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
 target_link_libraries(pulse_desktop_dock_hover_layer_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc winhttp iphlpapi pdh)
+
+# Standalone interaction probes share the actual desktop host libraries.
+function(pulse_desktop_interaction_test name)
+    add_executable(pulse_desktop_${name}_test EXCLUDE_FROM_ALL tests/${name}_test.cpp)
+    target_compile_options(pulse_desktop_${name}_test PRIVATE /W4 /permissive- /utf-8)
+    target_link_libraries(pulse_desktop_${name}_test PRIVATE pulse_desktop_mount_gfx)
+endfunction()
+pulse_desktop_interaction_test(directory_refresh)
+pulse_desktop_interaction_test(dock_stack_loader)
+pulse_desktop_interaction_test(group_rule_editor)
+pulse_desktop_interaction_test(desktop_profiles)
+pulse_desktop_interaction_test(quick_access)
+
+# Isolated probes compile the desktop session and call the same clock / drawing paths as the host.
+function(pulse_desktop_session_probe target source)
+    add_executable(${target} EXCLUDE_FROM_ALL tests/${source} host/live/widget_data.cpp)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_options(${target} PRIVATE /W4 /WX /permissive- /utf-8)
+    target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(${target} PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc winhttp iphlpapi pdh psapi)
+endfunction()
+pulse_desktop_session_probe(pulse_desktop_dock_motion_test dock_motion_test.cpp)
+pulse_desktop_session_probe(pulse_desktop_idle_bench desktop_idle_bench.cpp)

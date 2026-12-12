@@ -1061,6 +1061,22 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
         return r;
     };
 
+    auto add_quick_access = [&] {
+        if (settings.active_scene == model::DesktopScene::Present) return;
+        using Id = l10n::StringId;
+        MenuRow quick = mk_row("sub:desktop-quick", L'\xE8B7', l10n::Get(Id::DesktopQuickAccess));
+        quick.submenu_rows.push_back(mk_row("quick-open", L'\xE721', l10n::Get(Id::DesktopQuickSearch),
+                                             menu_spec_.quick_access_hotkey && !menu_spec_.quick_hotkey_conflict ? L"Ctrl+Alt+Space" : L""));
+        for (size_t i = 0; i < menu_spec_.project_names.size(); ++i) {
+            quick.submenu_rows.push_back(mk_row("quick-project:" + std::to_string(i), L'\xE8A5',
+                                                menu_spec_.project_names[i]));
+        }
+        quick.submenu_rows.back().separator_after = true;
+        quick.submenu_rows.push_back(mk_row("quick-toggle", 0, l10n::Get(Id::DesktopQuickToggle),
+                                            {}, false, menu_spec_.quick_access_hotkey));
+        menu_rows_.push_back(std::move(quick));
+    };
+
     auto sanitize_separators = [](auto& self, std::vector<MenuRow>& rows) -> void {
         for (auto& r : rows) {
             if (!r.submenu_rows.empty()) self(self, r.submenu_rows);
@@ -1309,6 +1325,35 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             menu_rows_.push_back(std::move(ls));
         }
 
+        {
+            using Id = l10n::StringId;
+            MenuRow layouts = mk_row("sub:layout-profile", L'\xE8A9', l10n::Get(Id::DesktopLayoutSwitch));
+            auto& rows = layouts.submenu_rows;
+            rows.push_back(mk_row("profile-save", L'\xE74E', l10n::Get(Id::DesktopLayoutSave), {}, true));
+            for (size_t i = 0; i < menu_spec_.layout_names.size(); ++i) {
+                const auto& name = menu_spec_.layout_names[i];
+                rows.push_back(mk_row("profile-switch:" + std::to_string(i), 0, name,
+                                      {}, false, name == menu_spec_.active_profile));
+            }
+            if (!menu_spec_.active_profile.empty()) {
+                rows.back().separator_after = true;
+                rows.push_back(mk_row("profile-update", L'\xE74E', l10n::Get(Id::DesktopLayoutUpdate)));
+                rows.push_back(mk_row("profile-remember", 0, l10n::Get(Id::DesktopLayoutRemember),
+                                      {}, false, menu_spec_.remember_layout));
+                rows.push_back(mk_row("profile-delete", L'\xE74D', l10n::Get(Id::DesktopLayoutDelete)));
+            }
+            menu_rows_.push_back(std::move(layouts));
+            MenuRow looks = mk_row("sub:desktop-look", L'\xE790', l10n::Get(Id::DesktopLooks));
+            auto add_look = [&](const char* command, Id id, model::CardMaterial material, int opacity) {
+                looks.submenu_rows.push_back(mk_row(command, 0, l10n::Get(id), {}, false,
+                    settings.default_material == material && settings.card_opacity_percent == opacity));
+            };
+            add_look("look-clean", Id::DesktopLookClean, model::CardMaterial::Solid, 92);
+            add_look("look-soft", Id::DesktopLookSoft, model::CardMaterial::Acrylic, 60);
+            add_look("look-glass", Id::DesktopLookGlass, model::CardMaterial::LiquidGlass, 72);
+            menu_rows_.push_back(std::move(looks));
+        }
+        add_quick_access();
         menu_rows_.push_back(mk_row("open-search", L'\xE721', L"搜索桌面和 Pulse", L"Ctrl+F"));
         menu_rows_.push_back(mk_row("open-desktop-pulse", L'\xEC50', L"在 Pulse 中打开桌面"));
         menu_rows_.push_back(mk_row("open-terminal", L'\xE756', L"在此处打开终端", {}, true));
@@ -1354,6 +1399,9 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
         }
         if (menu_spec_.group_mapped_folder_path.empty()) {
             menu_rows_.push_back(mk_row("edit-rule", L'\xE71C', L"整理规则…"));
+            menu_rows_.push_back(mk_row("advanced-rule", L'\xE8B7', l10n::Get(l10n::StringId::DesktopRuleAdvanced)));
+        } else {
+            menu_rows_.push_back(mk_row("retry-mapped", L'\xE72C', l10n::Get(l10n::StringId::DesktopMappedRetry)));
         }
         if (menu_spec_.ai_organize_enabled) {
             MenuRow ai_grp = mk_row("ai-organize-group", 0, L"AI 归档本组文件…");
@@ -1440,6 +1488,11 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                     menu_rows_.push_back(mk_row("dock-focus-win:" + std::to_string(wh), L'\xE737',
                                                 wtitle.empty() ? L"窗口" : wtitle, {}, is_last,
                                                 wh != 0 && wh == menu_spec_.dock_active_hwnd));
+                }
+                if (menu_spec_.dock_item_window_count > 1) {
+                    menu_rows_.push_back(mk_row("dock-all-windows", L'\xE71C',
+                        l10n::Get(l10n::StringId::DesktopDockAllWindows) + L" (" +
+                        std::to_wstring(menu_spec_.dock_item_window_count) + L")"));
                 }
                 menu_rows_.push_back(mk_row("dock-open", L'\xE8A7',
                                             menu_spec_.dock_item_running
@@ -1588,6 +1641,7 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                             settings.tiles_enabled ? L"隐藏桌面小组件" : L"显示桌面小组件", {}, true));
             }
         }
+        if (menu_spec_.dock_item_index < 0) add_quick_access();
         {
             // 台前调度: its own submenu (the Dock's settings were already a long list): on / off, how many apps the
             // stage holds, how many the strip lists, and how it behaves over fullscreen apps.

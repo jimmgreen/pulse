@@ -21,6 +21,7 @@
 #include <wrl/client.h>
 
 #include "host/live/dock_system_provider.h"
+#include "host/render/dock_icon_tile.h"
 #include "host/model/desktop_model.h"
 
 #include <cstdint>
@@ -206,6 +207,14 @@ struct LiquidDockBarState {
     float rest_pill_w = 0.0f;
     float rest_pill_h = 0.0f;
     float effective_base_icon = 48.0f;
+    // Page the visible slots only. Pin order, hotkeys, running-window associations and drag
+    // indices always use the complete items vector.
+    int app_page = 0;
+    int app_page_count = 1;
+    D2D1_RECT_F app_prev_rect{}, app_next_rect{};
+    bool HasAppOverflow() const noexcept { return app_page_count > 1; }
+    int HitTestAppScroll(float x_dip, float y_dip) const noexcept;
+    bool ScrollApps(int pages) noexcept;
     float reveal_progress = 1.0f; // 0=collapsed off edge, 1=fully expanded
     bool reveal_rising = false;    // coming up (流转栏 springs in, a little past its rest) rather than going
     uint8_t dock_position = 0;    // 0=Bottom, 1=Left, 2=Right
@@ -269,6 +278,7 @@ struct LiquidDockBarState {
         float width = 0.0f;   // at full size, DIP
         D2D1_RECT_F rect{};   // laid out (full size; the pop-in animates around it)
         bool focused = false; // the window in front
+        size_t overflow = 0;  // the last capsule opens the entire list
     };
     std::wstring flow_open_key;      // the app whose capsules are out (kept while they fold away)
     bool flow_open_target = false;   // unfolding (true) or folding away
@@ -278,6 +288,7 @@ struct LiquidDockBarState {
     double flow_open_step_ms = 0.0;
     std::vector<FlowPill> flow_pills;
     D2D1_RECT_F flow_pills_clip{};   // the unfolded part of the row
+    bool flow_pills_above = false;   // the capsules need a second row to stay inside the monitor
     int flow_hot_pill = -1;          // capsule under the pointer
     bool flow_pill_pressed = false;  // ... held down
     static constexpr size_t kFlowMaxPills = 6;
@@ -396,10 +407,23 @@ struct LiquidDockBarState {
 };
 
 // Dedicated high-res SHIL_JUMBO + WIC auto-cropped icon cache for Liquid Glass Dock items.
+inline constexpr UINT kDockIconsReady = WM_APP + 66;
+class DockIconJobs;
+struct DockIconPixels;
+
 class DockBarIconCache {
 public:
     DockBarIconCache() = default;
     ~DockBarIconCache() { Clear(); }
+    void SetOwner(HWND owner) noexcept;
+    bool ConsumeReady() noexcept;
+    DockIconTile& IconTile(ID2D1DeviceContext* dc) noexcept {
+        if (bound_dc_ != dc) {
+            Clear();
+            bound_dc_ = dc;
+        }
+        return tile_;
+    }
     DockBarIconCache(const DockBarIconCache&) = delete;
     DockBarIconCache& operator=(const DockBarIconCache&) = delete;
 
@@ -416,8 +440,20 @@ public:
 private:
     Microsoft::WRL::ComPtr<IWICImagingFactory> wic_;
     ID2D1DeviceContext* bound_dc_ = nullptr;
-    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap>> cache_;
-    std::unordered_map<std::wstring, uint32_t> accent_;
+    struct Entry {
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+        uint32_t accent = 0;
+        uint64_t touched = 0, pending = 0, retry_after = 0;
+        size_t source = 0;
+    };
+    friend struct DockCacheTestAccess;
+    void Upload(Entry& entry, const DockIconPixels& decoded) noexcept;
+    ID2D1Bitmap* FindOrRequest(ID2D1DeviceContext* dc, const std::wstring& key, const DockBarItem& item);
+    std::unordered_map<std::wstring, Entry> cache_;
+    DockIconTile tile_;
+    std::shared_ptr<DockIconJobs> jobs_;
+    HWND owner_ = nullptr;
+    uint64_t serial_ = 0;
     uint64_t cover_hash_ = 0;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> cover_;
 };

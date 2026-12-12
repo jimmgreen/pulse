@@ -104,6 +104,22 @@ std::string CopySv(PulseStringView v) {
     return (v.data && v.length > 0) ? std::string(v.data, v.length) : std::string{};
 }
 
+// The preset is a view of the current switches. Never reapply one on a settings load or host echo.
+enum class DesktopMode { Only, Dock, Full, Custom };
+
+DesktopMode CurrentDesktopMode(const DesktopPrefs& prefs) {
+    const auto& d = prefs.dock;
+    if (prefs.organize) {
+        if (!d.hide_taskbar && d.stage_manager == 0) return d.enabled ? DesktopMode::Dock : DesktopMode::Only;
+        if (d.enabled && d.hide_taskbar && d.stage_manager == 1) return DesktopMode::Full;
+    }
+    return DesktopMode::Custom;
+}
+
+std::string SettingsLabel(l10n::StringId id) {
+    return ipc::WideToUtf8(l10n::Get(id));
+}
+
 // ---- 小组件 settings: the UI states behind the 小组件 section, and their parsing ----
 constexpr std::string_view kWidgetTabs[] = {"weather", "clock", "calendar", "system", "photos", "pomodoro", "battery", "media"};
 constexpr uint32_t kTintColors[] = {0xFF0A84FFu, 0xFF5E5CE6u, 0xFFBF5AF2u, 0xFFFF375Fu, 0xFFFF9F0Au, 0xFF30B0C7u, 0xFF34C759u, 0xFF8E8E93u};
@@ -755,6 +771,7 @@ void DesktopPrefs::ApplyJson(std::string_view json) {
     if (ipc::JsonFindBool(json, "dock_system_area", b)) dock.system_area = b;
     if (ipc::JsonFindBool(json, "dock_hide_taskbar", b)) dock.hide_taskbar = b;
     if (ipc::JsonFindBool(json, "dock_win_numbers", b)) dock.win_numbers = b;
+    if (ipc::JsonFindBool(json, "stage_manager", b)) dock.stage_manager = b ? 1 : 0;
     if (std::wstring city; ipc::JsonFindWide(json, "weather_city", city)) {
         weather_city = city.substr(0, 40);
     }
@@ -769,6 +786,13 @@ void DesktopPrefs::ApplyJson(std::string_view json) {
 
 DesktopPrefs DesktopPrefs::FromJson(std::string_view json) {
     DesktopPrefs p{};
+    // Seed old Dock records with their historical defaults (including an unspecified Stage
+    // choice). A new profile has no record and starts without Dock, taskbar takeover or Stage.
+    std::wstring encoded;
+    bool enabled = false;
+    if ((ipc::JsonFindWide(json, "dock", encoded) && encoded.starts_with(L"d1;")) ||
+        ipc::JsonFindBool(json, "dock_enabled", enabled))
+        p.dock = DockPrefs{};
     p.ApplyJson(json);
     return p;
 }
@@ -914,8 +938,35 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     mode_grid.gap = a.OptInt(10);
     mode_grid.children = a.MakeChildrenV(mode_cards);
     mode_grid.visible_binding = a.OptStr("state.enabled");
+    auto mode_radio = [&](std::string_view key, l10n::StringId label) {
+        auto control = a.MakeNode(PULSE_UI_MODEL_RADIO, key);
+        control.text = a.OptStr(SettingsLabel(label));
+        control.state = a.OptStr(key);
+        return control;
+    };
+    auto presets = a.MakeNode(PULSE_UI_MODEL_GRID, "desktop-presets");
+    presets.columns = a.OptInt(3);
+    presets.gap = a.OptInt(8);
+    presets.children = a.MakeChildren({
+        mode_radio("desktop_mode_only", l10n::StringId::DesktopModeOnly),
+        mode_radio("desktop_mode_dock", l10n::StringId::DesktopModeDock),
+        mode_radio("desktop_mode_full", l10n::StringId::DesktopModeFull),
+    });
+    auto custom = make_caption("desktop-mode-custom", SettingsLabel(l10n::StringId::DesktopModeCustom));
+    custom.visible_binding = a.OptStr("state.desktop_mode_custom");
+    auto experience = a.MakeNode(PULSE_UI_MODEL_STACK, "desktop-experience");
+    experience.gap = a.OptInt(6);
+    experience.visible_binding = a.OptStr("state.enabled");
+    experience.children = a.MakeChildren({
+        make_hstack("desktop-mode-heading", 12,
+                    {make_section("desktop-mode-label", SettingsLabel(l10n::StringId::DesktopModeLabel)), custom}),
+        make_caption("desktop-mode-hint", SettingsLabel(l10n::StringId::DesktopModeHint)),
+        presets,
+        make_caption("desktop-mode-details", SettingsLabel(l10n::StringId::DesktopModeDetails)),
+    });
     auto master_card = make_card("master-card", {
         make_hstack("master-row", 12, {make_icon("master", "desktop"), master_left, make_switch("master-sw", "enabled")}),
+        experience,
         mode_grid,
     });
 
@@ -1104,6 +1155,8 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     auto dock_card = make_card("dock-card", {
         srow("dock-en", "dock", "显示液态玻璃程序坞", "在桌面边缘停靠常用应用、运行窗口、回收站与系统状态区",
              {make_switch("dock-en-sw", "dock_enabled")}),
+        srow("stage-manager", "dock", SettingsLabel(l10n::StringId::DesktopStageManager), "",
+             {make_switch("stage-manager-sw", "stage_manager")}),
         dock_style_row,
         dock_pos_row,
         dock_display_row,
@@ -1396,6 +1449,12 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     a.AddState("opacity", "3");
     a.AddState("auto_sleep", "true");
     a.AddState("weather_city", "");
+    const auto desktop_mode = CurrentDesktopMode(prefs_);
+    a.AddState("desktop_mode_only", desktop_mode == DesktopMode::Only ? "true" : "false");
+    a.AddState("desktop_mode_dock", desktop_mode == DesktopMode::Dock ? "true" : "false");
+    a.AddState("desktop_mode_full", desktop_mode == DesktopMode::Full ? "true" : "false");
+    a.AddState("desktop_mode_custom", desktop_mode == DesktopMode::Custom ? "true" : "false");
+    a.AddState("stage_manager", prefs_.dock.stage_manager == 1 ? "true" : "false");
     a.AddState("dock_enabled", prefs_.dock.enabled ? "true" : "false");
     a.AddState("dock_pos", std::to_string(std::min<uint8_t>(prefs_.dock.position, 2)));
     a.AddState("dock_display", std::to_string(std::min<uint8_t>(prefs_.dock.display_mode, 3)));
@@ -1693,6 +1752,7 @@ void DesktopSettingsPage::PushStatesToUi() {
     // The slider has stops 0 %, 20 % ... 100 %.
     const std::string opacity_str = std::to_string((std::min<uint8_t>(prefs_.opacity_percent, 100) + 10) / 20);
     const std::string city_utf8 = ipc::WideToUtf8(prefs_.weather_city);
+    const auto desktop_mode = CurrentDesktopMode(prefs_);
     const std::string dock_pos_str = std::to_string(std::min<uint8_t>(prefs_.dock.position, 2));
     const std::string dock_display_str = std::to_string(std::min<uint8_t>(prefs_.dock.display_mode, 3));
     const std::string dock_screen_str = std::to_string(prefs_.dock.display_pick ? prefs_.dock.display_pick - 1 : 0);
@@ -1729,6 +1789,11 @@ void DesktopSettingsPage::PushStatesToUi() {
         {Sv("opacity"), Sv(opacity_str)},
         {Sv("auto_sleep"), Sv(prefs_.auto_sleep ? "true" : "false")},
         {Sv("weather_city"), Sv(city_utf8)},
+        {Sv("desktop_mode_only"), Sv(desktop_mode == DesktopMode::Only ? "true" : "false")},
+        {Sv("desktop_mode_dock"), Sv(desktop_mode == DesktopMode::Dock ? "true" : "false")},
+        {Sv("desktop_mode_full"), Sv(desktop_mode == DesktopMode::Full ? "true" : "false")},
+        {Sv("desktop_mode_custom"), Sv(desktop_mode == DesktopMode::Custom ? "true" : "false")},
+        {Sv("stage_manager"), Sv(prefs_.dock.stage_manager == 1 ? "true" : "false")},
         {Sv("dock_enabled"), Sv(prefs_.dock.enabled ? "true" : "false")},
         {Sv("dock_pos"), Sv(dock_pos_str)},
         {Sv("dock_display"), Sv(dock_display_str)},
@@ -2040,6 +2105,18 @@ void DesktopSettingsPage::HandleStateBatch(const PulseUiStateBatch& batch) {
             while (!city.empty() && city.back() == L' ') city.pop_back();
             while (!city.empty() && city.front() == L' ') city.erase(city.begin());
             if (city != next.weather_city) { next.weather_city = city; changed = true; }
+        } else if ((k == "desktop_mode_only" || k == "desktop_mode_dock" || k == "desktop_mode_full") && v == "true") {
+            if (!next.organize) host_command = "desktop-organize-on";
+            next.organize = true;
+            next.dock.enabled = k != "desktop_mode_only";
+            next.dock.hide_taskbar = k == "desktop_mode_full";
+            next.dock.stage_manager = k == "desktop_mode_full" ? 1 : 0;
+            sync_sliders = true;
+            changed = true;
+        } else if (k == "stage_manager" && (v == "true" || v == "false")) {
+            next.dock.stage_manager = v == "true" ? 1 : 0;
+            sync_sliders = true;
+            changed = true;
         } else if (k == "dock_enabled" && (v == "true" || v == "false")) {
             next.dock.enabled = (v == "true");
             sync_sliders = true;
@@ -2080,6 +2157,7 @@ void DesktopSettingsPage::HandleStateBatch(const PulseUiStateBatch& batch) {
             changed = true;
         } else if (k == "dock_taskbar" && (v == "true" || v == "false")) {
             next.dock.hide_taskbar = (v == "true");
+            sync_sliders = true;
             changed = true;
         } else if (k == "auto_sleep" && (v == "true" || v == "false")) {
             next.auto_sleep = (v == "true");

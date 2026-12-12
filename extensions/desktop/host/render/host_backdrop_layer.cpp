@@ -104,6 +104,7 @@ struct Card {
     bool has_material = false;
     winrt::Windows::UI::Color tint{};
     winrt::Windows::UI::Color luminosity{};
+    bool dock = false;
     bool operator==(const Card&) const = default;
 };
 struct MaterialSlot {
@@ -287,7 +288,22 @@ void HostBackdropLayer::Reset() noexcept {
 void HostBackdropLayer::BeginFrame() noexcept {
     if (impl_) { impl_->pending.clear(); impl_->recording = true; }
 }
-bool HostBackdropLayer::AddCard(const D2D1_RECT_F& rect, float radius, float scale, float opacity) noexcept {
+bool HostBackdropLayer::BeginDockFrame() noexcept {
+    if (!impl_) return false;
+    try {
+        impl_->pending.clear();
+        for (const auto& card : impl_->current) {
+            if (!card.dock) impl_->pending.push_back(card);
+        }
+        impl_->recording = true;
+        return true;
+    } catch (...) {
+        impl_->pending.clear();
+        return false;
+    }
+}
+
+bool HostBackdropLayer::AddCard(const D2D1_RECT_F& rect, float radius, float scale, float opacity, bool dock) noexcept {
     if (!impl_ || !impl_->recording) return false;
     const float s = (std::isfinite(scale) && scale > 0.01f) ? scale : 1.0f;
     const float l_px = std::round(rect.left * s);
@@ -301,7 +317,7 @@ bool HostBackdropLayer::AddCard(const D2D1_RECT_F& rect, float radius, float sca
     const float raw_rad_px = std::isfinite(radius) ? (radius * s) : 0.0f;
     const float rad_px = std::clamp(std::round(raw_rad_px * 2.0f) * 0.5f, 0.0f, max_rad_px);
     Card card{l_px, t_px, w_px, h_px, rad_px, opacity,
-              impl_->has_active_material, impl_->active_tint, impl_->active_luminosity};
+              impl_->has_active_material, impl_->active_tint, impl_->active_luminosity, dock};
     try {
         if (std::find(impl_->pending.begin(), impl_->pending.end(), card) == impl_->pending.end())
             impl_->pending.push_back(card);

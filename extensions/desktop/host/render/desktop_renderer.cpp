@@ -1173,6 +1173,7 @@ bool DesktopRenderer::InitializeForHwnd(HWND hwnd, uint32_t width, uint32_t heig
         Shutdown();
         return false;
     }
+    dock_icon_cache_.SetOwner(hwnd);
     if (hwnd && vsurf_) host_backdrop_.Initialize(hwnd);
     if (load_default_wallpaper) {
         backdrop_.LoadForScreen(d2d_dc_.Get(), BackdropWidth(), BackdropHeight());
@@ -1267,8 +1268,15 @@ void DesktopRenderer::InvalidateAll() noexcept {
     dirty_rects_.clear();
 }
 
+void DesktopRenderer::InvalidateDockMotion(const model::RectI& rc) noexcept {
+    const bool exclusively_dock = dirty_rects_.empty() || dock_motion_only_;
+    InvalidateRect(rc);
+    dock_motion_only_ = exclusively_dock && !full_dirty_ && !dirty_rects_.empty();
+}
+
 void DesktopRenderer::InvalidateRect(const model::RectI& rc) noexcept {
     if (full_dirty_ || rc.empty()) return;
+    dock_motion_only_ = false;
     RECT clamped{};
     clamped.left = std::clamp<LONG>(rc.x - 16, 0, static_cast<LONG>(width_));
     clamped.top = std::clamp<LONG>(rc.y - 16, 0, static_cast<LONG>(height_));
@@ -3258,6 +3266,10 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
         return false;
     }
 
+    metrics_.last_update_pixels = 0;
+    metrics_.last_scene_ms = 0.0;
+    metrics_.last_end_draw_ms = 0.0;
+    metrics_.last_commit_ms = 0.0;
     // Fast Glass-Only Path: live wallpaper frame or cursor specular light moved while icons & text are unchanged!
     // Performs ZERO `vsurf_->BeginDraw` and ZERO `DrawScene` text/icon work!
     if (!content_dirty && glass_dirty) {
@@ -3323,8 +3335,11 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
             }
         }
     }
+    bool dock_update = dock_motion_only_ && !dirty_rects_.empty() && !full_dirty_ && !animating_ &&
+                       interaction.dock_bar_hovered == last_dock_hover_ && interaction.dock_bar_reveal == 1.f;
     if (need_acrylic_full) {
-        host_backdrop_.BeginFrame();
+        if (dock_update) dock_update = host_backdrop_.BeginDockFrame();
+        if (!dock_update) host_backdrop_.BeginFrame();
     }
     tile_glass_.BeginFrame();
     LARGE_INTEGER t0{}, t1{};
@@ -3333,12 +3348,23 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
     const LONG w = static_cast<LONG>(width_), h = static_cast<LONG>(height_);
     // Native acrylic EndFrame replaces the complete card visual list. A clipped
     // foreground pass would otherwise remove every undrawn card's backdrop.
-    const bool full = full_dirty_ || animating_ || need_acrylic_full;
+    const bool full = full_dirty_ || animating_ || (need_acrylic_full && !dock_update);
     std::vector<RECT> occupied;
     std::vector<RECT> regions;
     if (full) {
         occupied = CoalesceToGrid(CollectOccupiedRects(state, group_views, tile_board_rect, live_data, interaction), w, h);
         regions = occupied;
+    } else if (dock_update) {
+        // All samples are successive positions of one bar. A single update
+        // avoids both grid expansion and multiple BeginDraw/Commit passes.
+        RECT update{};
+        for (const RECT& d : dirty_rects_) {
+            const auto px = DipRectToPx({d.left, d.top, d.right - d.left, d.bottom - d.top}, 2);
+            UnionRect(&update, &update, &px);
+        }
+        const RECT surface{0, 0, w, h};
+        RECT clipped{};
+        if (IntersectRect(&clipped, &update, &surface)) regions.push_back(clipped);
     } else {
         // Dirty rectangles arrive in scene DIPs.
         std::vector<RECT> px;
@@ -3373,13 +3399,20 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
         active_clip_dip_ = D2D1::RectF(r.left / s, r.top / s, r.right / s, r.bottom / s);
         d2d_dc_->PushAxisAlignedClip(active_clip_dip_, D2D1_ANTIALIAS_MODE_ALIASED);
         d2d_dc_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        LARGE_INTEGER scene_start{}, scene_end{}, draw_end{};
+        QueryPerformanceCounter(&scene_start);
         DrawScene(state, group_views, tile_board_rect, live_data, interaction);
+        QueryPerformanceCounter(&scene_end);
         active_clip_dip_ = D2D1::RectF(0.0f, 0.0f, 1e6f, 1e6f);
         d2d_dc_->PopAxisAlignedClip();
         d2d_dc_->SetTransform(D2D1::Matrix3x2F::Identity());
         hr = d2d_dc_->EndDraw();
         d2d_dc_->SetTarget(nullptr);
         vsurf_->EndDraw();
+        QueryPerformanceCounter(&draw_end);
+        metrics_.last_update_pixels += static_cast<uint64_t>(r.right - r.left) * (r.bottom - r.top);
+        metrics_.last_scene_ms += QpcDeltaMs(scene_start, scene_end);
+        metrics_.last_end_draw_ms += QpcDeltaMs(scene_end, draw_end);
         if (FAILED(hr)) break;
     }
     if (SUCCEEDED(hr) && full) {
@@ -3408,6 +3441,8 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
         host_backdrop_.EndFrame();
     }
     const bool acrylic_failed = had_native_acrylic && !host_backdrop_.Active();
+    LARGE_INTEGER submit{};
+    QueryPerformanceCounter(&submit);
     if (SUCCEEDED(hr)) hr = dcomp_device_->Commit();
 
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
@@ -3416,11 +3451,14 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
         InitializeForHwnd(saved_hwnd, saved_w, saved_h, true);
         return false;
     }
-    full_dirty_ = acrylic_failed;
+    if (SUCCEEDED(hr)) last_dock_hover_ = interaction.dock_bar_hovered;
+    dock_motion_only_ = false;
+    full_dirty_ = acrylic_failed || FAILED(hr);
     dirty_rects_.clear();
     metrics_.total_presents++;
     QueryPerformanceCounter(&t1);
     metrics_.last_draw_ms = QpcDeltaMs(t0, t1);
+    metrics_.last_commit_ms = QpcDeltaMs(submit, t1);
     return SUCCEEDED(hr);
 }
 
@@ -4554,7 +4592,7 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& raw_rect, float raw_ra
                host_backdrop_.SetMaterial(dark_mode, CardSurfaceProfile(dark_mode, opacity_percent).tint_opacity,
                    CardSurfaceProfile(dark_mode, opacity_percent).luminosity_opacity,
                    ColorToArgb(CardMaterialTint(dark_mode))) &&
-               host_backdrop_.AddCard(rect, radius, align_scale, background_opacity * fade)) {
+               host_backdrop_.AddCard(rect, radius, align_scale, background_opacity * fade, card_id == "dock:bar")) {
         // The OS supplies live behind-window blur in the lower WUC visual tree.
         // Tint/luminosity are part of the lower blend graph; no opaque foreground
         // wash. Noise, border and text remain in this sparse foreground surface.
@@ -4906,12 +4944,16 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
 
         if (view.total_item_count == 0) {
             const wchar_t* empty_msg = L"把文件拖到这里";
-            if (!group.filter_text.empty()) {
+            if (group.mapped_folder_loading) {
+                empty_msg = l10n::Get(l10n::StringId::PickerLoading).c_str();
+            } else if (group.mapped_folder_read_failed) {
+                empty_msg = l10n::Get(l10n::StringId::DesktopMappedReadFailed).c_str();
+            } else if (group.mapped_folder_missing) {
+                empty_msg = l10n::Get(l10n::StringId::DesktopMappedMoved).c_str();
+            } else if (!group.filter_text.empty()) {
                 empty_msg = l10n::Get(l10n::StringId::DesktopGroupFilterNoMatch).c_str();
             } else if (!group.mapped_folder_path.empty()) {
-                empty_msg = group.mapped_folder_missing
-                                ? L"映射的文件夹不存在或已移动 · 右键标题可重新选择"
-                                : L"文件夹为空 · 拖入文件将存入此目录";
+                empty_msg = L"文件夹为空 · 拖入文件将存入此目录";
             }
             DrawWidgetText(empty_msg, static_cast<UINT32>(std::wcslen(empty_msg)), fmt_empty_hint_.Get(),
                               D2D1::RectF(rc.left + 12.0f, hdr_bottom, rc.right - 12.0f, rc.bottom - 8.0f),

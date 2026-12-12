@@ -946,15 +946,7 @@ bool ReadRectField(const JsonValue& obj, std::string_view key, RectI& target) no
 
 } // namespace
 
-std::string SerializeModelStateJson(const DesktopModelState& state) {
-    std::string out;
-    out.reserve(4096);
-    JsonWriter w(out);
-
-    w.BeginObject();
-    w.Key("version");
-    w.WriteInt64(1);
-
+static void WriteDesktopPreferences(JsonWriter& w, const DesktopModelState& state) {
     // settings
     w.Key("settings");
     w.BeginObject();
@@ -1063,6 +1055,18 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
     w.Key("widgets"); w.WriteWideStringLiteral(EncodeWidgetPrefs(state.settings.widgets));
     w.EndObject();
 
+    w.Key("quick_access_hotkey"); w.WriteBool(state.quick_access_hotkey);
+    w.Key("projects");
+    w.BeginArray();
+    for (const auto& project : state.projects) {
+        w.Elem();
+        w.BeginObject();
+        w.Key("name"); w.WriteWideStringLiteral(project.name);
+        w.Key("paths"); w.WriteWideArray(project.paths);
+        w.EndObject();
+    }
+    w.EndArray();
+
     // monitors
     w.Key("monitors");
     w.BeginArray();
@@ -1078,13 +1082,45 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
     }
     w.EndArray();
 
+    w.Key("active_layout_profile"); w.WriteWideStringLiteral(state.active_layout_profile);
+    w.Key("layout_profiles"); w.BeginArray();
+    for (const auto& profile : state.layout_profiles) {
+        w.Elem(); w.BeginObject();
+        w.Key("name"); w.WriteWideStringLiteral(profile.name);
+        w.Key("snapshot"); w.WriteUtf8StringLiteral(profile.snapshot_json);
+        w.Key("display"); w.WriteWideStringLiteral(profile.monitor_key);
+        w.EndObject();
+    }
+    w.EndArray();
+}
+
+std::string SerializeModelStateJson(const DesktopModelState& state, bool layout_only) {
+    std::string out;
+    out.reserve(4096);
+    JsonWriter w(out);
+
+    w.BeginObject();
+    w.Key("version");
+    w.WriteInt64(1);
+
+    if (!layout_only) WriteDesktopPreferences(w, state);
+
     // items
     w.Key("items");
     w.BeginArray();
     for (const DesktopItem& it : state.items) {
+        // Mapped children are a live directory view. Persist only locally assigned metadata.
+        if (!it.mapped_owner_group_id.empty() && (layout_only || (it.tag_id.empty() && !it.tag_argb))) continue;
         w.Elem();
         w.BeginObject();
         w.Key("path"); w.WriteWideStringLiteral(it.path);
+        if (layout_only) {
+            w.Key("loose_pos"); w.WritePoint(it.loose_pos);
+            w.Key("pinned_group_id"); w.WriteUtf8StringLiteral(it.pinned_group_id);
+            w.Key("force_loose"); w.WriteBool(it.force_loose);
+            w.EndObject();
+            continue;
+        }
         w.Key("name"); w.WriteWideStringLiteral(it.name);
         w.Key("extension"); w.WriteWideStringLiteral(it.extension);
         w.Key("link_target"); w.WriteWideStringLiteral(it.link_target);
@@ -1143,6 +1179,9 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
         w.Key("extensions"); w.WriteWideArray(g.rule.extensions);
         w.Key("name_prefixes"); w.WriteWideArray(g.rule.name_prefixes);
         w.Key("name_contains"); w.WriteWideArray(g.rule.name_contains);
+        w.Key("name_suffixes"); w.WriteWideArray(g.rule.name_suffixes);
+        w.Key("name_excludes"); w.WriteWideArray(g.rule.name_excludes);
+        w.Key("priority"); w.WriteInt64(g.rule.priority);
         w.Key("tag_id"); w.WriteWideStringLiteral(g.rule.tag_id);
         w.Key("modified_within_days"); w.WriteInt64(g.rule.modified_within_days);
         w.Key("match_folders"); w.WriteBool(g.rule.match_folders);
@@ -1222,6 +1261,11 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
     }
     w.EndArray();
 
+    if (layout_only) {
+        w.EndObject();
+        out.push_back('\n');
+        return out;
+    }
     w.Key("widget_defaults_applied"); w.WriteBool(state.widget_defaults_applied);
     w.Key("todos");
     w.BeginArray();
@@ -1272,7 +1316,7 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
     return out;
 }
 
-bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_state) {
+bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_state, bool layout_only) {
     JsonParser parser(utf8);
     JsonValue root{};
     if (!parser.ParseDocument(root) || root.kind != JsonValue::Kind::Object) {
@@ -1285,7 +1329,30 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
         }
     }
 
+    if (layout_only && (!root.Find("version") || !root.Find("items") || !root.Find("groups") ||
+        !root.Find("tiles") || root.Find("settings") || root.Find("monitors") || root.Find("projects") ||
+        root.Find("layout_profiles") || root.Find("active_layout_profile") || root.Find("todos") ||
+        root.Find("quick_access_hotkey") || root.Find("widget_defaults_applied") || root.Find("video_wallpaper"))) return false;
+
     DesktopModelState parsed{};
+    if (const auto* profiles = root.Find("layout_profiles"); profiles && profiles->kind == JsonValue::Kind::Array) {
+        ReadWideField(root, "active_layout_profile", parsed.active_layout_profile);
+        for (const auto& entry : profiles->array_vals) {
+            if (parsed.layout_profiles.size() == 12) break;
+            LayoutProfile profile;
+            if (!ReadWideField(entry, "name", profile.name) || profile.name.empty() || profile.name.size() > 40 ||
+                !ReadUtf8Field(entry, "snapshot", profile.snapshot_json) || profile.snapshot_json.empty() ||
+                !ReadWideField(entry, "display", profile.monitor_key)) continue;
+            if (profile.name.find_first_not_of(L" \t\r\n\u3000") == std::wstring::npos ||
+                std::any_of(parsed.layout_profiles.begin(), parsed.layout_profiles.end(), [&](const auto& saved) {
+                    return _wcsicmp(saved.name.c_str(), profile.name.c_str()) == 0;
+                })) continue;
+            parsed.layout_profiles.push_back(std::move(profile));
+        }
+        if (std::none_of(parsed.layout_profiles.begin(), parsed.layout_profiles.end(), [&](const auto& saved) {
+                return saved.name == parsed.active_layout_profile;
+            })) parsed.active_layout_profile.clear();
+    }
 
     if (const JsonValue* s = root.Find("settings")) {
         if (s->kind != JsonValue::Kind::Object) {
@@ -1509,6 +1576,16 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
         parsed.settings.glass_live_rate = static_cast<uint8_t>(std::min<uint32_t>(rate_tmp, 2u));
     }
 
+    if (root.Find("quick_access_hotkey") && !ReadBoolField(root, "quick_access_hotkey", parsed.quick_access_hotkey))
+        return false;
+    if (const auto* projects = root.Find("projects"); projects && projects->kind == JsonValue::Kind::Array) {
+        for (const auto& entry : projects->array_vals) {
+            DesktopProject project;
+            if (!ReadWideField(entry, "name", project.name) || project.name.empty() ||
+                !ReadWideArrayField(entry, "paths", project.paths)) continue;
+            parsed.projects.push_back(std::move(project));
+        }
+    }
     if (const JsonValue* mons = root.Find("monitors")) {
         if (mons->kind != JsonValue::Kind::Array) {
             return false;
@@ -1616,6 +1693,9 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
                 if (!ReadWideArrayField(*rv, "extensions", g.rule.extensions) ||
                     !ReadWideArrayField(*rv, "name_prefixes", g.rule.name_prefixes) ||
                     !ReadWideArrayField(*rv, "name_contains", g.rule.name_contains) ||
+                    !ReadWideArrayField(*rv, "name_suffixes", g.rule.name_suffixes) ||
+                    !ReadWideArrayField(*rv, "name_excludes", g.rule.name_excludes) ||
+                    !ReadInt32Field(*rv, "priority", g.rule.priority) ||
                     !ReadWideField(*rv, "tag_id", g.rule.tag_id) ||
                     !ReadInt32Field(*rv, "modified_within_days", g.rule.modified_within_days) ||
                     !ReadBoolField(*rv, "match_folders", g.rule.match_folders) ||
@@ -1623,6 +1703,7 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
                     !ReadBoolField(*rv, "fallback_catch_all", g.rule.fallback_catch_all)) {
                     return false;
                 }
+                g.rule.priority = std::clamp(g.rule.priority, 0, kMaxGroupRulePriority);
             }
 
             parsed.groups.push_back(std::move(g));

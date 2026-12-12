@@ -475,19 +475,19 @@ void EnumerateUninstallHive(HKEY root, REGSAM extra_sam,
 } // namespace
 
 std::wstring FormatRuleSummary(const GroupRule& rule) {
+    std::vector<std::wstring> parts;
     if (rule.fallback_catch_all) {
         if (rule.match_folders && !rule.match_files) {
-            return L"其他文件夹";
+            parts.push_back(L"其他文件夹");
+        } else {
+            parts.push_back(L"其他桌面文件");
         }
-        return L"其他桌面文件";
     }
 
     constexpr std::array<std::wstring_view, 12> kImageExts{{
         L".png", L".jpg", L".jpeg", L".webp", L".gif", L".bmp",
         L".svg", L".avif", L".ico", L".tif", L".tiff", L".heic"
     }};
-
-    std::vector<std::wstring> parts;
 
     if (!rule.extensions.empty()) {
         bool all_images = true;
@@ -546,7 +546,7 @@ std::wstring FormatRuleSummary(const GroupRule& rule) {
                 parts.push_back(std::move(joined));
             }
         }
-    } else if (rule.match_folders && !rule.match_files) {
+    } else if (!rule.fallback_catch_all && rule.match_folders && !rule.match_files) {
         parts.push_back(L"文件夹");
     }
 
@@ -566,6 +566,13 @@ std::wstring FormatRuleSummary(const GroupRule& rule) {
         parts.push_back(std::move(c));
     }
 
+    if (!rule.name_suffixes.empty()) {
+        parts.push_back(L"*" + rule.name_suffixes.front() + (rule.name_suffixes.size() > 1 ? L"…" : L""));
+    }
+    if (!rule.name_excludes.empty()) {
+        parts.push_back(L"−*" + rule.name_excludes.front() + (rule.name_excludes.size() > 1 ? L"*…" : L"*"));
+    }
+
     if (!rule.tag_id.empty()) {
         parts.push_back(L"标签 " + rule.tag_id);
     }
@@ -577,6 +584,7 @@ std::wstring FormatRuleSummary(const GroupRule& rule) {
     if (parts.empty()) {
         return L"手动归入";
     }
+    if (rule.priority > 0) parts.push_back(L"↑" + std::to_wstring(rule.priority));
 
     std::wstring summary;
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -663,6 +671,9 @@ bool ItemMatchesRule(const DesktopItem& item, const GroupRule& rule, int64_t now
         !rule.extensions.empty() ||
         !rule.name_prefixes.empty() ||
         !rule.name_contains.empty() ||
+        !rule.name_suffixes.empty() ||
+        std::any_of(rule.name_excludes.begin(), rule.name_excludes.end(),
+                    [](const auto& value) { return !value.empty(); }) ||
         !rule.tag_id.empty() ||
         rule.modified_within_days > 0;
 
@@ -725,56 +736,119 @@ bool ItemMatchesRule(const DesktopItem& item, const GroupRule& rule, int64_t now
         }
     }
 
+    if (!rule.name_suffixes.empty()) {
+        const auto ends_with = [](std::wstring_view name, std::wstring_view suffix) {
+            return !suffix.empty() && name.size() >= suffix.size() &&
+                   EqualsIgnoreCase(name.substr(name.size() - suffix.size()), suffix);
+        };
+        const auto stem = ExtractStem(item);
+        if (std::none_of(rule.name_suffixes.begin(), rule.name_suffixes.end(), [&](const auto& suffix) {
+                return ends_with(item.name, suffix) || ends_with(stem, suffix);
+            })) return false;
+    }
+    for (const auto& exclude : rule.name_excludes) {
+        if (ContainsIgnoreCase(item.name, exclude)) return false;
+    }
     return true;
 }
 
-std::optional<size_t> ClassifyItemToGroup(const DesktopItem& item,
-                                          std::span<const DesktopGroup> groups,
-                                          int64_t now_unix_ms) {
-    if (item.hidden_by_mapped_group) {
-        return std::nullopt;
-    }
+namespace {
+
+bool RulePrecedes(const GroupRule& a, size_t ai, const GroupRule& b, size_t bi) noexcept {
+    if (a.fallback_catch_all != b.fallback_catch_all) return !a.fallback_catch_all;
+    if (a.priority != b.priority) return a.priority > b.priority;
+    return ai < bi;
+}
+
+struct Assignment {
+    std::optional<size_t> group;
+    bool manual = false;
+};
+
+// The preview resolves the best alternative without copying the groups or their manual orders.
+// Only automatic rules may be skipped. A pin to the edited card remains authoritative.
+Assignment ResolveAssignment(const DesktopItem& item, std::span<const DesktopGroup> groups,
+                             int64_t now_unix_ms, std::optional<size_t> skip_rule = {}) {
+    if (item.hidden_by_mapped_group) return {};
 
     if (!item.mapped_owner_group_id.empty()) {
         for (size_t i = 0; i < groups.size(); ++i) {
             if (!groups[i].mapped_folder_path.empty() &&
                 groups[i].id == item.mapped_owner_group_id) {
-                return i;
+                return {i};
             }
         }
-        return std::nullopt;
+        return {};
     }
 
     if (item.force_loose || item.in_apps_tile) {
-        return std::nullopt;  // loose, or in the 应用 tile
+        return {std::nullopt, true};
     }
 
     if (!item.pinned_group_id.empty()) {
         for (size_t i = 0; i < groups.size(); ++i) {
             if (groups[i].mapped_folder_path.empty() &&
                 groups[i].id == item.pinned_group_id) {
-                return i;
+                return {i, true};
             }
         }
     }
 
+    std::optional<size_t> best;
     for (size_t i = 0; i < groups.size(); ++i) {
-        if (groups[i].mapped_folder_path.empty() &&
-            !groups[i].rule.fallback_catch_all &&
-            ItemMatchesRule(item, groups[i].rule, now_unix_ms)) {
-            return i;
-        }
+        if (skip_rule == i || !groups[i].mapped_folder_path.empty()) continue;
+        const auto& rule = groups[i].rule;
+        if (best && !RulePrecedes(rule, i, groups[*best].rule, *best)) continue;
+        if (!ItemMatchesRule(item, rule, now_unix_ms)) continue;
+        best = i;
+        if (!rule.fallback_catch_all && rule.priority == kMaxGroupRulePriority) break;
     }
+    return {best};
+}
 
-    for (size_t i = 0; i < groups.size(); ++i) {
-        if (groups[i].mapped_folder_path.empty() &&
-            groups[i].rule.fallback_catch_all &&
-            ItemMatchesRule(item, groups[i].rule, now_unix_ms)) {
-            return i;
+} // namespace
+
+std::optional<size_t> ClassifyItemToGroup(const DesktopItem& item,
+                                          std::span<const DesktopGroup> groups,
+                                          int64_t now_unix_ms) {
+    return ResolveAssignment(item, groups, now_unix_ms).group;
+}
+
+GroupRulePreview PreviewGroupRule(const DesktopModelState& state, size_t group_index,
+                                  const GroupRule& proposed, int64_t now_unix_ms) {
+    GroupRulePreview preview;
+    const auto& groups = state.groups;
+    if (group_index >= groups.size() || !groups[group_index].mapped_folder_path.empty()) return preview;
+    const auto& target = groups[group_index];
+    for (size_t i = 0; i < state.items.size(); ++i) {
+        const auto& item = state.items[i];
+        if (item.hidden_by_mapped_group || !item.mapped_owner_group_id.empty() || item.in_apps_tile) continue;
+        const bool matches = ItemMatchesRule(item, proposed, now_unix_ms);
+        if (!matches && item.pinned_group_id != target.id &&
+            !ItemMatchesRule(item, target.rule, now_unix_ms)) continue;
+        const auto other = ResolveAssignment(item, groups, now_unix_ms, group_index);
+        GroupRulePreviewItem row{i, other.group, std::nullopt, other.manual};
+        if (other.manual) {
+            if (!matches && other.group != group_index) continue;
+            ++preview.manual;
+        } else {
+            const auto wins = [&](const GroupRule& rule) {
+                return !other.group || RulePrecedes(rule, group_index, groups[*other.group].rule, *other.group);
+            };
+            if (matches && wins(proposed)) row.destination = group_index;
+            if (matches && other.group &&
+                proposed.fallback_catch_all == groups[*other.group].rule.fallback_catch_all) {
+                row.conflict = other.group;
+                ++preview.conflicts;
+            }
+            // Include departures, even when the proposed rule no longer matches the file.
+            if (row.destination != group_index && !row.conflict &&
+                (!wins(target.rule) || !ItemMatchesRule(item, target.rule, now_unix_ms))) continue;
         }
+        if (row.destination == group_index) ++preview.assigned;
+        preview.items.push_back(row);
     }
-
-    return std::nullopt;
+    return preview;
 }
 
 int CompareVersionStrings(std::wstring_view a, std::wstring_view b) noexcept {

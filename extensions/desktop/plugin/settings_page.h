@@ -54,7 +54,7 @@ struct DesktopPrefs {
     bool restore_on_exit = true;   // 关闭或卸载时恢复 Windows 桌面
     std::wstring weather_city;     // 天气小组件的城市（Open-Meteo 地理编码）
     WidgetPrefs widgets;           // 小组件 options (ipc/widget_prefs.h)
-    DockPrefs dock;                // 程序坞 Dock options (ipc/widget_prefs.h)
+    DockPrefs dock{.enabled = false, .hide_taskbar = false, .stage_manager = 0};
 
     bool operator==(const DesktopPrefs&) const noexcept = default;
     void ApplyGlassPreset(uint8_t preset) noexcept;

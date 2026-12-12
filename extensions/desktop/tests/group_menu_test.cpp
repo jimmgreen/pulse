@@ -1,3 +1,4 @@
+#include "host/render/liquid_dock_bar.h"
 #include "host/overlays/desktop_overlays.h"
 #include <cstdio>
 #include <set>
@@ -46,6 +47,41 @@ struct DesktopGroupMenuTestPeer {
             }
         }
         check(found_liquid && mat_checked == 1, "group material submenu exposes and checks mat-liquid");
+        auto has = [&](std::string_view id, bool checked = false) {
+            for (const auto& row : overlay.menu_rows_) {
+                if (row.command_id == id && !row.label.empty() && (!checked || row.checked)) return true;
+                for (const auto& child : row.submenu_rows)
+                    if (child.command_id == id && !child.label.empty() && (!checked || child.checked)) return true;
+            }
+            return false;
+        };
+        check(has("advanced-rule"), "advanced rules accessible from a normal group");
+        overlay.menu_spec_ = {};
+        auto& spec = overlay.menu_spec_;
+        spec.target_kind = ContextMenuTargetKind::BlankDesktop;
+        spec.layout_names = {L"Office", L"Home"};
+        spec.project_names = {L"Design"};
+        spec.quick_access_hotkey = true;
+        spec.active_profile = L"Home";
+        spec.remember_layout = true;
+        overlay.BuildMenuRows({});
+        check(has("profile-save") && has("profile-switch:1", true) && has("profile-remember", true) &&
+              has("profile-update") && has("profile-delete"), "active layout and monitor binding are visible");
+        check(has("look-clean") && has("look-glass") && has("look-soft", true), "appearance presets and active acrylic");
+        check(has("quick-open") && has("quick-toggle", true) && has("quick-project:0"), "desktop shortcut and named project");
+        spec.target_kind = ContextMenuTargetKind::DockBar;
+        spec.dock_item_index = -1;
+        overlay.BuildMenuRows({});
+        check(has("quick-project:0"), "project can also be opened from the dock background");
+        model::BeautifySettings present;
+        present.active_scene = model::DesktopScene::Present;
+        overlay.BuildMenuRows(present);
+        check(!has("quick-project:0") && !has("quick-open"), "presenting conceals project names and quick access");
+        spec.dock_item_index = 0;
+        spec.dock_item_kind = static_cast<uint8_t>(render::DockBarItemKind::App);
+        spec.dock_item_window_count = 15;
+        overlay.BuildMenuRows({});
+        check(has("dock-all-windows"), "all-windows action is available on a crowded running app");
         std::printf("Group menu: %d cases, %d failures\n",count,failed);
         return failed ? 1 : 0;
     }

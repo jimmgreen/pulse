@@ -29,6 +29,7 @@ struct DockPreviewLayout {
     std::vector<RECT> thumbs;     // where the live thumbnail goes, aspect kept, centred in its box
     std::vector<RECT> titles;     // the title line (after a small app icon)
     std::vector<RECT> closes;     // the × button
+    RECT all_windows{};           // opens the searchable list when some windows do not fit
     size_t shown = 0;             // windows that fit (the first `shown` of the list)
 };
 
@@ -49,6 +50,7 @@ class DockPreviewHover {
 public:
     enum class Action : uint8_t { None, Show, Close };
     static constexpr uint64_t kEnterMs = 180;   // rest this long on an icon before the preview opens
+    static constexpr uint64_t kSwitchMs = 64;   // skip transient icons crossed during an open preview
     static constexpr uint64_t kLeaveMs = 320;   // grace to travel between the icon and the preview
 
     Action Update(std::wstring_view target, bool over_preview, uint64_t now, bool revealed = true);
@@ -102,6 +104,9 @@ public:
     void SetActivateHandler(WindowFn fn);   // a thumbnail was clicked
     void SetCloseHandler(WindowFn fn);      // its × (or a middle click) asks the window to close
     bool Show(const DockWindowPreviewRequest& request);
+    // Explicit user action only. Unlike a hover preview, this focuses a native title search field.
+    bool ShowPicker(const DockWindowPreviewRequest& request);
+    bool IsPickerOpen() const noexcept;
     void Close() noexcept;
     bool IsOpen() const noexcept;
     bool IsOpenFor(std::wstring_view key) const noexcept;

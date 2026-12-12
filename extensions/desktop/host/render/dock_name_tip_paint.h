@@ -7,12 +7,21 @@
 
 namespace pulse::desktop::render {
 
+inline constexpr float kDockTipHeight = 24.f;
+inline float DockNameTipWidth(float text_w, float canvas_w) noexcept {
+    return std::clamp(text_w + 22.f, 44.f, std::clamp(canvas_w - 16.f, 44.f, 220.f));
+}
+
+inline float DockNameTipNotch(float offset, float span, uint8_t position) noexcept {
+    const float inset = position ? 7.f : kDockTipHeight * 0.48f + 4.f;
+    return std::clamp(offset, inset, span - inset);
+}
+
 // The desktop image export and the live hit-transparent popup share the exact bubble outline.
 inline D2D1_RECT_F DockNameTipBody(float cx, float cy, float size, float canvas_w, float canvas_h,
                                    uint8_t dock_position, float text_w) noexcept {
-    const float pad_x = 11.0f;
-    const float tip_w = std::clamp(text_w + pad_x * 2.0f, 44.0f, 220.0f);
-    const float tip_h = 24.0f;
+    const float tip_w = DockNameTipWidth(text_w, canvas_w);
+    const float tip_h = kDockTipHeight;
     float tip_left = 0.0f, tip_top = 0.0f, tip_right = 0.0f, tip_bottom = 0.0f;
     if (dock_position == 1) {
         // Left Dock: tooltip pops cleanly to the right of the hovered icon
@@ -61,17 +70,17 @@ inline void PaintDockNameTipBody(ID2D1Factory* factory, ID2D1RenderTarget* dc, I
             if (SUCCEEDED(tri->Open(&sk)) && sk) {
                 // The notch base sits 3 DIP inside the capsule so the union has no hairline gap.
                 if (dock_position == 1) {
-                    const float ay = std::clamp(cy, tip_top + 7.0f, tip_bottom - 7.0f);
+                    const float ay = tip_top + DockNameTipNotch(cy - tip_top, tip_bottom - tip_top, dock_position);
                     sk->BeginFigure(D2D1::Point2F(tip_left + 3.0f, ay - 5.5f), D2D1_FIGURE_BEGIN_FILLED);
                     sk->AddLine(D2D1::Point2F(tip_left + 3.0f, ay + 5.5f));
                     sk->AddLine(D2D1::Point2F(tip_left - arrow_h, ay));
                 } else if (dock_position == 2) {
-                    const float ay = std::clamp(cy, tip_top + 7.0f, tip_bottom - 7.0f);
+                    const float ay = tip_top + DockNameTipNotch(cy - tip_top, tip_bottom - tip_top, dock_position);
                     sk->BeginFigure(D2D1::Point2F(tip_right - 3.0f, ay - 5.5f), D2D1_FIGURE_BEGIN_FILLED);
                     sk->AddLine(D2D1::Point2F(tip_right - 3.0f, ay + 5.5f));
                     sk->AddLine(D2D1::Point2F(tip_right + arrow_h, ay));
                 } else {
-                    const float arrow_x = std::clamp(cx, tip_left + tip_rad + 4.0f, tip_right - tip_rad - 4.0f);
+                    const float arrow_x = tip_left + DockNameTipNotch(cx - tip_left, tip_right - tip_left, dock_position);
                     sk->BeginFigure(D2D1::Point2F(arrow_x - 5.5f, tip_bottom - 3.0f), D2D1_FIGURE_BEGIN_FILLED);
                     sk->AddLine(D2D1::Point2F(arrow_x + 5.5f, tip_bottom - 3.0f));
                     sk->AddLine(D2D1::Point2F(arrow_x, tip_bottom + arrow_h));

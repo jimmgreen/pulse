@@ -174,7 +174,7 @@ struct BeautifySettings {
     bool glass_blur_edge = true;
     uint8_t glass_live_rate = 1;      // 0=Static/15fps (PowerSave), 1=30fps (Standard), 2=60fps (Smooth)
     // macOS 26 Tahoe Liquid Glass Dock (replaces legacy Apps tile on desktop).
-    bool dock_enabled = false;        // enabled by default on live host; false in bare unit-test fixtures
+    bool dock_enabled = false;        // new desktops start with organization only
     uint8_t dock_icon_size = 48;      // 42 (Small), 48 (Medium), 56 (Large)
     bool dock_magnification = true;
     uint16_t dock_max_scale_x100 = 152; // 132 (Subtle), 152 (Classic), 178 (Bold)
@@ -232,6 +232,7 @@ inline DockPrefs ExtractDockPrefs(const BeautifySettings& s) noexcept {
     d.display_mode = std::min<uint8_t>(s.dock_display_mode, 3);
     d.win_numbers = s.dock_win_numbers;
     d.style = std::min<uint8_t>(s.dock_style, 1);
+    d.stage_manager = s.stage_manager ? 1 : 0;
     return d;
 }
 
@@ -248,6 +249,7 @@ inline void ApplyDockPrefs(const DockPrefs& d, BeautifySettings& s) noexcept {
     s.dock_display_mode = std::min<uint8_t>(d.display_mode, 3);
     s.dock_win_numbers = d.win_numbers;
     if (d.style <= 1) s.dock_style = d.style;
+    if (d.stage_manager <= 1) s.stage_manager = d.stage_manager == 1;
     if (s.dock_style == 1) s.dock_position = 0;   // 流转栏 runs along the bottom
 }
 
@@ -359,6 +361,8 @@ struct DesktopItem {
 // pinned_group_id of a shortcut dragged into the 应用 tile.
 inline constexpr char kAppsTileGroupId[] = "@apps";
 
+inline constexpr int32_t kMaxGroupRulePriority = 99;
+
 struct GroupRule {
     std::vector<std::wstring> extensions;      // lowercase dotted, e.g. {L".exe", L".msi"}
     std::vector<std::wstring> name_prefixes;   // case-insensitive prefixes, e.g. {L"screenshot", L"屏幕截图"}
@@ -368,6 +372,10 @@ struct GroupRule {
     bool match_folders = false;
     bool match_files = true;
     bool fallback_catch_all = false;           // "未归类" fallback group
+    std::vector<std::wstring> name_suffixes;   // matches either the full name or the stem
+    std::vector<std::wstring> name_excludes;   // any matching substring vetoes the rule
+    int32_t priority = 0;                      // higher wins within a tier, then original group order
+    bool operator==(const GroupRule&) const = default;
 };
 
 enum class GroupViewMode : uint8_t { Icons, LargeIcons, Tiles, Details };
@@ -379,6 +387,8 @@ struct DesktopGroup {
     std::wstring rule_summary;                 // e.g. L"最近 7 天改过的文档"
     std::wstring mapped_folder_path;           // optional synced directory (映射文件夹)
     bool mapped_folder_missing = false;        // transient: the mapped folder is gone (deleted / moved / offline)
+    bool mapped_folder_loading = false;
+    bool mapped_folder_read_failed = false;
     uint32_t accent_argb = 0;                  // 0 = inherit desktop accent
     CardMaterial material = CardMaterial::FollowHost;
     GroupSortBy sort_by = GroupSortBy::ModifiedTime;
@@ -581,6 +591,18 @@ struct MonitorWorkArea {
     bool primary = true;
 };
 
+struct DesktopProject {
+    std::wstring name;
+    std::vector<std::wstring> paths;
+    bool operator==(const DesktopProject&) const = default;
+};
+
+struct LayoutProfile {
+    std::wstring name;
+    std::string snapshot_json;
+    std::wstring monitor_key;
+};
+
 struct DesktopModelState {
     BeautifySettings settings;
     std::vector<MonitorWorkArea> monitors;
@@ -588,6 +610,10 @@ struct DesktopModelState {
     std::vector<DesktopGroup> groups;
     std::vector<DesktopTile> tiles;
     std::vector<TodoItem> todos;
+    std::vector<DesktopProject> projects;
+    bool quick_access_hotkey = true;
+    std::vector<LayoutProfile> layout_profiles;
+    std::wstring active_layout_profile;
     bool widget_defaults_applied = false;      // the one-time 最近使用/日历/天气 stack on boards saved before widgets
     video::VideoWallpaperPersistedState video_wallpaper;
 };
@@ -733,6 +759,20 @@ bool ItemMatchesRule(const DesktopItem& item, const GroupRule& rule, int64_t now
 std::optional<size_t> ClassifyItemToGroup(const DesktopItem& item,
                                           std::span<const DesktopGroup> groups,
                                           int64_t now_unix_ms);
+struct GroupRulePreviewItem {
+    size_t item_index = 0;
+    std::optional<size_t> destination;         // nullopt = loose on the desktop
+    std::optional<size_t> conflict;            // best competing rule within the same tier
+    bool manual_override = false;
+};
+struct GroupRulePreview {
+    size_t assigned = 0;
+    size_t conflicts = 0;
+    size_t manual = 0;
+    std::vector<GroupRulePreviewItem> items;
+};
+GroupRulePreview PreviewGroupRule(const DesktopModelState& state, size_t group_index,
+                                  const GroupRule& proposed, int64_t now_unix_ms);
 int CompareVersionStrings(std::wstring_view a, std::wstring_view b) noexcept;
 HealthReport AnalyzeDesktopHealth(std::span<const DesktopItem> items,
                                   std::span<const InstalledAppRecord> installed_apps,
@@ -782,7 +822,7 @@ bool DailyLayoutSnapshotDue(const std::vector<std::wstring>& file_names, const L
 // does not know keeps its place (or leaves a group that no longer exists). Returns how many files it placed.
 size_t ApplyLayoutSnapshot(const DesktopModelState& snapshot, DesktopModelState& state);
 
-std::string SerializeModelStateJson(const DesktopModelState& state);
-bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_state);
+std::string SerializeModelStateJson(const DesktopModelState& state, bool layout_only = false);
+bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_state, bool layout_only = false);
 
 } // namespace pulse::desktop::model

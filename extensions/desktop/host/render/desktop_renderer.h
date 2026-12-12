@@ -269,6 +269,11 @@ struct RenderMetrics {
     uint64_t glass_only_presents = 0;
     uint64_t idle_ticks_skipped = 0;
     double last_draw_ms = 0.0;
+    // Last virtual-surface update. Times are CPU wall times, not GPU completion.
+    uint64_t last_update_pixels = 0;
+    double last_scene_ms = 0.0;
+    double last_end_draw_ms = 0.0;
+    double last_commit_ms = 0.0;
 };
 
 // Shared 2x-oversampled 9-slice separable-Gaussian Windows 11 card shadow atlas.
@@ -310,6 +315,7 @@ public:
                         const DesktopInteractionState& interaction, const EdgeDockBackdrop& backdrop,
                         POINT origin_dip, UINT dpi, void* pixels, UINT w, UINT h);
     void ResetEdgeDock() noexcept;
+    bool ConsumeDockIcons() noexcept { return dock_icon_cache_.ConsumeReady(); }
     // Initializes hardware D3D11 + D2D1.1 composition swapchain without requiring an Explorer HWND.
     bool InitializeOffscreen(uint32_t width, uint32_t height);
 
@@ -326,6 +332,10 @@ public:
 
     void InvalidateAll() noexcept;
     void InvalidateRect(const model::RectI& rc) noexcept;
+    void InvalidateDockMotion(const model::RectI& rc) noexcept;
+    bool CanClipDockMotion(bool hover) const noexcept {
+        return vsurf_ && !full_dirty_ && last_dock_hover_ == hover;
+    }
     void InvalidateGlassOnly() noexcept { glass_only_dirty_ = true; }
     void SetAnimating(bool animating) noexcept { animating_ = animating; }
     bool IsAnimating() const noexcept { return animating_; }
@@ -684,6 +694,8 @@ private:
     bool using_dcomp_ = false;
     bool has_presented_full_frame_ = false;
     bool full_dirty_ = true;
+    bool dock_motion_only_ = false;
+    bool last_dock_hover_ = false;
     bool animating_ = false;
     bool glass_only_dirty_ = false;
     bool force_inline_glass_ = false;

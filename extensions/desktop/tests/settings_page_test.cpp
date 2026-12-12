@@ -334,12 +334,26 @@ int main(int argc, char** argv) {
     check(page.Open(&host, {}, {}) == PULSE_OK && h.state && h.get, "real settings controller starts asynchronous load");
     check(h.initial_ui_material == "1" && h.initial_ui_opacity == "3" &&
           page.Prefs().material == 1 && page.Prefs().opacity_percent == 60 &&
-          page.Prefs().dock.enabled,
-          "default appearance is Acrylic (1) at 60% opacity (slider stop 3) with Dock enabled");
+          !page.Prefs().dock.enabled && !page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 0 &&
+          h.all_states["desktop_mode_only"] == "true" && h.all_states["stage_manager"] == "false",
+          "default appearance is Acrylic (1) at 60% opacity, organizing without Dock, taskbar takeover or Stage");
     {
-        const auto fresh_empty = pulse::desktop::plugin::DesktopPrefs::FromJson("{}");
-        check(fresh_empty.material == 1 && fresh_empty.dock.enabled && fresh_empty.opacity_percent == 60,
-              "empty persisted JSON defaults to Acrylic (1) with Dock enabled");
+        using pulse::desktop::plugin::DesktopPrefs;
+        const auto fresh_empty = DesktopPrefs::FromJson("{}");
+        check(fresh_empty.material == 1 && !fresh_empty.dock.enabled && fresh_empty.opacity_percent == 60 &&
+              fresh_empty.organize && !fresh_empty.dock.hide_taskbar && fresh_empty.dock.stage_manager == 0,
+              "empty persisted JSON defaults to Acrylic (1) with only organization active");
+        const auto legacy = DesktopPrefs::FromJson(R"({"dock":"d1;1,1,2,0,56,0,178,0"})");
+        check(legacy.dock.enabled && legacy.dock.hide_taskbar && legacy.dock.stage_manager == 2 &&
+              legacy.dock.position == 1 && legacy.dock.icon_size == 56,
+              "an original 8-field d1 keeps its old taskbar choice and leaves Stage unspecified");
+        pulse::desktop::DockPrefs host_dock{};
+        host_dock.stage_manager = 1;
+        check(pulse::desktop::DecodeDockPrefs(pulse::desktop::EncodeDockPrefs(legacy.dock), host_dock) &&
+              host_dock.stage_manager == 1 && host_dock.position == 1 &&
+              pulse::desktop::DecodeDockPrefs(L"d1;1,0,0,1,48,1,152,1,0,0,0,1,0", host_dock) &&
+              host_dock.stage_manager == 1 && !host_dock.hide_taskbar,
+              "legacy 13-field d1 and re-encoded unknown Stage both preserve an existing host choice");
     }
     h.Select("4"); h.Load("{\"material\":3}", 5);
     check(page.Prefs().material == 4 && h.ui_material == "4" && h.expected_version == 5 && pulse::desktop::plugin::DesktopPrefs::FromJson(h.written).material == 4,
@@ -466,6 +480,43 @@ int main(int argc, char** argv) {
               "整理 + 小组件 switches back through desktop-view-organize");
         m.SelectKey("tiles", "false");
         check(!page.Prefs().tiles && sent.back() == "desktop-tiles-off", "显示小组件 is forwarded to the desktop");
+        m.SelectKey("dock_pos", "1");
+        m.SelectKey("dock_size", "2");
+        m.SelectKey("desktop_mode_dock", "true");
+        check(page.Prefs().dock.enabled && !page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 0 &&
+              m.all_states["desktop_mode_dock"] == "true" && m.all_states["dock_enabled"] == "true" &&
+              m.all_states["dock_taskbar"] == "false" && m.all_states["stage_manager"] == "false",
+              "With Dock leaves the taskbar visible and keeps Stage off");
+        m.SelectKey("desktop_mode_full", "true");
+        m.SelectKey("desktop_mode_dock", "false");
+        check(page.Prefs().dock.enabled && page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 1 &&
+              m.all_states["desktop_mode_full"] == "true" && m.all_states["desktop_mode_dock"] == "false" &&
+              m.all_states["stage_manager"] == "true" && m.all_states["dock_taskbar"] == "true",
+              "Full explicitly enables Dock, hides the taskbar and enables Stage, ignoring a radio deselection echo");
+        const auto full = pulse::desktop::plugin::DesktopPrefs::FromJson(page.Prefs().ToPersistedJson());
+        check(full.dock == page.Prefs().dock && !full.tiles && full.dock.position == 1 && full.dock.icon_size == 56,
+              "preset changes survive compact persistence without replacing Dock placement, size or widget settings");
+        m.SelectKey("stage_manager", "false");
+        check(page.Prefs().dock.enabled && page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 0 &&
+              m.all_states["desktop_mode_custom"] == "true" && m.all_states["desktop_mode_full"] == "false",
+              "independent Stage switch leaves a custom Dock and taskbar configuration intact");
+        m.SelectKey("desktop_mode_only", "true");
+        check(!page.Prefs().dock.enabled && !page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 0 &&
+              m.all_states["desktop_mode_only"] == "true" && m.all_states["desktop_mode_custom"] == "false" &&
+              !page.Prefs().tiles && page.Prefs().dock.position == 1,
+              "Organize only releases taskbar and Stage without resetting the user's other choices");
+        m.SelectKey("stage_manager", "true");
+        auto custom = page.Prefs();
+        custom.dock.hide_mode = 2;
+        check(page.ApplySyncFromHost(custom.ToJson()) && page.Prefs().dock == custom.dock &&
+              !page.Prefs().dock.enabled && page.Prefs().dock.stage_manager == 1 &&
+              m.all_states["desktop_mode_custom"] == "true" && m.all_states["stage_manager"] == "true",
+              "Stage can run without Dock, and a host sync does not reapply a preset");
+        m.SelectKey("view_mode_1", "true");
+        m.SelectKey("desktop_mode_only", "true");
+        check(page.Prefs().organize && m.all_states["view_mode_0"] == "true" &&
+              sent.back() == "desktop-organize-on" && page.Prefs().dock.stage_manager == 0,
+              "an explicit preset restores organization from the widgets-only view");
         page.Close();
     }
     {

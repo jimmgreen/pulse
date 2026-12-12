@@ -742,7 +742,7 @@ std::wstring TrimTrailingBackslashForWatch(std::wstring p) {
     return p;
 }
 
-void EnumerateSingleDirectoryInto(const std::wstring& raw_dir,
+DWORD EnumerateSingleDirectoryInto(const std::wstring& raw_dir,
                                   const std::string& owner_group_id,
                                   bool check_subfolder_empty,
                                   size_t max_items,
@@ -751,9 +751,10 @@ void EnumerateSingleDirectoryInto(const std::wstring& raw_dir,
                                   const std::unordered_map<std::wstring, model::PointI>* pos_by_path,
                                   const std::unordered_map<std::wstring, model::PointI>* pos_by_name,
                                   std::unordered_set<std::wstring>& seen_paths,
-                                  std::vector<model::DesktopItem>& items) {
+                                  std::vector<model::DesktopItem>& items,
+                                  const std::atomic_bool* cancelled = nullptr) {
     const std::wstring dir = TrimTrailingBackslashForWatch(raw_dir);
-    if (dir.empty()) return;
+    if (dir.empty()) return ERROR_INVALID_NAME;
 
     const std::wstring pattern = (dir.back() == L'\\' || dir.back() == L'/')
                                      ? (dir + L"*")
@@ -761,11 +762,19 @@ void EnumerateSingleDirectoryInto(const std::wstring& raw_dir,
     WIN32_FIND_DATAW wfd{};
     HANDLE hfind = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &wfd,
                                     FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-    if (hfind == INVALID_HANDLE_VALUE) return;
+    if (hfind == INVALID_HANDLE_VALUE) {
+        const DWORD code = GetLastError();
+        return code == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : code;
+    }
+    struct FindGuard {
+        HANDLE handle;
+        ~FindGuard() { FindClose(handle); }
+    } guard{hfind};
 
     const std::wstring prefix = (dir.back() == L'\\' || dir.back() == L'/') ? dir : (dir + L"\\");
     do {
-        if (items.size() >= max_items) break;
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) return ERROR_CANCELLED;
+        if (items.size() >= max_items) return ERROR_SUCCESS;
         if (wcscmp(wfd.cFileName, L".") == 0 || wcscmp(wfd.cFileName, L"..") == 0) continue;
         if ((wfd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0) continue;
         if (_wcsicmp(wfd.cFileName, L"desktop.ini") == 0) continue;
@@ -832,7 +841,8 @@ void EnumerateSingleDirectoryInto(const std::wstring& raw_dir,
         }
         items.push_back(std::move(item));
     } while (FindNextFileW(hfind, &wfd));
-    FindClose(hfind);
+    const DWORD code = GetLastError();
+    return code == ERROR_NO_MORE_FILES ? ERROR_SUCCESS : code;
 }
 
 } // namespace
@@ -873,26 +883,33 @@ std::vector<model::DesktopItem> EnumerateDesktopItems(const NativeIconSnapshot* 
 
 std::vector<model::DesktopItem> EnumerateDirectoryItems(const std::wstring& dir_path,
                                                         const std::string& owner_group_id,
-                                                        size_t max_items) {
+                                                        size_t max_items, DWORD* error,
+                                                        const std::atomic_bool* cancelled) {
+    if (error) *error = ERROR_SUCCESS;
     std::vector<model::DesktopItem> items;
     if (dir_path.empty() || max_items == 0) return items;
     const DWORD attrs = GetFileAttributesW(dir_path.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        if (error) *error = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_DIRECTORY;
         return items;
     }
 
-    RunInStaApartment([&]() -> HRESULT {
+    DWORD status = ERROR_SUCCESS;
+    const HRESULT hr = RunInStaApartment([&]() -> HRESULT {
         ComPtr<IShellLinkW> shell_link;
         ComPtr<IPersistFile> persist_file;
         if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shell_link)))) {
             shell_link.As(&persist_file);
         }
         std::unordered_set<std::wstring> seen_paths;
-        EnumerateSingleDirectoryInto(dir_path, owner_group_id, /*check_subfolder_empty=*/false,
+        status = EnumerateSingleDirectoryInto(dir_path, owner_group_id, /*check_subfolder_empty=*/false,
                                      max_items, shell_link.Get(), persist_file.Get(),
-                                     nullptr, nullptr, seen_paths, items);
+                                     nullptr, nullptr, seen_paths, items, cancelled);
         return S_OK;
     });
+    if (FAILED(hr)) status = ERROR_GEN_FAILURE;
+    if (status != ERROR_SUCCESS) items.clear();
+    if (error) *error = status;
     return items;
 }
 
@@ -961,31 +978,11 @@ DesktopFolderWatcher::~DesktopFolderWatcher() {
 
 bool DesktopFolderWatcher::Start(ChangeCallback on_changed, std::vector<std::wstring> extra_dirs) {
     Stop();
-    std::vector<std::wstring> dirs;
-    std::unordered_set<std::wstring> seen;
-    auto push_dir = [&](const std::wstring& raw) {
-        if (dirs.size() >= MAXIMUM_WAIT_OBJECTS - 1) return;
-        const std::wstring norm = TrimTrailingBackslashForWatch(raw);
-        if (norm.empty()) return;
-        const std::wstring key = ToLowerWide(norm);
-        if (!seen.insert(key).second) return;
-        const DWORD attrs = GetFileAttributesW(norm.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            dirs.push_back(norm);
-        }
-    };
-    push_dir(ResolveKnownFolder(FOLDERID_Desktop));
-    push_dir(ResolveKnownFolder(FOLDERID_PublicDesktop));
-    for (const auto& ed : extra_dirs) {
-        push_dir(ed);
-    }
-    if (dirs.empty()) return false;
-
     stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!stop_event_) return false;
     on_changed_ = std::move(on_changed);
     running_.store(true, std::memory_order_release);
-    thread_ = std::thread([this, d = std::move(dirs)]() mutable { WatchThreadMain(std::move(d)); });
+    thread_ = std::thread([this, d = std::move(extra_dirs)]() mutable { WatchThreadMain(std::move(d)); });
     return true;
 }
 
@@ -993,6 +990,7 @@ void DesktopFolderWatcher::Stop() noexcept {
     running_.store(false, std::memory_order_release);
     if (stop_event_) SetEvent(stop_event_);
     if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) {
+        CancelSynchronousIo(thread_.native_handle());
         thread_.join();
     }
     if (stop_event_) {
@@ -1001,7 +999,24 @@ void DesktopFolderWatcher::Stop() noexcept {
     }
 }
 
-void DesktopFolderWatcher::WatchThreadMain(std::vector<std::wstring> dirs) {
+void DesktopFolderWatcher::WatchThreadMain(std::vector<std::wstring> extra_dirs) {
+    std::vector<std::wstring> dirs;
+    std::unordered_set<std::wstring> seen;
+    auto push_dir = [&](const std::wstring& raw) {
+        if (dirs.size() >= MAXIMUM_WAIT_OBJECTS - 1) return;
+        const std::wstring norm = TrimTrailingBackslashForWatch(raw);
+        if (norm.empty()) return;
+        const std::wstring key = ToLowerWide(norm);
+        if (!seen.insert(key).second) return;
+        dirs.push_back(norm);
+    };
+    push_dir(ResolveKnownFolder(FOLDERID_Desktop));
+    push_dir(ResolveKnownFolder(FOLDERID_PublicDesktop));
+    for (const auto& ed : extra_dirs) {
+        push_dir(ed);
+    }
+
+
     struct WatchSlot {
         HANDLE dir = INVALID_HANDLE_VALUE;
         HANDLE event = nullptr;
@@ -1038,6 +1053,7 @@ void DesktopFolderWatcher::WatchThreadMain(std::vector<std::wstring> dirs) {
         }
     }
 
+    std::vector<std::wstring> pending;
     bool pending_debounce = false;
     ULONGLONG debounce_deadline = 0;
 
@@ -1054,10 +1070,11 @@ void DesktopFolderWatcher::WatchThreadMain(std::vector<std::wstring> dirs) {
             pending_debounce = false;
             if (on_changed_ && running_.load(std::memory_order_acquire)) {
                 try {
-                    on_changed_();
+                    on_changed_(pending);
                 } catch (...) {
                 }
             }
+            pending.clear();
             continue;
         }
         if (waited > WAIT_OBJECT_0 && waited < WAIT_OBJECT_0 + wait_handles.size()) {
@@ -1073,8 +1090,11 @@ void DesktopFolderWatcher::WatchThreadMain(std::vector<std::wstring> dirs) {
                     s.armed = ReadDirectoryChangesW(s.dir, s.buffer, sizeof(s.buffer), FALSE,
                                                     kFilter, &unused, &s.ov, nullptr) ||
                               GetLastError() == ERROR_IO_PENDING;
+                    const auto& changed = dirs[static_cast<size_t>(&s - slots.data())];
+                    if (std::find(pending.begin(), pending.end(), changed) == pending.end()) pending.push_back(changed);
+                    if (!s.armed) std::erase(wait_handles, signaled);
+                    if (!pending_debounce) debounce_deadline = GetTickCount64() + 120;
                     pending_debounce = true;
-                    debounce_deadline = GetTickCount64() + 120;
                 }
             }
         } else {
@@ -1085,6 +1105,10 @@ void DesktopFolderWatcher::WatchThreadMain(std::vector<std::wstring> dirs) {
     for (auto& s : slots) {
         if (s.dir != INVALID_HANDLE_VALUE) {
             CancelIoEx(s.dir, nullptr);
+            if (s.armed) {
+                DWORD bytes = 0;
+                GetOverlappedResult(s.dir, &s.ov, &bytes, TRUE);
+            }
             CloseHandle(s.dir);
         }
         if (s.event) CloseHandle(s.event);

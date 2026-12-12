@@ -8,6 +8,176 @@
 namespace {
 struct DesktopPersistenceHostTestPeer {
 
+    static int RenderDesktopFlow(const std::filesystem::path& output) {
+        if (output.empty() || !output.is_absolute()) return 2;
+        DesktopHostSession host({}, 0);
+        auto& state = host.state_;
+        auto& live = host.live_data_;
+        auto& gfx = host.renderer_;
+        constexpr model::RectI wa{0, 0, 1100, 670};
+        if (!gfx.InitializeOffscreen(wa.w, wa.h)) return 2;
+        gfx.Backdrop().SetUseVectorIconsOnly(true);
+        state.monitors = {{L"demo", wa, wa, 96, true}};
+        state.settings.tiles_enabled = false;
+        state.settings.dock_enabled = true;
+        state.settings.dock_style = 1;
+        state.settings.dock_system_area = true;
+        state.settings.dock_hide_taskbar = false;
+        state.settings.dock_icon_size = 44;
+        state.settings.wallpaper_preset = model::WallpaperPreset::Bloom;
+        state.groups = model::MakeDefaultGroups(wa);
+        if (state.groups.empty()) return 1;
+        if (state.groups.size() > 2) state.groups.resize(2);
+        for (size_t i = 0; i < state.groups.size(); ++i) {
+            auto& g = state.groups[i];
+            g.x = 48 + static_cast<int>(i) * 502;
+            g.y = 54;
+            g.title = i ? L"Design" : L"Documents";
+            for (int j = 1; j <= 5; ++j) {
+                model::DesktopItem file;
+                file.name = (i ? L"Cover " : L"Brief ") + std::to_wstring(j) + (i ? L".png" : L".docx");
+                file.path = L"C:\\Example\\" + file.name;
+                file.extension = i ? L".png" : L".docx";
+                file.pinned_group_id = g.id;
+                state.items.push_back(std::move(file));
+            }
+        }
+        int failed = 0;
+        for (auto look : {"look-clean", "look-soft", "look-glass"}) {
+            state.settings.dark_mode = std::string_view(look) != "look-soft";
+            host.ExecuteContextMenuCommand(look, {});
+            gfx.ReloadWallpaper(model::WallpaperPreset::Bloom, state.settings.dark_mode);
+            host.RecomputeLayout();
+            live.dock = {};
+            live.dock.BuildDemoItems(true);
+            live.dock.BuildDemoSystemSnapshot(false, true);
+            const auto demo = live.dock.items;
+            if (demo.size() < 4) return 1;
+            for (size_t i = 0; i < 40; ++i) {
+                auto it = demo[i % 4];
+                it.key = L"sample-" + std::to_wstring(i);
+                live.dock.items.push_back(std::move(it));
+            }
+            live.dock.ComputeGeometry(wa, state.settings, -1, 0, 0);
+            std::vector<render::LiquidDockBarState::FlowPill> pills(15);
+            for (size_t i = 0; i < pills.size(); ++i) {
+                pills[i].title = L"Quarterly report " + std::to_wstring(i + 1);
+                pills[i].hwnd = reinterpret_cast<HWND>(0x100 + i);
+            }
+            pills[1].focused = true;
+            live.dock.OpenFlowPills(live.dock.items[2].key, std::move(pills), 1000);
+            for (int tick = 1000; tick <= 2000; tick += 16)
+                live.dock.ComputeGeometry(wa, state.settings, live.dock.items[2].rest_cx, 1, tick);
+            if (live.dock.flow_pills.size() != 6) return 1;
+            const auto last = live.dock.flow_pills.back().rect;
+            const bool hit = live.dock.flow_pills.back().overflow == 10 &&
+                live.dock.flow_pills_clip.right > live.dock.flow_pills_clip.left &&
+                live.dock.HitTestFlowPill((last.left + last.right) * .5f, (last.top + last.bottom) * .5f) == 5;
+            render::DesktopInteractionState inter{};
+            inter.dock_now_ms = 2000;
+            inter.force_opaque_wallpaper = true;
+            inter.dock_bar_hovered = true;
+            const auto png = output / (std::string(look) + ".png");
+            // Verify actual composited pixels, not just hit boxes. Both frames use the same
+            // positions, wallpaper and time, with only the window captions removed in the reference.
+            std::vector<uint8_t> before;
+            auto without = live.dock.flow_pills;
+            for (auto& pill : live.dock.flow_pills) pill.title.clear();
+            const bool have_reference = gfx.RenderCompositeMapped(state, host.group_views_, host.tile_board_rect_, live,
+                inter, {}, [&](const uint8_t* data, uint32_t pitch, uint32_t, uint32_t height) {
+                    before.assign(data, data + static_cast<size_t>(pitch) * height);
+                    return true;
+                });
+            live.dock.flow_pills = std::move(without);
+            size_t readable = 0;
+            const bool compared = have_reference && gfx.RenderCompositeMapped(state, host.group_views_, host.tile_board_rect_,
+                live, inter, {}, [&](const uint8_t* data, uint32_t pitch, uint32_t width, uint32_t height) {
+                    if (before.size() != static_cast<size_t>(pitch) * height) return false;
+                    for (const auto& pill : live.dock.flow_pills) {
+                        int changed = 0;
+                        const auto& r = pill.rect;
+                        for (int y = std::max(0, static_cast<int>(r.top)); y < std::min(static_cast<int>(height), static_cast<int>(r.bottom)); ++y) {
+                            for (int x = std::max(0, static_cast<int>(r.left)); x < std::min(static_cast<int>(width), static_cast<int>(r.right)); ++x) {
+                                const size_t i = static_cast<size_t>(y) * pitch + x * 4;
+                                if (std::abs(int(data[i+1]) - int(before[i+1])) > 28) ++changed;
+                            }
+                        }
+                        if (changed >= 12) ++readable;
+                    }
+                    return true;
+                });
+            const bool png_ok = gfx.RenderCompositePng(png.wstring(), state, host.group_views_, host.tile_board_rect_, live, inter);
+            const bool ok = png_ok && hit && compared && readable == 6 && live.dock.HasAppOverflow() && live.dock.flow_pills.size() == 6;
+            std::printf("captions visible=%zu/6\n", readable);
+            std::printf("[%s] %s, pages=%d, overflow row=%d\n", ok ? "PASS" : "FAIL", look,
+                        static_cast<int>(live.dock.app_page_count), live.dock.flow_pills_above);
+            failed += !ok;
+        }
+        gfx.Shutdown();
+        return failed ? 1 : 0;
+    }
+
+    static int DesktopFlow() {
+        DesktopHostSession host({}, 0);
+        host.test_model_input_.clear();
+        host.LoadOrInitModel();
+        auto& state = host.state_;
+        bool ok = true;
+        const auto check = [&](bool pass, const char* label) {
+            std::printf("[%s] %s\n", pass ? "PASS" : "FAIL", label);
+            ok &= pass;
+        };
+        check(!state.settings.dock_enabled && !state.settings.dock_hide_taskbar && !state.settings.stage_manager,
+              "first use preserves the Windows taskbar without stage or dock");
+        state.monitors = {{L"display", {0, 0, 1536, 864}, {0, 0, 1536, 824}, 120, true}};
+        state.groups.resize(1);
+        state.groups[0].id = "sample";
+        state.groups[0].title = L"Old";
+        state.projects = {{L"Files", {L"C:\\sample.txt"}}};
+        state.settings.dark_mode = true;
+        host.RecomputeLayout();
+        host.SaveNamedLayout(L"Work", false);
+        state.groups[0].title = L"Updated";
+        host.SaveNamedLayout(L"Other", false);
+        overlays::ContextMenuSpec spec{};
+        host.FillDesktopCommands(spec);
+        check(spec.project_names == std::vector<std::wstring>{L"Files"} && spec.layout_names.size() == 2 &&
+              spec.active_profile == L"Other", "menu built from live projects and layouts");
+        host.ExecuteContextMenuCommand("profile-switch:0", spec);
+        check(state.active_layout_profile == L"Work" && !state.groups.empty() && state.groups[0].title == L"Old" &&
+              state.projects.size() == 1 && state.settings.dark_mode, "live layout switch keeps projects and visual preferences");
+        spec = {};
+        host.FillDesktopCommands(spec);
+        host.ExecuteContextMenuCommand("profile-remember", spec);
+        check(pulse::desktop::IsLayoutRemembered(state, L"Work"), "remember the chosen display configuration");
+        host.ExecuteContextMenuCommand("look-glass", spec);
+        check(state.settings.default_material == model::CardMaterial::LiquidGlass &&
+              state.settings.card_opacity_percent == 72, "glass preset changes the material and opacity");
+        host.ExecuteContextMenuCommand("look-clean", spec);
+        check(state.settings.default_material == model::CardMaterial::Solid &&
+              state.settings.card_opacity_percent == 92, "minimal preset is available from the desktop context menu");
+        host.ExecuteContextMenuCommand("look-soft", spec);
+        check(state.settings.default_material == model::CardMaterial::Acrylic &&
+              state.settings.card_opacity_percent == 60 && state.settings.dark_mode, "soft preset retains the selected theme");
+        DesktopHostSession reopened({}, 0);
+        reopened.test_model_input_ = host.test_saved_model_;
+        reopened.LoadOrInitModel();
+        auto& loaded = reopened.state_;
+        loaded.monitors = state.monitors;
+        check(loaded.active_layout_profile == L"Work" && loaded.projects == state.projects &&
+              pulse::desktop::IsLayoutRemembered(loaded, L"Work"), "restart restores binding and project membership");
+        reopened.ExecuteContextMenuCommand("quick-project:0", spec);
+        check(IsWindowVisible(reopened.quick_access_.Window()) != FALSE, "project command opens a real quick panel");
+        reopened.quick_access_.Close();
+        loaded.settings.active_scene = model::DesktopScene::Present;
+        reopened.ExecuteContextMenuCommand("quick-project:0", spec);
+        check(!reopened.quick_access_.Window(), "presentation mode suppresses quick access even with an old menu command");
+        reopened.ExecuteContextMenuCommand("profile-delete", spec);
+        check(loaded.layout_profiles.size() == 1 && loaded.active_layout_profile.empty() &&
+              loaded.projects == state.projects, "deleting a layout never deletes project content");
+        return ok ? 0 : 1;
+    }
+
     static int DisplayFit() {
         DesktopHostSession host({}, 0);
         auto& state = host.state_;
@@ -198,7 +368,25 @@ struct DesktopPersistenceHostTestPeer {
 }
 int main(int argc, char** argv) {
     setvbuf(stdout,nullptr,_IONBF,0);
+    if (argc == 2 && std::string_view(argv[1]) == "--desktop-flow") {
+        const auto name = L"PulseDesktopFlowTest-" + std::to_wstring(GetCurrentProcessId());
+        HDESK original = GetThreadDesktop(GetCurrentThreadId());
+        HDESK desk = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        if (!desk || !SetThreadDesktop(desk)) return 2;
+        SetEnvironmentVariableW(L"PULSE_DESKTOP_HEADLESS_TEST", L"1");
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const int result = DesktopPersistenceHostTestPeer::DesktopFlow();
+        CoUninitialize();
+        SetThreadDesktop(original);
+        CloseDesktop(desk);
+        return result;
+    }
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    if (argc == 3 && std::string_view(argv[1]) == "--render-desktop-flow") {
+        const int code = DesktopPersistenceHostTestPeer::RenderDesktopFlow(argv[2]);
+        CoUninitialize();
+        return code;
+    }
     if (argc >= 2 && std::string_view(argv[1]) == "--display-fit-interaction") {
         const int result = DesktopPersistenceHostTestPeer::DisplayFitInteraction(argc == 3 ? std::filesystem::path(argv[2]).wstring() : L"");
         CoUninitialize();

@@ -84,7 +84,8 @@ std::vector<model::DesktopItem> EnumerateDesktopItems(const NativeIconSnapshot* 
 std::vector<model::DesktopItem> EnumerateDirectoryItems(
     const std::wstring& dir_path,
     const std::string& owner_group_id,
-    size_t max_items = 500);
+    size_t max_items = SIZE_MAX,
+    DWORD* error = nullptr, const std::atomic_bool* cancelled = nullptr);
 
 struct MiniFolderItem {
     std::wstring path;
@@ -114,7 +115,7 @@ DriveSpaceStats QueryDriveSpaceStats(const std::wstring& root_path) noexcept;
 // Watches FOLDERID_Desktop and FOLDERID_PublicDesktop asynchronously via ReadDirectoryChangesW.
 class DesktopFolderWatcher {
 public:
-    using ChangeCallback = std::function<void()>;
+    using ChangeCallback = std::function<void(const std::vector<std::wstring>&)>;
 
     DesktopFolderWatcher() = default;
     ~DesktopFolderWatcher();
