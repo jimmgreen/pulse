@@ -7,6 +7,7 @@
 #include <ole2.h>
 #include "../picker_inprocess/picker_ui_api_v2.h"
 #include "picker_interaction_test_api.h"
+#include "picker_test_snapshot.h"
 #include "picker_jump_ui_test_api.h"
 #include "picker_places_test_api.h"
 #include "picker_view_switch_test_api.h"
@@ -54,6 +55,12 @@ void Click(HWND window, POINT p) {
 }
 POINT Center(RECT r) {return {(r.left+r.right)/2,(r.top+r.bottom)/2};}
 bool Capture(HWND window,const std::filesystem::path& path) {
+    // The state assertion precedes capture; let the checkmark transition finish.
+    std::this_thread::sleep_for(250ms);
+    return pulse::bench::CapturePickerSnapshot(window, path);
+}
+// Fluent menus still consume an in-process path pointer, not a picker atom.
+bool CaptureMenu(HWND window,const std::filesystem::path& path) {
     // The state assertion precedes capture; let the checkmark transition finish.
     std::this_thread::sleep_for(250ms);
     const auto text=path.wstring();
@@ -748,7 +755,28 @@ int wmain(int argc,wchar_t** argv) {
     std::vector<std::wstring> labels={L"A",L"B",L"C",L"D",L"E",L"F",L"G",L"H"};std::vector<PulsePickerUiV2Control> controls;
     for(unsigned i=0;i<labels.size();++i){PulsePickerUiV2Control c{};c.size=sizeof(c);c.kind=PULSE_PICKER_UI_V2_CONTROL_CHECK;c.id=100+i;c.state=3;c.label=Text(labels[i]);controls.push_back(c);}
     config.controls=controls.data();config.control_count=static_cast<uint32_t>(controls.size());
+    // Five or more non-property controls use the full panel. Keep the eight
+    // short labels here, and exercise compact overflow separately below.
+    if (run_case(L"options")) Run(api, session, config, [&](HWND window, HWND sender, State& state) {
+        pulse::ui::PickerJumpUiTest q;
+        pulse::ui::PickerInteractionTest layout;
+        if (!Wait([&] { return Geometry(window, sender, q) && q.ready &&
+                Send(window, pulse::ui::kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&layout)) &&
+                layout.footer.top > 0; }, state.done)) return false;
+        Check(!q.option_count && q.more.right <= q.more.left, "eight checks use the full panel");
+        Check(Capture(window, output / L"options-panel.png"), "capture eight visible option labels");
+        const int dpi = static_cast<int>(GetDpiForWindow(window));
+        Click(window, {MulDiv(24, dpi, 96), layout.footer.top - MulDiv(23, dpi, 96)});
+        return Wait([&] { return state.checks == 1 && state.last_control == 100; }, state.done);
+    }, "first full-panel checkbox toggles and cancels cleanly");
+    const std::wstring compact_labels[] = {L"Keep original modification date", L"Include all linked resources",
+                                           L"Preserve document properties", L"Include archived versions"};
+    config.control_count = static_cast<uint32_t>(std::size(compact_labels));
+    for (uint32_t i = 0; i < config.control_count; ++i) controls[i].label = Text(compact_labels[i]);
     if(run_case(L"options")) Run(api,session,config,[&](HWND window,HWND sender,State& state){
+        const int dpi = static_cast<int>(GetDpiForWindow(window));
+        if (!SetWindowPos(window, nullptr, 0, 0, MulDiv(640, dpi, 96), MulDiv(640, dpi, 96),
+                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) return false;
         pulse::ui::PickerJumpUiTest q;const bool geometry=Wait([&]{return Geometry(window,sender,q)&&q.option_count && q.more.right>q.more.left;},state.done);
         std::printf("OPTIONS ready=%u count=%u first=%ld,%ld,%ld,%ld more=%ld,%ld,%ld,%ld\n",q.ready,q.option_count,q.options[0].left,q.options[0].top,q.options[0].right,q.options[0].bottom,q.more.left,q.more.top,q.more.right,q.more.bottom);
         Check(Capture(window,output/L"options-before.png"),"capture compact-options initial window");
@@ -763,6 +791,7 @@ int wmain(int argc,wchar_t** argv) {
         const auto expected=100+q.option_count;const auto before=state.checks.load();
         Click(window,Center(q.more));if(!Wait([]{return Menu()!=nullptr;},state.done))return false;
         Check(true,"more-options click opens actual menu");
+        Check(CaptureMenu(Menu(), output / L"options-more.png"), "capture actual overflow checkboxes");
         PostMessageW(Menu(),WM_KEYDOWN,VK_RETURN,0);
         if(!Wait([&]{return state.checks>before;},state.done))return false;
         std::printf("MORE expected=%u actual=%u\n",expected,state.last_control.load());
@@ -1964,7 +1993,7 @@ int wmain(int argc,wchar_t** argv) {
             Check(Capture(w,output/L"selection-sources.png"),"capture actual cross-directory selected sources");
             if(q.selection_more.right>q.selection_more.left){
                 Click(w,Center(q.selection_more));if(!Wait([]{return Menu()!=nullptr;},state.done))return false;
-                Check(Capture(Menu(),output/L"selection-more.png"),"capture actual overflow removal menu with source labels");
+                Check(CaptureMenu(Menu(),output/L"selection-more.png"),"capture actual overflow removal menu with source labels");
                 SendOnly(Menu(),WM_MOUSELEAVE);PostMessageW(Menu(),WM_KEYDOWN,VK_DOWN,0);PostMessageW(Menu(),WM_KEYDOWN,VK_RETURN,0);
             }else if(q.remove_count)Click(w,Center(q.remove_selection[0]));else return false;
             if(!Wait([&]{return Geometry(w,sender,q)&&q.footer_selection_count==1;},state.done))return false;
@@ -1999,7 +2028,7 @@ int wmain(int argc,wchar_t** argv) {
             Check(Capture(w,output/L"selection-tray-narrow.png"),"capture narrow footer with tray sources, More and Clear");
             Geometry(w,sender,q);Click(w,Center(q.selection_more));
             if(!Wait([]{return Menu()!=nullptr;},state.done))return false;
-            Check(Capture(Menu(),output/L"selection-more.png"),"capture actual overflow removal menu with tray sources");
+            Check(CaptureMenu(Menu(),output/L"selection-more.png"),"capture actual overflow removal menu with tray sources");
             SendOnly(Menu(),WM_MOUSELEAVE);PostMessageW(Menu(),WM_KEYDOWN,VK_DOWN,0);PostMessageW(Menu(),WM_KEYDOWN,VK_RETURN,0);
             if(!Wait([&]{return !Menu()&&Geometry(w,sender,q)&&q.footer_selection_count==7;},state.done))return false;
             Check(true,"overflow menu removes one selected path without truncating the other seven");
@@ -2071,7 +2100,7 @@ int wmain(int argc,wchar_t** argv) {
                     std::printf("DISPLAY_MENU_OPEN_DIAGNOSTIC hit=%d/%d activate=%d pressed=%d rect=%ld,%ld,%ld,%ld own_foreground=%d\n",q.last_down_hit,q.last_up_hit,q.last_activate,q.current_pressed,q.view_menu.left,q.view_menu.top,q.view_menu.right,q.view_menu.bottom,foreground_pid==GetCurrentProcessId());
                     return false;
                 }
-                Check(Capture(Menu(),output/L"display-view-menu.png"),"capture reused Fluent menu with display switches");
+                Check(CaptureMenu(Menu(),output/L"display-view-menu.png"),"capture reused Fluent menu with display switches");
                 // A real popup may open under the current pointer, so its initial
                 // hover is not guaranteed to be the first row. Reset only this
                 // owned menu through its internal message before navigating.

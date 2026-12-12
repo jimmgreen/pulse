@@ -4,6 +4,7 @@
 #include "../common/windows_compat.h"
 #include "../ui/folder_picker_dialog.h"
 #include "picker_interaction_test_api.h"
+#include "picker_test_snapshot.h"
 
 #include <commctrl.h>
 #include <imm.h>
@@ -461,10 +462,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     const auto snapshot = [&](const wchar_t* step) {
                         if (!snapshots) return;
                         const auto path = std::wstring(snapshot_base) + L"-" + tag + L"-" + step + L".png";
-                        SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(path.c_str()));
-                        Send(hwnd, WM_PAINT);
-                        RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
-                        check("check box visual capture exists", std::filesystem::exists(path));
+                        check("check box visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, path));
                     };
                     // Boxes sit on returnable rows only and each toggles the row it is drawn on.
                     const auto boxes_match_rows = [&] {
@@ -613,9 +611,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                         query.checkable_count == 0 && query.header_check.x < 0 && query.check_gutter_dip == 0.0f);
                     if (snapshots) {
                         const auto path = std::wstring(snapshot_base) + L"-open-folders-only.png";
-                        SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(path.c_str()));
-                        Send(hwnd, WM_PAINT);
-                        RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                        check("folder-only visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, path));
                     }
                     return PostMessageW(hwnd, WM_CLOSE, 0, 0) != FALSE;
                 });
@@ -761,12 +757,9 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     const int dpi = static_cast<int>(pulse::compat::WindowDpi(hwnd));
                     const bool sized = SetWindowPos(hwnd, nullptr, 0, 0, MulDiv(width, dpi, 96),
                         MulDiv(640, dpi, 96), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
-                    const bool prop = SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(snapshot.c_str())) != FALSE;
-                    const bool painted = Send(hwnd, WM_PAINT);
-                    RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
-                    const bool captured = std::filesystem::exists(snapshot) && std::filesystem::file_size(snapshot) > 0;
+                    const bool captured = pulse::bench::CapturePickerSnapshot(hwnd, snapshot);
                     const bool closed = Send(hwnd, WM_CLOSE);
-                    return sized && prop && painted && captured && closed;
+                    return sized && captured && closed;
                 });
                 check("mockup panel snapshot captured and cancelled without result or file writes",
                     outcome.driven && outcome.status == FilePickerStatus::Cancelled && outcome.result.paths.empty() &&
@@ -858,9 +851,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                 check("save native filename edit contains the initial text", initial_name);
                 wchar_t snapshot[32768]{};
                 if (GetEnvironmentVariableW(L"PULSE_PICKER_TEST_SNAPSHOT", snapshot, 32768)) {
-                    SetPropW(hwnd, L"Pulse.PickerTestSnapshot", snapshot);
-                    Send(hwnd, WM_PAINT);
-                    RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                    check("save panel visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, snapshot));
                     // The jump panel: Alt+D, then a typed name in the address row.
                     Send(hwnd, WM_SYSKEYDOWN, 'D');
                     struct Find { HWND edit = nullptr; } find;
@@ -876,9 +867,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     if (find.edit) {
                         SendMessageW(find.edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"bench"));
                         const std::wstring jump_shot = std::wstring(snapshot) + L".jump.png";
-                        SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(jump_shot.c_str()));
-                        Send(hwnd, WM_PAINT);
-                        RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                        check("jump panel visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, jump_shot));
                         SendMessageW(find.edit, WM_KEYDOWN, VK_ESCAPE, 0);
                     }
                 }
@@ -903,7 +892,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
             });
             check("declining overwrite keeps picker open and submits no path",
                 outcome.driven && outcome.status == FilePickerStatus::Cancelled && outcome.result.paths.empty());
-            outcome = Run(spec, [](HWND hwnd, const std::atomic<bool>& done) {
+            outcome = Run(spec, [&check](HWND hwnd, const std::atomic<bool>& done) {
                 if (!Send(GetDlgItem(hwnd, kFilenameId), WM_KEYDOWN, VK_RETURN)) return false;
                 HWND confirm = nullptr;
                 if (!Until([&] { confirm = OwnConfirmation(); return confirm != nullptr; }, done)) return false;
@@ -911,8 +900,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                 wchar_t snapshot[32768]{};
                 if (GetEnvironmentVariableW(L"PULSE_PICKER_TEST_SNAPSHOT", snapshot, 32768)) {
                     const std::wstring confirmation_snapshot = std::wstring(snapshot) + L".overwrite.png";
-                    SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(confirmation_snapshot.c_str()));
-                    Send(hwnd, WM_PAINT); RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                    check("overwrite panel visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, confirmation_snapshot));
                 }
                 return Send(confirm, WM_KEYDOWN, VK_LEFT) && Send(confirm, WM_KEYDOWN, VK_RETURN);
             });
