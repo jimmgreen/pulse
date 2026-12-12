@@ -29,11 +29,8 @@ struct ChangeSummary {
     bool has_deleted = false, incomplete = true;
     ChangeState state = ChangeState::Unavailable;
 };
-// Incremental summaries: the newest record of one file identity (volume
-// prefix + file ID, the same identity Key() builds as text).
+// The row owns the full identity. Only its index is needed for probing.
 struct ChangeIdentitySlot {
-    uint64_t file_id = 0;
-    uint32_t prefix = 0;
     uint32_t last = UINT32_MAX;  // UINT32_MAX: empty slot
 };
 struct ChangeResponse {
@@ -66,7 +63,7 @@ private:
     struct Journal {
         uint64_t start = 0, expiry = 0, tracking_since = 0, paused_at = 0, gap_end = 0, gap_until = 0;
         bool gap = false, loaded = false, seeded = false, dirty = false, active = false;
-        uint64_t saved = 0, revision = 0, cache_revision = UINT64_MAX, cache_since = 0, cache_expires = 0, cache_oldest = UINT64_MAX;
+        uint64_t last_summary_read = 0, revision = 0, cache_revision = UINT64_MAX, cache_since = 0, cache_expires = 0, cache_oldest = UINT64_MAX;
         std::unordered_map<std::wstring, ChangeSummary> summaries;
         std::vector<ChangeRecord> records;
         // Summaries built from a window where every event carries a file ID can
@@ -78,6 +75,10 @@ private:
         std::vector<ChangeIdentitySlot> identity_slots;
         std::vector<uint32_t> identity_prev;
         size_t identity_live = 0;
+        bool HasCachedRows() const {
+            return cache_records && cache_records <= records.size() &&
+                records.front().id == cache_first_id && records[cache_records - 1].id == cache_last_id;
+        }
         // Persistence: a complete base plus a log of later flushes. unsaved counts
         // the newest records not yet written; compact forces a full base rewrite.
         BaseIdentity base;

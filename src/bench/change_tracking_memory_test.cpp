@@ -45,6 +45,7 @@ struct ChangeTrackerTestAccess {
         j.loaded = true; j.active = true; j.expiry = now + 3600;
         j.records = records; j.dirty = true; ++j.revision;
     }
+    static auto& JournalOf(ChangeTracker& tracker) { return tracker.journals_.at(L"memory-test"); }
     static const auto& JournalOf(const ChangeTracker& tracker) { return tracker.journals_.at(L"memory-test"); }
     // Events arriving between flushes: appended in place, like Record().
     static void AppendRecords(ChangeTracker& tracker, const std::vector<ChangeRecord>& more) {
@@ -158,6 +159,111 @@ int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "--check";
     int failures = 0;
     auto check = [&](bool ok, const char* label) { std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label); failures += !ok; };
+    if (mode == "--idle-history") {
+        namespace fs = std::filesystem;
+        const auto root = fs::temp_directory_path() / (L"pulse-journal-idle-" + std::to_wstring(GetCurrentProcessId()));
+        if (!fs::create_directory(root)) return 2;
+        ChangeTracker tracker;
+        tracker.Open(root.wstring());
+        constexpr auto owner = L"memory-test";
+        const std::vector<std::wstring> dirs{L"C:\\work", L"C:\\work\\0"};
+        {
+            auto records = Fixture(now, false);
+            for (auto& r : records)
+                r.path = dirs[0] + L"\\" + std::to_wstring(r.id % 20000) + L"\\" + std::to_wstring(r.id) + L".txt";
+            ChangeTrackerTestAccess::Set(tracker, records, now);
+        }
+        auto& j = ChangeTrackerTestAccess::JournalOf(tracker);
+        j.tracking_since = now - 86400;
+        const auto sample = [&](const char* phase) {
+            PROCESS_MEMORY_COUNTERS_EX mem{};
+            if (!K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem), sizeof(mem)))
+                ++failures;
+            std::printf("phase=%s records=%zu slots=%zu dirs=%zu capacity=%zu heap=%zu private=%zu\n",
+                phase, j.records.size(), j.identity_slots.capacity(), j.summaries.size(),
+                j.records.capacity(), live_bytes.load(), mem.PrivateUsage);
+        };
+        const auto counts = [&](ChangeState state, uint32_t total, uint32_t first) {
+            const auto start = std::chrono::steady_clock::now();
+            const auto result = tracker.Summaries(owner, dirs);
+            std::printf("summary_us=%lld count=%u\n", std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - start).count(), total);
+            return result.state == state && result.summaries.size() == 2 &&
+                result.summaries[0].count == total && result.summaries[1].count == first;
+        };
+        check(counts(ChangeState::Available, 100000, 5), "full journal counts unique identities");
+        tracker.Flush();
+        sample("active");
+        const auto slots = j.identity_slots.data();
+        tracker.Lease(owner, false);
+        tracker.Flush();
+        check(j.identity_slots.data() == slots && j.cache_incremental, "a brief pause retains the warm rollup");
+        j.paused_at = now - 300;
+        tracker.Flush();
+        check(j.identity_slots.data() == slots && j.cache_incremental, "recent badge read survives a long pause");
+        j.last_summary_read = now - 300;
+        tracker.Flush();
+        sample("paused");
+        const auto no_index = [&] {
+            return !j.identity_slots.capacity() && !j.identity_prev.capacity() && !j.identity_live;
+        };
+        const auto bytes = j.identity_slots.capacity() * sizeof(ChangeIdentitySlot) +
+                           j.identity_prev.capacity() * sizeof(uint32_t);
+        check(j.records.size() == 100000 && bytes < 1024 * 1024,
+              "compact links use less than 1 MiB for 100000 distinct files");
+        check(counts(ChangeState::Unavailable, 100000, 5), "offline query returns the same badges");
+        tracker.Lease(owner, true);
+        check(counts(ChangeState::Gap, 100000, 5), "resume reports a gap and preserves counts");
+        check(j.identity_slots.data() == slots && j.cache_incremental && !j.summaries.empty(),
+              "unchanged badges preserve working links without a rebuild");
+        ChangeRecord next;
+        next.path = L"C:\\work\\1\\next.txt"; next.file_id = 100001;
+        tracker.Record(next);
+        check(counts(ChangeState::Gap, 100001, 5) && j.cache_incremental && j.identity_slots.data() == slots,
+              "first edit after a long pause updates the existing table");
+        j.expiry = j.last_summary_read = now - 300;
+        tracker.Flush();
+        const auto released = [&] { return no_index() && j.summaries.empty(); };
+        check(released(), "expired client also releases invalidated counts after count-limit pruning");
+        tracker.Lease(owner, true);
+        check(counts(ChangeState::Gap, 100000, 5), "resubscription rebuilds indexes");
+        for (size_t i = 0; i < 90000; ++i) j.records[i].time = now - 8 * 86400;
+        tracker.Flush();
+        sample("partial");
+        check(released() && j.records.capacity() < 20000, "large prune drops stale indexes and excess record storage");
+        check(counts(ChangeState::Gap, 10000, 1), "partial expiry preserves remaining identities");
+        for (auto& r : j.records) r.time = now - 8 * 86400;
+        tracker.Flush();
+        sample("expired");
+        check(!j.records.capacity() && released(), "full expiry releases allocated history");
+        check(counts(ChangeState::Gap, 0, 0), "expired badges are not reused");
+        next.path = L"C:\\work\\0\\new.txt"; next.file_id = 100002;
+        tracker.Record(next);
+        tracker.Flush();
+        check(counts(ChangeState::Gap, 1, 1), "new event after full expiry is counted exactly once");
+        ChangeTracker fallback;
+        next.id = 1; next.file_id = 0; next.time = now;
+        ChangeTrackerTestAccess::Set(fallback, {next}, now);
+        auto& offline = ChangeTrackerTestAccess::JournalOf(fallback);
+        offline.dirty = false;
+        (void)fallback.Summaries(owner, dirs);
+        offline.expiry = now - 300;
+        next.id = 2; next.path = L"C:\\work\\1\\second.txt";
+        ChangeTrackerTestAccess::AppendRecords(fallback, {next});
+        fallback.Flush();
+        check(!offline.summaries.empty(), "recently viewed ID-less summaries retain their grace period");
+        offline.last_summary_read = now - 300;
+        fallback.Flush();
+        check(offline.summaries.empty() && !offline.cache_expires, "inactive stale ID-less summaries are retired");
+        const auto again = fallback.Summaries(owner, dirs);
+        check(again.state == ChangeState::Unavailable && again.summaries.size() == 2 &&
+              again.summaries[0].count == 2 && again.summaries[1].count == 1,
+              "offline ID-less history remains readable after retirement");
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        check(!ec, "isolated idle history cleaned up");
+        return failures ? 1 : 0;
+    }
     if (mode == "--summary-append") {
         // A full history, then new events between flushes (badges poll every 2 s).
         ChangeTracker tracker;
@@ -266,6 +372,22 @@ int main(int argc, char** argv) {
     }
     check(true, "40 seeded histories / 160 rolling windows match legacy rollups");
     {
+        bool equal = true;
+        for (auto path : {L"c:/", L"//?/C:/folder", L"\\\\?\\uNc\\srv\\dir", L"//?/unc/server",
+                          L"\\\\?\\", L"relative", L"/:", L"中文", L"\\", L""}) {
+            ChangeRecord e;
+            e.path = path;
+            for (int i = 0; i < 2; ++i) {
+                const auto full = NormalizeChangePath(e.path);
+                const uint32_t expected = (full.empty() ? 0u : uint32_t(full[0])) |
+                    (full.size() > 1 ? uint32_t(full[1]) << 16 : 0u);
+                equal &= IdentityPrefix(e) == expected;
+                e.path.append(32000, L'长');
+            }
+        }
+        check(equal, "identity prefix matches full path normalization for short, extended, UNC and long paths");
+    }
+    {
         const std::vector<std::wstring> variants{
             L"C:\\Root\\Folder\\Item", L"c:/root/folder/renamed", L"\\\\?\\C:\\ROOT\\Other\\Item",
             L"C:\\Root\\Folder-neighbor\\Item", L"\\\\?\\UNC\\Server\\Share\\Folder\\Item",
@@ -310,7 +432,7 @@ int main(int argc, char** argv) {
         // Appends between flushes extend the cached rollups instead of a
         // rebuild; every step must equal the legacy rollup of the whole history.
         std::mt19937 rng(9137);
-        uint32_t steps = 0, mismatches = 0, refused = 0, aging = 0;
+        uint32_t steps = 0, mismatches = 0, refused = 0, aging = 0, resumed = 0;
         auto make = [&](uint64_t id, uint64_t clock) {
             ChangeRecord e; e.id = id; e.file_id = 1 + rng() % 40;
             e.time = clock - 60 - rng() % (6 * 86400);
@@ -337,6 +459,11 @@ int main(int argc, char** argv) {
             const uint64_t since = trial % 2 ? now - 3 * 86400 : 0;
             ChangeTracker tracker; ChangeTrackerTestAccess::Set(tracker, history, now);
             (void)tracker.Summaries(L"memory-test", {L"C:\\"}, since);
+            ChangeTracker cold; ChangeTrackerTestAccess::Set(cold, history, now);
+            (void)cold.Summaries(L"memory-test", {L"C:\\"}, since);
+            auto& cached = ChangeTrackerTestAccess::JournalOf(cold);
+            cached.dirty = false;  // In-memory history already represents a saved journal.
+            cached.expiry = cached.last_summary_read = now - 300;
             for (uint32_t round = 0; round < 30; ++round) {
                 // The clock moves up to 12 hours per round: about 7.5 days per
                 // trial, so most of the first history ages out on the way.
@@ -351,13 +478,20 @@ int main(int argc, char** argv) {
                     return e.time + kRetention >= before && e.time + kRetention < clock && e.time >= since;
                 });
                 if (!ChangeTrackerTestAccess::Extend(tracker, since, clock)) { ++refused; break; }
-                mismatches += !same(ChangeTrackerTestAccess::SummaryMap(tracker), Reference(history, since, clock));
+                const auto expected = Reference(history, since, clock);
+                mismatches += !same(ChangeTrackerTestAccess::SummaryMap(tracker), expected);
+                cold.Flush();
+                const bool reusable = cached.cache_incremental && cached.identity_prev.size() == cached.cache_records;
+                ChangeTrackerTestAccess::AppendRecords(cold, more);
+                resumed += reusable && ChangeTrackerTestAccess::Extend(cold, since, clock) &&
+                    same(ChangeTrackerTestAccess::SummaryMap(cold), expected);
                 ++steps;
             }
         }
         std::printf("incremental steps=%u aging_steps=%u refused=%u mismatches=%u\n", steps, aging, refused, mismatches);
         check(refused == 0 && mismatches == 0 && steps == 1200 && aging > 300,
             "1200 incremental appends and 7-day expiries match legacy rollups exactly");
+        check(resumed == 1200, "1200 idle maintenance cycles preserve every ancestor through edits and expirations");
         // Not exact incrementally: an ID-less event, a pruned front, a moved window.
         ChangeTracker tracker;
         std::vector<ChangeRecord> history;
