@@ -2010,7 +2010,6 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
         const Node& node = s.nodes[static_cast<size_t>(id)];
         return { s.pool.data() + node.off, node.len };
     };
-    bool prefix_overflow = false;
     // Posting tables are counted here and filled straight into a mapped view of
     // the output file below, so the heap never holds both id tables (about 35
     // ids per node) next to the flattened snapshot.
@@ -2037,8 +2036,8 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
         }
         return epoch;
     };
-    std::vector<uint32_t> counts1(kPrefixBuckets, 0);
-    std::vector<uint32_t> counts2(kPrefixBuckets, 0);
+    std::vector<uint32_t> prefix1_start(kPrefixBuckets + 1, 0);
+    std::vector<uint32_t> prefix2_start(kPrefixBuckets + 1, 0);
     wchar_t stack_buf[256];
     for (int32_t i = 0; i < static_cast<int32_t>(s.nodes.size()); ++i) {
         const std::wstring_view name = name_of(i);
@@ -2049,33 +2048,27 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
             const uint32_t b1 = static_cast<uint16_t>(folded[k]);
             if (seen1[b1] != ep) {
                 seen1[b1] = ep;
-                ++counts1[b1];
+                ++prefix1_start[b1 + 1];
             }
         }
         for (size_t k = 0; k + 1 < nlen; ++k) {
             const uint32_t b2 = (static_cast<uint32_t>(folded[k]) * 131u + folded[k + 1]) & 65535u;
             if (seen2[b2] != ep) {
                 seen2[b2] = ep;
-                ++counts2[b2];
+                ++prefix2_start[b2 + 1];
             }
         }
     }
-    auto build_starts = [&](const std::vector<uint32_t>& counts) {
-        std::vector<uint32_t> start(kPrefixBuckets + 1, 0);
+    auto build_starts = [](std::vector<uint32_t>& start) {
         uint64_t posting_count = 0;
-        for (uint32_t i = 0; i < kPrefixBuckets; ++i) {
-            posting_count += counts[i];
-            if (posting_count > UINT32_MAX) {
-                prefix_overflow = true;
-                return std::vector<uint32_t>{};
-            }
-            start[i + 1] = static_cast<uint32_t>(posting_count);
+        for (auto& count : start) {
+            posting_count += count;
+            if (posting_count > UINT32_MAX) return false;
+            count = static_cast<uint32_t>(posting_count);
         }
-        return start;
+        return true;
     };
-    const auto prefix1_start = build_starts(counts1);
-    const auto prefix2_start = prefix_overflow ? std::vector<uint32_t>{} : build_starts(counts2);
-    if (prefix_overflow) {
+    if (!build_starts(prefix1_start) || !build_starts(prefix2_start)) {
         CloseHandle(h);
         DeleteFileW(tmp.c_str());
         return IndexFailure("filename_write_prefix_limit_failed", ERROR_FILE_TOO_LARGE, path);
@@ -2121,7 +2114,7 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
     // A stable bucket pass by parent keeps ids ascending per parent. FlattenLocked
     // already emits siblings in (folded name, id) order, so normally only the
     // root group needs sorting; any other unordered group is sorted as before.
-    std::vector<int32_t> child_order(s.nodes.size());
+    std::vector<uint32_t> child_order(s.nodes.size());
     {
         const size_t count = s.nodes.size();
         auto group_of = [&](size_t id) {
@@ -2132,7 +2125,7 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
         for (size_t i = 0; i < count; ++i) ++group_end[group_of(i) + 1];
         for (size_t g = 1; g < group_end.size(); ++g) group_end[g] += group_end[g - 1];
         for (size_t i = 0; i < count; ++i)
-            child_order[group_end[group_of(i)]++] = static_cast<int32_t>(i);
+            child_order[group_end[group_of(i)]++] = static_cast<uint32_t>(i);
         auto sibling_less = [&](int32_t a, int32_t b) {
             const int c = CompareFolded(name_of(a), name_of(b));
             return c != 0 ? c < 0 : a < b;
@@ -2172,8 +2165,6 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
         HANDLE section = CreateFileMappingW(h, nullptr, PAGE_READWRITE, 0, 0, nullptr);
         ok = checked(section != nullptr);
         if (ok) {
-            std::vector<uint32_t> cursor1(prefix1_start.begin(), prefix1_start.end() - 1);
-            std::vector<uint32_t> cursor2(prefix2_start.begin(), prefix2_start.end() - 1);
             // Each view receives one batch of names. Already-written posting pages
             // then leave the writer's working set; the per-bucket cursors persist.
             // Keeping the scatter loop in one view avoids a map syscall per
@@ -2188,6 +2179,7 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
                 BYTE* at1 = view + (prefix1_position - view_begin);
                 BYTE* at2 = view + (hdr.prefix2_off - view_begin);
                 if (!first) {
+                    // The file now owns the starts. Reuse both tables as cursors.
                     memcpy(at1, prefix1_start.data(), prefix1_start.size() * sizeof(uint32_t));
                     memcpy(at2, prefix2_start.data(), prefix2_start.size() * sizeof(uint32_t));
                 }
@@ -2203,14 +2195,14 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
                         const uint32_t b1 = static_cast<uint16_t>(folded[k]);
                         if (seen1[b1] != ep) {
                             seen1[b1] = ep;
-                            ids1[cursor1[b1]++] = i;
+                            ids1[prefix1_start[b1]++] = i;
                         }
                     }
                     for (size_t k = 0; k + 1 < nlen; ++k) {
                         const uint32_t b2 = (static_cast<uint32_t>(folded[k]) * 131u + folded[k + 1]) & 65535u;
                         if (seen2[b2] != ep) {
                             seen2[b2] = ep;
-                            ids2[cursor2[b2]++] = i;
+                            ids2[prefix2_start[b2]++] = i;
                         }
                     }
                 }
@@ -2239,26 +2231,12 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
     }
     if (ok && !s.attrs.empty())
         ok = checked(WriteAll(h, s.attrs.data(), s.attrs.size() * sizeof(Attr)));
-    if (ok) {
-        LARGE_INTEGER pos{};
-        pos.QuadPart = static_cast<LONGLONG>(hdr.pool_off);
-        ok = checked(SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) != 0);
-    }
+    if (ok) ok = seek(hdr.pool_off);
     if (ok && !s.pool.empty())
         ok = checked(WriteAll(h, s.pool.data(), s.pool.size() * sizeof(wchar_t)));
-    auto write_order = [&](uint64_t position, const std::vector<int32_t>& order) {
-        if (!ok) return;
-        LARGE_INTEGER pos{};
-        pos.QuadPart = static_cast<LONGLONG>(position);
-        ok = checked(SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) != 0);
-        if (ok && !order.empty()) ok = checked(WriteAll(h, order.data(), order.size() * sizeof(int32_t)));
-    };
-    write_order(hdr.child_order_off, child_order);
-    if (ok) {
-        LARGE_INTEGER pos{};
-        pos.QuadPart = static_cast<LONGLONG>(hdr.vols_off);
-        ok = checked(SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) != 0);
-    }
+    if (ok && !child_order.empty())
+        ok = seek(hdr.child_order_off) && checked(WriteAll(h, child_order.data(), child_order.size() * sizeof(uint32_t)));
+    if (ok) ok = seek(hdr.vols_off);
     std::vector<DiskVol> dvols(vols.size());
     uint64_t frn_cur = hdr.frn_off;
     for (size_t i = 0; i < vols.size(); ++i) {
@@ -2281,22 +2259,30 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
     }
     if (ok && !dvols.empty())
         ok = checked(WriteAll(h, dvols.data(), dvols.size() * sizeof(DiskVol)));
+    if (ok) ok = seek(hdr.frn_off);
     if (ok) {
-        LARGE_INTEGER pos{};
-        pos.QuadPart = static_cast<LONGLONG>(hdr.frn_off);
-        ok = checked(SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) != 0);
-    }
-    if (ok) {
+        // Sorting an index into the original references preserves the writer's
+        // equal-FRN ordering without a second full-size DiskFrn array.
+        std::vector<DiskFrn> rows(static_cast<size_t>((std::min<uint64_t>)(frn_count, 8192)));
         for (const auto& v : vols) {
-            if (v.frn_build.empty()) continue;
-            std::vector<DiskFrn> rows(v.frn_build.size());
-            for (size_t i = 0; i < v.frn_build.size(); ++i) {
-                rows[i].frn = v.frn_build[i].first;
-                rows[i].idx = v.frn_build[i].second;
+            const auto& refs = v.frn_build;
+            const bool ordered = std::adjacent_find(refs.begin(), refs.end(),
+                [](const auto& a, const auto& b) { return a.first >= b.first; }) == refs.end();
+            if (!ordered) {
+                child_order.resize(refs.size());
+                std::iota(child_order.begin(), child_order.end(), 0u);
+                std::sort(child_order.begin(), child_order.end(),
+                    [&](uint32_t a, uint32_t b) { return refs[a].first < refs[b].first; });
             }
-            std::sort(rows.begin(), rows.end(),
-                      [](const DiskFrn& a, const DiskFrn& b) { return a.frn < b.frn; });
-            if (!checked(WriteAll(h, rows.data(), rows.size() * sizeof(DiskFrn)))) { ok = false; break; }
+            for (size_t first = 0; first < refs.size() && ok; first += rows.size()) {
+                const auto count = (std::min)(rows.size(), refs.size() - first);
+                for (size_t k = 0; k < count; ++k) {
+                    const auto& ref = refs[ordered ? first + k : child_order[first + k]];
+                    rows[k] = {ref.first, ref.second};
+                }
+                ok = checked(WriteAll(h, rows.data(), count * sizeof(DiskFrn)));
+            }
+            if (!ok) break;
         }
     }
     // Seeking beyond EOF does not extend the file when the final tables are
@@ -2538,21 +2524,15 @@ void Engine::PreserveOfflineVolumesLocked(const std::vector<VolumeInfo>& active,
                                           const IndexConfig& config) {
     const int32_t n = LiveCount();
     if (n <= 0) return;
-    std::vector<int32_t> remap(static_cast<size_t>(n), -1);
+    std::vector<int32_t> remap;
     for (const auto& old : vols_) {
         if (old.kind != VolumeKind::Removable || config.IsExcluded(old.volume_id)) continue;
         const bool online = std::any_of(active.begin(), active.end(), [&](const VolumeInfo& volume) {
             return SameVolumeEntry(volume, old.volume_id, old.backend, old.fs_tag, old.serial);
         });
         if (online || old.root_idx < 0) continue;
-        std::fill(remap.begin(), remap.end(), -1);
-        VolState kept = old;
-        kept.frn_base = nullptr;
-        kept.frn_base_n = 0;
-        kept.frn_new.clear();
-        kept.frn_new_tail.clear();
-        kept.frn_new_prev.clear();
-        kept.frn_build.clear();
+        remap.assign(static_cast<size_t>(n), -1);
+        VolState kept = old.CopyMetadata();
         kept.item_count = 0;
         for (int32_t i = 0; i < n; ++i) {
             if (IsTomb(i) || !IsUnderLocked(i, old.root_idx)) continue;
@@ -2623,10 +2603,12 @@ bool Engine::FlattenLocked(Store& out, std::vector<VolState>& vols_out) const {
         const uint32_t a = head[static_cast<size_t>(p)];
         const uint32_t b = head[static_cast<size_t>(p) + 1];
         if (b - a <= 1) continue;
-        std::sort(kids.begin() + a, kids.begin() + b, [&](int32_t x, int32_t y) {
+        const auto less = [&](int32_t x, int32_t y) {
             const int c = CompareFolded(name_of(x), name_of(y));
             return c != 0 ? c < 0 : x < y;
-        });
+        };
+        if (!std::is_sorted(kids.begin() + a, kids.begin() + b, less))
+            std::sort(kids.begin() + a, kids.begin() + b, less);
     }
 
     auto emit = [&](auto&& self, int32_t src) -> int32_t {
@@ -2687,8 +2669,10 @@ bool Engine::FlattenLocked(Store& out, std::vector<VolState>& vols_out) const {
             {"nodes", orphan_nodes}, {"roots", orphan_roots},
             {"first", static_cast<uint32_t>(first_orphan)}}, diagnostics::runtime::Level::Warning);
 
-    vols_out = vols_;
-    for (auto& v : vols_out) {
+    vols_out.clear();
+    vols_out.reserve(vols_.size());
+    for (const auto& source : vols_) {
+        auto& v = vols_out.emplace_back(source.CopyMetadata());
         if (v.root_idx >= 0 && v.root_idx < n && remap[static_cast<size_t>(v.root_idx)] >= 0) {
             v.root_idx = remap[static_cast<size_t>(v.root_idx)];
             v.first_idx = v.root_idx;
@@ -2696,17 +2680,15 @@ bool Engine::FlattenLocked(Store& out, std::vector<VolState>& vols_out) const {
             v.item_count = end > static_cast<uint32_t>(v.root_idx)
                 ? end - static_cast<uint32_t>(v.root_idx) : 0;
         }
-        const auto previous_build = std::move(v.frn_build);
-        v.frn_build.clear();
         auto for_each_live_frn = [&](auto visit) {
             auto take = [&](uint64_t frn, int32_t idx) {
                 if (idx >= 0 && idx < n && remap[static_cast<size_t>(idx)] >= 0)
                     visit(frn, remap[static_cast<size_t>(idx)]);
             };
-            for (uint32_t k = 0; k < v.frn_base_n; ++k)
-                take(v.frn_base[k].frn, v.frn_base[k].idx);
-            for (const auto& e : v.frn_new) take(e.frn, e.idx);
-            for (const auto& e : previous_build) take(e.first, e.second);
+            for (uint32_t k = 0; k < source.frn_base_n; ++k)
+                take(source.frn_base[k].frn, source.frn_base[k].idx);
+            for (const auto& e : source.frn_new) take(e.frn, e.idx);
+            for (const auto& e : source.frn_build) take(e.first, e.second);
         };
         // Avoid overlapping old/new vector buffers for a volume with millions
         // of file references. Removed nodes must not inflate the reservation.
@@ -2714,13 +2696,9 @@ bool Engine::FlattenLocked(Store& out, std::vector<VolState>& vols_out) const {
         for_each_live_frn([&](uint64_t, int32_t) { ++live_frns; });
         v.frn_build.reserve(live_frns);
         for_each_live_frn([&](uint64_t frn, int32_t dst) { v.frn_build.emplace_back(frn, dst); });
-        std::sort(v.frn_build.begin(), v.frn_build.end());
+        if (!std::is_sorted(v.frn_build.begin(), v.frn_build.end()))
+            std::sort(v.frn_build.begin(), v.frn_build.end());
         v.frn_build.erase(std::unique(v.frn_build.begin(), v.frn_build.end()), v.frn_build.end());
-        v.frn_base = nullptr;
-        v.frn_base_n = 0;
-        v.frn_new.clear();
-        v.frn_new_tail.clear();
-        v.frn_new_prev.clear();
     }
     return true;
 }
@@ -3164,6 +3142,7 @@ void Engine::MergeBase(bool force, const char* reason) {
     // Serialization is finished. Release the full snapshot before mapping the
     // next base or compacting a failed merge's overlay, not after memory sampling.
     snap = Store{};
+    vols.clear();
     bool committed = false;
     {
         std::unique_lock<std::shared_mutex> lock(mutex_);
@@ -4394,76 +4373,45 @@ bool Engine::RebuildVolume(const VolumeInfo& volume) {
     }
 
     const std::wstring target_id = NormalizeVolumeId(volume.id);
-    auto target_it = std::find_if(current_volumes.begin(), current_volumes.end(),
-        [&](const VolState& state) {
-            return NormalizeVolumeId(state.volume_id) == target_id;
-        });
-
-    Store replacement;
-    std::vector<VolState> healthy;
-    bool replacing_existing = false;
-    if (target_it != current_volumes.end()) {
-        replacing_existing = true;
-        const int32_t skip_first = target_it->first_idx;
-        const int32_t skip_last = skip_first + static_cast<int32_t>(target_it->item_count);
-        if (skip_first < 0 || skip_last <= skip_first ||
-            skip_last > static_cast<int32_t>(current.nodes.size())) return false;
-
-        replacement.pool.reserve(current.pool.size());
-        replacement.nodes.reserve(current.nodes.size() - static_cast<size_t>(skip_last - skip_first));
-        replacement.attrs.reserve(replacement.nodes.capacity());
-        std::vector<int32_t> remap(current.nodes.size(), -1);
-        std::vector<uint32_t> kept_before(current.nodes.size() + 1, 0);
-        for (size_t i = 0; i < current.nodes.size(); ++i)
-            kept_before[i + 1] = kept_before[i] +
-                (i >= static_cast<size_t>(skip_first) && i < static_cast<size_t>(skip_last) ? 0u : 1u);
-
-        for (int32_t i = 0; i < static_cast<int32_t>(current.nodes.size()); ++i) {
-            if (i >= skip_first && i < skip_last) continue;
-            const Node source = current.nodes[static_cast<size_t>(i)];
-            Node node = source;
-            node.parent = source.parent >= 0 ? remap[static_cast<size_t>(source.parent)] : -1;
-            const std::wstring_view name(current.pool.data() + source.off, source.len);
-            node.off = static_cast<uint32_t>(replacement.pool.size());
-            replacement.pool.insert(replacement.pool.end(), name.begin(), name.end());
-            if (source.unused > 0 && source.unused <= current.nodes.size())
-                node.unused = kept_before[source.unused];
-            else
-                node.unused = 0;
-            remap[static_cast<size_t>(i)] = static_cast<int32_t>(replacement.nodes.size());
-            replacement.nodes.push_back(node);
-            replacement.attrs.push_back(current.attrs[static_cast<size_t>(i)]);
+    const auto is_target = [&](const VolState& state) { return NormalizeVolumeId(state.volume_id) == target_id; };
+    const auto target_it = std::find_if(current_volumes.begin(), current_volumes.end(), is_target);
+    const bool replacing_existing = target_it != current_volumes.end();
+    if (replacing_existing) {
+        // FlattenLocked emits each root's nodes, attributes and names in one
+        // contiguous span. Removing it shifts every later ID by the same amount.
+        const int32_t first = target_it->first_idx;
+        const auto count = static_cast<int32_t>(current.nodes.size());
+        if (first < 0 || first >= count || !target_it->item_count ||
+            target_it->item_count > static_cast<uint64_t>(count - first)) return false;
+        const int32_t removed = static_cast<int32_t>(target_it->item_count);
+        const int32_t last = first + removed;
+        if (current.nodes[first].parent != -1 || current.nodes[first].unused != static_cast<uint32_t>(last))
+            return false;
+        const auto begin_char = current.nodes[first].off;
+        const auto end_char = last == count ? current.pool.size() : current.nodes[last].off;
+        if (begin_char > end_char || end_char > current.pool.size()) return false;
+        const auto removed_chars = static_cast<uint32_t>(end_char - begin_char);
+        current.pool.erase(current.pool.begin() + begin_char, current.pool.begin() + end_char);
+        current.nodes.erase(current.nodes.begin() + first, current.nodes.begin() + last);
+        current.attrs.erase(current.attrs.begin() + first, current.attrs.begin() + last);
+        for (size_t i = first; i < current.nodes.size(); ++i) {
+            auto& node = current.nodes[i];
+            if (node.parent >= first && node.parent < last) return false;
+            if (node.parent >= last) node.parent -= removed;
+            node.off -= removed_chars;
+            node.unused -= removed;
         }
-
-        healthy.reserve(current_volumes.size() - 1);
-        for (const auto& source : current_volumes) {
-            if (NormalizeVolumeId(source.volume_id) == target_id) continue;
-            VolState state = source;
-            if (state.root_idx < 0 || state.root_idx >= static_cast<int32_t>(remap.size()) ||
-                remap[static_cast<size_t>(state.root_idx)] < 0) return false;
-            state.root_idx = remap[static_cast<size_t>(state.root_idx)];
+        std::erase_if(current_volumes, is_target);
+        for (auto& state : current_volumes) {
+            if (state.root_idx < 0 || state.root_idx >= count ||
+                (state.root_idx >= first && state.root_idx < last)) return false;
+            if (state.root_idx >= last) state.root_idx -= removed;
             state.first_idx = state.root_idx;
-            const uint32_t old_end = source.first_idx + static_cast<uint32_t>(source.item_count);
-            const uint32_t new_end = old_end <= current.nodes.size()
-                ? kept_before[old_end] : static_cast<uint32_t>(replacement.nodes.size());
-            state.item_count = new_end > static_cast<uint32_t>(state.first_idx)
-                ? new_end - static_cast<uint32_t>(state.first_idx) : 0;
-            state.frn_base = nullptr;
-            state.frn_base_n = 0;
-            state.frn_new.clear();
-            state.frn_new_tail.clear();
-            state.frn_new_prev.clear();
-            state.frn_build.clear();
-            for (const auto& entry : source.frn_build) {
-                if (entry.second >= 0 && entry.second < static_cast<int32_t>(remap.size()) &&
-                    remap[static_cast<size_t>(entry.second)] >= 0)
-                    state.frn_build.emplace_back(entry.first, remap[static_cast<size_t>(entry.second)]);
-            }
-            healthy.push_back(std::move(state));
+            std::erase_if(state.frn_build, [&](const auto& ref) {
+                return ref.second < 0 || ref.second >= count || (ref.second >= first && ref.second < last);
+            });
+            for (auto& ref : state.frn_build) if (ref.second >= last) ref.second -= removed;
         }
-    } else {
-        replacement = std::move(current);
-        healthy = std::move(current_volumes);
     }
 
     if (backend == VolumeBackend::DirectoryWalk && volume.online && volume.enabled) {
@@ -4471,10 +4419,11 @@ bool Engine::RebuildVolume(const VolumeInfo& volume) {
         EnsureVolumeWalkWatch(volume);
     }
 
+    const auto previous_indexed = indexed_.load();
     {
         std::unique_lock<std::shared_mutex> lock(mutex_);
-        build_ = std::move(replacement);
-        build_vols_ = std::move(healthy);
+        build_ = std::move(current);
+        build_vols_ = std::move(current_volumes);
         building_ = true;
         indexed_.store(build_.nodes.size());
     }
@@ -4482,37 +4431,27 @@ bool Engine::RebuildVolume(const VolumeInfo& volume) {
     SetStatus(walk_reconcile
         ? (L"正在重新核对 " + volume.mount_point + L" 的索引…")
         : (L"正在重建 " + volume.mount_point + L" 的索引…"));
-    if (!IndexVolumeForBackend(volume)) {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        build_.Clear();
-        build_vols_.clear();
-        building_ = false;
-        return false;
-    }
+    const bool scanned = IndexVolumeForBackend(volume);
     const uint64_t built = (std::max)(static_cast<uint64_t>(std::time(nullptr)), previous_built + 1);
-    const bool wrote = WriteIndexFile(path, build_, build_vols_, built);
-    if (!wrote) {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        build_.Clear();
-        build_vols_.clear();
-        building_ = false;
-        return false;
-    }
+    const bool wrote = scanned && WriteIndexFile(path, build_, build_vols_, built);
+    const DWORD write_error = wrote ? ERROR_SUCCESS : GetLastError();
 
     {
         std::unique_lock<std::shared_mutex> lock(mutex_);
+        // The active index remains intact on every failure path. The build
+        // buffers are no longer needed even if publication must be retried.
+        build_ = Store{};
+        build_vols_.clear();
         const uint64_t saved_built = built_unix_;
-        built_unix_ = built;
-        if (!CommitMappedFile(path)) {
+        if (wrote) built_unix_ = built;
+        if (!wrote || !CommitMappedFile(path)) {
+            const DWORD error = wrote ? GetLastError() : write_error;
             built_unix_ = saved_built;
-            build_.Clear();
-            build_vols_.clear();
+            indexed_.store(previous_indexed);
             building_ = false;
+            SetLastError(error);
             return false;
         }
-        build_.Clear();
-        build_.Shrink();
-        build_vols_.clear();
         // Restore offline hidden state for any unrelated offline removable volumes.
         for (const auto& v : vols_) {
             if (v.root_idx < 0 || v.volume_id.empty()) continue;

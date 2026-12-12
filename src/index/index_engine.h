@@ -293,7 +293,7 @@ private:
         MappedFile& operator=(const MappedFile&) = delete;
     };
 
-    struct VolState {
+    struct VolumeMetadata {
         std::unordered_map<uint64_t, std::wstring> tracking_paths;
         wchar_t letter = 0;
         VolumeKind kind = VolumeKind::Other;
@@ -307,6 +307,13 @@ private:
         int64_t next_usn = 0;
         int32_t root_idx = -1;
         int32_t first_idx = 0;
+    };
+    struct VolState : VolumeMetadata {
+        VolState CopyMetadata() const {
+            VolState result;
+            static_cast<VolumeMetadata&>(result) = *this;
+            return result;
+        }
         const DiskFrn* frn_base = nullptr;
         uint32_t frn_base_n = 0;
         std::vector<DiskFrn> frn_new;

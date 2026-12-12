@@ -2,6 +2,8 @@
 #include "../index/index_delta.h"
 #include "../index/index_hierarchy.h"
 #include "../index/index_paths.h"
+#include "../index/index_config.h"
+#include <psapi.h>
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -12,6 +14,7 @@
 
 namespace pulse::index {
 struct EngineTestAccess {
+    static bool MergeProfile(std::string_view mode);
     static bool HierarchyProperty() {
         // All four-node graphs, including forward edges, deleted parents and
         // cycles. The oracle walks each live ancestry independently.
@@ -389,8 +392,11 @@ struct EngineTestAccess {
         return ok;
     }
 };
+#include "index_merge_profile.inl"
 }
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "--merge-profile")
+        return pulse::index::EngineTestAccess::MergeProfile(argv[2]) ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--notify-restart-only")
         return pulse::index::EngineTestAccess::NotifyRestart() ? 0 : 1;
     return pulse::index::EngineTestAccess::Run() ? 0 : 1;
