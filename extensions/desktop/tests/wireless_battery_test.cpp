@@ -147,6 +147,148 @@ void TestFlydigiProtocol() {
           "Flydigi 0x00 rejected as offline/sleeping");
 }
 
+void TestSonixHfdKeyboardProtocol() {
+    uint8_t req[33]{};
+    BuildSonixHfdInfoRequest(req);
+    Check(req[0] == 0x00 && req[1] == 0xAA && req[2] == 0x10 && req[3] == 0x18 && req[32] == 0xD2,
+          "Sonix/HFD AA 10 18 request header and checksum");
+
+    // Live verified 1stPlayer NEO180 (0C45:FEFE) response: 74% (0x4A), internal ID 0C45:0C06
+    const uint8_t live_rx[33] = {
+        0x00, 0x55, 0x10, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00,
+        0x0C, 0x45, 0x0C, 0x06, 0x80, 0x13, 0x01, 0xFF, 0xFF, 0x08, 0x00, 0x27,
+        0x00, 0x02, 0x4A, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+    int pct = -1;
+    bool chg = true;
+    uint16_t ivid = 0, ipid = 0;
+    Check(ParseSonixHfdInfoResponse(live_rx, sizeof(live_rx), pct, chg, &ivid, &ipid) &&
+              pct == 74 && !chg && ivid == 0x0C45 && ipid == 0x0C06,
+          "Sonix/HFD live NEO180 response parses 74% discharging and internal ID 0C45:0C06");
+
+    uint8_t chg_rx[33]{};
+    std::memcpy(chg_rx, live_rx, sizeof(live_rx));
+    chg_rx[27] = 0x02;
+    Check(ParseSonixHfdInfoResponse(chg_rx, sizeof(chg_rx), pct, chg) && pct == 74 && chg,
+          "Sonix/HFD status=0x02 parses as charging");
+
+    chg_rx[26] = 0x00;
+    Check(!ParseSonixHfdInfoResponse(chg_rx, sizeof(chg_rx), pct, chg),
+          "Sonix/HFD level=0 rejected as sleeping/offline");
+
+    uint8_t nat_req[33]{};
+    BuildSonixNativeBatteryRequest(nat_req);
+    Check(nat_req[0] == 0x00 && nat_req[1] == 0x20 && nat_req[2] == 0x01 && nat_req[32] == 0x21,
+          "Sonix native 20 01 battery request bytes");
+    const uint8_t nat_rx[33] = {0x00, 0x20, 0x01, 0x00, 0x5A};
+    Check(ParseSonixNativeBatteryResponse(nat_rx, sizeof(nat_rx), pct) && pct == 90,
+          "Sonix native 20 01 response 0x5A parses as 90%");
+}
+
+void TestLogitechHidppProtocol() {
+    uint8_t req[20]{};
+    const uint8_t fid[2] = {0x10, 0x04};
+    BuildHidpp20Request(0x11, 0x01, 0x00, 0x00, 0x0B, fid, 2, req, sizeof(req));
+    Check(req[0] == 0x11 && req[1] == 0x01 && req[2] == 0x00 && req[3] == 0x0B && req[4] == 0x10 && req[5] == 0x04,
+          "Logitech HID++ 2.0 IRoot GetFeature(0x1004) packet");
+
+    int pct = -1;
+    bool chg = false;
+    const uint8_t uni_disch[4] = {82, 0x04, 0x00, 0x00};
+    Check(ParseHidpp20UnifiedBattery(uni_disch, sizeof(uni_disch), pct, chg) && pct == 82 && !chg,
+          "HID++ 0x1004 Unified Battery 82% discharging");
+    const uint8_t uni_chg[4] = {45, 0x04, 0x01, 0x00};
+    Check(ParseHidpp20UnifiedBattery(uni_chg, sizeof(uni_chg), pct, chg) && pct == 45 && chg,
+          "HID++ 0x1004 Unified Battery 45% charging");
+    const uint8_t uni_mask[4] = {0, 0x08, 0x00, 0x00};
+    Check(ParseHidpp20UnifiedBattery(uni_mask, sizeof(uni_mask), pct, chg) && pct == 90 && !chg,
+          "HID++ 0x1004 coarse level bitmask fallback");
+    const uint8_t uni_err[4] = {50, 0x04, 0x06, 0x00};
+    Check(!ParseHidpp20UnifiedBattery(uni_err, sizeof(uni_err), pct, chg),
+          "HID++ 0x1004 rejects thermal error status=6");
+
+    const uint8_t st1000[3] = {67, 20, 0x02};
+    Check(ParseHidpp20BatteryStatus(st1000, sizeof(st1000), pct, chg) && pct == 67 && chg,
+          "HID++ 0x1000 Battery Status 67% charging");
+
+    // 0x0EE3 = 3811 mV -> 50% on Li-Po curve; flags 0x80 = external power / charging
+    const uint8_t v1001[3] = {0x0E, 0xE3, 0x80};
+    Check(ParseHidpp20BatteryVoltage(v1001, sizeof(v1001), pct, chg) && pct == 50 && chg,
+          "HID++ 0x1001 Battery Voltage 3811mV parses as 50% charging");
+    Check(EstimateLiPoPercentFromMv(4200) == 100 && EstimateLiPoPercentFromMv(3500) == 0,
+          "Li-Po voltage curve boundary clamping");
+
+    const uint8_t r0d[3] = {78, 0x00, 0x10};
+    Check(ParseHidpp10BatteryRegister(0x0D, r0d, sizeof(r0d), pct, chg) && pct == 78 && chg,
+          "HID++ 1.0 register 0x0D parses 78% charging");
+    const uint8_t r07[3] = {5, 0x00, 0x00};
+    Check(ParseHidpp10BatteryRegister(0x07, r07, sizeof(r07), pct, chg) && pct == 65 && !chg,
+          "HID++ 1.0 register 0x07 level=5 parses 65% discharging");
+}
+
+void TestCompxSteelSeriesCorsairHyperXSony() {
+    uint8_t compx_req[17]{};
+    BuildCompxBatteryRequest(compx_req);
+    uint32_t sum = 0;
+    for (uint8_t b : compx_req) sum += b;
+    Check(compx_req[0] == 0x08 && compx_req[1] == 0x04 && (sum & 0xFFu) == 0x55u,
+          "Compx/Nordic 17-byte request checksum sums to 0x55");
+
+    int pct = -1;
+    bool chg = false;
+    const uint8_t compx_rx[17] = {0x08, 0x04, 0, 0, 0, 0, 88, 1, 0x0F, 0xCE};
+    Check(ParseCompxBatteryResponse(compx_rx, sizeof(compx_rx), pct, chg) && pct == 88 && chg,
+          "Compx/Nordic response parses 88% charging");
+    const uint8_t compx_off[17] = {0x08, 0x04, 0, 0, 0, 0, 0, 0};
+    Check(!ParseCompxBatteryResponse(compx_off, sizeof(compx_off), pct, chg),
+          "Compx/Nordic 0% rejected as sleeping/offline");
+
+    uint8_t ss_req[65]{};
+    BuildSteelSeriesMouseBatteryRequest(0x92, ss_req, sizeof(ss_req));
+    Check(ss_req[0] == 0x00 && ss_req[1] == 0x92, "SteelSeries 65-byte mouse battery request");
+    const uint8_t ss_rx[3] = {0x00, 0x92, 0x91}; // bit7=charging, (17-1)*5 = 80%
+    Check(ParseSteelSeriesMouseBatteryResponse(ss_rx, sizeof(ss_rx), 0x92, pct, chg) && pct == 80 && chg,
+          "SteelSeries mouse 0x91 parses as 80% charging");
+    const uint8_t ss_off[3] = {0x00, 0x92, 0xFF};
+    Check(!ParseSteelSeriesMouseBatteryResponse(ss_off, sizeof(ss_off), 0x92, pct, chg),
+          "SteelSeries mouse 0xFF rejected as sleeping");
+
+    uint8_t nova_rx[17]{};
+    nova_rx[0] = 0x00;
+    nova_rx[1] = 0x06;
+    nova_rx[2] = 0xB0;
+    nova_rx[7] = 6; // 6/8 = 75%
+    nova_rx[16] = 0x08;
+    Check(ParseSteelSeriesNovaProResponse(nova_rx, sizeof(nova_rx), pct) && pct == 75,
+          "SteelSeries Arctis Nova Pro level=6 parses as 75%");
+    nova_rx[16] = 0x01;
+    Check(!ParseSteelSeriesNovaProResponse(nova_rx, sizeof(nova_rx), pct),
+          "SteelSeries Arctis Nova Pro status=0x01 rejected as powered off");
+
+    const uint8_t corsair_rx[5] = {0x64, 0x00, 0xC6, 0xB1, 0x05}; // 0xC6 & 0x7F = 70%, charging (5)
+    Check(ParseCorsairVoidStatusResponse(corsair_rx, sizeof(corsair_rx), pct, chg) && pct == 70 && chg,
+          "Corsair Void/HS70 0x64 report parses 70% charging");
+    const uint8_t corsair_off[5] = {0x64, 0x00, 0x50, 0x34, 0x00};
+    Check(!ParseCorsairVoidStatusResponse(corsair_off, sizeof(corsair_off), pct, chg),
+          "Corsair Void/HS70 disconnected status rejected");
+
+    const uint8_t hx_rx[8] = {0x21, 0xBB, 0x0B, 83};
+    Check(ParseHyperXCloudAlphaResponse(hx_rx, sizeof(hx_rx), pct) && pct == 83,
+          "HyperX Cloud Alpha response parses 83%");
+
+    uint8_t ds_usb[64]{};
+    ds_usb[0] = 0x01;
+    ds_usb[53] = 0x17; // charging (1), level 7 -> 75%
+    Check(ParseDualSenseInputReport(ds_usb, sizeof(ds_usb), pct, chg) && pct == 75 && chg,
+          "DualSense USB input report parses 75% charging");
+
+    uint8_t ds4_bt[64]{};
+    ds4_bt[0] = 0x11;
+    ds4_bt[32] = 0x08; // battery only, level 8 -> 80%
+    Check(ParseDualShock4InputReport(ds4_bt, sizeof(ds4_bt), pct, chg) && pct == 80 && !chg,
+          "DualShock 4 BT input report parses 80% discharging");
+}
+
 void TestDeviceNameNormalization() {
     Check(NormalizeWirelessDeviceName(0x1532, 0x00B9, L"Razer Basilisk V3 X HyperSpeed", 2) == L"Basilisk V3 X",
           "Normalize Basilisk V3 X short name");
@@ -156,30 +298,35 @@ void TestDeviceNameNormalization() {
           "Normalize Vader 5 Pro short name");
     Check(NormalizeWirelessDeviceName(0x1234, 0x5678, L"Razer Cobra Pro Wireless Dongle", 2) == L"Cobra Pro",
           "Normalize generic Razer wireless dongle name");
+    Check(NormalizeWirelessDeviceName(0x0C45, 0xFEFE, L"2.4G Wireless Receiver", 3) == L"无线键盘",
+          "Normalize generic 2.4G Wireless Receiver falls back cleanly to 无线键盘");
+    Check(NormalizeWirelessDeviceName(0x046D, 0xC547, L"Logitech PRO X SUPERLIGHT", 2) == L"PRO X SUPERLIGHT",
+          "Normalize Logitech device name strips vendor prefix");
 }
 
 void TestSleepCache() {
     WirelessSleepCache cache;
-    const std::unordered_set<std::wstring> present = {L"razer:1532:00B9", L"razer:1532:0550"};
+    const std::unordered_set<std::wstring> present = {L"razer:1532:00B9", L"razer:1532:0550", L"sonix:0C45:FEFE"};
     const std::vector<BatteryDeviceInfo> live = {
         {L"Basilisk V3 X", 42, 2, false, BatteryTransport::Wireless24G, L"razer:1532:00B9"},
         {L"Barracuda X", 74, 1, false, BatteryTransport::Wireless24G, L"razer:1532:0550"},
+        {L"无线键盘", 74, 3, false, BatteryTransport::Wireless24G, L"sonix:0C45:FEFE"},
     };
     auto r0 = cache.Update(present, live, 1000);
-    Check(r0.size() == 2, "SleepCache emits both live devices");
+    Check(r0.size() == 3, "SleepCache emits all 3 live devices");
 
-    // Simulate mouse & headset entering brief sleep (present_ids still has dongles, live is empty)
+    // Simulate mouse, keyboard & headset entering brief sleep (present_ids still has dongles, live is empty)
     auto r1 = cache.Update(present, {}, 1000 + 120000);
-    Check(r1.size() == 2, "SleepCache preserves both devices within 2 minutes");
+    Check(r1.size() == 3, "SleepCache preserves all 3 devices within 2 minutes");
 
-    // At 5 minutes (300s): headset TTL (4m) expired, mouse TTL (8m) still valid
+    // At 5 minutes (300s): headset TTL (4m) expired, mouse & keyboard TTL (8m) still valid
     auto r2 = cache.Update(present, {}, 1000 + 300000);
-    Check(r2.size() == 1 && r2[0].name == L"Basilisk V3 X",
-          "SleepCache expires headset after 4m while keeping mouse within 8m");
+    Check(r2.size() == 2 && r2[0].kind == 2 && r2[1].kind == 3,
+          "SleepCache expires headset after 4m while keeping mouse and keyboard within 8m");
 
-    // Unplugging the mouse dongle evicts immediately
+    // Unplugging the dongles evicts immediately
     auto r3 = cache.Update({}, {}, 1000 + 305000);
-    Check(r3.empty(), "SleepCache evicts immediately when USB receiver unplugged");
+    Check(r3.empty(), "SleepCache evicts immediately when USB receivers unplugged");
 }
 
 void TestWidgetPrefsBackCompat() {
@@ -255,6 +402,9 @@ int main(int argc, char** argv) {
     TestRazerMouseProtocol();
     TestBarracudaHeadsetProtocol();
     TestFlydigiProtocol();
+    TestSonixHfdKeyboardProtocol();
+    TestLogitechHidppProtocol();
+    TestCompxSteelSeriesCorsairHyperXSony();
     TestDeviceNameNormalization();
     TestSleepCache();
     TestWidgetPrefsBackCompat();
@@ -269,9 +419,29 @@ int main(int argc, char** argv) {
         const auto devs = QueryWireless24GBatteries(true);
         std::printf("[LIVE] Detected %zu 2.4G peripheral(s):\n", devs.size());
         for (const auto& d : devs) {
-            std::printf("  - name=%ls kind=%u pct=%d%% charging=%s id=%ls\n",
-                        d.name.c_str(), static_cast<unsigned>(d.kind), d.percent,
-                        d.charging ? "true" : "false", d.device_id.c_str());
+            std::string utf8_name;
+            if (!d.name.empty()) {
+                const int n = WideCharToMultiByte(CP_UTF8, 0, d.name.c_str(), static_cast<int>(d.name.size()),
+                                                  nullptr, 0, nullptr, nullptr);
+                if (n > 0) {
+                    utf8_name.resize(static_cast<size_t>(n));
+                    WideCharToMultiByte(CP_UTF8, 0, d.name.c_str(), static_cast<int>(d.name.size()),
+                                        utf8_name.data(), n, nullptr, nullptr);
+                }
+            }
+            std::string utf8_id;
+            if (!d.device_id.empty()) {
+                const int n = WideCharToMultiByte(CP_UTF8, 0, d.device_id.c_str(), static_cast<int>(d.device_id.size()),
+                                                  nullptr, 0, nullptr, nullptr);
+                if (n > 0) {
+                    utf8_id.resize(static_cast<size_t>(n));
+                    WideCharToMultiByte(CP_UTF8, 0, d.device_id.c_str(), static_cast<int>(d.device_id.size()),
+                                        utf8_id.data(), n, nullptr, nullptr);
+                }
+            }
+            std::printf("  - name=%s kind=%u pct=%d%% charging=%s id=%s\n",
+                        utf8_name.c_str(), static_cast<unsigned>(d.kind), d.percent,
+                        d.charging ? "true" : "false", utf8_id.c_str());
             Check(d.percent >= 0 && d.percent <= 100, "Live device battery percent in 0..100");
         }
     }
