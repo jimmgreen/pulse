@@ -54,12 +54,22 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 2. Battery, Power Plan & Connected Bluetooth Device Batteries
+// 2. Battery, Power Plan & Connected Peripheral Batteries (Bluetooth + 2.4G)
 // ---------------------------------------------------------------------------
+enum class BatteryTransport : uint8_t {
+    Bluetooth = 0,
+    Wireless24G = 1,
+    Usb = 2,
+};
+
 struct BatteryDeviceInfo {
     std::wstring name;
     int percent = -1; // 0..100
-    uint8_t kind = 0; // 0=generic BT, 1=audio/headset, 2=mouse, 3=keyboard, 4=controller
+    uint8_t kind = 0; // 0=generic, 1=audio/headset, 2=mouse, 3=keyboard, 4=controller
+    bool charging = false;
+    BatteryTransport transport = BatteryTransport::Bluetooth;
+    std::wstring device_id;
+    bool operator==(const BatteryDeviceInfo&) const noexcept = default;
 };
 
 struct BatteryPowerSnapshot {
@@ -73,11 +83,35 @@ struct BatteryPowerSnapshot {
     uint64_t uptime_sec = 0;
     std::wstring power_plan;       // e.g. L"平衡", L"高性能", L"节能"
     std::vector<BatteryDeviceInfo> bt_devices;
+    bool operator==(const BatteryPowerSnapshot&) const noexcept = default;
 };
 
-// Queries system power, active power scheme, uptime, and connected Bluetooth battery devices.
-// Pass `include_bluetooth = true` on a background thread or slow cadence (~10s).
-BatteryPowerSnapshot SampleBatteryPower(bool include_bluetooth = true);
+// Queries system power, active power scheme, uptime, and connected wireless device batteries.
+// Pass `include_bluetooth = true` / `include_wireless_24g = true` on a background thread.
+BatteryPowerSnapshot SampleBatteryPower(bool include_bluetooth = true,
+                                        bool include_wireless_24g = true,
+                                        bool force_refresh_24g = false);
+
+// Polls system power, Bluetooth, and 2.4G wireless peripheral batteries on a dedicated
+// background thread so the UI thread never blocks on HID/SetupAPI I/O.
+class BatteryPowerMonitor {
+public:
+    BatteryPowerMonitor();
+    ~BatteryPowerMonitor();
+    BatteryPowerMonitor(const BatteryPowerMonitor&) = delete;
+    BatteryPowerMonitor& operator=(const BatteryPowerMonitor&) = delete;
+
+    void Start(HWND notify_hwnd, UINT notify_msg);
+    void Stop() noexcept;
+    void SetEnabled(bool enabled) noexcept;
+    void SetPeripheralOptions(bool include_bt, bool include_24g) noexcept;
+    void RequestRefresh(bool force_24g = false) noexcept;
+    BatteryPowerSnapshot Snapshot() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 // ---------------------------------------------------------------------------
 // 3. Countdown & Calendar Time-Progress Math

@@ -2456,12 +2456,14 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         sys_specs.push_back({DockSysSlotKind::Volume, -1, vertical ? 24.0f : 26.0f, vol_tip});
         // Desktop PCs without Bluetooth hardware hide the Bluetooth slot automatically.
         if (sys_snap.bt_available || !sys_snap.bt_devices.empty()) {
-            std::wstring bt_tip = !sys_snap.bt_enabled ? L"蓝牙已关闭" : L"蓝牙";
-            if (sys_snap.bt_enabled) {
-                int conn = 0;
-                for (const auto& d : sys_snap.bt_devices) conn += d.connected ? 1 : 0;
-                if (conn > 0) bt_tip = L"蓝牙 · 已连接 " + std::to_wstring(conn) + L" 台设备";
+            int conn = 0;
+            int w24 = 0;
+            for (const auto& d : sys_snap.bt_devices) {
+                if (d.connected) ++conn;
+                if (d.transport == live::BatteryTransport::Wireless24G) ++w24;
             }
+            std::wstring bt_tip = sys_snap.bt_enabled ? L"蓝牙与外设" : (w24 > 0 ? L"2.4G 无线外设" : L"蓝牙已关闭");
+            if (conn > 0) bt_tip += L" · 已连接 " + std::to_wstring(conn) + L" 台设备";
             sys_specs.push_back({DockSysSlotKind::Bluetooth, -1, vertical ? 22.0f : 24.0f, bt_tip});
         }
         // Desktop PCs without a battery hide the battery slot completely (design rule).

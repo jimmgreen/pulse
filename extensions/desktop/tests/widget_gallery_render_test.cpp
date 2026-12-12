@@ -82,7 +82,13 @@ render::LiveTileRuntimeData SampleData(const std::wstring& photo) {
     auto& b = live.battery;
     b.valid = true; b.has_battery = true; b.battery_pct = 76; b.charging = true; b.ac_online = true;
     b.uptime_sec = (3 * 24 + 4) * 3600; b.power_plan = L"平衡";
-    b.bt_devices = {{L"耳机", 80, 1}, {L"鼠标", 45, 2}, {L"键盘", 15, 3}};
+    b.bt_devices = {
+        {L"耳机", 80, 1},
+        {L"鼠标", 45, 2},
+        {L"键盘", 15, 3},
+        {L"Vader 5 Pro", 100, 4, false, live::BatteryTransport::Wireless24G},
+        {L"FlyDigi BS3", 94, 4, false, live::BatteryTransport::Bluetooth},
+    };
     return live;
 }
 

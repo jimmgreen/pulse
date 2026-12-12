@@ -54,6 +54,9 @@ PULSE_ICON(kIcoMouse, {"M12 3.5a5.5 5.5 0 0 1 5.5 5.5v6a5.5 5.5 0 0 1-11 0V9A5.5
 PULSE_ICON(kIcoKeyboard, {"M4.5 6.5h15a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z", false, 1.8f},
            {"M6 10h.01M9.3 10h.01M12.6 10h.01M15.9 10h.01M18 10h.01M8 14h8", false, 1.9f})
 PULSE_ICON(kIcoBluetooth, {"M7 7.5l10 9-5 4.5V3l5 4.5-10 9", false, 1.8f})
+PULSE_ICON(kIcoGamepad, {"M6.5 8.5h11a3.5 3.5 0 0 1 3.4 2.7l.9 4.3a2.4 2.4 0 0 1-4.1 2.1l-2.1-2.1h-7.2l-2.1 2.1a2.4 2.4 0 0 1-4.1-2.1l.9-4.3A3.5 3.5 0 0 1 6.5 8.5z", false, 1.7f},
+           {"M8.5 11v3M7 12.5h3", false, 1.7f},
+           {"M15.5 11.4h.01M17.1 12.8h.01", false, 2.0f})
 PULSE_ICON(kIcoPlug, {"M9 3v4.5M15 3v4.5M6.5 7.5h11v3.5a5.5 5.5 0 0 1-11 0V7.5zM12 16.5V21", false, 1.8f})
 PULSE_ICON(kIcoBolt, {"M13.2 2.5 5.4 13.1h5.6l-1.2 8.4 7.8-10.6H12l1.2-8.4z", true, 0})
 PULSE_ICON(kIcoCheck, {"M6 12.5l4 4 8-9", false, 2.4f})
@@ -905,15 +908,26 @@ private:
     struct Device { const IconDef* icon; std::wstring name; int pct; bool charging; bool ac; };
     std::vector<Device> Devices() {
         const auto& B = live_.battery;
-        std::vector<Device> out;
-        if (B.has_battery) out.push_back({&kIcoLaptop, L"这台电脑", B.battery_pct, B.charging, false});
-        else out.push_back({&kIcoPlug, L"交流电源", -1, false, true});
-        if (set_.widgets.battery_bluetooth) {
-            for (const auto& d : B.bt_devices) {
-                const IconDef* ic = d.kind == 1 ? &kIcoPhones : d.kind == 2 ? &kIcoMouse : d.kind == 3 ? &kIcoKeyboard : &kIcoBluetooth;
-                out.push_back({ic, d.name, d.percent, false, false});
+        std::vector<Device> periphs;
+        for (const auto& d : B.bt_devices) {
+            const bool is_bt = (d.transport == live::BatteryTransport::Bluetooth);
+            if ((is_bt && !set_.widgets.battery_bluetooth) || (!is_bt && !set_.widgets.battery_wireless_24g)) {
+                continue;
             }
+            const IconDef* ic = d.kind == 1 ? &kIcoPhones
+                              : d.kind == 2 ? &kIcoMouse
+                              : d.kind == 3 ? &kIcoKeyboard
+                              : d.kind == 4 ? &kIcoGamepad
+                                            : &kIcoBluetooth;
+            periphs.push_back({ic, d.name, d.percent, d.charging, false});
         }
+        std::vector<Device> out;
+        if (B.has_battery) {
+            out.push_back({&kIcoLaptop, L"这台电脑", B.battery_pct, B.charging, false});
+        } else if (periphs.empty()) {
+            out.push_back({&kIcoPlug, L"交流电源", -1, false, true});
+        }
+        for (auto& p : periphs) out.push_back(std::move(p));
         return out;
     }
     uint32_t BatteryColor(const Device& d) const {
@@ -935,8 +949,17 @@ private:
             if (d.ac) return std::wstring(L"电源");
             return std::to_wstring(std::max(0, d.pct)) + L"%";
         };
+        // On desktop PCs with wireless peripherals, 1x1 and 2x1 hero slot prioritizes the lowest-battery device.
+        auto hero_index = [&]() -> size_t {
+            if (B.has_battery || devs.size() <= 1) return 0;
+            size_t best = 0;
+            for (size_t i = 1; i < devs.size(); ++i) {
+                if (!devs[i].ac && (devs[best].ac || devs[i].pct < devs[best].pct)) best = i;
+            }
+            return best;
+        };
         if (cols_ == 1) {
-            const auto& d = devs.front();
+            const auto& d = devs[hero_index()];
             if (d.ac) {
                 Icon(kIcoPlug, Box(L0 + 13.0f, T0 + 13.0f, 26.0f), ink_.pri);
                 Body(L"交流电源", L0, rc_.bottom - pad_ - 15.0f, w_ - pad_ * 2.0f);
@@ -955,7 +978,8 @@ private:
             return;
         }
         if (rows_ == 1) {
-            const auto& d = devs.front();
+            const size_t hi = hero_index();
+            const auto& d = devs[hi];
             ring_dev(d, L0 + 32.0f, cy, 30.0f);
             const float x = L0 + 76.0f;
             if (d.ac) {
@@ -963,8 +987,8 @@ private:
                 Caption(B.power_plan, x, cy + 14.0f, Rr - x);
             } else {
                 Hero(pct_text(d), 32.0f, x, cy + 6.0f, Rr - x);
-                std::wstring sub = d.charging ? L"正在充电" : L"";
-                if (!d.charging && B.remaining_min > 0) {
+                std::wstring sub = d.charging ? L"正在充电" : (!B.has_battery ? d.name : L"");
+                if (B.has_battery && !d.charging && B.remaining_min > 0) {
                     wchar_t b[48]{};
                     std::swprintf(b, 48, L"剩余 %d 小时 %d 分", B.remaining_min / 60, B.remaining_min % 60);
                     sub = b;
@@ -972,11 +996,15 @@ private:
                 Caption(sub, x, cy + 22.0f, Rr - x);
             }
             if (cols_ >= 4 && devs.size() > 1) {
+                std::vector<const Device*> rest;
+                for (size_t i = 0; i < devs.size(); ++i) {
+                    if (i != hi) rest.push_back(&devs[i]);
+                }
                 const float rx0 = rc_.left + w_ * 0.5f;
-                const size_t n = std::min<size_t>(devs.size() - 1, 3);
+                const size_t n = std::min<size_t>(rest.size(), 3);
                 const float colw = (Rr - rx0) / static_cast<float>(n);
                 for (size_t i = 0; i < n; ++i) {
-                    const auto& e = devs[i + 1];
+                    const auto& e = *rest[i];
                     const float ex = rx0 + colw * (static_cast<float>(i) + 0.5f);
                     ring_dev(e, ex, cy - 9.0f, 21.0f);
                     Caption(pct_text(e), ex, cy + 32.0f, colw, Align::Center, ink_.pri);
@@ -984,40 +1012,80 @@ private:
             }
             return;
         }
-        if (cols_ < 4) {
-            // Up to four rings, two by two.
-            const float colw = (w_ - pad_ * 2.0f) * 0.5f;
-            const float rowh = (h_ - pad_ * 2.0f) * 0.5f;
-            const float rad = std::min(32.0f, std::min(colw, rowh - 18.0f) * 0.5f - 2.0f);
-            for (size_t i = 0; i < 4; ++i) {
-                const float x = L0 + colw * (static_cast<float>(i % 2) + 0.5f);
-                const float y = T0 + rowh * static_cast<float>(i / 2) + (rowh - rad * 2.0f - 18.0f) * 0.5f + rad;
-                if (i < devs.size()) {
-                    ring_dev(devs[i], x, y, rad);
-                    std::wstring t = pct_text(devs[i]);
-                    if (devs[i].charging) t = L"⚡" + t;
-                    Caption(t, x, y + rad + 16.0f, colw, Align::Center, ink_.pri);
-                } else {
-                    Ring(x, y, rad, 5.5f, 0.0f, 0, ink_.track);
+        if (rows_ >= 2 && cols_ >= 2) {
+            float raw_scroll = 0.0f;
+            if (in_.interaction && in_.tile_in) {
+                if (const auto it = in_.interaction->battery_scroll_y.find(in_.tile_in->id);
+                    it != in_.interaction->battery_scroll_y.end()) {
+                    raw_scroll = it->second;
                 }
             }
-            return;
-        }
-        // 4×2 and up: a list.
-        const float row_h = 36.0f;
-        float y = T0;
-        for (const auto& d : devs) {
-            if (y + row_h > rc_.bottom - pad_ - 18.0f) break;
-            const float ry = y + row_h * 0.5f;
-            Icon(*d.icon, Box(L0 + 10.0f, ry, 20.0f), ink_.pri);
-            Body(d.name, L0 + 32.0f, ry + 5.0f, 90.0f);
-            if (d.ac) {
-                Caption(B.power_plan, L0 + 130.0f, ry + 4.0f, Rr - L0 - 130.0f);
-            } else {
-                Bar(L0 + 130.0f, ry - 3.0f, Rr - L0 - 130.0f - 52.0f, 6.0f, d.pct / 100.0f, BatteryColor(d));
-                Body(pct_text(d), Rr, ry + 5.0f, 50.0f, Align::Right);
+            const auto metrics = in_.tile_in
+                ? DesktopRenderer::ComputeBatteryScrollMetrics(*in_.tile_in, rc_, devs.size(), raw_scroll)
+                : DesktopRenderer::BatteryScrollMetrics{};
+            const float scroll_y = std::clamp(raw_scroll, 0.0f, metrics.max_scroll);
+
+            auto draw_scrollbar = [&](const DesktopRenderer::BatteryScrollMetrics& m) {
+                if (!m.scrollable) return;
+                const bool active = in_.interaction && in_.tile_in &&
+                    (in_.interaction->dragging_battery_scrollbar_tile_id == in_.tile_in->id ||
+                     in_.interaction->hovered_battery_scrollbar_tile_id == in_.tile_in->id);
+                FillRR(m.track_rect, 2.0f, ink_.track, 0.55f);
+                FillRR(m.thumb_rect, 2.0f, active ? ink_.pri : ink_.sec, active ? 0.90f : 0.78f);
+            };
+
+            if (cols_ < 4) {
+                // Up to four rings visible per 2x2 viewport; scrollable vertically when devices overflow.
+                const float right_pad = metrics.scrollable ? 8.0f : 0.0f;
+                const float colw = (w_ - pad_ * 2.0f - right_pad) * 0.5f;
+                const int vis_rows = std::max(2, rows_);
+                const float rowh = (h_ - pad_ * 2.0f) / static_cast<float>(vis_rows);
+                const float rad = std::min(32.0f, std::min(colw, rowh - 18.0f) * 0.5f - 2.0f);
+                const size_t total_slots = metrics.scrollable
+                    ? devs.size()
+                    : std::max<size_t>(static_cast<size_t>(vis_rows) * 2u, devs.size());
+
+                dc_->PushAxisAlignedClip(metrics.clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                for (size_t i = 0; i < total_slots; ++i) {
+                    const float x = L0 + colw * (static_cast<float>(i % 2) + 0.5f);
+                    const float y = T0 + rowh * static_cast<float>(i / 2) - scroll_y +
+                                    (rowh - rad * 2.0f - 18.0f) * 0.5f + rad;
+                    if (y + rad + 20.0f < metrics.clip_rect.top || y - rad - 4.0f > metrics.clip_rect.bottom) continue;
+                    if (i < devs.size()) {
+                        ring_dev(devs[i], x, y, rad);
+                        std::wstring t = pct_text(devs[i]);
+                        if (devs[i].charging) t = L"⚡" + t;
+                        Caption(t, x, y + rad + 16.0f, colw, Align::Center, ink_.pri);
+                    } else {
+                        Ring(x, y, rad, 5.5f, 0.0f, 0, ink_.track);
+                    }
+                }
+                dc_->PopAxisAlignedClip();
+                draw_scrollbar(metrics);
+                return;
             }
-            y += row_h;
+
+            // 4×2 and up: scrollable device list with pinned footer.
+            const float row_h = 36.0f;
+            const float list_r = Rr - (metrics.scrollable ? 10.0f : 0.0f);
+            dc_->PushAxisAlignedClip(metrics.clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            for (size_t i = 0; i < devs.size(); ++i) {
+                const auto& d = devs[i];
+                const float y = T0 + static_cast<float>(i) * row_h - scroll_y;
+                if (y + row_h < metrics.clip_rect.top || y > metrics.clip_rect.bottom) continue;
+                const float ry = y + row_h * 0.5f;
+                Icon(*d.icon, Box(L0 + 10.0f, ry, 20.0f), ink_.pri);
+                Body(d.name, L0 + 32.0f, ry + 5.0f, 114.0f);
+                if (d.ac) {
+                    Caption(B.power_plan, L0 + 150.0f, ry + 4.0f, list_r - L0 - 150.0f);
+                } else {
+                    Bar(L0 + 150.0f, ry - 3.0f, list_r - L0 - 150.0f - 54.0f, 6.0f, d.pct / 100.0f, BatteryColor(d));
+                    const std::wstring val = d.charging ? (L"⚡" + pct_text(d)) : pct_text(d);
+                    Body(val, list_r, ry + 5.0f, 52.0f, Align::Right);
+                }
+            }
+            dc_->PopAxisAlignedClip();
+            draw_scrollbar(metrics);
         }
         std::wstring foot;
         if (B.has_battery) foot = B.charging ? L"正在充电 · " : L"";
@@ -1537,6 +1605,70 @@ D2D1_RECT_F DesktopRenderer::TodoAddRect(const model::DesktopTile& tile, const D
     const float top = r.top + kTodoTop + kTodoRow * static_cast<float>(below);
     if (top + kTodoRow > r.bottom - kTodoBottom + 0.5f) return {};
     return D2D1::RectF(r.left + 14.0f, top, two ? (r.left + r.right) * 0.5f - 9.0f : r.right - 14.0f, top + kTodoRow);
+}
+
+size_t DesktopRenderer::BatteryDisplayDeviceCount(const model::DesktopModelState& state,
+                                                  const LiveTileRuntimeData& live) noexcept {
+    const auto& B = live.battery;
+    size_t periph_count = 0;
+    for (const auto& d : B.bt_devices) {
+        const bool is_bt = (d.transport == live::BatteryTransport::Bluetooth);
+        if ((is_bt && !state.settings.widgets.battery_bluetooth) ||
+            (!is_bt && !state.settings.widgets.battery_wireless_24g)) {
+            continue;
+        }
+        ++periph_count;
+    }
+    if (B.has_battery) return 1 + periph_count;
+    return std::max<size_t>(1, periph_count);
+}
+
+DesktopRenderer::BatteryScrollMetrics DesktopRenderer::ComputeBatteryScrollMetrics(
+    const model::DesktopTile& tile, const D2D1_RECT_F& tile_rect, size_t device_count, float scroll_y) noexcept {
+    BatteryScrollMetrics m{};
+    if (tile.size.rows < 2 || tile.size.cols < 2 || device_count == 0) return m;
+
+    const float h = tile_rect.bottom - tile_rect.top;
+    const float pad = 14.0f;
+
+    if (tile.size.cols < 4) {
+        m.view_h = std::max(1.0f, h - pad * 2.0f);
+        const int vis_rows = std::max(2, tile.size.rows);
+        const float row_h = m.view_h / static_cast<float>(vis_rows);
+        const size_t total_rows = (device_count + 1) / 2;
+        m.content_h = static_cast<float>(total_rows) * row_h;
+        m.max_scroll = std::max(0.0f, m.content_h - m.view_h);
+        m.wheel_step = std::max(36.0f, row_h * 0.65f);
+        m.clip_rect = D2D1::RectF(tile_rect.left, tile_rect.top + pad,
+                                  tile_rect.right, tile_rect.bottom - pad);
+        m.track_rect = D2D1::RectF(tile_rect.right - 9.5f, tile_rect.top + pad + 4.0f,
+                                   tile_rect.right - 5.5f, tile_rect.bottom - pad - 4.0f);
+    } else {
+        const float row_h = 36.0f;
+        const float list_top = tile_rect.top + pad;
+        const float avail_h = std::max(row_h, (tile_rect.bottom - pad - 18.0f) - list_top);
+        const int vis_rows = std::max(1, static_cast<int>(avail_h / row_h));
+        m.view_h = static_cast<float>(vis_rows) * row_h;
+        const float list_bot = list_top + m.view_h;
+        m.content_h = static_cast<float>(device_count) * row_h;
+        m.max_scroll = std::max(0.0f, m.content_h - m.view_h);
+        m.wheel_step = 36.0f;
+        m.clip_rect = D2D1::RectF(tile_rect.left, list_top, tile_rect.right, list_bot);
+        m.track_rect = D2D1::RectF(tile_rect.right - 9.5f, list_top + 2.0f,
+                                   tile_rect.right - 5.5f, list_bot - 2.0f);
+    }
+
+    if (m.max_scroll > 1.0f) {
+        m.scrollable = true;
+        m.hit_rect = D2D1::RectF(tile_rect.right - 18.0f, m.track_rect.top - 4.0f,
+                                 tile_rect.right - 2.0f, m.track_rect.bottom + 4.0f);
+        const float track_h = std::max(1.0f, m.track_rect.bottom - m.track_rect.top);
+        const float thumb_h = std::clamp(track_h * (m.view_h / std::max(m.content_h, 1.0f)), 22.0f, track_h);
+        const float clamped = std::clamp(scroll_y, 0.0f, m.max_scroll);
+        const float thumb_top = m.track_rect.top + (track_h - thumb_h) * (clamped / m.max_scroll);
+        m.thumb_rect = D2D1::RectF(m.track_rect.left, thumb_top, m.track_rect.right, thumb_top + thumb_h);
+    }
+    return m;
 }
 
 } // namespace pulse::desktop::render

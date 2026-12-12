@@ -33,6 +33,7 @@ struct WidgetPrefs {
     uint8_t long_break_min = 15;
     bool chime = true;
     bool battery_bluetooth = true;
+    bool battery_wireless_24g = true;
     uint8_t battery_low_pct = 20;
     bool cover_background = true;
     bool show_source = true;
@@ -49,7 +50,8 @@ inline std::wstring EncodeWidgetPrefs(const WidgetPrefs& p) {
                              p.clock_seconds, p.clock_night_face, p.lunar, p.week_start, p.week_number, p.system_items,
                              p.system_refresh_s, p.system_warn, p.focus_min, p.short_break_min, p.long_break_min, p.chime,
                              p.battery_bluetooth, p.battery_low_pct, p.cover_background, p.show_source,
-                             p.stack_rotate, p.photo_interval_s, p.photo_shuffle, p.photo_caption};
+                             p.stack_rotate, p.photo_interval_s, p.photo_shuffle, p.photo_caption,
+                             p.battery_wireless_24g};
     std::wstring out = L"w1;";
     for (size_t i = 0; i < std::size(nums); ++i) {
         if (i) out += L',';
@@ -117,6 +119,7 @@ inline bool DecodeWidgetPrefs(std::wstring_view s, WidgetPrefs& p) {
     q.photo_interval_s = static_cast<uint16_t>(num(24, 0, 3600, q.photo_interval_s));
     q.photo_shuffle = num(25, 0, 1, q.photo_shuffle) != 0;
     q.photo_caption = num(26, 0, 1, q.photo_caption) != 0;
+    q.battery_wireless_24g = num(27, 0, 1, q.battery_wireless_24g) != 0;
     q.world_cities.clear();
     for (size_t a = 0; a < cities.size() && q.world_cities.size() < 4;) {
         const size_t b = std::min(cities.find(L'|', a), cities.size());

@@ -604,12 +604,16 @@ void QueryBluetoothState(DockSystemSnapshot& snap, const BatteryPowerSnapshot& b
                             dev.kind = ClassifyBtKind(di.ulClassofDevice, nm);
                             if (auto it = bat_by_name.find(lo); it != bat_by_name.end()) {
                                 dev.battery_pct = it->second.percent;
+                                dev.charging = it->second.charging;
+                                dev.transport = it->second.transport;
                                 if (it->second.kind != 0) dev.kind = it->second.kind;
                             } else {
                                 // Fuzzy substring match against SetupAPI BT battery entries
                                 for (const auto& [bname, binfo] : bat_by_name) {
                                     if (bname.find(lo) != std::wstring::npos || lo.find(bname) != std::wstring::npos) {
                                         dev.battery_pct = binfo.percent;
+                                        dev.charging = binfo.charging;
+                                        dev.transport = binfo.transport;
                                         if (binfo.kind != 0) dev.kind = binfo.kind;
                                         break;
                                     }
@@ -625,15 +629,18 @@ void QueryBluetoothState(DockSystemSnapshot& snap, const BatteryPowerSnapshot& b
         }
     }
 
-    // Merge any BLE battery devices reported by SetupAPI that weren't in classic BT list.
+    // Merge BLE and 2.4G peripheral battery entries not present in classic BT list.
+    // Keep real BT radio state (snap.bt_enabled) intact while making the panel slot visible (snap.bt_available).
     for (const auto& bd : bat.bt_devices) {
         const std::wstring lo = ToLower(bd.name);
         const bool exists = std::any_of(snap.bt_devices.begin(), snap.bt_devices.end(),
                                         [&](const DockBluetoothDevice& d) { return ToLower(d.name) == lo; });
         if (!exists) {
             snap.bt_available = true;
-            snap.bt_enabled = true;
-            snap.bt_devices.push_back({bd.name, bd.percent, bd.kind, true, 0});
+            if (bd.transport == BatteryTransport::Bluetooth) {
+                snap.bt_enabled = true;
+            }
+            snap.bt_devices.push_back({bd.name, bd.percent, bd.kind, true, 0, bd.charging, bd.transport});
         }
     }
 
@@ -643,7 +650,7 @@ void QueryBluetoothState(DockSystemSnapshot& snap, const BatteryPowerSnapshot& b
                   if ((a.battery_pct >= 0) != (b.battery_pct >= 0)) return a.battery_pct >= 0;
                   return a.name < b.name;
               });
-    if (snap.bt_devices.size() > 6) snap.bt_devices.resize(6);
+    if (snap.bt_devices.size() > 8) snap.bt_devices.resize(8);
 }
 
 // ---------------------------------------------------------------------------
@@ -1891,6 +1898,8 @@ struct DockSystemMonitor::Impl {
     std::atomic<bool> stop_flag{false};
     std::atomic<bool> enabled{true};
     std::atomic<bool> clock_24h{true};
+    std::atomic<bool> include_bt{true};
+    std::atomic<bool> include_24g{true};
     std::atomic<bool> want_fast{true};
     std::atomic<bool> want_slow{true};
     std::atomic<HWND> fg_hint{nullptr};
@@ -1935,7 +1944,9 @@ struct DockSystemMonitor::Impl {
                 }
                 QueryWifiState(next);
                 QueryEthernetAndNetworkKind(next);
-                const BatteryPowerSnapshot bat = SampleBatteryPower(true);
+                const BatteryPowerSnapshot bat = SampleBatteryPower(
+                    include_bt.load(std::memory_order_acquire),
+                    include_24g.load(std::memory_order_acquire));
                 next.has_battery = bat.has_battery;
                 next.battery_pct = bat.battery_pct;
                 next.battery_charging = bat.charging;
@@ -2003,6 +2014,16 @@ void DockSystemMonitor::SetClock24h(bool clock_24h) noexcept {
     if (!impl_) return;
     if (impl_->clock_24h.exchange(clock_24h, std::memory_order_acq_rel) != clock_24h) {
         impl_->want_fast.store(true, std::memory_order_release);
+        impl_->cv.notify_all();
+    }
+}
+
+void DockSystemMonitor::SetPeripheralOptions(bool include_bt, bool include_24g) noexcept {
+    if (!impl_) return;
+    const bool prev_bt = impl_->include_bt.exchange(include_bt, std::memory_order_acq_rel);
+    const bool prev_24g = impl_->include_24g.exchange(include_24g, std::memory_order_acq_rel);
+    if (prev_bt != include_bt || prev_24g != include_24g) {
+        impl_->want_slow.store(true, std::memory_order_release);
         impl_->cv.notify_all();
     }
 }

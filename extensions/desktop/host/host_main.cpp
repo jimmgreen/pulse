@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <dbt.h>
 #include <dwmapi.h>
 #include <imm.h>
 #include <objbase.h>
@@ -120,6 +121,7 @@ constexpr UINT kMsgMediaReady = WM_APP + 52;
 constexpr UINT kMsgDockSysReady = WM_APP + 53;
 constexpr UINT kMsgVideoWallpaper = WM_APP + 54;
 constexpr UINT kMsgForegroundChanged = WM_APP + 55;
+constexpr UINT kMsgBatteryReady = WM_APP + 56;
 constexpr UINT_PTR kTimerGroupInteraction = 109;
 constexpr UINT_PTR kTimerHoverGlass = 110;
 constexpr UINT_PTR kTimerDockFollowup = 111;
@@ -1620,14 +1622,20 @@ public:
 #ifndef PULSE_DESKTOP_DRAG_TEST
         media_monitor_.Start(mount_.Hwnd(), kMsgMediaReady);
         media_monitor_.SetEnabled(model::BoardHasKind(state_.tiles, model::TileKind::MediaPlayer));
+        battery_monitor_.SetPeripheralOptions(state_.settings.widgets.battery_bluetooth,
+                                              state_.settings.widgets.battery_wireless_24g);
+        battery_monitor_.Start(mount_.Hwnd(), kMsgBatteryReady);
+        const bool want_battery = model::BoardHasKind(state_.tiles, model::TileKind::Battery);
+        battery_monitor_.SetEnabled(want_battery);
         dock_sys_monitor_.SetClock24h(state_.settings.widgets.clock_24h);
+        dock_sys_monitor_.SetPeripheralOptions(state_.settings.widgets.battery_bluetooth,
+                                               state_.settings.widgets.battery_wireless_24g);
         dock_sys_monitor_.SetPinnedTrayKeys(state_.settings.dock_tray_pinned_keys);
         dock_sys_monitor_.Start(mount_.Hwnd(), kMsgDockSysReady);
         dock_sys_monitor_.SetEnabled(state_.settings.dock_enabled && state_.settings.dock_system_area);
-        if (model::BoardHasKind(state_.tiles, model::TileKind::Battery)) {
-            live_data_.battery = live::SampleBatteryPower(true);
-            last_battery_sample_ms_ = GetTickCount64();
-            last_bt_sample_ms_ = last_battery_sample_ms_;
+        if (want_battery) {
+            live_data_.battery = live::SampleBatteryPower(false, false);
+            battery_monitor_.RequestRefresh(false);
         }
         g_dock_minimize_notify_hwnd.store(mount_.Hwnd());
         g_fg_change_posted.store(false);
@@ -1681,6 +1689,7 @@ public:
         StopVsyncClockThread();
 #ifndef PULSE_DESKTOP_DRAG_TEST
         dock_sys_monitor_.Stop();
+        battery_monitor_.Stop();
         media_monitor_.Stop();
         g_dock_minimize_notify_hwnd.store(nullptr);
         if (dock_min_hook_) {
@@ -5599,9 +5608,9 @@ private:
                 media_monitor_.RequestRefresh();
             }
             if (wk == model::TileKind::Battery) {
-                live_data_.battery = live::SampleBatteryPower(true);
-                last_battery_sample_ms_ = GetTickCount64();
-                last_bt_sample_ms_ = last_battery_sample_ms_;
+                if (!live_data_.battery.valid) live_data_.battery = live::SampleBatteryPower(false, false);
+                battery_monitor_.SetEnabled(true);
+                battery_monitor_.RequestRefresh(false);
             }
             RefreshLiveTileData();
             RecomputeLayout();
@@ -6265,9 +6274,9 @@ private:
             media_monitor_.RequestRefresh();
         }
         if (nt.kind == model::TileKind::Battery) {
-            live_data_.battery = live::SampleBatteryPower(true);
-            last_battery_sample_ms_ = GetTickCount64();
-            last_bt_sample_ms_ = last_battery_sample_ms_;
+            if (!live_data_.battery.valid) live_data_.battery = live::SampleBatteryPower(false, false);
+            battery_monitor_.SetEnabled(true);
+            battery_monitor_.RequestRefresh(false);
         }
         RefreshLiveTileData();
     }
@@ -7495,6 +7504,8 @@ private:
                     PushUndo(L"取消固定磁贴");
                     state_.tiles.erase(state_.tiles.begin() + static_cast<ptrdiff_t>(i));
                     media_monitor_.SetEnabled(model::BoardHasKind(state_.tiles, model::TileKind::MediaPlayer));
+                    battery_monitor_.SetEnabled(model::BoardHasKind(state_.tiles, model::TileKind::Battery) ||
+                                                overlays_.WidgetDetailShows(model::TileKind::Battery));
                 } else if (cmd.starts_with("tile-size:") && cmd.size() >= 13) {
                     const size_t xp = cmd.find('x', 10);
                     if (xp != std::string::npos) {
@@ -7661,7 +7672,13 @@ private:
             p.focus_minutes = w.focus_min;
             p.Reset();
         }
-        if (!w.battery_bluetooth) live_data_.battery.bt_devices.clear();
+        if (!w.battery_bluetooth || !w.battery_wireless_24g) {
+            auto& devs = live_data_.battery.bt_devices;
+            devs.erase(std::remove_if(devs.begin(), devs.end(), [&](const live::BatteryDeviceInfo& d) {
+                const bool is_bt = (d.transport == live::BatteryTransport::Bluetooth);
+                return (is_bt && !w.battery_bluetooth) || (!is_bt && !w.battery_wireless_24g);
+            }), devs.end());
+        }
         for (auto& t : state_.tiles) {
             if (model::ActiveTileView(t).kind == model::TileKind::Photos) {
                 t.photo_interval_s = static_cast<int>(w.photo_interval_s);
@@ -7670,8 +7687,9 @@ private:
         }
         EnsurePhotoTimer();
         dock_sys_monitor_.SetClock24h(w.clock_24h);
-        last_bt_sample_ms_ = 0;
-        last_battery_sample_ms_ = 0;  // sample again on the next tick
+        dock_sys_monitor_.SetPeripheralOptions(w.battery_bluetooth, w.battery_wireless_24g);
+        battery_monitor_.SetPeripheralOptions(w.battery_bluetooth, w.battery_wireless_24g);
+        battery_monitor_.RequestRefresh(false);
     }
     void SampleSystemMetrics() {
         const auto s = system_sampler_.Sample();
@@ -7724,6 +7742,18 @@ private:
     void RefreshWidgetDetail(model::TileKind kind) {
         if (overlays_.WidgetDetailShows(kind)) overlays_.UpdateWidgetDetail(MakeWidgetDetail(kind));
     }
+    render::DesktopRenderer::BatteryScrollMetrics BatteryScrollMetricsForTile(const model::DesktopTile& t,
+                                                                            const model::RectI& tr) const noexcept {
+        if (model::ActiveTileView(t).kind != model::TileKind::Battery) return {};
+        const D2D1_RECT_F rf = D2D1::RectF(static_cast<float>(tr.x), static_cast<float>(tr.y),
+                                           static_cast<float>(tr.right()), static_cast<float>(tr.bottom()));
+        const size_t count = render::DesktopRenderer::BatteryDisplayDeviceCount(state_, live_data_);
+        float cur = 0.0f;
+        if (const auto it = interaction_.battery_scroll_y.find(t.id); it != interaction_.battery_scroll_y.end()) {
+            cur = it->second;
+        }
+        return render::DesktopRenderer::ComputeBatteryScrollMetrics(t, rf, count, cur);
+    }
     void OpenWidgetDetailForTile(const model::DesktopTile& tile, model::TileKind kind, const model::RectI& tr) {
         POINT tl{tr.x, tr.y};
         POINT br{tr.right(), tr.bottom()};
@@ -7732,9 +7762,9 @@ private:
         overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
         if (kind == model::TileKind::System) SampleSystemMetrics();
         if (kind == model::TileKind::Battery) {
-            live_data_.battery = live::SampleBatteryPower(true);
-            last_battery_sample_ms_ = GetTickCount64();
-            last_bt_sample_ms_ = last_battery_sample_ms_;
+            if (!live_data_.battery.valid) live_data_.battery = live::SampleBatteryPower(false, false);
+            battery_monitor_.SetEnabled(true);
+            battery_monitor_.RequestRefresh(false);
         }
         detail_tile_id_ = tile.id;
         overlays_.OpenWidgetDetail(RECT{tl.x, tl.y, br.x, br.y}, tile.id, MakeWidgetDetail(kind));
@@ -9372,6 +9402,33 @@ private:
             }
             return 0;
 
+        case kMsgBatteryReady:
+            handled = true;
+            live_data_.battery = battery_monitor_.Snapshot();
+            for (const auto& t : state_.tiles) {
+                if (model::ActiveTileView(t).kind == model::TileKind::Battery) {
+                    renderer_.InvalidateRect(render::DesktopRenderer::ComputeTileRectInline(tile_board_rect_, t));
+                }
+            }
+            RefreshWidgetDetail(model::TileKind::Battery);
+            return 0;
+
+        case WM_DEVICECHANGE:
+            if (wp == DBT_DEVNODES_CHANGED || wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
+                const uint64_t now_ms = GetTickCount64();
+                if (now_ms - last_devchange_refresh_ms_ >= 1000) {
+                    last_devchange_refresh_ms_ = now_ms;
+                    if (model::BoardHasKind(state_.tiles, model::TileKind::Battery) ||
+                        overlays_.WidgetDetailShows(model::TileKind::Battery)) {
+                        battery_monitor_.RequestRefresh(true);
+                    }
+                    if (state_.settings.dock_enabled && state_.settings.dock_system_area) {
+                        dock_sys_monitor_.RequestRefresh(true);
+                    }
+                }
+            }
+            break;
+
         case WM_TIMER:
             if (wp == kTimerHoverGlass) {
                 handled = true;
@@ -9508,27 +9565,8 @@ private:
                             ShowUndoToast(finished_focus ? L"番茄专注完成！休息一下吧" : L"休息结束，准备下一轮专注");
                         }
                     }
-                    if (model::BoardHasKind(state_.tiles, model::TileKind::Battery) ||
-                        overlays_.WidgetDetailShows(model::TileKind::Battery)) {
-                        const uint64_t now_ms = GetTickCount64();
-                        if (!live_data_.battery.valid || now_ms - last_battery_sample_ms_ >= 5000) {
-                            const bool want_bt = state_.settings.widgets.battery_bluetooth;
-                            const bool poll_bt = want_bt && (!live_data_.battery.valid || (now_ms - last_bt_sample_ms_ >= 15000));
-                            auto next_bat = live::SampleBatteryPower(poll_bt);
-                            if (!want_bt) next_bat.bt_devices.clear();
-                            else if (!poll_bt) next_bat.bt_devices = live_data_.battery.bt_devices;
-                            else last_bt_sample_ms_ = now_ms;
-                            live_data_.battery = std::move(next_bat);
-                            last_battery_sample_ms_ = now_ms;
-                            for (const auto& t : state_.tiles) {
-                                if (model::ActiveTileView(t).kind == model::TileKind::Battery) {
-                                    renderer_.InvalidateRect(
-                                        render::DesktopRenderer::ComputeTileRectInline(tile_board_rect_, t));
-                                }
-                            }
-                            RefreshWidgetDetail(model::TileKind::Battery);
-                        }
-                    }
+                    battery_monitor_.SetEnabled(model::BoardHasKind(state_.tiles, model::TileKind::Battery) ||
+                                                overlays_.WidgetDetailShows(model::TileKind::Battery));
                     if ((model::BoardHasKind(state_.tiles, model::TileKind::Countdown) ||
                          overlays_.WidgetDetailShows(model::TileKind::Countdown)) &&
                         st.wMinute != last_countdown_minute_) {
@@ -9965,6 +10003,33 @@ private:
                         tr.y = anim_it->second.y;
                     }
                     if (!tr.contains(x, y)) continue;
+                    if (!interaction_.tile_edit_mode) {
+                        const auto bm = BatteryScrollMetricsForTile(state_.tiles[i], tr);
+                        if (bm.scrollable &&
+                            x >= bm.hit_rect.left && x <= bm.hit_rect.right &&
+                            y >= bm.hit_rect.top && y <= bm.hit_rect.bottom) {
+                            const float track_h = std::max(1.0f, bm.track_rect.bottom - bm.track_rect.top);
+                            const float thumb_h = bm.thumb_rect.bottom - bm.thumb_rect.top;
+                            const float travel = std::max(1.0f, track_h - thumb_h);
+                            float cur = std::clamp(interaction_.battery_scroll_y[state_.tiles[i].id], 0.0f, bm.max_scroll);
+                            if (static_cast<float>(y) < bm.thumb_rect.top || static_cast<float>(y) > bm.thumb_rect.bottom) {
+                                cur = std::clamp((static_cast<float>(y) - bm.track_rect.top - thumb_h * 0.5f) /
+                                                 travel * bm.max_scroll,
+                                                 0.0f, bm.max_scroll);
+                                interaction_.battery_scroll_y[state_.tiles[i].id] = cur;
+                            }
+                            battery_scroll_drag_tile_id_ = state_.tiles[i].id;
+                            battery_scroll_drag_rect_ = tr;
+                            battery_scroll_drag_start_y_ = static_cast<float>(y);
+                            battery_scroll_drag_start_offset_ = cur;
+                            battery_scroll_drag_max_ = bm.max_scroll;
+                            battery_scroll_drag_travel_ = travel;
+                            interaction_.dragging_battery_scrollbar_tile_id = state_.tiles[i].id;
+                            SetCapture(hwnd);
+                            renderer_.InvalidateRect(tr);
+                            return 0;
+                        }
+                    }
                     const render::TileResizeZone rzone = render::DesktopRenderer::HitTestTileResize(state_.tiles[i], tr, x, y);
                     if (rzone != render::TileResizeZone::None) {
                         PushUndo(L"调整磁贴大小");
@@ -10031,6 +10096,18 @@ private:
                 tme.dwFlags = TME_LEAVE;
                 tme.hwndTrack = hwnd;
                 if (TrackMouseEvent(&tme)) tracking_mouse_leave_ = true;
+            }
+            if (!battery_scroll_drag_tile_id_.empty()) {
+                const float dy = static_cast<float>(y) - battery_scroll_drag_start_y_;
+                const float next = std::clamp(
+                    battery_scroll_drag_start_offset_ + dy * (battery_scroll_drag_max_ / battery_scroll_drag_travel_),
+                    0.0f, battery_scroll_drag_max_);
+                float& cur = interaction_.battery_scroll_y[battery_scroll_drag_tile_id_];
+                if (std::abs(cur - next) > 0.25f) {
+                    cur = next;
+                    renderer_.InvalidateRect(battery_scroll_drag_rect_);
+                }
+                return 0;
             }
             if (dock_bar_resizing_) {
                 const model::RectI wa = PrimaryWorkAreaClient();
@@ -10327,6 +10404,7 @@ private:
                 }
             }
             std::string new_hover_tile;
+            std::string new_hover_bat_sb;
             int new_todo = -1;
             int new_tile_row = -1;
             int new_widget_btn = -1;
@@ -10422,7 +10500,19 @@ private:
                     const model::RectI tr = render::DesktopRenderer::ComputeTileRectInline(tile_board_rect_, t);
                     if (tr.contains(x, y)) {
                         new_hover_tile = t.id;
-                        new_tile_resize = render::DesktopRenderer::HitTestTileResize(t, tr, x, y);
+                        bool over_bat_sb = false;
+                        if (!interaction_.tile_edit_mode) {
+                            const auto bm = BatteryScrollMetricsForTile(t, tr);
+                            if (bm.scrollable &&
+                                x >= bm.hit_rect.left && x <= bm.hit_rect.right &&
+                                y >= bm.hit_rect.top && y <= bm.hit_rect.bottom) {
+                                new_hover_bat_sb = t.id;
+                                over_bat_sb = true;
+                            }
+                        }
+                        new_tile_resize = over_bat_sb
+                            ? render::TileResizeZone::None
+                            : render::DesktopRenderer::HitTestTileResize(t, tr, x, y);
                         if (!interaction_.tile_edit_mode && new_tile_resize == render::TileResizeZone::None) {
                             const D2D1_RECT_F trf = D2D1::RectF(static_cast<float>(tr.x), static_cast<float>(tr.y),
                                                                 static_cast<float>(tr.right()), static_cast<float>(tr.bottom()));
@@ -10489,7 +10579,8 @@ private:
                 new_tile_action != interaction_.hovered_tile_action ||
                 new_tile_edit_btn != interaction_.hovered_tile_edit_btn ||
                 new_tile_resize != interaction_.hovered_tile_resize ||
-                new_tile_hdr_btn != interaction_.hovered_tile_header_btn) {
+                new_tile_hdr_btn != interaction_.hovered_tile_header_btn ||
+                new_hover_bat_sb != interaction_.hovered_battery_scrollbar_tile_id) {
                 interaction_.hovered_todo_index = new_todo;
                 interaction_.hovered_tile_row = new_tile_row;
                 interaction_.hovered_widget_btn = new_widget_btn;
@@ -10497,6 +10588,7 @@ private:
                 interaction_.hovered_tile_edit_btn = new_tile_edit_btn;
                 interaction_.hovered_tile_resize = new_tile_resize;
                 interaction_.hovered_tile_header_btn = new_tile_hdr_btn;
+                interaction_.hovered_battery_scrollbar_tile_id = new_hover_bat_sb;
                 invalidate_hover_tiles();
             }
 
@@ -10582,6 +10674,16 @@ private:
                 interaction_.dock_sys_hovered_tray_idx = -1;
                 StartAnimClock();
             }
+            if (!interaction_.hovered_battery_scrollbar_tile_id.empty()) {
+                const std::string prev = std::move(interaction_.hovered_battery_scrollbar_tile_id);
+                interaction_.hovered_battery_scrollbar_tile_id.clear();
+                for (const auto& t : state_.tiles) {
+                    if (t.id == prev) {
+                        renderer_.InvalidateRect(render::DesktopRenderer::ComputeTileRectInline(tile_board_rect_, t));
+                        break;
+                    }
+                }
+            }
             return 0;
         }
 
@@ -10593,6 +10695,12 @@ private:
             releasing_capture_ = true;
             if (GetCapture() == hwnd) ReleaseCapture();
             releasing_capture_ = false;
+            if (!battery_scroll_drag_tile_id_.empty()) {
+                battery_scroll_drag_tile_id_.clear();
+                interaction_.dragging_battery_scrollbar_tile_id.clear();
+                renderer_.InvalidateRect(battery_scroll_drag_rect_);
+                return 0;
+            }
             if (dock_bar_resizing_) {
                 dock_bar_resizing_ = false;
                 RecomputeLayout();
@@ -11016,6 +11124,11 @@ private:
             ReleaseTilePress();
             if (!releasing_capture_) {
                 bool need_recompute = false;
+                if (!battery_scroll_drag_tile_id_.empty()) {
+                    battery_scroll_drag_tile_id_.clear();
+                    interaction_.dragging_battery_scrollbar_tile_id.clear();
+                    renderer_.InvalidateRect(battery_scroll_drag_rect_);
+                }
                 if (dock_bar_pressed_idx_ >= 0 || interaction_.dock_bar_drag.active || dock_bar_resizing_) {
                     dock_bar_pressed_idx_ = -1;
                     dock_bar_pressed_key_.clear();
@@ -11139,6 +11252,27 @@ private:
                 const int next = std::clamp(interaction_.apps_page + (GET_WHEEL_DELTA_WPARAM(wp) < 0 ? 1 : -1), 0, pages - 1);
                 if (next != interaction_.apps_page) { interaction_.apps_page = next; InvalidateDockTile(t.id); }
                 return 0;
+            }
+            for (const auto& t : state_.tiles) {
+                if (model::ActiveTileView(t).kind != model::TileKind::Battery) continue;
+                const model::RectI tr = render::DesktopRenderer::ComputeTileRectInline(tile_board_rect_, t);
+                if (!tr.contains(c.x, c.y)) continue;
+                const auto bm = BatteryScrollMetricsForTile(t, tr);
+                if (!bm.scrollable) continue;
+                const float delta = -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) /
+                                    static_cast<float>(WHEEL_DELTA) * bm.wheel_step;
+                const float cur = std::clamp(interaction_.battery_scroll_y[t.id], 0.0f, bm.max_scroll);
+                const float next = std::clamp(cur + delta, 0.0f, bm.max_scroll);
+                if (std::abs(next - cur) > 0.25f) {
+                    interaction_.battery_scroll_y[t.id] = next;
+                    renderer_.InvalidateRect(tr);
+                    handled = true;
+                    return 0;
+                }
+                if (t.stack.size() < 2) {
+                    handled = true;
+                    return 0;
+                }
             }
             for (auto& t : state_.tiles) {
                 if (t.stack.size() < 2) continue;
@@ -11497,10 +11631,16 @@ private:
     bool tile_long_pressed_ = false;
     live::SystemSampler system_sampler_;
     live::MediaSessionMonitor media_monitor_;
+    live::BatteryPowerMonitor battery_monitor_;
     live::DockSystemMonitor dock_sys_monitor_;
     bool dock_bar_sys_hover_ = false;
-    uint64_t last_battery_sample_ms_ = 0;
-    uint64_t last_bt_sample_ms_ = 0;
+    uint64_t last_devchange_refresh_ms_ = 0;
+    std::string battery_scroll_drag_tile_id_;
+    model::RectI battery_scroll_drag_rect_{};
+    float battery_scroll_drag_start_y_ = 0.0f;
+    float battery_scroll_drag_start_offset_ = 0.0f;
+    float battery_scroll_drag_max_ = 0.0f;
+    float battery_scroll_drag_travel_ = 1.0f;
     WORD last_countdown_minute_ = 65535;
     std::shared_ptr<std::atomic<bool>> weather_inflight_ = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<uint64_t>> wallpaper_apply_seq_ = std::make_shared<std::atomic<uint64_t>>(0);
