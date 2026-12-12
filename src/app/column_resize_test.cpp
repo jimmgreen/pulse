@@ -121,16 +121,36 @@ struct ColumnResizeUiTest {
                     renderer.painter_.BeginFrame(theme, false);
                     PaneViewModel pane; pane.view_mode = ViewMode::Details; pane.media_columns = static_cast<uint8_t>(media);
                     pane.path = L"C:\\media-test";
+                    struct Sample { const wchar_t* stem; const wchar_t* ext; const wchar_t* type; };
+                    constexpr Sample samples[] = {
+                        {L"Photo-", L".jpg", L"JPEG"}, {L"Song-", L".mp3", L"MP3"},
+                        {L"Clip-", L".mp4", L"MP4"}, {L"Mesh-", L".obj", L"OBJ"}};
+                    const auto& sample = samples[media - 1];
                     for (int item_index = 0; item_index < 5; ++item_index) {
-                        ListEntryView entry; entry.name = L"Photo-" + std::to_wstring(item_index) + L".jpg";
-                        entry.type_text = L"JPEG"; entry.date_text = L"2026-11-04";
+                        ListEntryView entry;
+                        entry.name = sample.stem + std::to_wstring(item_index) + sample.ext;
+                        entry.type_text = sample.type;
+                        entry.date_text = L"2026-11-04";
                         entry.created_text = entry.accessed_text = entry.date_text;
-                        entry.size_text = L"1.6 MB"; pane.entries.push_back(entry);
+                        entry.size_text = L"1.6 MB";
+                        pane.entries.push_back(entry);
                     }
-                    pane.media_cell = [](int, SortColumn col) -> std::wstring {
-                        if (col == SortColumn::MediaDims) return L"4000 × 2242";
-                        if (col == SortColumn::MediaTaken) return L"2026-11-04";
-                        return L"Camera";
+                    check(static_cast<int>(app::media::KindOfName(pane.entries.front().name)) == media,
+                          "layout sample matches the selected media profile");
+                    pane.media_cell = [media](int row, SortColumn col) -> std::wstring {
+                        switch (col) {
+                        case SortColumn::MediaTaken: return L"2026-11-04";
+                        case SortColumn::MediaDims: return media == 3 ? L"1920 × 1080" : L"4000 × 2242";
+                        case SortColumn::MediaCamera: return L"Camera";
+                        case SortColumn::MediaTitle: return L"Song " + std::to_wstring(row);
+                        case SortColumn::MediaArtist: return L"Artist";
+                        case SortColumn::MediaAlbum: return L"Album";
+                        case SortColumn::MediaDuration: return L"3:07";
+                        case SortColumn::MediaFps: return L"29.97";
+                        case SortColumn::MediaVertices: return std::to_wstring(1200 + row);
+                        case SortColumn::MediaFaces: return std::to_wstring(2396 + 2 * row);
+                        default: return {};
+                        }
                     };
                     const auto bounds = D2D1::RectF(0, 0, width * scale, 700 * scale);
                     const auto body = renderer.PaneBodyBounds(pane, bounds);
@@ -155,6 +175,13 @@ struct ColumnResizeUiTest {
                     pane.media_selection = kDefaultMediaSelection;
                     renderer.SetDetailsColumns(kDetailsColumnsAll);
                     const auto before = renderer.DetailsColumns(body, pane);
+                    if (width == 2000) {
+                        using K = MainRenderer::ColumnKind;
+                        check(before.Has(K::MediaVertices) == (media == 4) &&
+                              before.Has(K::MediaFaces) == (media == 4) &&
+                              before.Has(K::MediaCamera) == (media == 1),
+                              "model and photo headers stay in their own profiles");
+                    }
                     if (width >= 1200) check(before.Has(MainRenderer::ColumnKind::Date) &&
                         before.Has(MainRenderer::ColumnKind::Created) && before.Has(MainRenderer::ColumnKind::Accessed) &&
                         before.Has(MainRenderer::ColumnKind::Type), "selected ordinary columns survive media layout");
