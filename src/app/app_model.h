@@ -740,6 +740,10 @@ struct SidebarEntry {
     // Built-in quick-access link (BuiltinQuickAccess), -1 for user entries.
     // The quick-access menu toggles these one by one.
     int builtin = -1;
+    // 库: the folders of the Windows library behind a built-in link (文档,
+    // 图片, 音乐, 视频), the save location first; empty when there is none.
+    std::vector<std::wstring> library_folders;
+    std::wstring default_location;  // resolved alongside path on the sidebar worker
 };
 
 // Built-in quick-access links. The stored mask (session "quickAccessHidden") is
@@ -772,6 +776,11 @@ std::wstring BuiltinQuickAccessKey(int builtin);
 int BuiltinQuickAccessFromKey(const std::wstring& key);
 bool IsBuiltinQuickAccessFolder(int builtin);
 std::wstring ResolveBuiltinQuickAccessFolder(int builtin);
+// The known folder behind a built-in link (FOLDERID_Documents, …) and the
+// Windows library that includes it (FOLDERID_DocumentsLibrary, …); null when
+// the link has none.
+const GUID* BuiltinQuickAccessKnownFolderId(int builtin);
+const GUID* BuiltinQuickAccessLibraryId(int builtin);
 
 // Sidebar sections. The ids are stable: the collapse/hide bitmasks stored in the
 // session are indexed by them, and the user may reorder the groups by dragging.

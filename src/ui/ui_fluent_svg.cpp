@@ -210,7 +210,51 @@ bool CreateSvgFromBytes(ID2D1DeviceContext5* dc, const void* bytes, DWORD byte_c
     return true;
 }
 
+// The folder artwork follows the accent: its back and front gradients are
+// rebuilt from it (darker back, lighter-to-accent front), so a plain folder no
+// longer shares the fixed blue of 下载/图片. Stops are rewritten in file order.
+std::string TintFolderSvg(std::string_view svg, const D2D1_COLOR_F& accent) {
+    auto mix = [&](float t, float to) {
+        auto ch = [&](float c) { return (std::clamp)(c + (to - c) * t, 0.0f, 1.0f); };
+        return D2D1::ColorF(ch(accent.r), ch(accent.g), ch(accent.b));
+    };
+    const D2D1_COLOR_F stops[4] = {mix(0.25f, 0.0f), mix(0.42f, 0.0f), mix(0.28f, 1.0f), mix(0.0f, 0.0f)};
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(svg);
+    size_t at = 0;
+    for (const auto& c : stops) {
+        at = out.find("stop-color=\"#", at);
+        if (at == std::string::npos || at + 19 > out.size()) break;
+        at += 13;
+        const float rgb[3] = {c.r, c.g, c.b};
+        for (int i = 0; i < 3; ++i) {
+            const int v = static_cast<int>(std::lround(rgb[i] * 255.0f));
+            out[at + i * 2] = kHex[(v >> 4) & 15];
+            out[at + i * 2 + 1] = kHex[v & 15];
+        }
+        at += 6;
+    }
+    return out;
+}
+
 } // namespace
+
+// Called once per frame with the theme accent; a changed accent drops the
+// parsed folder document and its rasterized bitmaps so the next draw rebuilds them.
+void MainRenderer::SetFolderAccent(const D2D1_COLOR_F& accent) {
+    auto q = [](float c) { return static_cast<uint32_t>(std::lround((std::clamp)(c, 0.0f, 1.0f) * 255.0f)); };
+    const uint32_t rgb = (q(accent.r) << 16) | (q(accent.g) << 8) | q(accent.b);
+    if (folder_accent_set_ && rgb == folder_accent_rgb_) return;
+    folder_accent_ = accent;
+    folder_accent_rgb_ = rgb;
+    folder_accent_set_ = true;
+    fluent_svgs_.erase(IDR_FLUENT_FOLDER_SVG);
+    fluent_svg_failed_.erase(IDR_FLUENT_FOLDER_SVG);
+    for (auto it = fluent_bitmaps_.begin(); it != fluent_bitmaps_.end();) {
+        if (static_cast<int>(it->first >> 32) == IDR_FLUENT_FOLDER_SVG) it = fluent_bitmaps_.erase(it);
+        else ++it;
+    }
+}
 
 bool MainRenderer::EnsureFluentSvg(int resource_id, bool colorful) {
     if (!colorful && CommandIconForResource(resource_id) != command_icons::Icon::None)
@@ -229,7 +273,8 @@ bool MainRenderer::EnsureFluentSvg(int resource_id, bool colorful) {
 
     ComPtr<ID2D1SvgDocument> document;
     PULSE_SVG_MARK("svg_parse_begin");
-    const bool loaded = LoadFluentSvg(empty_state_svg_dc_.get(), resource_id, document, ResourceModule());
+    const bool loaded = LoadFluentSvg(empty_state_svg_dc_.get(), resource_id, document, ResourceModule(),
+                                     folder_accent_set_ ? &folder_accent_ : nullptr);
     PULSE_SVG_MARK("svg_parse_end");
     if (!loaded) {
         fluent_svg_failed_.insert(resource_id);
@@ -406,7 +451,8 @@ void MainRenderer::PrepareFluentSvgBitmaps(const std::vector<std::pair<int, D2D1
     }
 }
 
-bool LoadFluentSvg(ID2D1DeviceContext5* dc, int resource_id, ComPtr<ID2D1SvgDocument>& out, HMODULE module) {
+bool LoadFluentSvg(ID2D1DeviceContext5* dc, int resource_id, ComPtr<ID2D1SvgDocument>& out, HMODULE module,
+                   const D2D1_COLOR_F* folder_accent) {
     out.reset();
     if (!dc) return false;
     if (!module) module = GetModuleHandleW(nullptr);
@@ -416,9 +462,14 @@ bool LoadFluentSvg(ID2D1DeviceContext5* dc, int resource_id, ComPtr<ID2D1SvgDocu
     const DWORD byte_count = SizeofResource(module, resource);
     const void* bytes = loaded ? LockResource(loaded) : nullptr;
     if (!bytes || byte_count == 0) return false;
-    if (CreateSvgFromBytes(dc, bytes, byte_count, out)) return true;
-    const std::string simplified = SimplifySvgForD2d(
-        std::string_view(static_cast<const char*>(bytes), byte_count));
+    std::string_view markup(static_cast<const char*>(bytes), byte_count);
+    std::string tinted;
+    if (folder_accent && resource_id == IDR_FLUENT_FOLDER_SVG) {
+        tinted = TintFolderSvg(markup, *folder_accent);
+        markup = tinted;
+    }
+    if (CreateSvgFromBytes(dc, markup.data(), static_cast<DWORD>(markup.size()), out)) return true;
+    const std::string simplified = SimplifySvgForD2d(markup);
     return !simplified.empty() &&
            CreateSvgFromBytes(dc, simplified.data(), static_cast<DWORD>(simplified.size()), out);
 }

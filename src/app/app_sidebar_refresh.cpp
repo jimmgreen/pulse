@@ -14,7 +14,15 @@
 #include <mutex>
 
 namespace pulse {
+struct SidebarFolderEdit {
+    HRESULT result = E_FAIL;
+    std::wstring error;
+    std::atomic<bool> ready{false};
+    std::function<void(AppState&, HRESULT, const std::wstring&)> finish;
+};
+
 struct SidebarRefreshLoad {
+    std::shared_ptr<SidebarFolderEdit> edit;
     std::atomic<bool> cancelled{false};
     std::mutex mutex;
     app::SidebarRefreshSchedule schedule;
@@ -77,6 +85,7 @@ bool SameEntries(const std::vector<app::SidebarEntry>& a, const std::vector<app:
             x.drive_type != y.drive_type || x.drive_locked != y.drive_locked ||
             std::abs(x.used_ratio - y.used_ratio) > kUsedRatioStep || x.total_bytes != y.total_bytes ||
             x.expandable != y.expandable ||
+            x.default_location != y.default_location || x.library_folders != y.library_folders ||
             x.builtin != y.builtin) {
             return false;
         }
@@ -153,6 +162,35 @@ void RequestSidebarRefresh(AppState& state, bool rebuild) {
     StartPending(state);
 }
 
+void RunSidebarFolderEdit(AppState& state, std::function<HRESULT(std::wstring&)> work,
+                          std::function<void(AppState&, HRESULT, const std::wstring&)> finish) {
+    if (!state.sidebarRefresh) state.sidebarRefresh = std::make_shared<SidebarRefreshLoad>();
+    const auto load = state.sidebarRefresh;
+    if (load->cancelled) return;
+    if (load->edit) {
+        finish(state, HRESULT_FROM_WIN32(ERROR_BUSY), {});
+        return;
+    }
+    auto edit = std::make_shared<SidebarFolderEdit>();
+    edit->finish = std::move(finish);
+    load->edit = edit;
+    if (!state.worker.EnqueueIo([load, edit, work = std::move(work), hwnd = state.hwnd] {
+        if (load->cancelled) return;
+        try {
+            SidebarComScope com;
+            edit->result = (SUCCEEDED(com.result) || com.result == RPC_E_CHANGED_MODE)
+                ? work(edit->error) : com.result;
+        } catch (...) {
+            edit->result = E_FAIL;
+        }
+        edit->ready = true;
+        if (!load->cancelled) PostMessageW(hwnd, WM_UI_KICK, 0, 0);
+    })) {
+        load->edit.reset();
+        edit->finish(state, HRESULT_FROM_WIN32(ERROR_BUSY), {});
+    }
+}
+
 void UpdateSidebarVolumePresence(AppState& state, DWORD removed_letters, DWORD arrived_letters) {
     fs::ProcessDrivePresence().Notify(removed_letters, arrived_letters);
     HideDriveRows(state.sidebar.drives, fs::RemovedDriveLetters());
@@ -202,6 +240,12 @@ bool TickSidebarRefresh(AppState& state, ULONGLONG now) {
     TickSidebarKnownFolderOpen(state);
     const auto load = state.sidebarRefresh;
     if (!load || load->cancelled) return false;
+    if (load->edit && load->edit->ready) {
+        const auto edit = std::move(load->edit);
+        RequestSidebarRefresh(state);
+        edit->finish(state, edit->result, edit->error);
+        return true;
+    }
     app::SidebarModel result;
     bool ready = false;
     bool rebuilt = false;

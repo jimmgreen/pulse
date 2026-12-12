@@ -44,6 +44,7 @@
 #include <cwctype>
 #include <unordered_set>
 #include <utility>
+#include "../common/shell_libraries.h"
 
 namespace pulse::app {
 
@@ -2074,6 +2075,20 @@ std::wstring ResolveBuiltinQuickAccessFolder(int builtin) {
     return id ? fs::NormalizePath(known_folders::CurrentPath(*id)) : std::wstring{};
 }
 
+const GUID* BuiltinQuickAccessKnownFolderId(int builtin) {
+    return BuiltinQuickAccessFolderId(builtin);
+}
+
+const GUID* BuiltinQuickAccessLibraryId(int builtin) {
+    switch (static_cast<BuiltinQuickAccess>(builtin)) {
+    case BuiltinQuickAccess::Documents: return &FOLDERID_DocumentsLibrary;
+    case BuiltinQuickAccess::Pictures: return &FOLDERID_PicturesLibrary;
+    case BuiltinQuickAccess::Music: return &FOLDERID_MusicLibrary;
+    case BuiltinQuickAccess::Videos: return &FOLDERID_VideosLibrary;
+    default: return nullptr;
+    }
+}
+
 static SidebarEntry MakeKnownEntry(std::wstring path, const wchar_t* glyph, const wchar_t* fallback,
                                    D2D1_COLOR_F color, const wchar_t* override_name = nullptr) {
     SidebarEntry e;
@@ -2340,6 +2355,15 @@ std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recy
             ui::HexColor(library.rgb), l10n::Get(library.label).c_str());
         if (entry.path.empty()) continue;
         entry.builtin = static_cast<int>(library.builtin);
+        // The Windows library (库) Explorer keeps for it: more than one folder
+        // and the row expands to list them (see BuildWindowViewModel).
+        shell_libraries::Library shell_library;
+        if (const GUID* library_id = BuiltinQuickAccessLibraryId(entry.builtin);
+            library_id && shell_libraries::Load(*library_id, shell_library)) {
+            for (auto& folder : shell_library.folders) folder = fs::NormalizePath(folder);
+            entry.library_folders = std::move(shell_library.folders);
+            entry.expandable = entry.library_folders.size() > 1;
+        }
         entries.push_back(std::move(entry));
     }
     SidebarEntry recycle_bin;
@@ -2357,6 +2381,9 @@ std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recy
         recycle_bin.detail = occupancy;
     }
     entries.push_back(std::move(recycle_bin));
+    for (auto& entry : entries)
+        if (const auto* id = BuiltinQuickAccessKnownFolderId(entry.builtin))
+            entry.default_location = shell_libraries::DefaultLocation(*id);
     return entries;
 }
 
@@ -2566,7 +2593,7 @@ std::vector<std::wstring> QuickAccessDisplayKeys(const std::vector<SidebarEntry>
 }
 
 BrowserSidebar BuildBrowserSidebar(const SidebarModel& sidebar, const PlacesCatalog* places,
-                                   uint32_t quick_access_hidden_mask) {
+                                   uint32_t quick_access_hidden_mask, bool include_library_rows) {
     BrowserSidebar result;
     auto& access = result.access;
     auto& cloud = result.cloud;
@@ -2585,7 +2612,28 @@ BrowserSidebar BuildBrowserSidebar(const SidebarModel& sidebar, const PlacesCata
                 [&](const SidebarEntry& candidate) { return candidate.builtin == builtin; });
             if (entry == sidebar.quick_access.end()) continue;
             ui::SidebarGroup converted = ConvertGroup({}, {*entry}, false);
-            access.items.push_back(std::move(converted.items.front()));
+            ui::SidebarItem row = std::move(converted.items.front());
+            const bool library_open = include_library_rows && row.expandable && places &&
+                ((places->library_expanded_mask >> builtin) & 1u) != 0;
+            row.expanded = library_open;
+            access.items.push_back(std::move(row));
+            // 库: an opened library lists its folders under it, the save
+            // location first with its badge.
+            for (size_t j = 0; library_open && j < entry->library_folders.size(); ++j) {
+                const std::wstring& folder = entry->library_folders[j];
+                ui::SidebarItem sub;
+                sub.label = TabTitle(folder);
+                sub.path = folder;
+                sub.indent = 1;
+                sub.icon_glyph = L"\xE8B7";
+                sub.fallback_text = L"Dir";
+                sub.icon_color = ui::HexColor(0xFBBF24);
+                if (j == 0) {
+                    sub.badge = l10n::Get(l10n::StringId::LibrarySaveLocation);
+                    sub.badge_color = ui::HexColor(0x0078D4);
+                }
+                access.items.push_back(std::move(sub));
+            }
             continue;
         }
         if (first_pin_row == static_cast<size_t>(-1)) first_pin_row = access.items.size();
@@ -2604,6 +2652,7 @@ BrowserSidebar BuildBrowserSidebar(const SidebarModel& sidebar, const PlacesCata
         // Persisted badges win over the freshly rebuilt sidebar model (#41).
         for (auto* group : { &access, &cloud }) {
             for (auto& item : group->items) {
+                if (item.indent > 0) continue;
                 if (const QuickAccessBadge* badge = places->FindQuickAccessBadge(item.path)) {
                     item.badge = badge->badge;
                     item.badge_color = ui::HexColor(badge->badge_rgb);
@@ -3566,7 +3615,7 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
         workspaces.items.push_back(std::move(empty));
     }
 
-    auto locations = BuildBrowserSidebar(sidebar, places, quick_access_hidden_mask);
+    auto locations = BuildBrowserSidebar(sidebar, places, quick_access_hidden_mask, true);
     const size_t first_pin_row = locations.first_pin;
     access = std::move(locations.access);
     cloud = std::move(locations.cloud);

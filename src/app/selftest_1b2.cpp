@@ -19,6 +19,9 @@
 #include "keymap.h"
 #include "keymap_input.h"
 #include "quick_access.h"
+#include "../ui/quick_access_editor.h"
+#include "browser_sidebar.h"
+#include "../common/shell_libraries.h"
 #include "../common/windows_compat.h"
 #include "app_details_tree.h"
 #include "app_input.h"
@@ -7104,8 +7107,100 @@ void TestQuickAccessPinReorder() {
           L"quick access: upward drag still reaches the first gap");
 }
 
+void TestQuickAccessLibraryArtwork() {
+    wchar_t directory[32768]{};
+    const DWORD length = GetEnvironmentVariableW(L"PULSE_TEST_QUICK_ACCESS_SHOTS", directory, ARRAYSIZE(directory));
+    if (g_skip_visual || !length || length >= ARRAYSIZE(directory)) return;
+    const auto window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 600,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ui::Compositor compositor;
+    const bool ready = window && compositor.Init(window);
+    Check(ready, L"quick access: initialize library editor rendering");
+    if (ready) {
+        ui::QuickAccessEditorText text;
+        text.title = L"Documents";
+        text.hint = l10n::Get(l10n::StringId::LibraryManageHint);
+        text.lead_badge = l10n::Get(l10n::StringId::LibrarySaveLocation);
+        text.done = l10n::Get(l10n::StringId::QuickAccessEditDone);
+        text.add_folder = l10n::Get(l10n::StringId::QuickAccessEditAddFolder);
+        text.reset = l10n::Get(l10n::StringId::RestoreDefaults);
+        const std::wstring long_name = L"Shared documents with a very long project name and a meaningful ending";
+        const std::vector<ui::QuickAccessEditorRow> rows{
+            {L"first", long_name, L"C:\\" + long_name, L"\xE8B7"},
+            {L"second", L"Projects", L"D:\\Workspace\\Projects", L"\xE8B7"}};
+        for (const bool dark : {false, true}) {
+            const float scale = dark ? 1.5f : 1.0f;
+            compositor.RecreateTextFormats(scale);
+            const auto path = std::filesystem::path(directory) / (dark ? L"library-dark.png" : L"library-light.png");
+            Check(ui::QuickAccessEditorPopup::SaveDebugSnapshot(&compositor, path.c_str(), dark,
+                ui::HexColor(dark ? 0xAF7DFF : 0x008578), scale, text, rows),
+                L"quick access: save themed library editor with long default name");
+        }
+        compositor.Shutdown();
+    }
+    if (window) DestroyWindow(window);
+}
+
+void TestQuickAccessLibraries() {
+    TestQuickAccessLibraryArtwork();
+    Check(SidebarPathTooltipDelayMs(true) == 150 && SidebarPathTooltipDelayMs(false) == 600,
+          L"quick access: rail hints show earlier than full sidebar paths");
+    AppState state;
+    state.places.persist = false;
+    state.sidebarQuickAccessHiddenMask = 0;
+    const int documents = static_cast<int>(BuiltinQuickAccess::Documents);
+    const int downloads = static_cast<int>(BuiltinQuickAccess::Downloads);
+    const auto mask = 1u << documents;
+    SidebarEntry library{};
+    library.builtin = documents;
+    library.label = L"Documents";
+    library.path = L"C:\\Documents";
+    library.default_location = library.path;
+    library.expandable = true;
+    library.library_folders = {L"C:\\Shared", library.path};
+    state.sidebar.quick_access = {library};
+    state.places.quick_access_paths = {library.path};
+    std::vector<ui::FluentMenuItem> menu;
+    AppendKnownFolderMenu(state, menu, documents);
+    Check(menu.size() == 2 && menu[0].children.size() == 3 && !menu[0].children[0].enabled &&
+          menu[0].children[1].enabled && !menu[0].children[2].enabled &&
+          menu[1].text == l10n::Get(l10n::StringId::LibraryManage),
+          L"quick access: library menu, current path and default location state");
+    menu.clear();
+    state.sidebar.quick_access[0].default_location = L"D:\\Documents";
+    AppendKnownFolderMenu(state, menu, documents);
+    Check(!menu.empty() && menu[0].children.size() == 3 && menu[0].children[2].enabled,
+          L"quick access: redirected folder permits restore");
+    Check(BuiltinQuickAccessKnownFolderId(downloads) && !BuiltinQuickAccessLibraryId(downloads) &&
+          !BuiltinQuickAccessKnownFolderId(static_cast<int>(BuiltinQuickAccess::RecycleBin)),
+          L"quick access: location actions only apply to real built-in folders");
+    const auto collapsed = BuildBrowserSidebar(state.sidebar, &state.places, 0, true);
+    Check(collapsed.access.items.size() == 2 && collapsed.access.items[0].expandable &&
+          !collapsed.access.items[0].expanded, L"quick access: multi-folder library starts collapsed");
+    state.places.library_expanded_mask = mask;
+    const auto visible = BuildBrowserSidebar(state.sidebar, &state.places, 0, true);
+    const auto& rows = visible.access.items;
+    Check(rows.size() == 4 && rows[0].expanded && rows[1].indent == 1 && rows[2].indent == 1 &&
+          rows[1].path == library.library_folders[0] && rows[2].path == library.path &&
+          rows[1].badge == l10n::Get(l10n::StringId::LibrarySaveLocation) && rows[2].badge.empty(),
+          L"quick access: expanded library shows ordered children with one save badge");
+    const auto keys = QuickAccessGroupRowKeys(state, visible.access);
+    Check(visible.first_pin == 3 && keys.size() == 4 && keys[0] == BuiltinQuickAccessKey(documents) &&
+          keys[1].empty() && keys[2].empty() && keys[3] == library.path,
+          L"quick access: same-path children cannot steal a pin drag key");
+    const auto projected = BuildBrowserSidebar(state.sidebar, &state.places, 0);
+    Check(projected.access.items.size() == 2 && projected.first_pin == 1,
+          L"quick access: expanding a library does not add spurious pins to picker snapshots");
+    Check(BuildBrowserSidebar(state.sidebar, &state.places, mask, true).access.items.size() == 1,
+          L"quick access: hiding the parent removes all its children");
+    Check(shell_libraries::SamePath(L"\\\\?\\UNC\\server\\share\\Docs\\", L"\\\\server\\share\\docs") &&
+          shell_libraries::SamePath(L"\\\\?\\D:\\Files", L"D:\\files\\"),
+          L"quick access: compare UNC and drive paths in Shell and internal form");
+}
+
 void TestQuickAccess() {
     TestQuickAccessPinReorder();
+    TestQuickAccessLibraries();
     PlacesCatalog cat;
     cat.persist = false;
     Check(cat.SetQuickAccessPinned({L"C:\\", L"C:\\Projects", L"c:/projects/",
@@ -7161,7 +7256,7 @@ void TestQuickAccess() {
               menu[0].text == L"取消固定", L"quick access: all pinned offers unpin");
         SidebarEntry downloads{};
         downloads.builtin = static_cast<int>(BuiltinQuickAccess::Downloads);
-        downloads.path = L"C:\Downloads";
+        downloads.path = L"C:\\Downloads";
         state.sidebar.quick_access.push_back(downloads);
         const auto shown = [&] {
             const auto keys = QuickAccessDisplayKeys(state.sidebar.quick_access, &state.places,

@@ -147,6 +147,9 @@ bool TrayEffectiveMove(const AppState& s);
 std::shared_ptr<const std::unordered_set<uint64_t>> StagedHashes(AppState& s);
 ui::WindowViewModel BuildVm(AppState& s, bool probe_details = true);
 std::wstring TooltipForHover(AppState& s);
+// How long the pointer rests before TooltipForHover shows: a wide sidebar row
+// already reads its name, so its path waits longer than an icon-only control.
+ULONGLONG HoverTooltipDelayMs(const AppState& s);
 // Records what the pointer is over. Both mouse-move paths (client and frame)
 // must call this, or a hover field silently stops updating.
 void ApplyHoverTarget(AppState& s, const ui::HitTestResult& hit);

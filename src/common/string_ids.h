@@ -7100,5 +7100,23 @@
 #define IDS_COLUMN_PRESETS                                                               8572
 #define IDS_COLUMN_DELETE_VIEW                                                           8573
 #define IDS_COLUMN_RESTORE                                                               8574
+#define IDS_FOLDER_LOCATION_MENU                                                         8714
+#define IDS_FOLDER_LOCATION_CHANGE                                                       8715
+#define IDS_FOLDER_LOCATION_RESTORE                                                      8716
+#define IDS_FOLDER_LOCATION_CHOOSE                                                       8717
+#define IDS_FOLDER_LOCATION_MOVE_TITLE                                                   8718
+#define IDS_FOLDER_LOCATION_RESTORE_TITLE                                                8719
+#define IDS_FOLDER_LOCATION_MOVE_MESSAGE                                                 8720
+#define IDS_FOLDER_LOCATION_MOVE_FILES                                                   8721
+#define IDS_FOLDER_LOCATION_ONLY_PATH                                                    8722
+#define IDS_FOLDER_LOCATION_ROOT_NOTE                                                    8723
+#define IDS_FOLDER_LOCATION_INSIDE_OLD                                                   8724
+#define IDS_FOLDER_LOCATION_FAILED                                                       8725
+#define IDS_LIBRARY_MANAGE                                                               8726
+#define IDS_LIBRARY_MANAGE_TITLE                                                         8727
+#define IDS_LIBRARY_MANAGE_HINT                                                          8728
+#define IDS_LIBRARY_SAVE_LOCATION                                                        8729
+#define IDS_LIBRARY_CHOOSE_FOLDER                                                        8730
+#define IDS_LIBRARY_SAVE_FAILED                                                          8731
 
 #endif  // PULSE_STRING_IDS_H

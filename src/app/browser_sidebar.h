@@ -7,6 +7,10 @@ namespace pulse::app {
 struct SidebarModel;
 class PlacesCatalog;
 
+// A collapsed rail needs a name promptly. A labelled row only needs the
+// full path when the user has paused over it.
+inline constexpr unsigned SidebarPathTooltipDelayMs(bool rail) { return rail ? 150u : 600u; }
+
 // Canonical navigation rows. The main window adds live actions and virtual
 // roots. A picker receives only the supported paths through its places feed.
 struct BrowserSidebar {
@@ -15,7 +19,7 @@ struct BrowserSidebar {
 };
 
 BrowserSidebar BuildBrowserSidebar(const SidebarModel& sidebar, const PlacesCatalog* places,
-                                   uint32_t quick_access_hidden_mask);
+                                   uint32_t quick_access_hidden_mask, bool include_library_rows = false);
 
 // Worker only. Preserve mapped and removable roots without probing their media.
 std::vector<ui::SidebarItem> PickerSidebarDrives();

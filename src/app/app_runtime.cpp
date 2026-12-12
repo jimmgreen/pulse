@@ -1,3 +1,4 @@
+#include "browser_sidebar.h"
 #include "status_items.h"
 #include "extension_status_items.h"
 #include "theme_packs.h"
@@ -4092,6 +4093,12 @@ bool SidebarRailActive(const AppState& s) {
     const D2D1_RECT_F sb = s.renderer.SidebarRect(static_cast<float>(s.compositor.Width()),
                                                   static_cast<float>(s.compositor.Height()));
     return ui::SidebarRailLayout(sb.right - sb.left, s.scale);
+}
+
+ULONGLONG HoverTooltipDelayMs(const AppState& s) {
+    if (s.hoverRegion == static_cast<int>(ui::HitTestResult::SidebarItem))
+        return app::SidebarPathTooltipDelayMs(SidebarRailActive(s));
+    return 150;
 }
 
 void ApplyHoverTarget(AppState& s, const ui::HitTestResult& hit) {

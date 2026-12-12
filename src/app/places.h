@@ -166,6 +166,9 @@ public:
     std::vector<QuickAccessBadge> quick_access_badges;
     std::vector<RecentItem> recent_items;
     int active_workspace = -1;
+    // 库 rows opened in the quick-access sidebar (bit = BuiltinQuickAccess);
+    // this run only, not written to places.json.
+    uint32_t library_expanded_mask = 0;
     bool persist = true; // self-test can disable disk writes
     bool load_failed = false;
 

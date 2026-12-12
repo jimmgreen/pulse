@@ -4316,9 +4316,11 @@ void ShowCuratedItemMenu(AppState& s, const std::wstring& path,
     const bool known_folder = (favorite && favorite->kind == app::PlaceItemKind::Folder) ||
         (recent_item && recent_item->kind == app::PlaceItemKind::Folder) ||
         (!fs::IsVirtualPath(path) && QuickAccessEntryForPath(s, path));
+    if (!recent) AppendKnownFolderMenu(s, items, builtin);
     if (known_folder) AppendQuickAccessCommand(s, items, {path});
     app::ApplyBuiltinMenuPrefs(items, s.ctxMenuPrefs, app::BuiltinMenuSurface::Item);
     const int cmd = s.menu->TrackPopup(screen_pt, std::move(items));
+    if (!recent && HandleKnownFolderMenuCommand(s, cmd, builtin, screen_pt)) return;
     if (HandleQuickAccessCommand(s, cmd, known_folder ? std::vector<std::wstring>{path}
                                                                    : std::vector<std::wstring>{})) return;
     if (cmd >= kGroupBase && cmd < kGroupBase + static_cast<int>(group_ids.size())) {

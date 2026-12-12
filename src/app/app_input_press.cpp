@@ -651,7 +651,16 @@ bool PressSidebar(AppState* s, HWND hwnd, const ui::HitTestResult& hit, const ui
             return true;
         }
         const int workspace = WorkspaceIndexFromPath(hit.path);
-        if (workspace >= 0 && workspace < static_cast<int>(s->places.workspaces.size())) {
+        // 库: a quick-access library row opens to list its folders.
+        const auto library = std::find_if(s->sidebar.quick_access.begin(), s->sidebar.quick_access.end(),
+            [&](const app::SidebarEntry& entry) {
+                return entry.expandable && entry.builtin >= 0 && !entry.library_folders.empty() &&
+                       _wcsicmp(entry.path.c_str(), hit.path.c_str()) == 0;
+            });
+        if (workspace < 0 && library != s->sidebar.quick_access.end()) {
+            s->places.library_expanded_mask ^= 1u << library->builtin;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (workspace >= 0 && workspace < static_cast<int>(s->places.workspaces.size())) {
             auto& item = s->places.workspaces[static_cast<size_t>(workspace)];
             item.expanded = !item.expanded;
             s->places.Save();

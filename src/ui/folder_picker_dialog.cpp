@@ -195,6 +195,9 @@ constexpr UINT_PTR kMediaColumnsTimer = 0x5052;
 constexpr UINT_PTR kBandizipReloadTimer = 0x5054;
 constexpr UINT_PTR kCutClipboardTimer = 0x5055;
 constexpr UINT_PTR kResumePaintTimer = 0x5056;
+// A sidebar row's path tooltip waits for a deliberate rest (the row already
+// shows the name), so it does not float up under every pass of the pointer.
+constexpr UINT_PTR kSidebarTipTimer = 0x5057;
 constexpr UINT_PTR kJumpContextTimer = 0x504d;
 constexpr UINT kCustomUpdateMessage = WM_APP + 5;
 constexpr UINT kTextUpdateMessage = WM_APP + 11;
@@ -7186,9 +7189,37 @@ private:
             hover_started_ = 0;
         }
         vm_.tooltip_text.clear();
+        ResetSidebarTip();
         if (visible && hwnd_ && compositor_.Dc())
             renderer_.DrawHoverPreview({}, RendererRect(), MakeTheme(dark_, accent_), IsHighContrast());
         return repaint;
+    }
+
+    void ResetSidebarTip() {
+        if (sidebar_tip_path_.empty() && !sidebar_tip_shown_) return;
+        sidebar_tip_path_.clear();
+        sidebar_tip_shown_ = false;
+        if (hwnd_) KillTimer(hwnd_, kSidebarTipTimer);
+    }
+
+    void ShowSidebarTip() {
+        if (hwnd_) KillTimer(hwnd_, kSidebarTipTimer);
+        if (sidebar_tip_path_.empty() || done_ || waiting_ || validating_ || operating_ ||
+            GetCapture() || menu_.IsOpen() || vm_.hover_region != static_cast<int>(HitTestResult::SidebarItem)) {
+            ResetSidebarTip();
+            return;
+        }
+        // The sidebar can scroll or refresh while the pointer is stationary.
+        const auto hit = HitAt(static_cast<float>(hover_point_.x), static_cast<float>(hover_point_.y));
+        if (hit.main.region != HitTestResult::SidebarItem || hit.main.path != sidebar_tip_path_) {
+            ResetSidebarTip();
+            return;
+        }
+        sidebar_tip_shown_ = true;
+        vm_.tooltip_text = path::FriendlyPathText(sidebar_tip_path_);
+        vm_.tooltip_x = static_cast<float>(hover_point_.x);
+        vm_.tooltip_y = static_cast<float>(hover_point_.y);
+        InvalidateFrame();
     }
 
     void DismissHover(const char* reason = "hover-input") {
@@ -7251,6 +7282,7 @@ private:
                 repaint |= hover_preview_.view.slow;
             }
         } else if (!hover_preview_.view.path.empty()) repaint |= ClearHoverPreview("hover-nonrow");
+        if (hit.main.region != HitTestResult::SidebarItem || !picker_places::detail::DiskPath(hit.main.path)) ResetSidebarTip();
         if (hit.chrome >= kPickSaveSuggestionBase && hit.chrome < kPickSaveSuggestionBase + 4) {
             const size_t index = static_cast<size_t>(hit.chrome - kPickSaveSuggestionBase);
             if (index < chrome_.save_suggestions.size()) vm_.tooltip_text = chrome_.save_suggestions[index].label;
@@ -7262,7 +7294,16 @@ private:
             if (!vm_.tooltip_text.empty()) vm_.tooltip_text += L"\n";
             vm_.tooltip_text += path::FriendlyPathText(spec_.last_location.path);
         } else if (hit.main.region == HitTestResult::SidebarItem && picker_places::detail::DiskPath(hit.main.path)) {
-            vm_.tooltip_text = path::FriendlyPathText(hit.main.path);
+            if (sidebar_tip_path_ != hit.main.path) {
+                ResetSidebarTip();
+                sidebar_tip_path_ = hit.main.path;
+                if (!vm_.tooltip_text.empty()) { vm_.tooltip_text.clear(); repaint = true; }
+                const auto side = renderer_.SidebarRect(RendererWidth(), Height());
+                const bool rail = SidebarRailLayout(side.right - side.left, scale_);
+                SetTimer(hwnd_, kSidebarTipTimer, app::SidebarPathTooltipDelayMs(rail), nullptr);
+            } else if (sidebar_tip_shown_) {
+                vm_.tooltip_text = path::FriendlyPathText(hit.main.path);
+            }
         } else if (changed && hit.main.region != HitTestResult::Row) {
             vm_.tooltip_text.clear();
         }
@@ -10431,6 +10472,7 @@ private:
                 return 0;
             }
             if (wparam == kHoverTimer) { HoverTick(); return 0; }
+            if (wparam == kSidebarTipTimer) { ShowSidebarTip(); return 0; }
             if (wparam == kCommonForgetTimer) { CommitCommonForget(); Relayout(); Invalidate(); return 0; }
             if (wparam == kSharedPlacesTimer) { RefreshSharedPlaces(); return 0; }
             if (wparam == kSaveDraftTimer) { PollSaveDraft(); return 0; }
@@ -11129,6 +11171,8 @@ private:
     std::unordered_set<std::wstring> share_consent_targets_;
     std::optional<SaveObjectIdentity> share_consent_save_identity_, share_consent_save_parent_;
     ULONGLONG hover_started_ = 0;
+    std::wstring sidebar_tip_path_;   // the sidebar row whose path tooltip is pending or shown
+    bool sidebar_tip_shown_ = false;
     POINT hover_point_{};
     picker_layout::State layout_settings_;
     bool persist_layout_=false, layout_shown_=false, layout_captured_=false, layout_saved_=false;
