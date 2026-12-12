@@ -8,6 +8,7 @@
 
 #include "../../extensions/desktop/host/render/text_contrast.h"
 #include "window_glass_settings.h"
+#include "window_glass_sample_geometry.h"
 #include "window_glass_tint.h"
 
 #include <algorithm>
@@ -334,7 +335,7 @@ inline GlassBrushCache* ActiveGlassBrushCache(GlassBrushCache* c = nullptr) noex
 
 class WindowGlassLumaGrid {
 public:
-    static constexpr size_t kGridSide = 32;
+    static constexpr size_t kGridSide = detail::kGlassSampleSide;
     static constexpr size_t kGridPixels = kGridSide * kGridSide;
     static constexpr size_t kCellCount = kGridPixels;
     static constexpr size_t kMaxTrackedZones = 256;
@@ -636,7 +637,8 @@ public:
         if (tc::PerceivedLuma(b) > tc::PerceivedLuma(c)) b = tc::PerceivedLuma(a) > tc::PerceivedLuma(c) ? a : c;
         if (ov.active) {
             const float l = tc::PerceivedLuma(b);
-            b = tc::SourceOver({l + (b.r - l) * ov.vib, l + (b.g - l) * ov.vib, l + (b.b - l) * ov.vib},
+            b = tc::SourceOver({tc::Unit(l + (b.r - l) * ov.vib), tc::Unit(l + (b.g - l) * ov.vib),
+                                tc::Unit(l + (b.b - l) * ov.vib)},
                                {ov.rgba.r, ov.rgba.g, ov.rgba.b}, ov.rgba.a);
         }
         return {b.r, b.g, b.b, 1.f};

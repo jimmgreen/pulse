@@ -3864,6 +3864,39 @@ void ClearAddressProperties() {
            "Clear address text, separators and ghost segments stay legible over both extremes and hover fills");
 }
 
+void ClearWallpaperGridProperties() {
+    ui::detail::GlassSampleGrid samples{};
+    const auto uniform = [&](uint32_t value) {
+        return std::all_of(samples.begin(), samples.end(), [value](uint32_t p) { return p == value; });
+    };
+    const uint32_t color = 0x003fb0e1;
+    ui::detail::SampleOpaqueWallpaper(&color, 1, 1, samples);
+    bool ok = uniform(0xff3fb0e1u);
+    ui::detail::SampleOpaqueWallpaper(nullptr, 0, 0, samples);
+    Report(ok && uniform(0), "Opaque wallpaper grid preserves all color channels and rejects absent input");
+
+    constexpr UINT n = 1024;
+    std::vector<uint32_t> data(n * n);
+    ok = true;
+    for (int pattern : {0, 1, 2}) {
+        for (UINT y = 0; y < n; ++y) for (UINT x = 0; x < n; ++x) {
+            const UINT key = pattern == 0 ? x : pattern == 1 ? y : x ^ y;
+            data[y * n + x] = (key & 1u) ? 0xffffffffu : 0xff000000u;
+        }
+        ui::detail::SampleOpaqueWallpaper(data.data(), n, n, samples);
+        ok &= uniform(0xff808080u);
+    }
+    Report(ok, "Wallpaper grid rejects one-pixel stripe and checkerboard aliasing at 32 pixels per cell");
+    constexpr UINT w = 448, h = 300;
+    for (UINT y = 0; y < h; ++y) for (UINT x = 0; x < w; ++x)
+        data[y * w + x] = x < w / 2 ? 0xff113355u : 0xffeec985u;
+    ui::detail::SampleOpaqueWallpaper(data.data(), w, h, samples);
+    ok = true;
+    for (size_t i = 0; i < samples.size(); ++i)
+        ok &= samples[i] == (i % ui::detail::kGlassSampleSide < ui::detail::kGlassSampleSide / 2 ? 0xff113355u : 0xffeec985u);
+    Report(ok, "Wallpaper grid preserves both sides of the address area without mixing opposite inks");
+}
+
 void ClearListProperties(GpuEnv& gpu) {
     constexpr UINT w = 512, h = 320;
     constexpr auto pane = ui::GlassZoneId::FilePane;
@@ -3942,6 +3975,13 @@ void ClearListProperties(GpuEnv& gpu) {
     }
     Report(guards_ok, "Known RGB backgrounds retain readable colors or get at least 4.5:1 after blending");
 
+    // Dimmed clear pane: a predicted linear luminance of .178 can round down
+    // to #747474 in an 8-bit target. Pure black only scores 4.493 here.
+    const auto dimmed = ui::HexColor(0x747474);
+    const auto rounded_ink = ui::ClearGlassReadableInk(ui::HexColor(0), ui::HexColor(0x757575));
+    Report(ui::GlassContrastRatio(rounded_ink, dimmed) >= 4.5f,
+           "Inactive clear pane retains contrast through an 8-bit rounding step");
+
     // One pane over both sky and shade. Measure against the actual shader output
     // rather than the theme's synthetic background or the input image.
     std::vector<uint32_t> pixels(w * h, 0xfff5f8ffu);
@@ -4007,8 +4047,9 @@ void ClearListProperties(GpuEnv& gpu) {
             px[i] = (i % 32) / (busy ? 2 : 16) % 2 ? 0xffffffffu : 0xff000000u;
         grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(px.data()), 32 * 4);
         ui::detail::SyncLumaPanels(&grid, settings, panels);
-        const auto pattern = ui::detail::ClearPanelPatternWeight(grid, win, panels.front());
-        retained &= busy ? pattern > 0.99f : pattern == 0.f;
+        float name_edge = 0.f;
+        const auto pattern = ui::detail::ClearPanelPatternWeight(grid, win, panels.front(), &name_edge);
+        retained &= busy ? pattern > 0.99f : (pattern == 0.f && name_edge == 0.f);
         if (!busy) continue;
         (void)ui::detail::ComputeGlassLayerPlan(win, 1.f, 8.f, false, panels, settings, &grid);
         const auto band = grid.SampleClearListBand(label, win, pane, false);
@@ -4021,6 +4062,29 @@ void ClearListProperties(GpuEnv& gpu) {
     }
     std::printf("Clear striped word minimum=%.3f\n", stripe_min);
     Report(retained && stripe_min >= 4.5f, "Clear glass protects one word across stripes and leaves one split unchanged");
+
+    // A sharp division through a filename is different from a division
+    // between columns. Measure the same ink against both ends of the word.
+    float crossing_min = 21.f;
+    for (bool reverse : {false, true}) {
+        grid.Reset();
+        grid.BeginFrame(1000, settings);
+        for (size_t i = 0; i < px.size(); ++i)
+            px[i] = (i % 32 < 9) != reverse ? 0xff123265u : 0xfff9f6edu;
+        grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(px.data()), 32 * 4);
+        ui::detail::SyncLumaPanels(&grid, settings, panels);
+        (void)ui::detail::ComputeGlassLayerPlan(win, 1.f, 8.f, reverse, panels, settings, &grid);
+        const D2D1_RECT_F word{68, 40, 236, 60};
+        const auto band = grid.SampleClearListBand(word, win, pane, reverse);
+        const auto ink = ui::ClearGlassReadableInk(ui::ClearListBandTheme(neutral, band).text,
+                                                   grid.ClearBackdropAt(word, win, pane));
+        for (float x : {80.f, 205.f}) {
+            const auto bg = grid.ClearBackdropAt({x - 4, 40, x + 4, 60}, win, pane);
+            crossing_min = std::min(crossing_min, ui::GlassContrastRatio(ui::BlendOver(ink, bg), bg));
+        }
+    }
+    std::printf("Clear filename crossing minimum=%.3f\n", crossing_min);
+    Report(crossing_min >= 4.5f, "One filename crossing a dark/light boundary remains readable on both sides");
 }
 
 void ClearIdleProperties() {
@@ -6201,6 +6265,7 @@ int main(int argc, char** argv) {
     if (SuiteSelected("MainWindowGlassFluency")) MainWindowGlassFluencyProperties(gpu);
     if (SuiteSelected("ClearAddress")) ClearAddressProperties();
     if (SuiteSelected("ClearList")) ClearListProperties(gpu);
+    if (SuiteSelected("ClearWallpaper")) ClearWallpaperGridProperties();
     if (SuiteSelected("ClearIdle")) ClearIdleProperties();
     if (SuiteSelected("DedicatedGlassThread")) DedicatedGlassThreadProperties();
     if (SuiteSelected("TextContrastAndPopupLuma")) TextContrastAndPopupLumaProperties();

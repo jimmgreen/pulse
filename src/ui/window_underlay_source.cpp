@@ -674,6 +674,30 @@ VOID CALLBACK WgcCleanupCallback(PTP_CALLBACK_INSTANCE, PVOID ctx) noexcept {
     if (SUCCEEDED(co)) CoUninitialize();
 }
 
+// Only a shell host that returned E_INVALIDARG qualifies. Reuse the result
+// briefly on restore without keeping a worker, window reference or frame alive.
+class RecentWallpaperFallback {
+public:
+    void Remember(const UnderlayTarget& target) noexcept {
+        std::lock_guard lock(mutex_);
+        host_ = target.hwnd;
+        child_ = target.wallpaper;
+        retry_at_ = GetTickCount64() + 15000u;
+    }
+
+    bool Matches(const UnderlayTarget& target) noexcept {
+        std::lock_guard lock(mutex_);
+        return host_ == target.hwnd && child_.SameRenderer(target.wallpaper) && GetTickCount64() < retry_at_;
+    }
+
+private:
+    std::mutex mutex_;
+    HWND host_{};
+    detail::WallpaperWindow child_{};
+    ULONGLONG retry_at_{};
+};
+RecentWallpaperFallback recent_wallpaper_fallback;
+
 struct CaptureSlot {
     UnderlayTarget target{};
     bool wgc_attempted{}, wgc_failed{}, has_frame{}, fast_exact_size{};
@@ -688,7 +712,14 @@ struct CaptureSlot {
     bool Drawable() const noexcept { return Active() && has_frame && bitmap && bmp_w && bmp_h; }
 
     void CloseWgc() noexcept {
-        if (wallpaper) { wallpaper->Cancel(); wallpaper.reset(); has_frame = false; }
+        if (wallpaper) {
+            // A long-running session can outlive the initial retry window.
+            // Renew only when this renderer actually supplied usable pixels.
+            if (Drawable()) recent_wallpaper_fallback.Remember(target);
+            wallpaper->Cancel();
+            wallpaper.reset();
+            has_frame = false;
+        }
         if (!wgc) return;
         if (wgc->signal) wgc->signal->alive.store(false, std::memory_order_release);
         if (auto* raw = wgc.release(); !TrySubmitThreadpoolCallback(WgcCleanupCallback, raw, nullptr)) std::unique_ptr<WgcSession>(raw)->Close();
@@ -715,16 +746,26 @@ struct CaptureSlot {
                   HWND owner, UINT msg, unsigned fps, const RECT& owner_screen,
                   const std::shared_ptr<detail::UnderlayWakeTarget>& wake) noexcept {
         CloseWgc(); wgc_attempted = true;
-        auto sess = std::make_unique<WgcSession>();
+        std::unique_ptr<WgcSession> sess;
         try {
             if (!gpu || !winrt_dev || !wc::GraphicsCaptureSession::IsSupported()) { FailWgc(); return false; }
-            auto factory = winrt::get_activation_factory<wc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-            const HRESULT item_hr = factory->CreateForWindow(target.hwnd, winrt::guid_of<wc::GraphicsCaptureItem>(), winrt::put_abi(sess->item));
-            if (item_hr == E_INVALIDARG && target.wallpaper.hwnd && wake && (wake->HasEvent() || msg) &&
-                !GetSystemMetrics(SM_REMOTESESSION)) {
+            const bool can_use_child = target.wallpaper.hwnd && wake && (wake->HasEvent() || msg) &&
+                !GetSystemMetrics(SM_REMOTESESSION);
+            // The worker still checks ownership and display affinity each grab.
+            auto start_child = [&]() {
                 wallpaper = detail::WallpaperCapture::Start(target.hwnd, target.wallpaper, owner_screen, fps,
                     [wake, owner, msg]() noexcept { wake->Signal(owner, msg); });
-                if (wallpaper) { wgc_failed = false; return true; }
+                if (!wallpaper) { FailWgc(); return false; }
+                wgc_failed = false;
+                return true;
+            };
+            if (can_use_child && recent_wallpaper_fallback.Matches(target)) return start_child();
+            sess = std::make_unique<WgcSession>();
+            auto factory = winrt::get_activation_factory<wc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+            const HRESULT item_hr = factory->CreateForWindow(target.hwnd, winrt::guid_of<wc::GraphicsCaptureItem>(), winrt::put_abi(sess->item));
+            if (item_hr == E_INVALIDARG && can_use_child) {
+                recent_wallpaper_fallback.Remember(target);
+                return start_child();
             }
             winrt::check_hresult(item_hr);
             const auto sz = sess->item.Size();
@@ -798,6 +839,8 @@ struct CaptureSlot {
                 d3d_ctx->UpdateSubresource(gpu_tex.Get(), 0, nullptr, frame.pixels.get(), w * 4, 0);
                 bmp_w = w; bmp_h = h; crop_screen = frame.rect;
                 fast_exact_size = single_fast && RectContains(crop_screen, owner_screen);
+                if (fast_exact_size)
+                    detail::SampleOpaqueWallpaper(frame.pixels.get(), w, h, wallpaper->uploaded_grid);
                 has_frame = true;
                 return true;
             });
@@ -1399,6 +1442,16 @@ WindowUnderlaySource::WindowUnderlaySource() = default;
 WindowUnderlaySource::~WindowUnderlaySource() = default;
 void WindowUnderlaySource::Reset() noexcept { impl_.reset(); }
 uint64_t WindowUnderlaySource::FrameGeneration() const noexcept { return impl_ ? impl_->frame_generation : 0u; }
+bool WindowUnderlaySource::CopyWallpaperGrid(ID2D1Bitmap1* shown, const RECT& client, uint32_t* out, size_t count) const noexcept {
+    if (!impl_ || !shown || !out || impl_->slot_count != 1 || impl_->active_output_bmp != shown) return false;
+    const auto& slot = impl_->slots[0];
+    if (!slot || !slot->wallpaper || !slot->fast_exact_size || slot->bitmap.Get() != shown ||
+        !EqualRect(&slot->crop_screen, &client) || !slot->Drawable()) return false;
+    const auto& grid = slot->wallpaper->uploaded_grid;
+    if (count != grid.size()) return false;
+    std::copy(grid.begin(), grid.end(), out);
+    return true;
+}
 bool WindowUnderlaySource::WallpaperLoaded() const noexcept { return impl_ && (impl_->wallpaper_bmp != nullptr || impl_->shared_video.Drawable()); }
 
 void WindowUnderlaySource::SetWakeEvent(HANDLE event) noexcept {

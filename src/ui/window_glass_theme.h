@@ -221,11 +221,11 @@ inline ClearAddressColors ClearGlassAddressColors(bool dark, bool hovered) noexc
 }
 
 inline bool ClearGlassLightInk(float luminance, bool previous_light) noexcept {
-    // Leave a little room for panel dithering while retaining more than one
-    // gray step of overlap between the black and white contrast ranges.
-    constexpr float target = 4.54f;
-    constexpr float black_min = target * 0.05f - 0.05f;
-    constexpr float white_max = 1.05f / target - 0.05f;
+    // At sqrt(1.05 * .05) - .05 the two inks tie. Below it, rounding
+    // the dimmed panel down to BGRA8 can make black ink lose contrast.
+    // Keep the light ink a little longer on the rising edge to avoid chatter.
+    constexpr float black_min = 0.17912878f;
+    constexpr float white_max = 1.05f / 4.54f - 0.05f;
     return luminance < black_min || (luminance <= white_max && previous_light);
 }
 

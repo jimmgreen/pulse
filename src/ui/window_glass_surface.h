@@ -464,18 +464,18 @@ inline D2D1_COLOR_F ClearPanelTextTint(const desktop::render::TileGlassConfig& c
             (cfg.tint.b * tint + neutral) / alpha, alpha};
 }
 
-// Repeated light/dark edges can cross the same word. One horizon or a
-// single light/dark split is handled locally by the row inks. Only increase
-// the existing shader tint when several strong edges repeat across the pane.
+// Distinguish a busy pane from one edge cutting through the filename.
+// The latter needs help only inside the pane, not across the shell.
 inline float ClearPanelPatternWeight(const WindowGlassLumaGrid& grid, D2D1_RECT_F win,
-                                     const GlassPanelSpec& panel) noexcept {
+                                     const GlassPanelSpec& panel, float* name_edge = nullptr) noexcept {
+    if (name_edge) *name_edge = 0.f;
     const float step = (win.right - win.left) / WindowGlassLumaGrid::kGridSide;
     const auto& r = panel.rect_dip;
     if (step <= 0.f || r.right - r.left < 3.f * step) return 0.f;
-    float weight = 0.f;
+    float weight = 0.f, crossings = 0.f;
     for (float f : {0.2f, 0.5f, 0.8f}) {
         const float y = r.top + (r.bottom - r.top) * f;
-        float previous = 0.f, edges = 0.f;
+        float previous = 0.f, edges = 0.f, low = 1.f, high = 0.f;
         bool have_previous = false;
         for (size_t i = 0; i < WindowGlassLumaGrid::kGridSide; ++i) {
             const float x = win.left + (float(i) + 0.5f) * step;
@@ -483,12 +483,21 @@ inline float ClearPanelPatternWeight(const WindowGlassLumaGrid& grid, D2D1_RECT_
             const auto bg = grid.ClearBackdropAt({x - 0.5f, y - 0.5f, x + 0.5f, y + 0.5f},
                 win, static_cast<GlassZoneId>(panel.zone_id));
             const float luma = desktop::render::text_contrast::PerceivedLuma({bg.r, bg.g, bg.b});
+            // The details renderer samples up to 168 DIPs after the icon.
+            // A cell straddling an endpoint averages the two sides of an
+            // edge. Include the neighbouring centre to see its full extent.
+            if (x + step >= r.left + 48.f && x - step < r.left + 216.f) {
+                low = std::min(low, luma);
+                high = std::max(high, luma);
+            }
             if (have_previous) edges += std::max(0.f, std::fabs(luma - previous) - 0.34f);
             previous = luma;
             have_previous = true;
         }
         weight += std::clamp(edges - 0.8f, 0.f, 1.f);
+        crossings += std::clamp((std::min(0.46f - low, high - 0.46f) - 0.06f) * 8.f, 0.f, 1.f);
     }
+    if (name_edge) *name_edge = std::clamp((crossings - 1.f) * 0.5f, 0.f, 1.f);
     return weight / 3.f;
 }
 
@@ -516,9 +525,14 @@ inline GlassLayerPlan ComputeGlassLayerPlan(const D2D1_RECT_F& window_px, float 
         auto pcfg = WindowTileGlassPanelConfig(settings, pm, res);
         const bool clear_list = !settings.custom && settings.preset == 5 &&
             (res.zone_id == int(GlassZoneId::FilePane) || res.zone_id == int(GlassZoneId::FilePane2));
-        if (clear_list && luma_grid && pm.valid && pm.spread > 0.5f) {
-            const float pattern = ClearPanelPatternWeight(*luma_grid, plan.win_dip, res);
-            pcfg.tint.a = std::max(pcfg.tint.a, (pm.light_ink ? 0.76f : 0.66f) * pattern);
+        // One output code of noise breaks up 8-bit banding without pushing
+        // individual midtone pixels across the black/white ink boundary.
+        if (clear_list) pcfg.dither_noise_alpha = 1.f / 255.f;
+        if (clear_list && luma_grid && pm.valid && pm.spread > 0.35f) {
+            float name_edge = 0.f;
+            const float pattern = ClearPanelPatternWeight(*luma_grid, plan.win_dip, res, &name_edge);
+            pcfg.tint.a = std::max({pcfg.tint.a, (pm.light_ink ? 0.76f : 0.66f) * pattern,
+                                    (pm.light_ink ? 0.68f : 0.55f) * name_edge});
             strongest_pattern = std::max(strongest_pattern, pattern);
         }
         const auto text_tint = clear_list ? ClearPanelTextTint(pcfg) : pcfg.tint;

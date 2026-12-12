@@ -559,6 +559,7 @@ struct WindowGlassThread::Impl {
         luma_deferred = false;
         luma_deferred_publish = false;
         luma_live_stream = false;
+        luma_seen_gen = luma_gen_tick = luma_sampled_gen = 0;
         luma_ever_posted = false;
         has_harvested_pbgra = false;
         last_posted_ink_sig = 0;
@@ -793,6 +794,16 @@ struct WindowGlassThread::Impl {
         return true;
     }
 
+    void NoteLumaSource(uint64_t source_gen, uint64_t now) noexcept {
+        if (source_gen && source_gen != luma_seen_gen) {
+            luma_live_stream = luma_gen_tick != 0 && now - luma_gen_tick < 120u;
+            luma_gen_tick = now;
+            luma_seen_gen = source_gen;
+        } else if (now - luma_gen_tick >= 180u) {
+            luma_live_stream = false;
+        }
+    }
+
     void SampleLumaAsync(ID2D1Bitmap1* src_bmp, uint32_t sw, uint32_t sh,
                          const D2D1_RECT_F& crop_px, uint64_t source_gen, bool force_sync,
                          bool dark, ID2D1Bitmap1* fallback = nullptr,
@@ -806,13 +817,7 @@ struct WindowGlassThread::Impl {
         if (!crop.valid && !fill.valid) return;
 
         const uint64_t now = GetTickCount64();
-        if (source_gen && source_gen != luma_seen_gen) {
-            luma_live_stream = (luma_gen_tick != 0 && (now - luma_gen_tick) < 120u);
-            luma_gen_tick = now;
-            luma_seen_gen = source_gen;
-        } else if (luma_gen_tick != 0 && (now - luma_gen_tick) >= 180u) {
-            luma_live_stream = false;
-        }
+        NoteLumaSource(source_gen, now);
 
         const bool crop_chg = std::fabs(crop_px.left - luma_last_crop.left) > 0.5f ||
                               std::fabs(crop_px.top - luma_last_crop.top) > 0.5f ||
@@ -1661,10 +1666,24 @@ struct WindowGlassThread::Impl {
                 // Describe the entire client in source coordinates. The crop
                 // helper clips both ends together so a partial WGC footprint
                 // cannot stretch the black/white boundary across the window.
-                SampleLumaAsync(ls, sw, sh,
-                                {ox / float(slw) * sw, oy / float(slh) * sh,
-                                 (float(lw) + ox) / float(slw) * sw, (float(lh) + oy) / float(slh) * sh},
-                                source_gen, !local_luma.Valid(), sc.dark, overhang.wall, wall_crop);
+                const RECT client{origin.x, origin.y, origin.x + lw, origin.y + lh};
+                if (full && !frost.bitmap && !using_resume_bridge && underlay_source &&
+                    underlay_source->CopyWallpaperGrid(sharp_bmp, client, last_harvested_pbgra,
+                                                       std::size(last_harvested_pbgra))) {
+                    // The uploaded crop and its grid describe the same frame. Retire
+                    // any readback left over from a previously visible WGC window.
+                    luma_pending = luma_deferred = false;
+                    luma_sampled_gen = 0;
+                    NoteLumaSource(source_gen, now_ms);
+                    has_harvested_pbgra = true;
+                    local_luma.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(last_harvested_pbgra),
+                                               WindowGlassLumaGrid::kGridSide * 4u);
+                } else {
+                    SampleLumaAsync(ls, sw, sh,
+                                    {ox / float(slw) * sw, oy / float(slh) * sh,
+                                     (float(lw) + ox) / float(slw) * sw, (float(lh) + oy) / float(slh) * sh},
+                                    source_gen, !local_luma.Valid(), sc.dark, overhang.wall, wall_crop);
+                }
                 detail::SyncLumaPanels(&local_luma, eff, panels);
                 const auto plan = detail::ComputeGlassLayerPlan(win_px, s, sc.shell_radius_dip, sc.dark, panels, eff, &local_luma);
 
@@ -1944,6 +1963,7 @@ struct WindowGlassThread::Impl {
             }
             // A last asynchronous readback must be harvested even if the
             // preceding captures were streaming and no new window frame arrives.
+            if (luma_live_stream && now_ms - luma_gen_tick >= 180u) luma_live_stream = false;
             const bool luma_settle_due = luma_pending || (luma_deferred && now_ms - luma_rb_tick >= 33u) ||
                 (!luma_live_stream && local_luma.HasUnconvergedPolarity());
             const bool resume_bridge_pending = realtime &&
@@ -1998,6 +2018,10 @@ struct WindowGlassThread::Impl {
                     if (lwr == WAIT_OBJECT_0 + 1u) {
                         latency_token_held = true;
                     } else if (!scene_urgent) {
+                        // No frame was consumed. Keep a one-shot wallpaper wake
+                        // across DXGI backpressure instead of losing it until
+                        // the next idle poll if the source has stopped moving.
+                        wake_signaled = stream_wake || underlay_dirty;
                         continue;
                     }
                 }

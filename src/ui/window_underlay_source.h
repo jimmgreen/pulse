@@ -282,6 +282,8 @@ public:
                          const RECT* override_window_rect = nullptr,
                          bool ignore_self_windows = false) noexcept;
     uint64_t FrameGeneration() const noexcept;
+    // Only a full, single wallpaper crop has a matching CPU grid.
+    bool CopyWallpaperGrid(ID2D1Bitmap1* shown, const RECT& client, uint32_t* out, size_t count) const noexcept;
     bool WallpaperLoaded() const noexcept;
     // True only while an active capture source (WGC slot or async wallpaper job) is still
     // warming up its very first frame; false once ready, inactive, or uncapturable.
