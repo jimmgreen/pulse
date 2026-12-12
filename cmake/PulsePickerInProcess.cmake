@@ -190,6 +190,11 @@ else()
     list(APPEND PULSE_PICKER_INPROCESS_SOURCES src/picker_inprocess/picker_ui.def)
 endif()
 add_library(pulse_picker_ui_proof SHARED EXCLUDE_FROM_ALL ${PULSE_PICKER_INPROCESS_SOURCES})
+# The app and the picker embed the same artwork. Ninja cannot infer these
+# RCDATA inputs when only an SVG changes.
+set_property(SOURCE src/app/pulse.rc src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/empty-folder-state.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/no-selection-state.svg")
 # Ninja's RC rule does not discover nested resource includes. Recompile the
 # DLL's string tables whenever the generated catalog or its IDs change.
 set_property(SOURCE src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEPENDS

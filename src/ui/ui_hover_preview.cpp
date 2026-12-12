@@ -289,11 +289,17 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         hover_video_failed_ = false;
         hover_frame_serial_ = ~0ull;
     };
+    // Unknown sizes (virtual items, links and online-only placeholders) need
+    // their usual preview path, even when the listing reports zero bytes.
+    const bool empty_file = !view.folder && !view.metadata_only && !view.embedded_archive &&
+        view.size == 0 && view.attrs != 0 && !(view.attrs & (FILE_ATTRIBUTE_DIRECTORY |
+            FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN |
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
     const bool ambiguous = preview::IsAmbiguousTransportPath(view.name);
     if (ambiguous && !hover_image_animation_.Matches(view.path, view.modified, view.size) &&
         hover_video_path_ == view.path) stop_video();
     hover_image_animation_.Bind(view.path, view.modified, view.size,
-        view.visible && !view.folder && !view.embedded_archive && !view.metadata_only && !view.video && (!view.instant || ambiguous) &&
+        view.visible && !empty_file && !view.folder && !view.embedded_archive && !view.metadata_only && !view.video && (!view.instant || ambiguous) &&
         (!view.owner || !IsIconic(view.owner)));
     if (!compositor_ || !compositor_->Dc()) {
         stop_video();
@@ -376,8 +382,8 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
             hover_shape_aspect_ = static_cast<float>(cached_w) / static_cast<float>(cached_h);
         }
     }
-    const bool bare = hover_shape_kind_ == kShapeBare;
-    const bool textual_shape = hover_shape_kind_ == kShapeText;
+    const bool bare = !empty_file && hover_shape_kind_ == kShapeBare;
+    const bool textual_shape = empty_file || hover_shape_kind_ == kShapeText;
     const int laid_kind = hover_shape_kind_;
     const float laid_aspect = hover_shape_aspect_;
 
@@ -550,6 +556,28 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     const D2D1_RECT_F content = show_well
         ? D2D1::RectF(well.left + 4.0f * s, well.top + 4.0f * s, well.right - 4.0f * s, well.bottom - 4.0f * s)
         : D2D1::RectF(card.left, card.top, card.left + 1.0f, card.top + 1.0f);
+    if (empty_file) {
+        stop_video();
+        if (show_well) {
+            const float h = content.bottom - content.top;
+            const float label_h = 22.0f * s;
+            const float art_h = (std::min)(148.0f * s, h - label_h - 8.0f * s);
+            const float mid = (content.top + content.bottom) * 0.5f;
+            float label_top = mid - label_h * 0.5f;
+            if (art_h >= 36.0f * s) {
+                const float top = mid - (art_h + label_h) * 0.5f;
+                if (DrawNoSelectionSvg(D2D1::RectF(content.left, top, content.right, top + art_h)))
+                    label_top = top + art_h;
+            }
+            if (h >= label_h)
+                painter_.DrawText(l10n::Get(l10n::StringId::EmptyFile),
+                    D2D1::RectF(content.left, label_top, content.right, label_top + label_h),
+                    compositor_->SmallFormat(), palette.text_secondary, fluent::HorizontalAlignment::Center, palette.plate);
+        }
+        if (easing) hover_frame_ms_ = 16;
+        draw_info(show_well ? well.bottom + kGap * s : card.top + kBareTop * s, {});
+        return;
+    }
     // A playing clip replaces the poster. Take one snapshot for this frame,
     // and keep the poster path only until an actual video image is available.
     VideoPreview::State video;
