@@ -4,6 +4,7 @@
 #include "fluent_components.h"
 #include <lg/Button.h>
 #include <lg/Checkbox.h>
+#include <lg/ColorPicker.h>
 #include <lg/Input.h>
 #include <lg/Progress.h>
 #include <lg/RadioGroup.h>
@@ -124,6 +125,7 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
     lg::StackPanel& root;
     Hosted<lg::Button>& button = root.Add<Hosted<lg::Button>>();
     Hosted<lg::Checkbox>& check = root.Add<Hosted<lg::Checkbox>>();
+    Hosted<lg::ColorPicker>& swatch = root.Add<Hosted<lg::ColorPicker>>();
     Hosted<lg::RadioGroup>& radio = root.Add<Hosted<lg::RadioGroup>>();
     Hosted<lg::Switch>& toggle = root.Add<Hosted<lg::Switch>>();
     Hosted<lg::Slider>& slider = root.Add<Hosted<lg::Slider>>();
@@ -236,9 +238,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         c.spinner.RenderCycle(painter, theme, rect, position, 0.9f * 3.0f);
         return true;
     case GlassWidget::Tag:
-        painter.FillRoundedRect(rect, radius, color);
-        painter.DrawInnerLight(rect, radius, Opacity(white, 0.75f), Opacity(ink, 0.27f));
-        painter.StrokeRoundedRect(rect, radius, Opacity(white, 0.50f), 0.7f);
+        c.swatch.Material(material);
+        c.swatch.Value(color);
+        c.swatch.Render(painter, theme, rect, state);
         return true;
     case GlassWidget::Field:
         if (rect.w < 32.0f) return false;

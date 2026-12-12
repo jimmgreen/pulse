@@ -32,6 +32,21 @@ D2D1_COLOR_F BloomDotColor(int dot_index) noexcept;
 bool BloomStepSpring(float& value, float& velocity, float target,
                      float stiffness, float damping, float dt) noexcept;
 
+class PulseGlassStyle;
+
+// A color well and a separate disclosure for the precision HSL controls.
+// Both the renderer and hit testing use these same rectangles.
+struct AccentPickerButtons {
+    D2D1_RECT_F choose;
+    D2D1_RECT_F adjust;
+};
+inline AccentPickerButtons AccentButtons(D2D1_RECT_F bounds, float scale) noexcept {
+    const float side = bounds.bottom - bounds.top;
+    const float shift = side + 8 * scale;
+    return {{bounds.left - shift, bounds.top, bounds.right - shift, bounds.bottom},
+            {bounds.right - side, bounds.top, bounds.right, bounds.bottom}};
+}
+
 class BloomAccentPicker {
 public:
     BloomAccentPicker();
@@ -48,7 +63,7 @@ public:
     int HitDot(float x, float y) const;
     bool HasDisk() const noexcept { return disk_w_ > 1.0f; }
 
-    void Draw(ID2D1DeviceContext* dc, const Theme& theme) const;
+    void Draw(ID2D1DeviceContext* dc, const Theme& theme, PulseGlassStyle* glass = nullptr) const;
 
 private:
     struct Spring {

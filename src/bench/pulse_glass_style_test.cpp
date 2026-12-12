@@ -1,4 +1,5 @@
 #include "../ui/fluent_components.h"
+#include "../ui/pulse_glass_color_picker.h"
 #include "../ui/pulse_glass_style.h"
 #include "../ui/ui_view_model.h"
 #include "../ui/FluentTokens.h"
@@ -32,6 +33,49 @@ bool HasCanvas(ID2D1DeviceContext* dc, ID2D1Bitmap1* target, bool dark) {
     const bool ok = top[3] == 255 && bottom[3] == 255 && (top[1] < 128) == dark &&
         (top[0] != bottom[0] || top[1] != bottom[1] || top[2] != bottom[2]);
     return SUCCEEDED(copy->Unmap()) && ok;
+}
+
+void ExerciseColorPicker(ID2D1DeviceContext* dc, bool dark, float scale) {
+    using Picker = PulseGlassColorPicker;
+    using Decision = Picker::Decision;
+    Picker picker(0xff2fdff1u, dark, false);
+    Check(picker.Value() == 0xff2fdff1u, "picker opens on the caller's exact RGB");
+    Check(picker.Paint(dc, 5, scale, 12 * scale), "picker renders a LiquidGlassUI top layer");
+    picker.Down(40, 337);
+    picker.Up(40, 337);
+    Check(picker.Value() == 0xffff3b30u, "preset remains a pending change");
+    // The first preset is coral (#ff3b30). Set the hue to 0 before testing the SV extrema.
+    picker.Down(30, 241);
+    picker.Up(30, 241);
+    picker.Down(31, 74);
+    picker.Move(250, 71);
+    picker.Up(250, 71);
+    Check(picker.Value() == 0xffff0000u, "saturation/value drag reaches pure red");
+    picker.Down(140, 241);
+    picker.Up(140, 241);
+    Check(picker.Value() == 0xff00ffffu, "hue track selects cyan");
+    picker.Down(140, 267);
+    picker.Up(140, 267);
+    Check((picker.Value() >> 24) == 128u, "opacity is independent of hue");
+    for (wchar_t c : std::wstring_view(L"#789abc42")) picker.Character(c);
+    Check(picker.Key(VK_RETURN) == Decision::Continue && picker.Value() == 0x42789abcu,
+          "library RGBA input commits to a local ARGB draft");
+    picker.Character(L'F');
+    Check(picker.Key(VK_ESCAPE) == Decision::Continue && picker.Value() == 0x42789abcu,
+          "escape reverts text editing");
+    Check(picker.Key(VK_ESCAPE) == Decision::Cancel, "second escape cancels popup");
+    Picker confirm(0xff800040u, dark, true);
+    for (int i = 0; i < 90; ++i) confirm.Tick(1.0f / 60);
+    Check(confirm.Paint(dc, 5, scale, 12 * scale), "animated picker settles on the device");
+    confirm.Key(VK_RIGHT);
+    const auto adjusted = confirm.Value();
+    confirm.Key(VK_DOWN);
+    Check(confirm.Value() != adjusted, "keyboard changes brightness");
+    for (wchar_t c : std::wstring_view(L"12DE34")) confirm.Character(c);
+    Check(confirm.Commit() == 0xff12de34u, "confirmation accepts pending Hex input");
+    Picker enter(0xff113355u, dark, false);
+    Check(enter.Key(VK_RETURN) == Decision::Accept && enter.Commit() == 0xff113355u,
+          "enter accepts the unchanged RGB");
 }
 
 void ExerciseWidgets(PulseGlassStyle& style, float scale) {
@@ -100,6 +144,7 @@ bool Run() {
         Check(style.DrawBackdrop(full), "LiquidGlassUI host drew backdrop");
         Check(style.Draw(GlassPart::Pane, {16, 90, 420, 404}) && style.Refracting(), "real panel refraction");
         ExerciseWidgets(style, pass ? 1.5f : 1.0f);
+        ExerciseColorPicker(dc.Get(), vm->dark, pass ? 1.5f : 1.0f);
         dc->SetTransform(D2D1::Matrix3x2F::Translation(2, 3));
         Check(style.Draw(GlassPart::Field, {35, 22, 398, 72}, true), "address lens");
         Check(!style.Draw(GlassPart::Selected, {0, 0, 0, 3}), "degenerate plate skipped");
@@ -112,6 +157,21 @@ bool Run() {
         Check(SUCCEEDED(hr), "WARP submitted optical passes");
         Check(SUCCEEDED(hr) && HasCanvas(dc.Get(), bitmap.Get(), vm->dark), "opaque themed canvas behind title and footer");
     }
+    // This target uses DIPs at 150%, like the global search surface.
+    dc->SetDpi(144, 144);
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc->BeginDraw();
+    dc->Clear(D2D1::ColorF(0, 0.0f));
+    style.BeginControls(dc.Get(), false, 1.0f, false);
+    Check(style.DrawBackdrop({0, 0, 400, 280}), "search backdrop at 144 dpi");
+    Check(style.Widget(GlassWidget::Accent, {300, 210, 390, 256}, {}, D2D1::ColorF(0x007aff)),
+          "search chip at 144 dpi");
+    float dx{}, dy{};
+    dc->GetDpi(&dx, &dy);
+    Check(dx == 144 && dy == 144, "target DPI restored after glass draw");
+    Check(SUCCEEDED(dc->EndDraw()) && HasCanvas(dc.Get(), bitmap.Get(), false),
+          "DIP canvas reaches bottom right pixel area at 150 percent");
+    dc->SetDpi(96, 96);
     PulseGlassStyle popup;
     popup.BeginControls(dc.Get(), false, 1.0f, false);
     dc->BeginDraw();

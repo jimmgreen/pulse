@@ -291,13 +291,18 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
         (s.hot.part == Part::Row || s.hot.part == Part::Check || s.hot.part == Part::Star);
     const D2D1_RECT_F pill = D2D1::RectF(row.left, row.top + Px(s, 1.5f), row.right,
                                          row.bottom - Px(s, 1.5f));
-    const float radius = Px(s, 5.0f);
-    if (item.selected) {
-        D2D1_COLOR_F tint = s.theme.accent;
-        tint.a = hovered ? 0.20f : 0.14f;
-        s.painter.FillRoundedRect(pill, radius, tint);
-    } else if (hovered) {
-        s.painter.FillRoundedRect(pill, radius, s.theme.fill_hover);
+    auto& glass = s.painter.Glass();
+    const float radius = Px(s, glass.Active() ? 10.0f : 5.0f);
+    if ((item.selected || hovered) &&
+        !glass.Widget(GlassWidget::MenuItem, pill, {.hovered = hovered, .selected = item.selected},
+                      item.selected ? s.theme.accent : D2D1_COLOR_F{})) {
+        if (item.selected) {
+            D2D1_COLOR_F tint = s.theme.accent;
+            tint.a = hovered ? 0.20f : 0.14f;
+            s.painter.FillRoundedRect(pill, radius, tint);
+        } else if (hovered) {
+            s.painter.FillRoundedRect(pill, radius, s.theme.fill_hover);
+        }
     }
     if (s.keyboard_focus && s.focus == position) s.painter.DrawFocusRing(pill, radius);
 
@@ -309,7 +314,9 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
     const float cy = (row.top + row.bottom) * 0.5f;
     const float dot = Px(s, 5.0f);
     const float dx = row.left + Px(s, 40.0f);
-    s.painter.FillRoundedRect(D2D1::RectF(dx - dot, cy - dot, dx + dot, cy + dot), dot, item.color);
+    const auto label_dot = D2D1::RectF(dx - dot, cy - dot, dx + dot, cy + dot);
+    if (!glass.Widget(GlassWidget::Tag, label_dot, {}, item.color))
+        s.painter.FillRoundedRect(label_dot, dot, item.color);
 
     const D2D1_RECT_F star = StarRect(s, row);
     const float count_right = star.left - Px(s, 4.0f);
@@ -341,7 +348,8 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
     dc->PopAxisAlignedClip();
 
     const bool star_hot = s.hot.part == Part::Star && s.hot.index == position;
-    if (star_hot) s.painter.FillRoundedRect(star, Px(s, 4.5f), s.theme.fill_hover);
+    if (star_hot && !glass.Widget(GlassWidget::Quiet, star, {.hovered = true}))
+        s.painter.FillRoundedRect(star, Px(s, 4.5f), s.theme.fill_hover);
     D2D1_COLOR_F star_color = item.favorite ? s.theme.accent : s.theme.text_secondary;
     if (!item.favorite && !hovered) star_color.a *= 0.45f;
     const float sx = (star.left + star.right) * 0.5f;
@@ -454,9 +462,10 @@ bool Render(State& s) {
         const float top = s.r_list.top + (track - thumb) * (s.scroll / max_scroll);
         D2D1_COLOR_F color = s.theme.text_secondary;
         color.a *= 0.5f;
-        s.painter.FillRoundedRect(D2D1::RectF(s.r_list.right - Px(s, 3.0f), top,
-                                              s.r_list.right - Px(s, 1.0f), top + thumb),
-                                  Px(s, 1.0f), color);
+        const auto handle = D2D1::RectF(s.r_list.right - Px(s, 3.0f), top,
+                                         s.r_list.right - Px(s, 1.0f), top + thumb);
+        if (!s.painter.Glass().Widget(GlassWidget::ScrollThumb, handle, {}, color))
+            s.painter.FillRoundedRect(handle, Px(s, 1.0f), color);
     }
 
     s.painter.FillRoundedRect(s.r_divider, 0.0f, s.theme.stroke_divider);

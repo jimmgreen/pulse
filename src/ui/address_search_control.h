@@ -42,6 +42,9 @@ void DrawAddressSearchControl(fluent::Painter& painter, ID2D1DeviceContext* dc,
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(theme.text, &brush))) return;
     const auto fill = [&](D2D1_RECT_F bounds, bool accent, AddressSearchPart part) {
+        if (!state.clear_glass && painter.Glass().Widget(
+                accent ? GlassWidget::MenuItem : GlassWidget::Button, bounds,
+                {.hovered = state.hover == part, .selected = accent}, theme.accent)) return;
         auto color = accent ? theme.accent : theme.text;
         color.a *= accent ? .18f : .07f;
         if (state.hover == part) color.a = std::min(1.0f, color.a + .06f);

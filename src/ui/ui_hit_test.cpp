@@ -548,7 +548,17 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if(vm.settings_integration_can_restore && ContainsPt(lay.integration_restore,x,y)) {
                     r.region=HitTestResult::SettingsIntegration;r.index=6;return r;
                 }
-                if (ContainsPt(lay.accent_custom_button, x, y)) {
+                if (glass_style_.Active()) {
+                    const auto buttons = AccentButtons(lay.accent_custom_button, scale_);
+                    if (ContainsPt(buttons.choose, x, y) ||
+                        (lay.accent_custom_swatch.right > lay.accent_custom_swatch.left &&
+                         ContainsPt(lay.accent_custom_swatch, x, y))) {
+                        r.region = HitTestResult::SettingsAccentCustom; r.index = 1; return r;
+                    }
+                    if (ContainsPt(buttons.adjust, x, y)) {
+                        r.region = HitTestResult::SettingsAccentCustom; r.index = 0; return r;
+                    }
+                } else if (ContainsPt(lay.accent_custom_button, x, y)) {
                     r.region = HitTestResult::SettingsAccentCustom; r.index = 0; return r;
                 }
                 for (int i = 0; i < 3; ++i) {

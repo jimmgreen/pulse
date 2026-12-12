@@ -1,5 +1,6 @@
 // bloom_accent_picker.cpp — Motion circular picker springs + D2D draw.
 #include "bloom_accent_picker.h"
+#include "fluent_components.h"
 #include "ui_compositor.h"
 #include <d2d1_3.h>
 #include <algorithm>
@@ -417,7 +418,7 @@ D2D1_COLOR_F BloomAccentPicker::SampleConic(float css_deg) const noexcept {
                      stop_now_[static_cast<size_t>(i0 + 1)], local);
 }
 
-void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme) const {
+void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme, PulseGlassStyle* glass) const {
     if (!dc || disk_w_ <= 1.0f) return;
     (void)theme;
     const D2D1_POINT_2F c = Center();
@@ -486,8 +487,11 @@ void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme) const {
         const float dy = (g.base_y + push_y_[static_cast<size_t>(i)].value) * u;
         const float r = kDotSize * 0.5f * sc * u;
         const D2D1_POINT_2F p = D2D1::Point2F(c.x + dx, c.y + dy);
-        fill_ellipse(p, r, i == 0 ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)
-                                  : BloomDotColor(i));
+        const auto color = i == 0 ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : BloomDotColor(i);
+        const auto bead = D2D1::RectF(p.x - r, p.y - r, p.x + r, p.y + r);
+        if (!glass || !glass->Widget(GlassWidget::Tag, bead,
+                {.hovered = sc > 1.02f, .pressed = pressed_index_ == i}, color))
+            fill_ellipse(p, r, color);
         const float op = std::clamp(ring_op_[static_cast<size_t>(i)].value, 0.0f, 1.0f);
         if (op > 0.01f) {
             stroke_ellipse(p, r, D2D1::ColorF(1.0f, 1.0f, 1.0f, op),

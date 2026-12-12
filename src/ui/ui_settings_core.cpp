@@ -415,13 +415,38 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             painter_.DrawText(l10n::Get(theme_names[i]),D2D1::RectF(r.left,preview.bottom+2*scale_,r.right,r.bottom),compositor_->SmallFormat(),theme.text,fluent::HorizontalAlignment::Center);
         }
         
-        label(lay.accent_card,l10n::Get(I::SettingsThemeColor),l10n::Get(I::SettingsThemeColorDesc),L"\xE790",lay.accent_picker.left-16*scale_);
-        if(vm.settings_bloom) {vm.settings_bloom->SetDisk(lay.accent_picker);vm.settings_bloom->Draw(dc,theme);}
+        const auto accent_buttons = AccentButtons(lay.accent_custom_button, scale_);
+        const bool glass_accent = glass_style_.Active();
+        const float text_edge = glass_accent ? accent_buttons.choose.left : lay.accent_custom_button.left;
+        label(lay.accent_card, l10n::Get(I::SettingsThemeColor), l10n::Get(I::SettingsThemeColorDesc),
+              L"\xE790", text_edge - 12 * scale_);
+        if (vm.settings_bloom) {
+            vm.settings_bloom->SetDisk(lay.accent_picker);
+            vm.settings_bloom->Draw(dc, theme, &glass_style_);
+        }
         {
             // 主题色 › 自定义: hue, saturation and lightness sliders on gradient tracks.
             const bool open=(vm.settings_expanded&32u)!=0;
-            button(lay.accent_custom_button,l10n::Get(open ? I::AccentCustomDone : I::AccentCustom),H::SettingsAccentCustom,0,false,true,
-                open ? L"\xE70E" : L"\xE9E9");
+            if (glass_accent) {
+                const auto& well = accent_buttons.choose;
+                const bool hover = IsHovered(vm, H::SettingsAccentCustom, 1);
+                glass_style_.Widget(GlassWidget::Button, well, {.hovered = hover});
+                const auto dot = D2D1::RectF(well.left + 7 * scale_, well.top + 6 * scale_,
+                                             well.left + 27 * scale_, well.bottom - 6 * scale_);
+                glass_style_.Widget(GlassWidget::Tag, dot, {.hovered = hover}, theme.accent);
+                painter_.DrawText(l10n::Get(I::AccentCustom),
+                    D2D1::RectF(dot.right + 3 * scale_, well.top, well.right - 7 * scale_, well.bottom),
+                    compositor_->TextFormat(), theme.text, fluent::HorizontalAlignment::Center);
+                fluent::ButtonSpec adjust{};
+                adjust.bounds = accent_buttons.adjust;
+                adjust.icon_only = true;
+                adjust.glyph = open ? L"\xE70E" : L"\xE9E9";
+                adjust.state.hovered = IsHovered(vm, H::SettingsAccentCustom, 0);
+                painter_.DrawButton(adjust);
+            } else {
+                button(lay.accent_custom_button,l10n::Get(open ? I::AccentCustomDone : I::AccentCustom),H::SettingsAccentCustom,0,false,true,
+                    open ? L"\xE70E" : L"\xE9E9");
+            }
             const int* hsl=vm.settings_accent_hsl;
             const auto color_of=[](float h,float s,float l) { return BloomHsl(h,s/100.0f,l/100.0f); };
             const auto current=color_of(static_cast<float>(hsl[0]),static_cast<float>(hsl[1]),static_cast<float>(hsl[2]));
@@ -430,10 +455,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 const auto& swatch=lay.accent_custom_swatch;
                 label(head_row,l10n::Get(I::AccentCustomTitle),l10n::Get(I::AccentCustomDesc),L"\xEB3C",swatch.left-12*scale_);
                 const auto chip=D2D1::RectF(swatch.left,swatch.top,swatch.left+(swatch.bottom-swatch.top),swatch.bottom);
-                MakeBrush(dc,current,brAccent_);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(chip,6*scale_,6*scale_),brAccent_.get());
-                MakeBrush(dc,WithAlpha(theme.text,0.14f),brStrokeCard_);
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(chip,6*scale_,6*scale_),brStrokeCard_.get(),1);
+                if (!glass_style_.Widget(GlassWidget::Tag, chip, {.hovered = IsHovered(vm,H::SettingsAccentCustom,1)}, current)) {
+                    MakeBrush(dc,current,brAccent_);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(chip,6*scale_,6*scale_),brAccent_.get());
+                    MakeBrush(dc,WithAlpha(theme.text,0.14f),brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(chip,6*scale_,6*scale_),brStrokeCard_.get(),1);
+                }
                 wchar_t hex[16]{};
                 swprintf_s(hex,L"#%02X%02X%02X",static_cast<unsigned>(std::lround(current.r*255)),
                     static_cast<unsigned>(std::lround(current.g*255)),static_cast<unsigned>(std::lround(current.b*255)));

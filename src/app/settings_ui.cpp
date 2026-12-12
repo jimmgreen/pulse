@@ -28,6 +28,7 @@
 #include "theme_pack_apply.h"
 #include "icon_themes.h"
 #include "../ui/ui_renderer.h"
+#include "../ui/color_picker.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <algorithm>
@@ -631,13 +632,20 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsDialogManagement: DialogManagementAction(s,hit.index);break;
     case H::SettingsIntegration: s.settings.IntegrationAction(hit.index);break;
     case H::SettingsAccentCustom: {
-        // 主题色 › 自定义: start the sliders from the colour in use.
-        s.settingsExpanded^=32u;
-        if(s.settingsExpanded & 32u) {
-            const auto c=s.accentColor;
-            const auto channel=[](float v) { return static_cast<uint32_t>(std::lround(std::clamp(v,0.0f,1.0f)*255.0f)); };
-            s.settings.SyncCustomAccent((channel(c.r)<<16)|(channel(c.g)<<8)|channel(c.b));
+        const auto c = s.accentColor;
+        const auto channel = [](float v) { return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+        const uint32_t initial = (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b);
+        if (hit.index == 1) {
+            POINT anchor{};
+            GetCursorPos(&anchor);
+            uint32_t rgb = initial;
+            if (ui::ColorPickerPopup::Pick(s.hwnd, &s.compositor, s.menu.get(), s.scale,
+                                           anchor, initial, s.darkMode, rgb))
+                s.settings.AccentChoice(false, rgb);
+            break;
         }
+        s.settingsExpanded ^= 32u;
+        if (s.settingsExpanded & 32u) s.settings.SyncCustomAccent(initial);
         auto vm=BuildVm(s,false);
         const float maximum=s.renderer.SettingsMaxScroll(vm,static_cast<float>(s.compositor.Width()),static_cast<float>(s.compositor.Height()));
         s.settings.SetScroll(s.settings.scroll(),maximum);break;

@@ -48,11 +48,19 @@ public:
     PaintScope(lg::Painter& painter, ID2D1DeviceContext2* dc, float scale)
         : painter_(painter), dc_(dc), text_mode_(dc->GetTextAntialiasMode()) {
         dc_->GetTransform(&transform_);
-        painter_.BeginFrame(dc_, scale);
-        dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * transform_);
+        dc_->GetDpi(&dpi_x_, &dpi_y_);
+        // Kit shaders sample target pixels from the transform. Search instead
+        // stores its scale in the device DPI. Move that scale into the matrix
+        // for this draw, including the caller's translated origin.
+        const float sx = dpi_x_ / 96.0f, sy = dpi_y_ / 96.0f;
+        if (dpi_x_ != 96 || dpi_y_ != 96) dc_->SetDpi(96, 96);
+        painter_.BeginFrame(dc_, scale * sx);
+        dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * transform_ *
+                          D2D1::Matrix3x2F::Scale(sx, sy));
     }
     ~PaintScope() {
         painter_.EndFrame();
+        if (dpi_x_ != 96 || dpi_y_ != 96) dc_->SetDpi(dpi_x_, dpi_y_);
         dc_->SetTransform(transform_);
         dc_->SetTextAntialiasMode(text_mode_);
     }
@@ -61,6 +69,7 @@ private:
     ID2D1DeviceContext2* dc_;
     D2D1_TEXT_ANTIALIAS_MODE text_mode_;
     D2D1_MATRIX_3X2_F transform_{};
+    float dpi_x_ = 96, dpi_y_ = 96;
 };
 
 lg::Rect ToDip(D2D1_RECT_F rect, float scale) {
@@ -178,7 +187,9 @@ void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float sca
     s.refracting = false;
     s.controls_ready = false;
     s.existing_glass = false;
-    s.mesh = false;
+    // Standalone windows opt into the workspace by explicitly calling DrawBackdrop.
+    // Begin() overrides this for the main window's wallpaper and live material.
+    s.mesh = true;
     if (!s.configured || s.dark != dark) {
         s.configured = true;
         s.dark = dark;
@@ -207,6 +218,7 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     // Layout and hit tests stay in Pulse pixels. Scale uniformly so the
     // library's circular caps and optical normals survive fractional DPI.
     if (kind == GlassWidget::Check || kind == GlassWidget::Radio) scale = h / 18.0f;
+    if (kind == GlassWidget::Tag) scale = h / 36.0f;
     if (kind == GlassWidget::Field) scale = h / 32.0f;
     if (kind == GlassWidget::Segment) scale = h / 26.0f;
     if (kind == GlassWidget::Switch) scale = (rect.right - rect.left) / (137.0f * 22.0f / 60.0f);
@@ -214,11 +226,12 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     if (kind == GlassWidget::Progress || kind == GlassWidget::Activity) scale = std::min(scale, h / 6.0f);
     if (kind == GlassWidget::Spinner) scale = h / 34.0f;
     if (scale <= 0.0f) return false;
+    const auto target_size = !s.painted && !s.controls_ready ? s.dc->GetSize() : D2D1_SIZE_F{};
     PaintScope scope(s.painter, s.dc.Get(), scale);
     if (!s.painted && !s.controls_ready) {
         // Detached popup and live desktop targets already have their own
         // pixels. Initialise the host's sampling source without covering them.
-        const auto size = s.dc->GetSize();
+        const auto size = target_size;
         if (size.width <= 0 || size.height <= 0) return false;
         s.dc->PushAxisAlignedClip(D2D1::RectF(0, 0, 0, 0), D2D1_ANTIALIAS_MODE_ALIASED);
         s.host.Paint(s.painter, {0, 0, size.width / scale, size.height / scale}, s.theme);

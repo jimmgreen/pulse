@@ -19,6 +19,7 @@
 //   - 120ms fade + 10px horizontal slide, 170ms OutCubic (QFluent execAt).
 // Card metrics (DIP): width 292, inner 256, margins 18/14/8, spacing 10.
 #include "color_picker.h"
+#include "pulse_glass_color_picker.h"
 
 #include "fluent_components.h"
 #include "fluent_menu.h"
@@ -161,6 +162,12 @@ struct State {
     D2D1_COLOR_F accent{};
     Theme theme{};
     fluent::Painter painter;
+    float card_w = kCardW, card_h = kCardH;
+#ifdef PULSE_NATIVE_GLASS_UI
+    std::unique_ptr<PulseGlassColorPicker> glass_picker;
+    std::chrono::steady_clock::time_point last_tick{};
+    bool ticking = false;
+#endif
 
     uint32_t argb = 0xFF000000u; // source of truth
     HsvColor hsv{};
@@ -269,6 +276,21 @@ void Layout(State& s) {
     auto rect = [&](float l, float t, float r, float b) {
         return D2D1::RectF(m + Px(s, l), m + Px(s, t), m + Px(s, r), m + Px(s, b));
     };
+#ifdef PULSE_NATIVE_GLASS_UI
+    s.painter.Glass().BeginControls(s.compositor->Dc(), s.dark, s.scale, IsHighContrast());
+    if (s.painter.Glass().Active()) {
+        BOOL motion = FALSE;
+        if (s.owner) SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
+        s.glass_picker = std::make_unique<PulseGlassColorPicker>(s.argb, s.dark, motion != FALSE);
+        s.card_w = PulseGlassColorPicker::kWidth;
+        s.card_h = PulseGlassColorPicker::kHeight;
+        s.r_cancel = rect(16, 10, 56, 44);
+        s.r_ok = rect(s.card_w - 56, 10, s.card_w - 16, 44);
+        s.win_w = static_cast<int>(std::lround(Px(s, s.card_w))) + kShadow * 2;
+        s.win_h = static_cast<int>(std::lround(Px(s, s.card_h))) + kShadow * 2;
+        return;
+    }
+#endif
     const float x0 = kMarginH;
     const float x1 = kMarginH + kHueSize;
     float y = 14.0f;
@@ -545,65 +567,7 @@ int HitTest(const State& s, float x, float y) {
     return kPartNone;
 }
 
-bool Render(State& s) {
-    s.foreground.Recover(s.hwnd, s.scale);
-    ID2D1DeviceContext* dc = s.compositor ? s.compositor->Dc() : nullptr;
-    if (!dc || s.win_w <= 0 || s.win_h <= 0) return false;
-    const D2D1_SIZE_U size{ static_cast<UINT32>(s.win_w), static_cast<UINT32>(s.win_h) };
-    const auto props = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_TARGET,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-        96.0f, 96.0f);
-    ComPtr<ID2D1Bitmap1> bmp;
-    if (FAILED(dc->CreateBitmap(size, nullptr, 0, props, &bmp))) return false;
-
-    ComPtr<ID2D1Image> old_target;
-    dc->GetTarget(&old_target);
-    dc->SetTarget(bmp.get());
-    // Grayscale text AA: ClearType coverage survives premultiplied readback as
-    // ghosted glyph fringes under UpdateLayeredWindow (same as FluentMenu).
-    const D2D1_TEXT_ANTIALIAS_MODE old_text_aa = dc->GetTextAntialiasMode();
-    dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    dc->BeginDraw();
-    dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-
-    const auto card = D2D1::RectF(static_cast<float>(kShadow), static_cast<float>(kShadow),
-                                  static_cast<float>(kShadow) + Px(s, kCardW),
-                                  static_cast<float>(kShadow) + Px(s, kCardH));
-    const float radius = Px(s, s.theme.radius_flyout);
-
-    // Drop shadow from the card silhouette (CLSID_D2D1Shadow, like the menu).
-    ComPtr<ID2D1CommandList> card_list;
-    if (SUCCEEDED(dc->CreateCommandList(&card_list))) {
-        dc->SetTarget(card_list.get());
-        ComPtr<ID2D1SolidColorBrush> black;
-        dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1.0f), &black);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(card, radius, radius), black.get());
-        card_list->Close();
-        dc->SetTarget(bmp.get());
-        ComPtr<ID2D1Effect> shadow;
-        if (SUCCEEDED(dc->CreateEffect(kShadowEffectClsid, &shadow))) {
-            shadow->SetInput(0, card_list.get());
-            shadow->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, 7.0f);
-            shadow->SetValue(D2D1_SHADOW_PROP_COLOR, D2D1::Vector4F(0.0f, 0.0f, 0.0f, 0.36f));
-            dc->DrawImage(shadow.get(), D2D1::Point2F(0.0f, 4.0f * s.scale));
-        }
-    }
-
-    const bool panel_dark = s.dark;
-    bool light = panel_dark;
-    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
-        *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
-    struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
-    if (optical) s.theme = MakeTheme(light, s.theme.accent);
-    if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
-        dc->EndDraw();
-        dc->SetTextAntialiasMode(old_text_aa);
-        dc->SetTarget(old_target.get());
-        return false;
-    }
-    s.painter.DrawMenuSurface(card, optical);
-
+void DrawClassicPicker(State& s, ID2D1DeviceContext* dc, const Theme& normal) {
     // Hue/saturation square + inner stroke + picker ring.
     if (EnsureHueBitmap(s, dc)) {
         dc->DrawBitmap(s.hue_bmp.get(), s.r_hue, 1.0f,
@@ -645,13 +609,13 @@ bool Render(State& s) {
         const D2D1_RECT_F text_rc = D2D1::RectF(
             s.r_combo.left + pad, s.r_combo.top, s.r_combo.right - Px(s, 26.0f),
             s.r_combo.bottom);
-        s.painter.DrawText(s.hsv_mode ? L"HSV" : L"RGB", text_rc, body, restore.saved.text);
+        s.painter.DrawText(s.hsv_mode ? L"HSV" : L"RGB", text_rc, body, normal.text);
         const float g = Px(s, 8.0f);
         const float cx = s.r_combo.right - Px(s, 14.0f);
         const float cy = (s.r_combo.top + s.r_combo.bottom) * 0.5f;
         s.painter.DrawGlyph(L"\xE70D",
                             D2D1::RectF(cx - g, cy - g, cx + g, cy + g),
-                            restore.saved.text_secondary);
+                            normal.text_secondary);
     }
 
     // Hex + channel fields: D2D draws frame and value text; once the native
@@ -661,7 +625,7 @@ bool Render(State& s) {
         const float pad = Px(s, 12.0f);
         const D2D1_RECT_F text_rc =
             D2D1::RectF(rc.left + pad, rc.top, rc.right - pad, rc.bottom);
-        s.painter.DrawText(text, text_rc, body, restore.saved.text);
+        s.painter.DrawText(text, text_rc, body, normal.text);
     };
     draw_field(s.r_hex, FormatHexColor(s.argb, true), 4);
     for (int i = 0; i < 4; ++i) {
@@ -723,6 +687,90 @@ bool Render(State& s) {
     // Icons (Accept E8FB is visibly thinner than Close, so it is not used).
     draw_tool(s.r_ok, L"\xE73E", s.hot == kPartOk, s.press_ok);
     draw_tool(s.r_cancel, L"\xE8BB", s.hot == kPartCancel, s.press_cancel);
+}
+
+bool Render(State& s) {
+    s.foreground.Recover(s.hwnd, s.scale);
+    ID2D1DeviceContext* dc = s.compositor ? s.compositor->Dc() : nullptr;
+    if (!dc || s.win_w <= 0 || s.win_h <= 0) return false;
+    const D2D1_SIZE_U size{ static_cast<UINT32>(s.win_w), static_cast<UINT32>(s.win_h) };
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    ComPtr<ID2D1Bitmap1> bmp;
+    if (FAILED(dc->CreateBitmap(size, nullptr, 0, props, &bmp))) return false;
+
+    ComPtr<ID2D1Image> old_target;
+    dc->GetTarget(&old_target);
+    dc->SetTarget(bmp.get());
+    // Grayscale text AA: ClearType coverage survives premultiplied readback as
+    // ghosted glyph fringes under UpdateLayeredWindow (same as FluentMenu).
+    const D2D1_TEXT_ANTIALIAS_MODE old_text_aa = dc->GetTextAntialiasMode();
+    dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    dc->BeginDraw();
+    dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+    const auto card = D2D1::RectF(static_cast<float>(kShadow), static_cast<float>(kShadow),
+                                  static_cast<float>(kShadow) + Px(s, s.card_w),
+                                  static_cast<float>(kShadow) + Px(s, s.card_h));
+    const float radius = Px(s, s.theme.radius_flyout);
+
+    // Drop shadow from the card silhouette (CLSID_D2D1Shadow, like the menu).
+    ComPtr<ID2D1CommandList> card_list;
+    if (SUCCEEDED(dc->CreateCommandList(&card_list))) {
+        dc->SetTarget(card_list.get());
+        ComPtr<ID2D1SolidColorBrush> black;
+        dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1.0f), &black);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(card, radius, radius), black.get());
+        card_list->Close();
+        dc->SetTarget(bmp.get());
+        ComPtr<ID2D1Effect> shadow;
+        if (SUCCEEDED(dc->CreateEffect(kShadowEffectClsid, &shadow))) {
+            shadow->SetInput(0, card_list.get());
+            shadow->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, 7.0f);
+            shadow->SetValue(D2D1_SHADOW_PROP_COLOR, D2D1::Vector4F(0.0f, 0.0f, 0.0f, 0.36f));
+            dc->DrawImage(shadow.get(), D2D1::Point2F(0.0f, 4.0f * s.scale));
+        }
+    }
+
+    const bool panel_dark = s.dark;
+    bool light = panel_dark;
+    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+        *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
+    struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
+    if (optical) s.theme = MakeTheme(light, s.theme.accent);
+    if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
+        dc->EndDraw();
+        dc->SetTextAntialiasMode(old_text_aa);
+        dc->SetTarget(old_target.get());
+        return false;
+    }
+    s.painter.DrawMenuSurface(card, optical);
+
+#ifdef PULSE_NATIVE_GLASS_UI
+    if (s.glass_picker) {
+        const bool painted = s.glass_picker->Paint(dc, static_cast<float>(kShadow), s.scale, radius);
+        if (painted) {
+            const auto action = [&](D2D1_RECT_F r, const wchar_t* glyph, int part, bool down) {
+                const bool primary = part == kPartOk;
+                const bool glass = s.painter.Glass().Widget(primary ? GlassWidget::Accent : GlassWidget::Button,
+                    r, {.hovered = s.hot == part, .pressed = down}, s.theme.accent);
+                s.painter.DrawGlyph(glyph, r, glass && primary ? s.theme.accent_text : s.theme.text);
+            };
+            action(s.r_cancel, L"\xE8BB", kPartCancel, s.press_cancel);
+            action(s.r_ok, L"\xE73E", kPartOk, s.press_ok);
+        } else {
+            dc->EndDraw();
+            dc->SetTextAntialiasMode(old_text_aa);
+            dc->SetTarget(old_target.get());
+            return false;
+        }
+    } else
+#endif
+    {
+        DrawClassicPicker(s, dc, restore.saved);
+    }
 
     HRESULT hr = dc->EndDraw();
     dc->SetTextAntialiasMode(old_text_aa);
@@ -976,6 +1024,92 @@ void OnEditChange(State& s, int index) {
     Repaint(s);
 }
 
+#ifdef PULSE_NATIVE_GLASS_UI
+constexpr UINT_PTR kPickerTimer = 0x621;
+
+void RefreshPicker(State& s) {
+    if (!s.ticking) {
+        s.last_tick = std::chrono::steady_clock::now();
+        s.ticking = SetTimer(s.hwnd, kPickerTimer, 15, nullptr) != 0;
+    }
+    Repaint(s);
+}
+
+bool HandlePicker(State& s, UINT msg, WPARAM wp, LPARAM lp) {
+    using Decision = PulseGlassColorPicker::Decision;
+    auto& picker = *s.glass_picker;
+    const float x = static_cast<float>(GET_X_LPARAM(lp));
+    const float y = static_cast<float>(GET_Y_LPARAM(lp));
+    const float u = (x - kShadow) / s.scale;
+    const float v = (y - kShadow) / s.scale;
+    auto finish = [&](bool accept) {
+        if (accept) s.argb = picker.Commit();
+        s.accepted = accept;
+        s.done = true;
+    };
+    switch (msg) {
+    case WM_TIMER: {
+        if (wp != kPickerTimer) return false;
+        const auto now = std::chrono::steady_clock::now();
+        const float elapsed = std::chrono::duration<float>(now - s.last_tick).count();
+        s.last_tick = now;
+        if (!picker.Tick(std::min(elapsed, 0.05f))) {
+            KillTimer(s.hwnd, kPickerTimer);
+            s.ticking = false;
+        }
+        Repaint(s);
+        return true;
+    }
+    case WM_LBUTTONDOWN:
+        SetFocus(s.hwnd);
+        SetCapture(s.hwnd);
+        s.hot = HitTest(s, x, y);
+        s.press_ok = s.hot == kPartOk;
+        s.press_cancel = s.hot == kPartCancel;
+        if (!s.press_ok && !s.press_cancel) picker.Down(u, v);
+        break;
+    case WM_MOUSEMOVE:
+        if (!s.tracking_leave) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, s.hwnd, 0};
+            s.tracking_leave = TrackMouseEvent(&track) != FALSE;
+        }
+        s.hot = HitTest(s, x, y);
+        if (!s.press_ok && !s.press_cancel) picker.Move(u, v);
+        break;
+    case WM_LBUTTONUP: {
+        const bool accept = s.press_ok && Contains(s.r_ok, x, y);
+        const bool cancel = s.press_cancel && Contains(s.r_cancel, x, y);
+        picker.Up(u, v);
+        s.press_ok = s.press_cancel = false;
+        if (GetCapture() == s.hwnd) ReleaseCapture();
+        if (accept || cancel) { finish(accept); return true; }
+        break;
+    }
+    case WM_CAPTURECHANGED:
+        picker.Up(u, v);
+        s.press_ok = s.press_cancel = false;
+        break;
+    case WM_MOUSELEAVE:
+        s.hot = kPartNone;
+        s.tracking_leave = false;
+        picker.Leave();
+        break;
+    case WM_KEYDOWN: {
+        const auto result = picker.Key(static_cast<uint32_t>(wp));
+        if (result != Decision::Continue) { finish(result == Decision::Accept); return true; }
+        break;
+    }
+    case WM_CHAR:
+        if (wp < 32 || !picker.Character(static_cast<wchar_t>(wp))) return true;
+        break;
+    default:
+        return false;
+    }
+    RefreshPicker(s);
+    return true;
+}
+#endif
+
 LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     State* s = reinterpret_cast<State*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
@@ -984,6 +1118,9 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s));
     }
     if (!s) return DefWindowProcW(hwnd, msg, wp, lp);
+#ifdef PULSE_NATIVE_GLASS_UI
+    if (s->glass_picker && HandlePicker(*s, msg, wp, lp)) return 0;
+#endif
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
@@ -1315,36 +1452,53 @@ bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, FluentMenu* menu
     s.base_x = std::clamp(screen_pt.x, mi.rcWork.left, mi.rcWork.right - s.win_w);
     s.base_y = std::clamp(screen_pt.y, mi.rcWork.top, mi.rcWork.bottom - s.win_h);
 
-    CreateBrushes(s);
-    CreateEdits(s);
-    SyncEdits(s, -1);
-
-    // 120ms fade + 10px slide from the right, 170ms OutCubic (QFluent execAt).
-    if (Render(s)) {
-        ShowWindow(s.hwnd, SW_SHOW);
-        SetForegroundWindow(s.hwnd);
-        const auto t0 = std::chrono::steady_clock::now();
-        constexpr fluent::MotionSpec slide{ 170.0f, fluent::EasingCurve::OutCubic };
-        for (;;) {
-            const float elapsed = static_cast<float>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - t0)
-                    .count());
-            if (elapsed >= slide.duration_ms) break;
-            const float p = fluent::EvaluateMotion(slide, elapsed);
-            const int dx = static_cast<int>(std::lround((1.0f - p) * 10.0f * s.scale));
-            const BYTE alpha = static_cast<BYTE>(
-                std::clamp(elapsed / 120.0f, 0.0f, 1.0f) * 255.0f);
-            Present(s, alpha, dx);
-            Sleep(10);
+#ifdef PULSE_NATIVE_GLASS_UI
+    if (s.glass_picker) {
+        if (!Render(s)) {
+            dialog_glass::Reset(s.hwnd);
+            DestroyWindow(s.hwnd);
+            DestroySurface(s);
+            return false;
         }
         Present(s, 255, 0);
-    } else {
         ShowWindow(s.hwnd, SW_SHOW);
         SetForegroundWindow(s.hwnd);
+        SetFocus(s.hwnd);
+        RefreshPicker(s);
+    } else
+#endif
+    {
+        CreateBrushes(s);
+        CreateEdits(s);
+        SyncEdits(s, -1);
+
+        // 120ms fade + 10px slide from the right, 170ms OutCubic (QFluent execAt).
+        if (Render(s)) {
+            ShowWindow(s.hwnd, SW_SHOW);
+            SetForegroundWindow(s.hwnd);
+            const auto t0 = std::chrono::steady_clock::now();
+            constexpr fluent::MotionSpec slide{ 170.0f, fluent::EasingCurve::OutCubic };
+            for (;;) {
+                const float elapsed = static_cast<float>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count());
+                if (elapsed >= slide.duration_ms) break;
+                const float p = fluent::EvaluateMotion(slide, elapsed);
+                const int dx = static_cast<int>(std::lround((1.0f - p) * 10.0f * s.scale));
+                const BYTE alpha = static_cast<BYTE>(
+                    std::clamp(elapsed / 120.0f, 0.0f, 1.0f) * 255.0f);
+                Present(s, alpha, dx);
+                Sleep(10);
+            }
+            Present(s, 255, 0);
+        } else {
+            ShowWindow(s.hwnd, SW_SHOW);
+            SetForegroundWindow(s.hwnd);
+        }
+        ShowEdits(s);
+        Repaint(s);
     }
-    ShowEdits(s);
-    Repaint(s);
 
     MSG msg{};
     while (!s.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {

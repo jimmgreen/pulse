@@ -1993,7 +1993,7 @@ struct GlobalSearchWindow::Impl {
             key_fill = ks.veil_color;
             FillC(rect, key_fill, 4);
             StrokeC(rect, ks.stroke_color, 4, 0.75f);
-        } else {
+        } else if (!GlassControl(ui::GlassWidget::Card, rect)) {
             FillC(rect, key_fill, 4);
         }
         ScopedAdaptiveSurface guard(*this, adaptive_draw_enabled, key_fill);
@@ -2188,6 +2188,22 @@ struct GlobalSearchWindow::Impl {
     }
     bool Hovered(Hot kind, int index = 0) const { return hover_kind == kind && hover_index == index; }
 
+    // Search uses render-target DPI, so these rectangles and control sizes are already DIPs.
+    bool GlassControl(ui::GlassWidget widget, D2D1_RECT_F rect, ui::fluent::ControlState state = {},
+                      D2D1_COLOR_F tint = {}, float value = 0.0f) {
+        return !adaptive_glass_active && target.Get() == compositor.Dc() &&
+            painter.Glass().Widget(widget, rect, state, tint, value);
+    }
+    void SearchButton(D2D1_RECT_F rect, bool hovered, D2D1_COLOR_F fallback, float radius) {
+        if (!GlassControl(ui::GlassWidget::Button, rect, {.hovered = hovered}))
+            FillC(rect, fallback, radius);
+    }
+    void RowSurface(D2D1_RECT_F rect, const Palette& p, bool selected_row, float radius) {
+        if (!GlassControl(ui::GlassWidget::MenuItem, rect,
+                          {.hovered = !selected_row, .selected = selected_row},
+                          selected_row ? p.accent : D2D1_COLOR_F{}))
+            FillC(rect, selected_row ? p.sel : p.hover, radius);
+    }
     void DrawHeader(const Palette& p) {
         const float mid = (kFieldTop + kFieldTop + kFieldHeight + grow) / 2;
         DrawLogo({20, mid - 15, 50, mid + 15});
@@ -2244,7 +2260,7 @@ struct GlobalSearchWindow::Impl {
             FillC(esc, esc_fill, 5);
             StrokeC(esc, es.stroke_color, 5, 0.75f);
         } else {
-            FillC(esc, Hovered(HotEsc) ? p.hover : p.key, 5);
+            SearchButton(esc, Hovered(HotEsc), Hovered(HotEsc) ? p.hover : p.key, 5);
         }
         {
             ScopedAdaptiveSurface esc_guard(*this, adaptive_draw_enabled, esc_fill);
@@ -2287,7 +2303,9 @@ struct GlobalSearchWindow::Impl {
             return;
         }
         const D2D1_COLOR_F fill = on ? p.accent : hovered && enabled ? p.hover : p.chip;
-        FillC(rect, enabled && !dim ? fill : WithAlpha(fill, fill.a * 0.5f), radius);
+        if (!GlassControl(on ? ui::GlassWidget::Accent : ui::GlassWidget::Button, rect,
+                          {.enabled = enabled && !dim, .hovered = hovered && enabled}, p.accent))
+            FillC(rect, enabled && !dim ? fill : WithAlpha(fill, fill.a * 0.5f), radius);
         ScopedAdaptiveSurface chip_guard(*this, !on && adaptive_draw_enabled, on ? D2D1_COLOR_F{} : fill);
         float x = rect.left + 9;
         D2D1_COLOR_F color = on ? D2D1::ColorF(1, 1, 1, 1) : hovered ? p.text : p.muted;
@@ -2327,13 +2345,13 @@ struct GlobalSearchWindow::Impl {
             const D2D1_RECT_F rect{10, y, side - 10, y + 30};
             if (static_cast<int>(i) == scope) plate_target = rect;
             AddHot(rect, HotScope, static_cast<int>(i));
-            if (Hovered(HotScope, static_cast<int>(i)) && static_cast<int>(i) != scope) FillC(rect, p.hover, 6);
+            if (Hovered(HotScope, static_cast<int>(i)) && static_cast<int>(i) != scope) RowSurface(rect, p, false, 6);
             y += 30;
         }
         if (plate_target.right > plate_target.left) {
             scope_motion.SetAnimationsEnabled(animations && !ui::IsHighContrast());
             const auto plate = scope_motion.Update(2, scope, plate_target, frame, ui::motion::NowMs(), ui::motion::spring::Snappy);
-            FillC(plate, p.sel, 6);
+            RowSurface(plate, p, true, 6);
             FillC({plate.left, plate.top + 8, plate.left + 3, plate.bottom - 8}, p.accent, 1.5f);
         }
         float row_y = top + 32 - off;
@@ -2363,7 +2381,7 @@ struct GlobalSearchWindow::Impl {
             const D2D1_RECT_F rect{10, row_y, side - 10, row_y + 30};
             AddHot(rect, HotAddPlace);
             const bool hovered = Hovered(HotAddPlace);
-            if (hovered) FillC(rect, p.hover, 6);
+            if (hovered) RowSurface(rect, p, false, 6);
             CommandIcon(L"\xE710", {22, row_y + 8, 40, row_y + 22}, 12, hovered ? p.accent_text : p.faint);
             LabelC(Text(StringId::GlobalSearchAddPlace), {46, row_y, side - 14, row_y + 30}, 12.5f, hovered ? p.accent_text : p.faint);
             row_y += 30;
@@ -2440,13 +2458,15 @@ struct GlobalSearchWindow::Impl {
         if (side_content > view + 1) {
             const float thumb = std::max(24.0f, view * view / side_content);
             const float ty = top + (view - thumb) * off / std::max(1.0f, side_content - view);
-            FillC({side - 5, ty + 2, side - 2, ty + thumb - 2}, WithAlpha(p.muted, 0.35f), 1.5f);
+            const D2D1_RECT_F handle{side - 5, ty + 2, side - 2, ty + thumb - 2};
+            const auto tint = WithAlpha(p.muted, 0.35f);
+            if (!GlassControl(ui::GlassWidget::ScrollThumb, handle, {}, tint)) FillC(handle, tint, 1.5f);
         }
         target->PopAxisAlignedClip();
     }
     void DrawRow(size_t i, float y, float left, float right, const Palette& p, float alpha) {
         const auto& row = rows[i];
-        if (IsMarked(row.path)) FillC({left, y, right, y + RowHeight()}, p.sel, 8);
+        if (IsMarked(row.path)) RowSurface({left, y, right, y + RowHeight()}, p, true, 8);
         const bool sel = static_cast<int>(i) == selected && ResultSelectionActive();
         const bool hc_selected = ui::IsHighContrast() && (sel || IsMarked(row.path));
         const auto text_ink = hc_selected ? ui::ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT)) : p.text;
@@ -2457,7 +2477,7 @@ struct GlobalSearchWindow::Impl {
         if (alpha < 1.0f) target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             D2D1::IdentityMatrix(), alpha), nullptr);
         const D2D1_RECT_F rect{left, y, right, y + h};
-        if (Hovered(HotRow, static_cast<int>(i)) && !sel) FillC(rect, p.hover, 7);
+        if (Hovered(HotRow, static_cast<int>(i)) && !sel) RowSurface(rect, p, false, 7);
         const float icon_top = content_row ? y + 10 : y + (h - 28) / 2;
         const D2D1_RECT_F icon_rect{left + 12, icon_top, left + 40, icon_top + 28};
         if (!icons.Draw(compositor.Dc(), icon_rect, row.recycle_path.empty() ? row.path : row.recycle_path, row.name, row.directory,
@@ -2535,7 +2555,7 @@ struct GlobalSearchWindow::Impl {
         const D2D1_RECT_F button{cx - bw / 2, button_top, cx + bw / 2, button_top + (compact ? 26.0f : 30.0f)};
         const Hot kind = filtered ? HotClearFilters : HotSearchContent;
         AddHot(button, kind);
-        FillC(button, Hovered(kind) ? p.hover : p.chip, 7);
+        SearchButton(button, Hovered(kind), Hovered(kind) ? p.hover : p.chip, 7);
         LabelC(action, button, 12.5f, p.accent_text, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     bool OrderControls() const {
@@ -2549,7 +2569,8 @@ struct GlobalSearchWindow::Impl {
         const D2D1_RECT_F rect{right - w, y, right, y + 28};
         AddHot(rect, spot);
         const bool hovered = Hovered(spot);
-        FillC(rect, active ? p.sel : hovered ? p.hover : p.chip, 7);
+        if (active) RowSurface(rect, p, true, 7);
+        else SearchButton(rect, hovered, hovered ? p.hover : p.chip, 7);
         const auto ink = active ? p.accent_text : hovered ? p.text : p.muted;
         float x = rect.left + 8;
         CommandIcon(glyph, {x, y + 6.5f, x + 15, y + 21.5f}, 15, ink); x += 15;
@@ -2641,7 +2662,8 @@ struct GlobalSearchWindow::Impl {
                 const float w = std::min(160.0f, TextWidth(token.label, 12) + 30);
                 if (x + w > content_end) break;
                 const D2D1_RECT_F rect{x, y + 2, x + w, y + 26};
-                FillC(rect, p.sel, 12); AddHot(rect, HotToken, static_cast<int>(i));
+                RowSurface(rect, p, true, 12);
+                AddHot(rect, HotToken, static_cast<int>(i));
                 LabelC(token.label + L" \x00d7", {x + 8, y + 2, x + w - 5, y + 26}, 12, p.accent_text); x += w + 6;
             }
         }
@@ -2661,18 +2683,28 @@ struct GlobalSearchWindow::Impl {
                        active_seg ? p.text : p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
             }
         } else {
-            FillC(seg_rect, p.chip, 7);
+            if (!GlassControl(ui::GlassWidget::Track, seg_rect)) FillC(seg_rect, p.chip, 7);
             for (int i = 0; i != 2; ++i) {
                 D2D1_RECT_F rect{r - segment + i * segment / 2 + 3, y + 3, r - segment + (i + 1) * segment / 2 - 3, y + 25};
                 AddHot(rect, HotView, i);
-                if ((grid_view ? 1 : 0) == i) FillC(rect, p.key, 5);
-                LabelC(Text(i ? StringId::GlobalSearchThumbnails : StringId::ViewList), rect, 12, p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                const bool current = (grid_view ? 1 : 0) == i;
+                const bool glass = GlassControl(ui::GlassWidget::Segment, rect,
+                                                 {.hovered = Hovered(HotView, i), .selected = current});
+                if (!glass && current) FillC(rect, p.key, 5);
+                LabelC(Text(i ? StringId::GlobalSearchThumbnails : StringId::ViewList), rect, 12,
+                       current && glass ? p.text : p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
             }
         }
         if (tile_size_slider.right > tile_size_slider.left) {
             AddHot(tile_size_slider, HotTileSize);
+            const bool slider_hover = tile_size_dragging || Hovered(HotTileSize);
+            const float mid = (tile_size_slider.top + tile_size_slider.bottom) * 0.5f;
+            const D2D1_RECT_F rail{tile_size_slider.left + ui::kIconSizeTrackLeft - 6.5f, mid - 5.0f,
+                                    tile_size_slider.right - ui::kIconSizeTrackRight + 6.5f, mid + 5.0f};
+            const bool glass = GlassControl(ui::GlassWidget::Slider, rail, {true, slider_hover, tile_size_dragging},
+                                            p.accent, ui::IconSizeSliderPosition(tile_width - 24));
             ui::DrawIconSizeSlider(compositor.Dc(), brush.Get(), tile_size_slider, tile_width - 24, 1, scale,
-                Theme(), tile_size_dragging || Hovered(HotTileSize));
+                                   Theme(), slider_hover, 1.0f, !glass);
         }
     }
     void UpdateTileSize(float x) {
@@ -2912,10 +2944,11 @@ struct GlobalSearchWindow::Impl {
             const float x = left + 8 + static_cast<float>(i < row_col.size() ? row_col[i] : static_cast<int>(i % GridColumns())) * cell;
             const D2D1_RECT_F rect{x, y, x + cell - 6, y + TileHeight() - 6};
             AddHot(rect, HotRow, static_cast<int>(i));
-            if ((static_cast<int>(i) == selected && ResultSelectionActive()) || IsMarked(row.path)) FillC(rect, p.sel, 9);
-            else if (Hovered(HotRow, static_cast<int>(i))) FillC(rect, p.hover, 9);
+            if ((static_cast<int>(i) == selected && ResultSelectionActive()) || IsMarked(row.path))
+                RowSurface(rect, p, true, 9);
+            else if (Hovered(HotRow, static_cast<int>(i))) RowSurface(rect, p, false, 9);
             D2D1_RECT_F art{x + 8, y + 8, x + cell - 14, y + TileHeight() - 54};
-            FillC(art, p.chip, 7);
+            if (!GlassControl(ui::GlassWidget::Card, art)) FillC(art, p.chip, 7);
             const DWORD attrs = row.directory ? FILE_ATTRIBUTE_DIRECTORY : 0;
             const long raw_px = std::clamp(static_cast<long>(Px(tile_width)), 32l, 512l);
             const uint32_t thumb_px = static_cast<uint32_t>(
@@ -2971,14 +3004,14 @@ struct GlobalSearchWindow::Impl {
         if (hovered && group.count) {
             const D2D1_RECT_F select{rx - 12 - select_w, gy + 6, rx - 12, gy + kGroupRow - 2};
             if (select.bottom > clip_top && select.top < clip_bottom) AddHot(select, HotGroupSelect, static_cast<int>(index));
-            if (Hovered(HotGroupSelect, static_cast<int>(index))) FillC(select, p.hover, 5);
+            if (Hovered(HotGroupSelect, static_cast<int>(index))) RowSurface(select, p, false, 5);
             LabelC(Text(StringId::GroupSelect), select, 11.5f, p.accent_text, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
     void DrawCalculation(const Palette& p) {
         const auto layout = CalculationPanelLayout();
         const auto card = layout.card;
-        FillC(card, Hovered(HotCalculation) ? p.hover : p.chip, 10);
+        SearchButton(card, Hovered(HotCalculation), Hovered(HotCalculation) ? p.hover : p.chip, 10);
         AddHot(card, HotCalculation);
         const float inset = layout.compact ? 12.0f : 20.0f;
         const float expression_top = card.top + (layout.compact ? 4 : 10);
@@ -2993,7 +3026,8 @@ struct GlobalSearchWindow::Impl {
         for (size_t i = 0; i < layout.alternative_count; ++i) {
             const auto rect = layout.alternatives[i];
             const auto& item = calculation->alternatives[i];
-            FillC(rect, Hovered(HotAlternative, static_cast<int>(i)) ? p.hover : p.chip, 10);
+            const bool hovered_alt = Hovered(HotAlternative, static_cast<int>(i));
+            SearchButton(rect, hovered_alt, hovered_alt ? p.hover : p.chip, 10);
             AddHot(rect, HotAlternative, static_cast<int>(i));
             // Keep the destination unit visible when the numeric value is
             // ellipsized in a narrow chip; the tooltip retains the full value.
@@ -3011,7 +3045,7 @@ struct GlobalSearchWindow::Impl {
                 const float y = ListTop() + 8 + static_cast<float>(i) * 48;
                 const D2D1_RECT_F rect{l, y, r, y + 44};
                 AddHot(rect, HotRow, static_cast<int>(i));
-                if (selected == static_cast<int>(i)) FillC(rect, p.sel, 8);
+                if (selected == static_cast<int>(i)) RowSurface(rect, p, true, 8);
                 const bool hc_selected = ui::IsHighContrast() && selected == static_cast<int>(i);
                 const auto selected_ink = hc_selected ? ui::ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT)) : p.text;
                 LabelC(L">", {l + 12, y, l + 36, y + 44}, 18, hc_selected ? selected_ink : p.accent_text);
@@ -3046,7 +3080,8 @@ struct GlobalSearchWindow::Impl {
                     FillC(chip, rc_fill, 14);
                     StrokeC(chip, rs.stroke_color, 14, 0.75f);
                 } else {
-                    FillC(chip, Hovered(HotRecentQuery, static_cast<int>(i)) ? p.hover : p.chip, 14);
+                    const bool hovered_recent = Hovered(HotRecentQuery, static_cast<int>(i));
+                    SearchButton(chip, hovered_recent, hovered_recent ? p.hover : p.chip, 14);
                 }
                 {
                     ScopedAdaptiveSurface rchip_guard(*this, adaptive_draw_enabled, rc_fill);
@@ -3066,8 +3101,10 @@ struct GlobalSearchWindow::Impl {
                 // The high-contrast foreground changes immediately with the selected row.
                 plate_motion.SetAnimationsEnabled(animations && !ui::IsHighContrast());
                 const auto plate = plate_motion.Update(layout_epoch, selected, target_rect, frame, now, ui::motion::spring::Plate);
-                FillC(plate, p.sel, 7);
-                StrokeC(plate, p.sel_stroke, 7);
+                if (!GlassControl(ui::GlassWidget::MenuItem, plate, {.selected = true}, p.accent)) {
+                    FillC(plate, p.sel, 7);
+                    StrokeC(plate, p.sel_stroke, 7);
+                }
                 FillC({plate.left, plate.top + 14, plate.left + 3, plate.bottom - 14}, p.accent, 1.5f);
             } else plate_motion.Hide();
             for (size_t g = 0; g < groups.size(); ++g) {
@@ -3099,11 +3136,13 @@ struct GlobalSearchWindow::Impl {
             const float tw = TextWidth(toast, 12.5f) + 44;
             const float cx = (left + right) / 2;
             const D2D1_RECT_F pill{cx - tw / 2, bottom - 46, cx + tw / 2, bottom - 14};
-            FillC(pill, ui::WithAlpha(ui::ThemePackColorOr("surfaceFlyout", true, D2D1::ColorF(0x15161b)), 0.94f), 16);
+            const bool frosted = GlassControl(ui::GlassWidget::Tooltip, pill);
+            if (!frosted)
+                FillC(pill, ui::WithAlpha(ui::ThemePackColorOr("surfaceFlyout", true, D2D1::ColorF(0x15161b)), 0.94f), 16);
             ScopedAdaptiveSurface toast_guard(*this, false, {});
             CommandIcon(L"\xE73E", {pill.left + 14, pill.top + 9, pill.left + 30, pill.bottom - 9}, 12,
-                        ui::ThemePackColorOr("success", true, D2D1::ColorF(0x7fd6a0)));
-            LabelC(toast, {pill.left + 34, pill.top, pill.right - 10, pill.bottom}, 12.5f, D2D1::ColorF(1, 1, 1, 1));
+                        frosted && !dark ? D2D1::ColorF(0x167149) : ui::ThemePackColorOr("success", true, D2D1::ColorF(0x7fd6a0)));
+            LabelC(toast, {pill.left + 34, pill.top, pill.right - 10, pill.bottom}, 12.5f, frosted ? p.text : D2D1::ColorF(1, 1, 1, 1));
         }
     }
     void DrawPreview(const Palette& p) {
@@ -3118,7 +3157,7 @@ struct GlobalSearchWindow::Impl {
         const auto thumb_box = PreviewContentBounds();
         target->PushAxisAlignedClip({x0, top, width, bottom - 94}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         if (row.app) {
-            FillC(thumb_box, p.chip, 9);
+            if (!GlassControl(ui::GlassWidget::Card, thumb_box)) FillC(thumb_box, p.chip, 9);
             const float cx = (thumb_box.left + thumb_box.right) / 2, cy = (thumb_box.top + thumb_box.bottom) / 2;
             icons.Draw(compositor.Dc(), {cx - 24, cy - 24, cx + 24, cy + 24}, row.path, row.name, false, 0);
         }
@@ -3148,7 +3187,8 @@ struct GlobalSearchWindow::Impl {
         // A program has no location or path to copy: just 打开.
         const D2D1_RECT_F open = row.app ? D2D1_RECT_F{l, b - 32, r, b} : D2D1_RECT_F{l, b - 70, r, b - 38};
         AddHot(open, HotPreviewOpen);
-        FillC(open, Hovered(HotPreviewOpen) ? Theme().accent_hover : p.accent, 7);
+        if (!GlassControl(ui::GlassWidget::Accent, open, {.hovered = Hovered(HotPreviewOpen)}, p.accent))
+            FillC(open, Hovered(HotPreviewOpen) ? Theme().accent_hover : p.accent, 7);
         {
             ScopedAdaptiveSurface open_guard(*this, false, {});
             LabelC(Text(row.recycle_path.empty() ? StringId::Open : StringId::RecycleBin), open, 13, D2D1::ColorF(1, 1, 1, 1), false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -3156,8 +3196,10 @@ struct GlobalSearchWindow::Impl {
         if (row.app) return;
         AddHot(location, HotPreviewLocation); AddHot(copy, HotPreviewCopy);
         for (auto [rect, label, kind] : {std::tuple{location, StringId::HintActOpenPath, HotPreviewLocation}, std::tuple{copy, StringId::CopyPath, HotPreviewCopy}}) {
-            FillC(rect, Hovered(kind) ? p.hover : p.chip, 7);
-            StrokeC(rect, p.line, 7);
+            if (!GlassControl(ui::GlassWidget::Button, rect, {.hovered = Hovered(kind)})) {
+                FillC(rect, Hovered(kind) ? p.hover : p.chip, 7);
+                StrokeC(rect, p.line, 7);
+            }
             LabelC(Text(label), rect, 12.5f, p.text, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
@@ -3185,7 +3227,9 @@ struct GlobalSearchWindow::Impl {
             const auto title = Text(StringId::TrayShelfTitle) + L" " + std::to_wstring(staged.size());
             const float w = TextWidth(title, 12) + 20;
             const D2D1_RECT_F rect{right - w, mid - 14, right, mid + 14};
-            AddHot(rect, HotTray); FillC(rect, (tray_drop_hover || tray_open) ? p.sel : p.chip, 7);
+            AddHot(rect, HotTray);
+            if (tray_drop_hover || tray_open) RowSurface(rect, p, true, 7);
+            else SearchButton(rect, Hovered(HotTray), p.chip, 7);
             if (tray_drop_hover) StrokeC(rect, p.sel_stroke, 7);
             LabelC(title, {rect.left + 10, rect.top, rect.right - 10, rect.bottom}, 12, tray_drop_hover ? p.accent_text : p.muted);
             right = rect.left - 10;
@@ -3195,7 +3239,8 @@ struct GlobalSearchWindow::Impl {
             const float w = TextWidth(Text(StringId::CtxAddToTray), 12) + 20;
             if (right - w > x + 100) {
                 D2D1_RECT_F rect{right - w, mid - 14, right, mid + 14};
-                AddHot(rect, HotStage); FillC(rect, p.chip, 7);
+                AddHot(rect, HotStage);
+                SearchButton(rect, Hovered(HotStage), p.chip, 7);
                 LabelC(Text(StringId::CtxAddToTray), {rect.left + 10, rect.top, rect.right - 10, rect.bottom}, 12, p.muted);
                 right = rect.left - 10;
             }
@@ -3207,7 +3252,7 @@ struct GlobalSearchWindow::Impl {
             const float kw = std::max(22.0f, TextWidth(L"Shift \x21B5", 11) + 12);
             const D2D1_RECT_F button{right - lw - kw - 22, mid - 14, right + 6, mid + 14};
             handoff_rect = button;
-            if (handoff_hover) FillC(button, p.sel, 6);
+            if (handoff_hover) RowSurface(button, p, true, 6);
             KeyHint(L"Shift \x21B5", label, right - 4, mid, handoff_hover ? p.accent_text : p.muted, p.key);
             right = button.left - 14;
         }
@@ -3232,7 +3277,11 @@ struct GlobalSearchWindow::Impl {
         const float bottom = ListBottom() - 8, top = bottom - 82 - static_cast<float>(visible) * 32;
         const D2D1_COLOR_F tray_bg = dark ? Color(0x2b2c32) : Color(0xffffff);
         tray_bounds = {left, top, right, bottom}; AddHot(tray_bounds, HotTrayPanel);
-        FillC({left, top, right, bottom}, tray_bg, 10); StrokeC({left, top, right, bottom}, p.line, 10);
+        const D2D1_RECT_F tray_rect{left, top, right, bottom};
+        if (!GlassControl(ui::GlassWidget::Menu, tray_rect)) {
+            FillC(tray_rect, tray_bg, 10);
+            StrokeC(tray_rect, p.line, 10);
+        }
         ScopedAdaptiveSurface tray_guard(*this, adaptive_draw_enabled, tray_bg);
         LabelC(Text(StringId::TrayShelfTitle) + L" " + std::to_wstring(paths.size()), {left + 12, top + 6, right - 12, top + 34}, 13, p.text, true);
         for (size_t i = 0; i < visible; ++i) {
@@ -3288,7 +3337,16 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                 ui::dialog_glass::Draw(compositor, area, scale, dark, light, material_owner);
             sampled_ink = optical ? (light ? 1 : 0) : -1;
             const auto theme = Theme();
-            const auto p = MakePalette(theme);
+            auto p = MakePalette(theme);
+            auto& scene = painter.Glass();
+            scene.BeginControls(live ? compositor.Dc() : nullptr, dark, 1.0f, ui::IsHighContrast());
+            const bool workspace = !optical && scene.Active() && background_image.empty() &&
+                (effect == ui::WindowEffect::None || effect == ui::WindowEffect::MicaAlt);
+            if (workspace) {
+                p.muted = D2D1::ColorF(dark ? 0xd5e2f8 : 0x2c415e);
+                p.faint = D2D1::ColorF(dark ? 0xb5c7e2 : 0x3c506b);
+                p.accent_text = D2D1::ColorF(dark ? 0xa1d4ff : 0x074978);
+            }
             active_palette = p;
             adaptive_base_theme = theme;
             adaptive_hint_light = light;
@@ -3315,7 +3373,14 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             auto tint = theme.bg;
             if (live && policy != ui::dialog_glass::Policy::Solid && !ui::IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
             if (!optical) {
-                brush->SetColor(tint); target->FillRectangle({0, 0, width, height}, brush.Get());
+                const bool canvas = workspace && scene.DrawBackdrop({0, 0, width, height});
+                if (canvas) {
+                    scene.Draw(ui::GlassPart::Pane, {SideWidth(), Header() + 1, width, ListBottom()});
+                    scene.Draw(ui::GlassPart::Status, {0, ListBottom() + 1, width, height});
+                } else {
+                    brush->SetColor(tint);
+                    target->FillRectangle({0, 0, width, height}, brush.Get());
+                }
             } else if (adaptive_glass_active && !ui::IsHighContrast()) {
                 const float side = SideWidth();
                 if (side > 0.0f) {
