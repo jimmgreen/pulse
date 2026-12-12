@@ -1,5 +1,8 @@
 #include "app_commands.h"
 #include "app_navigation.h"
+#include "app_runtime.h"
+#include "app_wall_hint.h"
+#include "context_menu.h"
 #include "../ui/ui_renderer.h"
 #include <algorithm>
 #include <chrono>
@@ -79,6 +82,62 @@ void RecordViewSwitchFrame(AppState& state, double total_ms, HRESULT draw_status
     capture->previous = now;
 }
 
+// Isolated fixtures: files and photos contain seven images, mixed has six
+// images among ten entries. Exercise the same navigation, card and menu as Pulse.
+static int ProbePhotoWallDefault(AppState& s, const std::filesystem::path& base, FILE* log) {
+    int failures = 0;
+    const auto check = [&](bool ok, const char* name) {
+        fprintf(log, "[%s] %s\n", ok ? "PASS" : "FAIL", name);
+        fflush(log);
+        if (!ok) ++failures;
+    };
+    const auto open = [&](const wchar_t* name) {
+        const auto path = (base / name).wstring();
+        NavigateTo(s, path);
+        if (!Ready(s) || !Settle(s, 100) || !ActiveTab(s)) return false;
+        const auto* current = ActiveTab(s);
+        fprintf(log, "open %ls actual=%ls rows=%zu wall=%d saved=%d\n", name, current->current_path.c_str(),
+                current->EntryCount(), int(current->wall), int(s.appPrefs.folder_views.Find(current->current_path).has_value()));
+        return fs::NormalizePath(current->current_path) == fs::NormalizePath(path) && current->EntryCount() == 10;
+    };
+    if (!Ready(s) || !Settle(s, 350)) return 4;
+    auto* tab = ActiveTab(s);
+    check(tab && !tab->wall && !s.appPrefs.photo_wall_auto, "default off");
+    UpdateWallHint(s);
+    if (!Settle(s, 250)) return 4;
+    POINT point{};
+    {
+        const auto vm = BuildVm(s, false);
+        const auto bounds = D2D1::RectF(0, 0, float(s.compositor.Width()), float(s.compositor.Height()));
+        const auto pane = vm.pane_slots.empty() ? s.renderer.PaneColumnRect(bounds.right, bounds.bottom)
+                                                : vm.pane_slots.front().rect;
+        const auto card = s.renderer.PaneWallHintRects(vm.pane, pane);
+        const auto hit = [&](const D2D1_RECT_F& rect, int index) {
+            point = {LONG((rect.left + rect.right) / 2), LONG((rect.top + rect.bottom) / 2)};
+            const auto target = s.renderer.HitTest(vm, bounds, float(point.x), float(point.y));
+            return target.region == ui::HitTestResult::PaneWallHint && target.index == index;
+        };
+        check(card.alpha > 0.5f && hit(card.button, 1) && hit(card.close, 2), "switch and close hit targets");
+        check(hit(card.automatic, 3), "checkbox hit target");
+        if (failures) return 5;
+    }
+    SendMessageW(s.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y));
+    SendMessageW(s.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+    check(s.appPrefs.photo_wall_auto && ActiveTab(s)->wall, "checking switches current folder");
+    app::AppPrefs loaded;
+    check(loaded.FromJson(s.appPrefs.ToJson()) && loaded.photo_wall_auto, "preference round trip");
+    check(!s.appPrefs.folder_views.Find(tab->current_path), "automatic choice not saved as an override");
+    check(open(L"photos") && ActiveTab(s)->wall, "other picture folder opens as a wall");
+    ChooseViewMode(s, ui::ViewMode::Details);
+    check(open(L"mixed") && !ActiveTab(s)->wall, "six out of ten keeps normal view");
+    check(open(L"photos") && ActiveTab(s)->view_mode == ui::ViewMode::Details, "manual folder view wins");
+    check(open(L"files") && ActiveTab(s)->wall, "return to automatic wall");
+    DispatchMenuCommand(s, app::CmdViewAutoWall);
+    check(!s.appPrefs.photo_wall_auto && !ActiveTab(s)->wall, "view menu disables the default");
+    check(open(L"mixed") && open(L"files") && !ActiveTab(s)->wall, "off survives reopening");
+    return failures ? 5 : 0;
+}
+
 int RunViewSwitchProbe(AppState& state, const wchar_t* output) {
     std::vector<wchar_t> data(32768);
     if (!state.isolatedTest || !GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", data.data(), static_cast<DWORD>(data.size()))) return 2;
@@ -90,6 +149,8 @@ int RunViewSwitchProbe(AppState& state, const wchar_t* output) {
     FILE* log = nullptr;
     if (_wfopen_s(&log, output, L"wb") || !log) return 3;
     struct Cleanup { FILE* file; ~Cleanup() { capture = nullptr; fclose(file); } } cleanup{log};
+    if (GetEnvironmentVariableW(L"PULSE_TEST_PHOTO_WALL_DEFAULT", nullptr, 0))
+        return ProbePhotoWallDefault(state, base, log);
     ShowWindow(state.hwnd, SW_SHOWNORMAL);
     // A covered composition swap chain returns DXGI_STATUS_OCCLUDED instead
     // of presenting. Keep only this short-lived isolated probe above its host.

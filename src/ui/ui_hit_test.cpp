@@ -1891,9 +1891,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         }
         if (focused && paneVm.wall_hint_since) {  // the photo wall suggestion floats over the list
             const WallHintRects hint = PaneWallHintRects(paneVm, paneRect);
-            if (hint.alpha > 0.5f && ContainsPt(hint.card, x, y)) {
+            if (!paneVm.wall_hint_until && hint.alpha > 0.5f && ContainsPt(hint.card, x, y)) {
                 out.region = HitTestResult::PaneWallHint;
-                out.index = ContainsPt(hint.button, x, y) ? 1 : ContainsPt(hint.close, x, y) ? 2 : 0;
+                out.index = ContainsPt(hint.button, x, y) ? 1 : ContainsPt(hint.close, x, y) ? 2 :
+                            ContainsPt(hint.automatic, x, y) ? 3 : 0;
                 return out;
             }
         }

@@ -70,6 +70,7 @@ enum MenuCmd : int {
     CmdTagBase = 70,        // + favorite slot - 1 (Alt+1..9)
     CmdViewBase = 80,       // + ViewModeIndex (8 stable view choices)
     CmdViewWall = 88,       // view menu: photo wall (the icon view arranged as a wall)
+    CmdViewAutoWall = 89,  // default for picture folders without an explicit view
     CmdTabColorBase = 90,   // +0..7  tab-group color swatches
     CmdTabGroupNewTab = 98,
     CmdTabGroupUngroup,
@@ -304,6 +305,7 @@ struct BackgroundViewOptions {
     ui::SortDirection sort_direction = ui::SortDirection::Asc;
     int folder_sort = 0; // 0 folders first, 1 folders last, 2 mixed
     bool wall = false;   // the icon view is a photo wall
+    bool auto_wall = false;
     bool details_panel = false;
     bool can_sort = true;
     bool indexed_search = false;
@@ -348,7 +350,7 @@ std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset);
 std::vector<ui::FluentMenuItem> BuildViewMenu(ui::ViewMode current_mode,
                                               bool details_panel = false,
                                               bool can_apply_all = false,
-                                              bool wall = false);
+                                              bool wall = false, bool auto_wall = false);
 
 // Ctrl+K / address omnibar: verbs + index hits + recent folders at the end.
 struct OmnibarQuery {

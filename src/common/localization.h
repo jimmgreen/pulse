@@ -7053,6 +7053,7 @@ enum class StringId : UINT {
     PickerSuggestTimestamp = IDS_PICKER_SUGGEST_TIMESTAMP,
     PickerSuggestFolder = IDS_PICKER_SUGGEST_FOLDER,
     PickerSuggestStartVersion = IDS_PICKER_SUGGEST_START_VERSION,
+    PhotoWallAuto = IDS_PHOTO_WALL_AUTO,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

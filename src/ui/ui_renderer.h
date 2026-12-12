@@ -589,7 +589,7 @@ public:
     // never-again parts; all empty while it is not shown.
     // Photo wall suggestion card under the pane header (P2 maybeSuggest).
     // alpha 0 = not shown; animating = it is fading in or out.
-    struct WallHintRects { D2D1_RECT_F card{}, button{}, close{}, text{}; float alpha = 0.0f; bool animating = false; };
+    struct WallHintRects { D2D1_RECT_F card{}, button{}, close{}, text{}, automatic{}; float alpha = 0.0f; bool animating = false; };
     WallHintRects PaneWallHintRects(const PaneViewModel& vm, const D2D1_RECT_F& pane_bounds) const;
     // Icon views: the header's size slider (empty when hidden). Panes under
     // 440 DIP show PaneSizeButtonRect instead, which opens it over the title.

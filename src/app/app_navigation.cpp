@@ -20,6 +20,7 @@
 #include "app_window_title.h"
 // app_navigation.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
+#include "app_wall_hint.h"
 #include "tree_transfer_destination.h"
 #include "extensions/native/search_adapter_host.h"
 #include "extension_store_ui.h"
@@ -1712,11 +1713,12 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
         const auto saved = s.appPrefs.folder_views.Find(normalized);
         const auto mode = saved.value_or(reason == PathLoadReason::RestoreSession
             ? tab.view_mode : s.appPrefs.folder_views.Default());
-        tab.auto_view_pending = !saved && reason != PathLoadReason::RestoreSession &&
-            mode != ui::ViewMode::LargeIcons && mode != ui::ViewMode::ExtraLargeIcons &&
-            !app::FolderPrefKey(normalized).empty();
+        const bool auto_wall = s.appPrefs.photo_wall_auto;
+        tab.auto_view_pending = !saved && !app::FolderPrefKey(normalized).empty() &&
+            (auto_wall || (reason != PathLoadReason::RestoreSession &&
+                           mode != ui::ViewMode::LargeIcons && mode != ui::ViewMode::ExtraLargeIcons));
         // Migrate older sessions/workspaces so returning later keeps their mode.
-        if (!saved && reason == PathLoadReason::RestoreSession)
+        if (!saved && !auto_wall && reason == PathLoadReason::RestoreSession)
             s.appPrefs.folder_views.Set(normalized, mode);
         const bool icons = ui::IsZoomIconMode(mode);
         const float icon_dip = icons
@@ -1880,6 +1882,16 @@ static ListingRefresh ApplyWorkerResultData(AppCore& core, const app::WorkResult
 // icons. Not saved: choosing any view there is what the folder remembers.
 static void ApplyPictureFolderView(AppState& s, app::Tab& tab, const std::vector<fs::DirEntry>& entries) {
     if (s.appPrefs.folder_views.Find(tab.current_path)) return;  // chosen while it loaded
+    if (s.appPrefs.photo_wall_auto && IsPhotoWallFolder(entries)) {
+        if (!ui::IsZoomIconMode(tab.view_mode)) {
+            tab.view_mode = tab.last_icon_mode = ui::ViewMode::LargeIcons;
+            tab.icon_dip = tab.last_icon_dip = 0.0f;
+        }
+        tab.wall = true;
+        ++tab.view_generation;
+        return;
+    }
+    if (tab.view_mode == ui::ViewMode::LargeIcons || tab.view_mode == ui::ViewMode::ExtraLargeIcons) return;
     size_t files = 0, pictures = 0;
     for (const auto& entry : entries) {
         if (entry.is_dir) continue;
@@ -2082,12 +2094,20 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             else tab->held_renames.clear();
             tab->SetSnapshot(listing);
             if (focusedTab) UpdateDeviceFolderWatch(s);
+            const int loaded_group = tab->EffectiveGroup();
             if (std::exchange(tab->auto_view_pending, false) && res.snapshot)
                 ApplyPictureFolderView(s, *tab, *res.snapshot);
             tab->git_root = res.git_root;
             tab->loading = false;
             tab->pending_generation = 0;
             tab->applied_generation = res.generation;
+            if (tab->wall && loaded_group != tab->EffectiveGroup()) {
+                // A wall has no group headers. Request its normal sort once,
+                // just as a manual switch does, without reapplying the default.
+                tab->pending_generation = s.worker.Refresh(tab->current_path, tab->sort_column,
+                    tab->sort_direction, tab->EffectiveGroup(), SortFolderSizes(s, *tab, tab->current_path),
+                    tab->EffectiveFolderSort());
+            }
             tab->net_readonly = false;
             tab->banner_title.clear();
             tab->banner_message.clear();

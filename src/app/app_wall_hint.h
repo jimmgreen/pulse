@@ -5,6 +5,9 @@
 // It hides after 9 s, on Switch, on "don't show again", or when the folder or
 // view changes. UI thread only.
 #include <windows.h>
+#include <vector>
+
+namespace pulse::fs { struct DirEntry; }
 
 namespace pulse::ui { struct PaneViewModel; }
 namespace pulse::app { struct Tab; }
@@ -13,6 +16,11 @@ namespace pulse {
 struct AppState;
 
 constexpr UINT_PTR kTimerWallHint = 0x5748;  // 'WH': the suggestion's 9 s are up
+
+// Both the suggestion and the automatic view use this exact listing rule.
+bool IsPhotoWallFolder(const std::vector<fs::DirEntry>& entries);
+void TogglePhotoWallDefault(AppState& s, bool from_hint = false);
+void WallHintAuto(AppState& s);
 
 // Each frame before the models are built: offer or withdraw the card.
 void UpdateWallHint(AppState& s);

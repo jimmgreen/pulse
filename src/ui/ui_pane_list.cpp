@@ -6138,30 +6138,38 @@ MainRenderer::WallHintRects MainRenderer::PaneWallHintRects(const PaneViewModel&
     const float gone = vm.wall_hint_until ? progress(vm.wall_hint_until) : 0.0f;
     r.animating = vm.wall_hint_until ? gone < 1.0f : shown < 1.0f;
     r.alpha = std::min(shown, 1.0f - gone);
-    IDWriteTextFormat* fmt = compositor_->SmallFormat();
+    IDWriteTextFormat* fmt = compositor_->TextFormat();
     IDWriteFactory2* factory = compositor_->DwriteFactory();
     if (!fmt || !factory) { r.alpha = 0.0f; return r; }
     const float s = scale_;
-    // Prototype .sugg: padding 7 8 7 12, gap 10, a 16 px icon, the message,
-    // an accent button (padding 4 12) and the close glyph.
     const float textW = MeasureTextWidth(factory, fmt, l10n::Get(l10n::StringId::PhotoWallSuggest)) * 1.03f + 2.0f * s;
     const float btnW = MeasureTextWidth(factory, fmt, l10n::Get(l10n::StringId::PhotoWallSuggestSwitch)) + 24.0f * s;
-    const float btnH = 24.0f * s, closeW = 22.0f * s, gap = 10.0f * s;
-    const float chrome = 12.0f * s + 16.0f * s + gap + gap + btnW + 6.0f * s + closeW + 6.0f * s;
+    const float checkW = 32.0f * s + MeasureTextWidth(factory, fmt,
+        l10n::Get(l10n::StringId::PhotoWallAuto)) * 1.05f;
     const float maxW = pane_bounds.right - pane_bounds.left - 24.0f * s;
-    if (maxW < chrome + 48.0f * s) { r.alpha = 0.0f; r.animating = false; return r; }
-    const float cardW = std::round(std::min(chrome + textW, maxW));
-    const float cardH = std::round(38.0f * s);
+    const float cardW = std::round(std::min(maxW, std::max(textW + 76.0f * s, checkW + btnW + 38.0f * s)));
+    // In a narrow split pane give the checkbox its own row, with Switch above it.
+    const bool narrow = cardW < checkW + btnW + 32.0f * s;
+    const float cardH = std::round(72.0f * s);
+    if (cardW < (narrow ? btnW + 130.0f * s : 180.0f * s) ||
+        pane_bounds.bottom - pane_bounds.top < pane_header_height_ + cardH + 10.0f * s) {
+        r.alpha = 0.0f;
+        r.animating = false;
+        return r;
+    }
     const float eased = 1.0f - (1.0f - r.alpha) * (1.0f - r.alpha) * (1.0f - r.alpha);
     const float top = std::round(pane_bounds.top + pane_header_height_ + 6.0f * s - (1.0f - eased) * 8.0f * s);
     const float left = std::round((pane_bounds.left + pane_bounds.right - cardW) * 0.5f);
     r.card = D2D1::RectF(left, top, left + cardW, top + cardH);
-    const float cy = top + cardH * 0.5f;
-    r.close = D2D1::RectF(r.card.right - 6.0f * s - closeW, std::round(cy - closeW * 0.5f),
-                          r.card.right - 6.0f * s, std::round(cy + closeW * 0.5f));
-    r.button = D2D1::RectF(r.close.left - 6.0f * s - btnW, std::round(cy - btnH * 0.5f),
-                           r.close.left - 6.0f * s, std::round(cy + btnH * 0.5f));
-    r.text = D2D1::RectF(left + 12.0f * s + 16.0f * s + gap, top, r.button.left - gap, r.card.bottom);
+    const float right = r.card.right;
+    r.close = D2D1::RectF(right - 30.0f * s, top + 7.0f * s, right - 6.0f * s, top + 31.0f * s);
+    const float buttonR = narrow ? r.close.left - 6.0f * s : right - 10.0f * s;
+    const float buttonY = top + (narrow ? 19.0f : 50.0f) * s;
+    r.button = D2D1::RectF(buttonR - btnW, buttonY - 14.0f * s, buttonR, buttonY + 14.0f * s);
+    r.text = D2D1::RectF(left + 38.0f * s, top + 6.0f * s,
+                          (narrow ? r.button.left : r.close.left) - 6.0f * s, top + 32.0f * s);
+    r.automatic = D2D1::RectF(left + 12.0f * s, top + 35.0f * s,
+        std::min(left + 12.0f * s + checkW, (narrow ? right : r.button.left) - 8.0f * s), top + 65.0f * s);
     return r;
 }
 
@@ -6172,7 +6180,7 @@ void MainRenderer::DrawPaneWallHint(const PaneViewModel& vm, const D2D1_RECT_F& 
     if (r.alpha <= 0.01f) return;
     ID2D1DeviceContext* dc = compositor_->Dc();
     IDWriteFactory2* factory = compositor_->DwriteFactory();
-    IDWriteTextFormat* fmt = compositor_->SmallFormat();
+    IDWriteTextFormat* fmt = compositor_->TextFormat();
     if (!dc || !factory || !fmt) return;
     const float s = scale_, a = r.alpha;
     const bool hc = IsHighContrast();
@@ -6194,12 +6202,15 @@ void MainRenderer::DrawPaneWallHint(const PaneViewModel& vm, const D2D1_RECT_F& 
     MakeBrush(dc, faded(hc ? theme.text : theme.stroke_card), brFillInput_);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.card.left + 0.5f, r.card.top + 0.5f,
         r.card.right - 0.5f, r.card.bottom - 0.5f), radius, radius), brFillInput_.get(), 1.0f);
-    // Icon, then the message with 照片墙 bold in the accent colour.
+    // Both rows use the same text column and type size.
     const float iconLeft = r.card.left + 12.0f * s;
-    const float cy = (r.card.top + r.card.bottom) * 0.5f;
+    const float cy = (r.text.top + r.text.bottom) * 0.5f;
     DrawPaneHeaderIcon(D2D1::RectF(iconLeft - 1.0f * s, cy - 9.0f * s, iconLeft + 17.0f * s, cy + 9.0f * s),
                        PaneHeaderIcon::Wall, faded(theme.accent));
-    const std::wstring& message = l10n::Get(l10n::StringId::PhotoWallSuggest);
+    const auto& suggestion = l10n::Get(l10n::StringId::PhotoWallSuggest);
+    const auto& title = l10n::Get(l10n::StringId::PhotoWall);
+    const auto& message = MeasureTextWidth(factory, fmt, suggestion) * 1.03f + 2.0f * s <= r.text.right - r.text.left
+        ? suggestion : title;
     ComPtr<IDWriteTextLayout> layout;
     if (SUCCEEDED(factory->CreateTextLayout(message.c_str(), static_cast<UINT32>(message.size()), fmt,
             std::max(1.0f, r.text.right - r.text.left), r.text.bottom - r.text.top, &layout))) {
@@ -6211,21 +6222,26 @@ void MainRenderer::DrawPaneWallHint(const PaneViewModel& vm, const D2D1_RECT_F& 
             const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
             layout->SetTrimming(&trimming, ellipsis.get());
         }
-        ComPtr<ID2D1SolidColorBrush> accent;
-        const std::wstring& bold = l10n::Get(l10n::StringId::PhotoWall);
-        const size_t at = bold.empty() ? std::wstring::npos : message.find(bold);
+        const size_t at = title.empty() ? std::wstring::npos : message.find(title);
         if (at != std::wstring::npos) {
-            const DWRITE_TEXT_RANGE range{static_cast<UINT32>(at), static_cast<UINT32>(bold.size())};
+            const DWRITE_TEXT_RANGE range{static_cast<UINT32>(at), static_cast<UINT32>(title.size())};
             layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range);
-            if (!hc && SUCCEEDED(dc->CreateSolidColorBrush(faded(theme.accent), &accent)))
-                layout->SetDrawingEffect(accent.get(), range);
         }
         MakeBrush(dc, faded(theme.text), brText_);
         compositor_->DrawTextLayout(D2D1::Point2F(r.text.left, r.text.top), layout.get(), brText_.get(),
                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
-    // 切换: the accent button.
     const bool overCard = hover_region == static_cast<int>(HitTestResult::PaneWallHint);
+    fluent::ControlState automatic;
+    automatic.checked = vm.wall_hint_checked;
+    automatic.hovered = overCard && hover_index == 3;
+    if (a < 1.0f) dc->PushLayer(D2D1::LayerParameters1(r.automatic, nullptr,
+        D2D1_ANTIALIAS_MODE_ALIASED, D2D1::Matrix3x2F::Identity(), a), nullptr);
+    painter_.DrawCheckBox(r.automatic, L"", automatic);
+    if (a < 1.0f) dc->PopLayer();
+    const auto caption = D2D1::RectF(r.text.left, r.automatic.top, r.automatic.right, r.automatic.bottom);
+    painter_.DrawText(l10n::Get(l10n::StringId::PhotoWallAuto), caption, fmt,
+                      faded(hc || automatic.hovered ? theme.text : theme.text_secondary));
     const bool overButton = overCard && hover_index == 1;
     const bool overClose = overCard && hover_index == 2;
     MakeBrush(dc, faded(hc ? theme.text : overButton ? theme.accent_hover : theme.accent), brFillInput_);

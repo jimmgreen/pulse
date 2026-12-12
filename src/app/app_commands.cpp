@@ -109,6 +109,7 @@
 #include "bitlocker_unlock.h"
 #include "../fs/bitlocker_volume.h"
 #include "app_navigation.h"
+#include "app_wall_hint.h"
 #include "extension_store_ui.h"
 #include "app_network_locations.h"
 #include "app_network_page.h"
@@ -1971,6 +1972,10 @@ void DispatchMenuCommand(AppState& s, int cmd) {
         ChooseViewMode(s, ui::ViewModeFromIndex(cmd - app::CmdViewBase));
         return;
     }
+    if (cmd == app::CmdViewAutoWall) {
+        TogglePhotoWallDefault(s);
+        return;
+    }
     if (cmd == app::CmdViewWall) {
         ShowIconWall(s, true);
         return;
@@ -3484,6 +3489,7 @@ void ShowBackgroundContextMenu(AppState& s, POINT screen_pt) {
     app::BackgroundViewOptions view_options;
     view_options.view_mode = tab->view_mode;
     view_options.wall = tab->wall;
+    view_options.auto_wall = s.appPrefs.photo_wall_auto;
     view_options.sort_column = tab->sort_column;
     view_options.sort_direction = tab->sort_direction;
     view_options.folder_sort = static_cast<int>(tab->EffectiveFolderSort());
@@ -4560,14 +4566,14 @@ bool RestoreZoomAnchor(AppState& s, app::Tab& tab, const ZoomAnchor& a) {
 // SetViewMode with an icon size (0 = the mode's preset; other views keep the
 // tab's size for later). wall: 1 / 0 the header's photo wall / icons button
 // (kept for the folder), -1 keeps the tab's.
-void ApplyViewMode(AppState& s, ui::ViewMode mode, float icon_dip, const POINT* anchor_point, int wall = -1) {
+void ApplyViewMode(AppState& s, ui::ViewMode mode, float icon_dip, const POINT* anchor_point, int wall = -1, bool remember = true) {
     app::Tab* tab = ActiveTab(s);
     if (!tab) return;
     const bool icons = ui::IsZoomIconMode(mode);
     icon_dip = ui::NormalizeIconDip(mode, icon_dip, s.scale);
     const bool to_wall = wall < 0 ? tab->wall : wall != 0;
-    bool save = s.appPrefs.folder_views.Set(tab->current_path, mode);
-    if (icons) {
+    bool save = remember && s.appPrefs.folder_views.Set(tab->current_path, mode);
+    if (icons && remember) {
         save = s.appPrefs.folder_views.SetIconDip(tab->current_path, icon_dip) || save;
         if (wall >= 0) save = s.appPrefs.folder_views.SetWall(tab->current_path, to_wall) || save;
         save = s.appPrefs.folder_views.SetLastIcon(tab->current_path, mode, icon_dip) || save;
@@ -4629,6 +4635,25 @@ void ShowIconWall(AppState& s, bool wall, const POINT* anchor_point) {
                   known ? tab->last_icon_dip : 0.0f, anchor_point, wall ? 1 : 0);
 }
 
+void TogglePhotoWallDefault(AppState& s, bool from_hint) {
+    auto* tab = ActiveTab(s);
+    if (!tab || app::FolderPrefKey(tab->current_path).empty()) return;
+    const bool enabled = !s.appPrefs.photo_wall_auto;
+    s.appPrefs.photo_wall_auto = enabled;
+    if (!s.isolatedTest) s.appPrefs.Save();
+    // The menu changes the default only. Clicking the suggestion explicitly
+    // requests the wall here too, even in a previously customized folder.
+    if (s.appPrefs.folder_views.Find(tab->current_path)) {
+        if (from_hint && enabled) ShowIconWall(s, true);
+        return;
+    }
+    if (tab->loading || !tab->snapshot) return;
+    if (enabled ? !IsPhotoWallFolder(*tab->snapshot) : !tab->wall) return;
+    const bool icons = ui::IsZoomIconMode(tab->view_mode);
+    ApplyViewMode(s, icons ? tab->view_mode : ui::ViewMode::LargeIcons,
+                  icons ? tab->icon_dip : 0.0f, nullptr, enabled ? 1 : 0, false);
+}
+
 void ChooseViewMode(AppState& s, ui::ViewMode mode) {
     const app::Tab* tab = ActiveTab(s);
     if (tab && tab->wall && ui::IsZoomIconMode(mode)) ApplyViewMode(s, mode, 0.0f, nullptr, 0);
@@ -4665,7 +4690,7 @@ void ShowViewDropdown(AppState& s, int pane_index) {
     POINT anchor{ static_cast<LONG>(button.left), static_cast<LONG>(button.bottom) };
     ClientToScreen(s.hwnd, &anchor);
     auto items = app::BuildViewMenu(tab->view_mode, s.showDetailsPanel,
-        !tab->current_path.empty() && !fs::IsVirtualPath(tab->current_path), tab->wall);
+        !tab->current_path.empty() && !fs::IsVirtualPath(tab->current_path), tab->wall, s.appPrefs.photo_wall_auto);
     items.back().separator_after=true;
     items.push_back(app::BuildShortcutHints());
     const int cmd = s.menu->TrackPopup(anchor, items);

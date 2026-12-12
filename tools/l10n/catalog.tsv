@@ -2484,7 +2484,7 @@ SearchSwitchOffMessage	IDS_SEARCH_SWITCH_OFF_MESSAGE	3647	索引服务会停止�
 SearchSwitchOffPurge	IDS_SEARCH_SWITCH_OFF_PURGE	3648	关闭并删除索引	Turn off and delete index	關閉並刪除索引
 SearchSwitchOffKeep	IDS_SEARCH_SWITCH_OFF_KEEP	3649	关闭，保留索引	Turn off, keep index	關閉，保留索引
 StatusHintIdleNoSearch	IDS_STATUS_HINT_IDLE_NO_SEARCH	3650	空格 预览  ·  Ctrl+F 筛选	Space preview  ·  Ctrl+F filter	空格 預覽  ·  Ctrl+F 篩選
-PhotoWallSuggest	IDS_PHOTO_WALL_SUGGEST	3651	这个文件夹以照片为主，试试照片墙：按原始比例排列，一屏能多放一倍左右	Mostly photos here. Try Photo wall: pictures keep their shape and about twice as many fit	這個資料夾以相片為主，試試相片牆：依原始比例排列，一屏能多放一倍左右
+PhotoWallSuggest	IDS_PHOTO_WALL_SUGGEST	3651	这个文件夹以图片为主，试试照片墙	Mostly pictures here. Try Photo wall	這個資料夾以圖片為主，試試相片牆
 PhotoWallSuggestSwitch	IDS_PHOTO_WALL_SUGGEST_SWITCH	3652	切换	Switch	切換
 PhotoWallSuggestNever	IDS_PHOTO_WALL_SUGGEST_NEVER	3653	不再提示	Don't show again	不再提示
 WallRowHeight	IDS_WALL_ROW_HEIGHT	3654	行高	row height	列高
@@ -7070,3 +7070,4 @@ PickerSuggestCopy	IDS_PICKER_SUGGEST_COPY	8534	存为副本	Save a copy	另存�
 PickerSuggestTimestamp	IDS_PICKER_SUGGEST_TIMESTAMP	8535	加日期和时间	Add date and time	加日期和時間
 PickerSuggestFolder	IDS_PICKER_SUGGEST_FOLDER	8536	加文件夹名	Prefix with folder name	加資料夾名稱
 PickerSuggestStartVersion	IDS_PICKER_SUGGEST_START_VERSION	8537	加版本号	Add version	加版本號
+PhotoWallAuto	IDS_PHOTO_WALL_AUTO	8538	图片文件夹默认使用照片墙	Use Photo wall for picture folders	圖片資料夾預設使用相片牆

@@ -473,6 +473,11 @@ void FillIconSize(AppState& s, ActionView& v) {
 
 void PickIconSize(AppState& s, int choice) { ZoomIconSize(s, choice == 0 ? 1 : -1); }
 
+void FillAutoWall(AppState& s, ActionView& v) {
+    NeedFolder(s, v);
+    v.value = OnOff(s.appPrefs.photo_wall_auto);
+}
+
 void FillWall(AppState& s, ActionView& v) {
     const Tab* tab = ActiveTab(s);
     if (!tab) { Off(v, I::ActWhyNotFolder); return; }
@@ -831,6 +836,7 @@ constexpr Def kDefs[] = {
     {"nav.reveal", I::HintActOpenPath, I::ActDomNav, L"\xE8DA", P::None, kNoKey, CmdOpenPath, kNoRun, FillOne},
     // P4: 视图
     {"view.icon_size", I::ActIconSize, I::ActDomView, L"\xE71E", P::None, kNoKey, 0, kNoRun, FillIconSize, PickIconSize},
+    {"view.auto_wall", I::PhotoWallAuto, I::ActDomView, L"\xEB9F", P::None, kNoKey, CmdViewAutoWall, kNoRun, FillAutoWall},
     {"view.wall", I::PhotoWall, I::ActDomView, L"\xEB9F", P::None, kNoKey, CmdViewWall, kNoRun, FillWall},
     {"view.folders_first", I::ActFoldersFirst, I::ActDomView, L"\xE8B7", P::None, kNoKey, 0, kNoRun, FillFoldersFirst},
     // P4: 标签、别名与最近

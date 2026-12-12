@@ -469,6 +469,7 @@ struct PaneViewModel {
     bool wall = false;            // icon grids: shown as a photo wall (rows from ListRowHeightDip)
     // "Try the photo wall" under the header of a photo folder shown as a grid:
     // GetTickCount64 when it appeared / goes (fades out from there); 0 = none.
+    bool wall_hint_checked = false;
     uint64_t wall_hint_since = 0;
     uint64_t wall_hint_until = 0;
     uintptr_t wall_view_identity = 0;
@@ -2119,7 +2120,7 @@ struct HitTestResult {
         SettingsShortcuts,     // Settings > 快捷键: index = ShortcutsHit
         TrayShelf,             // staging tray shelf: index = TrayShelfHit
         StagedBadge,           // "已暂存" pill on a list row: index = entry, path
-        PaneWallHint,          // photo wall suggestion: index 0 card, 1 switch, 2 never again
+        PaneWallHint,          // photo wall suggestion: index 0 card, 1 switch, 2 never again, 3 auto
         StatusBarAi,           // the AI chip at the right end of the status bar
         SettingsAi,            // Settings > 增强包 > AI 与 MCP: index = AiHit
         SettingsClickMode,     // Settings > 鼠标与选择: 0/1 double/single click

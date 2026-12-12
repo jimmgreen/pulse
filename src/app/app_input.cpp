@@ -2769,6 +2769,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         if (hit.region == ui::HitTestResult::PaneWallHint) {  // photo wall suggestion card
             if (hit.index == 1) WallHintSwitch(*s);
             else if (hit.index == 2) WallHintNever(*s);
+            else if (hit.index == 3) WallHintAuto(*s);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

@@ -7063,5 +7063,6 @@
 #define IDS_PICKER_SUGGEST_TIMESTAMP                                                     8535
 #define IDS_PICKER_SUGGEST_FOLDER                                                        8536
 #define IDS_PICKER_SUGGEST_START_VERSION                                                 8537
+#define IDS_PHOTO_WALL_AUTO                                                              8538
 
 #endif  // PULSE_STRING_IDS_H
