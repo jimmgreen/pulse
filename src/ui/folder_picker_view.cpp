@@ -82,9 +82,9 @@ void DrawPickerKeycap(Compositor& compositor, ID2D1DeviceContext* dc, fluent::Pa
     const D2D1_COLOR_F k_bg = high_contrast ? theme.bg : theme.surface_card;
     const D2D1_COLOR_F k_bd = high_contrast ? theme.text : theme.stroke_card;
     const D2D1_COLOR_F k_fg = high_contrast ? theme.text : (enabled ? theme.text_secondary : theme.text_disabled);
-    // GlassCard on dark is a faint white highlight, not a white lens tint.
-    const auto lens_tint = WithAlpha(theme.bg, k_bg.a);
-    if (high_contrast || !painter.Glass().Widget(GlassWidget::Badge, r, {.enabled = enabled}, lens_tint)) {
+    // A toned card follows the chip's local polarity; a badge lens inherits
+    // the whole window's light/dark mode even over the opposite backdrop.
+    if (high_contrast || !painter.Glass().Widget(GlassWidget::Card, r, {.enabled = enabled}, theme.bg)) {
         painter.FillRoundedRect(r, Dip(scale, 4.0f), k_bg);
         painter.StrokeRoundedRect(r, Dip(scale, 4.0f), k_bd, std::max(1.0f, Dip(scale, 1.0f)));
     }
