@@ -78,7 +78,6 @@ uint64_t MergeTriggerCode(const char* reason) noexcept {
 // Capacity follows the on-disk signed node IDs, not a workload-sized limit.
 // Real installations exceed five million entries; keep the root headroom.
 constexpr size_t kIndexCap = static_cast<size_t>((std::numeric_limits<int32_t>::max)()) - 64;
-constexpr size_t kFrnMergeThreshold = 4096;
 constexpr ULONGLONG kMinMergeIntervalMs = 10ull * 60ull * 1000ull;
 constexpr ULONGLONG kNamePoolIntervalMs = 60000;
 constexpr size_t kNamePoolWasteChars = 1ull << 20;
@@ -993,7 +992,10 @@ void Engine::RebuildChildMapLocked() {
     child_map_.clear();
     const int32_t base = BaseCount();
     const int32_t n = LiveCount();
-    child_map_.reserve(static_cast<size_t>(n - base) + patches_.size());
+    // Repeated saves can leave almost every appended ID tombstoned. Count
+    // deletions conservatively here. Base tombstones may cause a later rehash.
+    const size_t appended = static_cast<size_t>(n - base);
+    child_map_.reserve(appended - (std::min)(appended, deleted_) + patches_.size());
     for (int32_t i = base; i < n; ++i) {
         if (IsTomb(i)) continue;
         const Node node = NodeAt(i);
@@ -2827,12 +2829,11 @@ void Engine::OpenDeltasLocked() {
 
 bool Engine::ReplayDeltasLocked() {
     struct Addition {
-        size_t volume; // vols_ slot matching the log's id, SIZE_MAX if none
-        std::wstring name;
-        int32_t idx, parent;
-        uint8_t flags;
-        uint32_t mtime;
-        uint64_t size, frn;
+        Node node;
+        Attr attr;
+        int32_t idx;
+        size_t volume;
+        uint64_t frn;
     };
     std::vector<std::pair<std::wstring, std::wstring>> logs;
     if (vols_.empty()) logs.emplace_back(L"", DeltaFilePath(0));
@@ -2858,11 +2859,12 @@ bool Engine::ReplayDeltasLocked() {
         }
     }
     std::vector<Addition> additions;
+    std::vector<wchar_t> names;
     bool valid = true;
     int32_t greatest_reference = -1;
     const auto replay_started = GetTickCount64();
     auto last_progress = replay_started;
-    uint64_t records = 0, patch_records = 0, tomb_records = 0;
+    uint64_t records = 0, add_records = 0, patch_records = 0, tomb_records = 0;
     // A stalled merge once left a WAL that took 73 minutes to replay with no
     // log output; report progress so a slow load is visible while it runs.
     auto progress = [&](uint8_t pass) {
@@ -2872,7 +2874,7 @@ bool Engine::ReplayDeltasLocked() {
         if (now - last_progress < 10000) return;
         last_progress = now;
         diagnostics::runtime::Event("index_replay_progress", {{"pass", static_cast<uint64_t>(pass)}, {"records", records},
-            {"additions", static_cast<uint64_t>(additions.size())}, {"elapsed_ms", now - replay_started}});
+            {"additions", add_records}, {"elapsed_ms", now - replay_started}});
     };
     // IDs are global, while WALs are per volume. Validate every log before
     // changing the snapshot, then restore additions in their original ID order.
@@ -2885,8 +2887,14 @@ bool Engine::ReplayDeltasLocked() {
                 uint64_t, int64_t) {
                 progress(1);
                 if (op == DeltaOp::Add) {
-                    valid &= idx >= LiveCount() && parent >= 0 && parent < idx;
-                    additions.push_back({volume, std::wstring(name), idx, parent, flags, mtime, size, frn});
+                    valid &= idx >= LiveCount() && parent >= 0 && parent < idx &&
+                        live_.pool.size() + names.size() + name.size() <= UINT32_MAX;
+                    if (!valid) return;
+                    Node node{parent, static_cast<uint32_t>(live_.pool.size() + names.size()),
+                              static_cast<uint16_t>(name.size()), flags};
+                    names.insert(names.end(), name.begin(), name.end());
+                    additions.push_back({node, {mtime, size}, idx, volume, frn});
+                    ++add_records;
                 } else if (op == DeltaOp::Patch || op == DeltaOp::Tomb) {
                     ++(op == DeltaOp::Patch ? patch_records : tomb_records);
                     valid &= idx >= 0;
@@ -2900,30 +2908,32 @@ bool Engine::ReplayDeltasLocked() {
     }
     if (!valid || static_cast<size_t>(LiveCount()) > kIndexCap + 64 ||
         additions.size() > kIndexCap + 64 - static_cast<size_t>(LiveCount())) return false;
-    std::sort(additions.begin(), additions.end(), [](const Addition& a, const Addition& b) { return a.idx < b.idx; });
+    const auto by_id = [](const Addition& a, const Addition& b) { return a.idx < b.idx; };
+    if (!std::is_sorted(additions.begin(), additions.end(), by_id))
+        std::sort(additions.begin(), additions.end(), by_id);
     const uint64_t pass1_records = records;
     records = 0;
     const int32_t original_count = LiveCount();
     for (size_t i = 0; i < additions.size(); ++i)
         if (additions[i].idx != original_count + static_cast<int32_t>(i)) return false;
     if (greatest_reference >= original_count + static_cast<int32_t>(additions.size())) return false;
+    // Names need not follow ID order. Transfer their storage once and build
+    // the child lookup only after the second pass has applied tombstones.
+    if (live_.pool.empty()) live_.pool.swap(names);
+    else live_.pool.insert(live_.pool.end(), names.begin(), names.end());
+    live_.nodes.reserve(live_.nodes.size() + additions.size());
+    live_.attrs.reserve(live_.attrs.size() + additions.size());
     for (const auto& add : additions) {
-        VolState* volume = add.volume == SIZE_MAX ? nullptr : &vols_[add.volume];
-        AddNodeLocked(live_, add.parent, add.name, add.flags, add.frn, add.size, UnixToFt(add.mtime), true, volume);
+        live_.nodes.push_back(add.node);
+        live_.attrs.push_back(add.attr);
+        if (add.frn && add.volume != SIZE_MAX) MapFrnLocked(vols_[add.volume], add.frn, add.idx);
     }
-    // The child map is rebuilt once when replay finishes. Maintaining it per
-    // record is quadratic: every addition is inserted before any tombstone is
-    // applied, so a name recreated N times in one folder (atomic saves, temp
-    // files) leaves an N-long equal_range that each tombstone has to scan.
-    child_map_.clear();
-    // Owning volume per node, filled lazily along parent chains. A flat array
-    // replaces a hash map that grew by one entry per visited ancestor; the
-    // first owner recorded for a node wins, as with emplace before.
-    constexpr uint32_t kUnknownOwner = UINT32_MAX;
-    std::vector<uint32_t> owners(static_cast<size_t>(LiveCount()), kUnknownOwner);
+    // Roots and additions have explicit owners. For existing files memoize
+    // their shared directories, not a separate owner for every modified leaf.
+    AttributePages<uint32_t> owners;
     auto seed_owner = [&](int32_t idx, size_t owner) {
-        if (idx >= 0 && idx < LiveCount() && owners[static_cast<size_t>(idx)] == kUnknownOwner)
-            owners[static_cast<size_t>(idx)] = static_cast<uint32_t>(owner);
+        if (idx >= 0 && idx < LiveCount() && !owners.Find(idx))
+            owners.Set(idx, static_cast<uint32_t>(owner));
     };
     for (size_t i = 0; i < vols_.size(); ++i) seed_owner(vols_[i].root_idx, i);
     for (const auto& add : additions)
@@ -2933,18 +2943,22 @@ bool Engine::ReplayDeltasLocked() {
         ancestors.clear();
         ParentChainGuard chain(LiveCount());
         while (chain.Visit(idx)) {
-            const uint32_t owner = owners[static_cast<size_t>(idx)];
-            if (owner != kUnknownOwner) {
-                for (int32_t ancestor : ancestors) owners[static_cast<size_t>(ancestor)] = owner;
+            if (const auto* stored = owners.Find(idx)) {
+                const uint32_t owner = *stored;
+                for (int32_t ancestor : ancestors) owners.Set(ancestor, owner);
                 return owner;
             }
-            ancestors.push_back(idx);
-            idx = NodeAt(idx).parent;
+            const auto node = NodeAt(idx);
+            if (node.flags & kFlagDir) ancestors.push_back(idx);
+            idx = node.parent;
         }
         return SIZE_MAX;
     };
-    if (!vols_.empty()) for (const auto& add : additions)
-        if (owner_of(add.idx) == SIZE_MAX || owner_of(add.parent) != owner_of(add.idx)) return false;
+    if (!vols_.empty()) for (const auto& add : additions) {
+        const auto owner = owner_of(add.idx);
+        if (owner == SIZE_MAX || owner_of(add.node.parent) != owner) return false;
+    }
+    decltype(additions){}.swap(additions);
     // vol is matched once per log by stable volume id: a letter reused across
     // sessions must not pull another volume's records into this one.
     auto apply = [&](VolState* vol, DeltaOp op, int32_t idx, int32_t parent,
@@ -3014,8 +3028,12 @@ bool Engine::ReplayDeltasLocked() {
             return false;
         }
     }
+    owners.clear();
     HierarchyIssue hierarchy_issue;
-    if (!ValidateIndexHierarchy(LiveCount(), [this](int32_t id) {
+    // MapIndexFile already validated the hierarchy. Size/time changes and
+    // journal checkpoints cannot change a parent, directory flag or deletion.
+    const bool unchanged_tree = map_ && live_.nodes.empty() && patches_.empty() && tombstones_.empty();
+    if (!unchanged_tree && !ValidateIndexHierarchy(LiveCount(), [this](int32_t id) {
             auto node = NodeAt(id);
             if (IsTomb(id)) node.flags |= kFlagDeleted;
             return node;
@@ -3033,7 +3051,7 @@ bool Engine::ReplayDeltasLocked() {
     InvalidateFilterLocked();
     if (pass1_records)
         diagnostics::runtime::Event("index_replay_end", {{"records", pass1_records},
-            {"additions", static_cast<uint64_t>(additions.size())}, {"patches", patch_records},
+            {"additions", add_records}, {"patches", patch_records},
             {"tombstones", tomb_records}, {"elapsed_ms", GetTickCount64() - replay_started}});
     return true;
 }
@@ -3331,10 +3349,9 @@ void Engine::MapFrnLocked(VolState& v, uint64_t frn, int32_t idx) {
         v.frn_new_prev.push_back(inserted ? kNoFrnSlot : tail->second);
         tail->second = slot;
     }
+    // FlattenLocked and offline-volume preservation already merge frn_new
+    // with the rebuild list. Duplicating live rows there also slows misses.
     v.frn_new.push_back(DiskFrn{ frn, idx, 0 });
-    if (v.frn_build.size() || (!v.frn_base && v.frn_new.size() < kFrnMergeThreshold)) {
-        v.frn_build.emplace_back(frn, idx);
-    }
 }
 
 void Engine::ResolveIndexDirFrn() {

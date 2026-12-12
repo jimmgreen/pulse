@@ -1,7 +1,9 @@
 #include "../index/index_engine.h"
 #include "../index/index_delta.h"
+#include "../index/index_hierarchy.h"
 #include "../index/index_paths.h"
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -10,6 +12,42 @@
 
 namespace pulse::index {
 struct EngineTestAccess {
+    static bool HierarchyProperty() {
+        // All four-node graphs, including forward edges, deleted parents and
+        // cycles. The oracle walks each live ancestry independently.
+        std::array<Node, 4> nodes{};
+        constexpr int count = 4;
+        auto valid = [&] {
+            for (int i = 0; i < count; ++i) {
+                if (nodes[i].flags & Engine::kFlagDeleted) continue;
+                int current = i;
+                for (int hops = 0; ; ++hops) {
+                    if (hops == count) return false;
+                    const auto parent = nodes[current].parent;
+                    if (parent == -1) {
+                        if (!(nodes[current].flags & Engine::kFlagDir)) return false;
+                        break;
+                    }
+                    const auto flags = nodes[parent].flags;
+                    if (!(flags & Engine::kFlagDir) || (flags & Engine::kFlagDeleted)) return false;
+                    current = parent;
+                }
+            }
+            return true;
+        };
+        for (int code = 0; code < 20 * 20 * 20 * 20; ++code) {
+            int value = code;
+            for (auto& node : nodes) {
+                node.parent = value % 5 - 1;
+                value /= 5;
+                node.flags = static_cast<uint8_t>((value & 1 ? Engine::kFlagDir : 0) |
+                    (value & 2 ? Engine::kFlagDeleted : 0));
+                value /= 4;
+            }
+            if (ValidateIndexHierarchy(count, [&](int i) { return nodes[i]; }) != valid()) return false;
+        }
+        return true;
+    }
     static bool NotifyRestart() {
         bool ok = true;
         auto check = [&](bool value, const char* label) {
@@ -124,6 +162,7 @@ struct EngineTestAccess {
         auto check = [&](bool value, const char* name) {
             std::cout << (value ? "[PASS] " : "[FAIL] ") << name << '\n'; ok &= value;
         };
+        check(HierarchyProperty(), "all 160000 small parent graphs match independent ancestor walks");
         const auto root = std::filesystem::absolute(std::filesystem::path(L"bench_data") /
             (L"delta-replay-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64())));
         SetMachineIndexScope(false);
@@ -161,6 +200,15 @@ struct EngineTestAccess {
                 const auto& d = engine.vols_[reversed ? 0 : 1];
                 check(engine.FindByFrnLocked(d, 100) == 2 && engine.FindByFrnLocked(d, 101) == 4 &&
                       d.journal_id == 92 && d.next_usn == 222, "volume FRN mapping and journal checkpoint survive replay");
+                check(d.frn_build.empty() && d.frn_new.size() == 2,
+                      "live file references have a single owner before compaction");
+                engine.CompactLocked();
+                const auto& compacted = engine.vols_[reversed ? 0 : 1];
+                const auto child = engine.FindByFrnLocked(compacted, 101);
+                check(child >= 0 && engine.NameOf(child) == L"child.txt" &&
+                      engine.NodeAt(child).parent == engine.FindByFrnLocked(compacted, 100) &&
+                      engine.AttrAt(child).size == 987 && compacted.frn_build.size() == 2,
+                      "compaction remaps interleaved file references and attributes exactly once");
             }
         }
         for (const auto* mode : {L"legacy", L"gap", L"duplicate", L"truncated", L"bad-parent"}) {
@@ -280,6 +328,7 @@ struct EngineTestAccess {
             check(replayed && engine.FindChildLiveLocked(0, L"the-real-index") == survivor &&
                   engine.FindByFrnLocked(engine.vols_[0], 10000 + kRecreated - 1) == survivor &&
                   engine.indexed_.load() == 3, "repeated-name replay keeps only the surviving node");
+            check(engine.child_map_.bucket_count() < 1024, "repeated saves do not retain a lookup table for deleted names");
             check(elapsed < 15000, "repeated-name replay is not quadratic in the WAL length");
         }
         {

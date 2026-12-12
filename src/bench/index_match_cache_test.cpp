@@ -69,6 +69,74 @@ struct EngineTestAccess {
         return false;
     }
     static void Cold(Engine& engine) { engine.InvalidateFilterLocked(); }
+    // Prepare once, then replay in fresh processes so creation of the base
+    // and buffering the WAL do not contribute to peak commit.
+    static int ReplayProfile(std::string_view mode) {
+        namespace fs = std::filesystem;
+        constexpr int files = 500000, first = files + 3, adds = 100000;
+        constexpr std::string_view cases[]{"empty", "sparse", "attrs", "growth", "saves"};
+        const auto root = fs::absolute(fs::path(L"bench_data") / L"replay-profile");
+        const auto file = (root / L"snapshot.bin").wstring();
+        SetMachineIndexScope(false);
+        Engine e;
+        if (mode == "prepare") {
+            if (!fs::create_directory(root) || !Fixture(e, file, files)) return 2;
+            for (auto key : cases) {
+                const auto dir = root / key;
+                if (!fs::create_directory(dir)) return 2;
+                SetActiveIndexDirectory(dir.wstring());
+                DeltaLog log;
+                if (!log.Open(DeltaFilePathForVolume(e.vols_.front().volume_id), e.built_unix_)) return 2;
+                if (key == "sparse" || key == "attrs") {
+                    const int stride = key == "sparse" ? 8000 : 2;
+                    for (int i = 0; i < files; i += stride)
+                        log.QueuePatch(i + (i < files / 2 ? 2 : 3), static_cast<uint8_t>(PatchBits::Attr),
+                                       0, 0, 123, (1ull << 44) + i, {});
+                } else if (key != "empty") {
+                    for (int i = 0; i < adds; ++i) {
+                        const auto name = key == "saves" ? L"recreated-file.txt" :
+                            L"added-file-" + std::to_wstring(i) + L".txt";
+                        log.QueueAdd(first + i, 1, 0, 100, i, name, i + 100);
+                        if (key == "saves" && i) log.QueueTomb(first + i - 1);
+                    }
+                }
+                if (key != "empty") log.QueueUsn(908, 9009);
+                if (!log.Flush()) return 2;
+            }
+            return 0;
+        }
+        if (std::find(std::begin(cases), std::end(cases), mode) == std::end(cases)) return 2;
+        SetActiveIndexDirectory((root / mode).wstring());
+        std::unique_ptr<Engine::MappedFile> mapped;
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        if (!e.MapIndexFile(file, mapped)) return 2;
+        std::unique_lock lock(e.mutex_);
+        e.AdoptMappedLocked(std::move(mapped));
+        const auto before = Clock::now();
+        if (!e.ReplayDeltasLocked()) return 2;
+        const auto end = Clock::now();
+        PROCESS_MEMORY_COUNTERS_EX mem{};
+        if (!K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem),
+                                      sizeof(mem))) return 2;
+        std::printf("map_us=%lld replay_us=%lld private=%zu peak=%zu ws=%zu buckets=%zu\n",
+            std::chrono::duration_cast<std::chrono::microseconds>(before - start).count(),
+            std::chrono::duration_cast<std::chrono::microseconds>(end - before).count(),
+            mem.PrivateUsage, mem.PeakPagefileUsage, mem.WorkingSetSize, e.child_map_.bucket_count());
+        const auto& volume = e.vols_.front();
+        if (mode != "empty" && (volume.next_usn != 9009 || volume.journal_id != 908)) return 1;
+        if (mode == "growth" || mode == "saves") {
+            const auto last = first + adds - 1;
+            const auto visible = mode == "growth" ? adds : 1;
+            return e.LiveCount() == first + adds && e.indexed_ == first + visible &&
+                e.AttrAt(last).size == adds - 1 && e.FindByFrnLocked(volume, 100 + adds - 1) == last &&
+                e.FindChildLiveLocked(1, mode == "saves" ? L"recreated-file.txt" : L"added-file-99999.txt") == last &&
+                e.IsTomb(first) == (mode == "saves") ? 0 : 1;
+        }
+        const auto expected = mode == "empty" ? 0u : mode == "sparse" ? 63u : files / 2;
+        return e.LiveCount() == first && e.changed_attrs_.size() == expected &&
+            (!expected || e.AttrAt(2).size == (1ull << 44)) ? 0 : 1;
+    }
     static void AttributeReplay(Engine& e, const std::wstring& dir) {
         SetMachineIndexScope(false);
         SetActiveIndexDirectory(dir);
@@ -423,6 +491,8 @@ void operator delete(void* p, size_t) noexcept { std::free(p); }
 void operator delete[](void* p, size_t) noexcept { std::free(p); }
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
+    if (argc == 3 && std::string_view(argv[1]) == "--replay-profile")
+        return EngineTestAccess::ReplayProfile(argv[2]);
     const bool perf = argc > 1 && std::string_view(argv[1]) == "--perf";
     const bool matrix = argc > 1 && std::string_view(argv[1]) == "--matrix";
     const bool rows = argc > 1 && std::string_view(argv[1]) == "--rows";
