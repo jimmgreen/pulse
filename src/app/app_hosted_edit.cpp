@@ -183,7 +183,8 @@ HBRUSH HostedEditRasterBrush(AppState& s, HDC dc, HWND edit) {
     if (!GetPropW(edit, L"Pulse.EditOffscreenPrint")) return nullptr;
     const auto hosted = MainHostedEdits(s);
     if (std::find(hosted.begin(), hosted.end(), edit) == hosted.end()) return nullptr;
-    const auto fg = s.renderer.HostedEditInk(HostedEditBounds(edit, s.hwnd), s.darkMode, HostedEditForeground(s));
+    const auto fg = s.renderer.HostedEditInk(HostedEditBounds(edit, s.hwnd), s.darkMode, HostedEditForeground(s),
+                                             edit == s.hwndAddressEdit && !s.addressSearching);
     if (!ui::SetEditRasterMatte(edit, dc, RGB(std::lround(255*fg.r), std::lround(255*fg.g), std::lround(255*fg.b))))
         return nullptr;
     return static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
@@ -199,7 +200,8 @@ static void DrawMainHostedEdits(void* owner, bool glass) {
         if (!ui::SetChildEditParentPainted(edit, paint) || !paint) continue;
         const auto bounds = HostedEditBounds(edit, s.hwnd);
         if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) continue;
-        const auto fg = s.renderer.HostedEditInk(bounds, s.darkMode, HostedEditForeground(s));
+        const auto fg = s.renderer.HostedEditInk(bounds, s.darkMode, HostedEditForeground(s),
+                                                 edit == s.hwndAddressEdit && !s.addressSearching);
         if (!ui::DrawPulsePaintedChildEdit(s.compositor, HostedEditFormat(s, edit), fg,
                 D2D1::ColorF(0, 0, 0, 0), edit, bounds)) {
             SetPropW(edit, L"Pulse.GlassEditFailed", reinterpret_cast<HANDLE>(1));

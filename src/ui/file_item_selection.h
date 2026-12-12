@@ -49,6 +49,15 @@ public:
                 (std::max)(cell.left + 4 * scale, cell.right - 4 * scale),
                 (std::max)(cell.top + scale, cell.bottom - scale)};
     }
+    // Match the interior of Selected(), including the horizontal gradient.
+    D2D1_COLOR_F SelectionFillAt(D2D1_RECT_F cell, float x) const noexcept {
+        if (ring_ && ring_fill_) return ring_fill_->GetColor();
+        if (!gradient_) return fill_ ? fill_->GetColor() : D2D1_COLOR_F{};
+        const auto sel = Bounds(cell, scale_);
+        const float t = std::clamp((x - sel.left) / (std::max)(1.f, sel.right - sel.left), 0.f, 1.f);
+        const auto a = theme_.list_selected_start, b = theme_.list_selected_end;
+        return WithAlpha(MixColor(a, b, t), a.a + (b.a - a.a) * t);
+    }
     void Hover(D2D1_RECT_F cell) const {
         const float radius = (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
         if (hover_) dc_->FillRoundedRectangle(D2D1::RoundedRect(Bounds(cell, scale_),

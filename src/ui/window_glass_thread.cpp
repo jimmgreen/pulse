@@ -148,6 +148,7 @@ struct WindowGlassThread::Impl {
     // Diagnostics counters
     std::atomic<uint64_t> frames_presented{0};
     std::atomic<uint64_t> rim_only_frames{0};
+    std::atomic<uint64_t> rim_cache_bytes{0};
     std::atomic<uint64_t> device_recoveries{0};
     std::atomic<uint64_t> skipped_still_drawing{0};
     std::atomic<int> active_swap_effect{static_cast<int>(DXGI_SWAP_EFFECT_FLIP_DISCARD)};
@@ -276,12 +277,12 @@ struct WindowGlassThread::Impl {
     uint64_t last_presented_pointer_seq = 0;
     uint64_t last_presented_resize_seq = 0;
     int64_t last_present_us = 0;
-    uint64_t last_activity_ms = 0;
+    static constexpr DWORD kIdleTrimMs = 1500;
+    uint64_t trim_due_ms = 0;
     uint64_t last_move_ms = 0;
     uint64_t last_resize_ms = 0;
     uint64_t last_scene_change_ms = 0;
     uint64_t last_poll_ms = 0;
-    uint64_t last_trim_ms = 0;
 
     void SignalWake() noexcept {
         if (wake_event) SetEvent(wake_event);
@@ -306,6 +307,7 @@ struct WindowGlassThread::Impl {
 
     void ReleaseCachedRim() noexcept {
         cached_rim_bmp.Reset();
+        rim_cache_bytes.store(0, std::memory_order_relaxed);
         cached_rim_w = 0;
         cached_rim_h = 0;
         cached_rim_valid = false;
@@ -342,6 +344,7 @@ struct WindowGlassThread::Impl {
             }
             cached_rim_w = lw;
             cached_rim_h = lh;
+            rim_cache_bytes.store(uint64_t(lw) * lh * 4u, std::memory_order_relaxed);
         }
         const D2D1_POINT_2U dst_pt{0u, 0u};
         const D2D1_RECT_U src_u{0u, 0u, static_cast<UINT32>(lw), static_cast<UINT32>(lh)};
@@ -523,6 +526,7 @@ struct WindowGlassThread::Impl {
         resume_bmp.Reset();
         active.store(false, std::memory_order_release);
         ReleaseCachedRim();
+        trim_due_ms = 0;
         if (!popup_any_active.load(std::memory_order_acquire)) {
             ReleasePopupLuma();
             for (size_t i = 0; i < WindowGlassThread::kPopupSampleSlots; ++i) {
@@ -882,10 +886,7 @@ struct WindowGlassThread::Impl {
     void MaybePublishLumaToUi(bool force_notify = false, bool dragging_now = false, bool fine_live_ink = false) noexcept {
         if (!has_harvested_pbgra || !local_luma.Valid()) return;
         const uint64_t now_ms = GetTickCount64();
-        const uint64_t coarse_mask = ComputeCoarsePolarityMask(
-            last_harvested_pbgra, int(WindowGlassLumaGrid::kGridSide),
-            kGlassPolarityDarkThreshold, kGlassPolarityLightThreshold,
-            last_posted_coarse_mask, luma_ever_posted, false);
+        const uint64_t coarse_mask = local_luma.CoarsePolarityMask(last_posted_coarse_mask, luma_ever_posted);
         const bool coarse_flipped = !luma_ever_posted || (coarse_mask != last_posted_coarse_mask);
         const uint64_t sig = local_luma.ComputeInkSignature();
 
@@ -1510,7 +1511,7 @@ struct WindowGlassThread::Impl {
                                 can_present_partial = (phr != DXGI_STATUS_OCCLUDED);
                                 last_presented_pointer_seq = cur_pointer_seq;
                                 last_present_us = QpcNowUs();
-                                last_activity_ms = now_ms;
+                                trim_due_ms = now_ms + kIdleTrimMs;
                                 frames_presented.fetch_add(1u, std::memory_order_relaxed);
                                 rim_only_frames.fetch_add(1u, std::memory_order_relaxed);
                                 return true;
@@ -1785,7 +1786,7 @@ struct WindowGlassThread::Impl {
         last_presented_pointer_seq = cur_pointer_seq;
         last_presented_resize_seq = cur_resize_seq;
         last_present_us = QpcNowUs();
-        last_activity_ms = now_ms;
+        trim_due_ms = now_ms + kIdleTrimMs;
         frames_presented.fetch_add(1u, std::memory_order_relaxed);
 
         // Publish updated 32x32 luma grid to UI thread BEFORE marking active / waking sync_wait
@@ -2031,9 +2032,8 @@ struct WindowGlassThread::Impl {
             }
 
             // Idle trimming of oversized grow-only swapchain / frost / Rim-Only buffers after 1.5s quiet.
-            if (last_activity_ms != 0 && now_ms >= last_activity_ms && (now_ms - last_activity_ms) >= 1500u &&
-                (now_ms - last_trim_ms) >= 1500u) {
-                last_trim_ms = now_ms;
+            if (trim_due_ms && now_ms >= trim_due_ms) {
+                trim_due_ms = 0;
                 ReleaseCachedRim();
                 const int lw = (std::max)(1, cur_scene.width);
                 const int lh = (std::max)(1, cur_scene.height);
@@ -2049,10 +2049,13 @@ struct WindowGlassThread::Impl {
             for (size_t i = 0; i < WindowGlassThread::kPopupSampleSlots && !popup_pending_any; ++i) {
                 popup_pending_any = popup_worker[i].pending || popup_worker[i].pending_live_first_frame;
             }
-            const DWORD idle_timeout = (luma_pending || popup_pending_any || resume_bridge_pending) ? 20u
+            DWORD idle_timeout = (luma_pending || popup_pending_any || resume_bridge_pending) ? 20u
                 : luma_deferred_publish ? 60u
                 : (luma_deferred && !luma_live_stream) ? 35u
                 : realtime ? 250u : INFINITE;
+            // A static wallpaper has no periodic poll. Wake once to trim, then sleep indefinitely.
+            if (trim_due_ms > now_ms)
+                idle_timeout = (std::min)(idle_timeout, static_cast<DWORD>(trim_due_ms - now_ms));
             HANDLE handles[2] = {stop_event, wake_event};
             const DWORD wr = WaitForMultipleObjects(2, handles, FALSE, idle_timeout);
             if (wr == WAIT_OBJECT_0) break;
@@ -2391,6 +2394,7 @@ bool WindowGlassThread::CopyEmbeddedBackdropHandle(HANDLE& out_shared_handle, RE
 
 uint64_t WindowGlassThread::FramesPresented() const noexcept { return impl_->frames_presented.load(std::memory_order_relaxed); }
 uint64_t WindowGlassThread::RimOnlyFramesPresented() const noexcept { return impl_->rim_only_frames.load(std::memory_order_relaxed); }
+uint64_t WindowGlassThread::RimCacheBytes() const noexcept { return impl_->rim_cache_bytes.load(std::memory_order_relaxed); }
 uint64_t WindowGlassThread::DeviceRecoveries() const noexcept { return impl_->device_recoveries.load(std::memory_order_relaxed); }
 uint64_t WindowGlassThread::SkippedStillDrawingFrames() const noexcept { return impl_->skipped_still_drawing.load(std::memory_order_relaxed); }
 DXGI_SWAP_EFFECT WindowGlassThread::ActiveSwapEffect() const noexcept { return static_cast<DXGI_SWAP_EFFECT>(impl_->active_swap_effect.load(std::memory_order_relaxed)); }

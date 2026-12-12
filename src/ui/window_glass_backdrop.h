@@ -144,14 +144,10 @@ inline GlassBackdropZoneMetrics SolvePopupBandFromSamples(
 
 // Computes an 8x8 (64-bit) binary light_ink polarity mask across a side x side PBGRA grid
 // using symmetric WCAG linear-luminance hysteresis. Covers 100% of window sub-regions in O(side^2).
-inline uint64_t ComputeCoarsePolarityMask(
-    const uint32_t* pbgra, int side,
-    float lo = kGlassPolarityDarkThreshold,
-    float hi = kGlassPolarityLightThreshold,
-    uint64_t prev_mask = 0u,
-    bool has_prev = false,
-    bool fallback_light = false) noexcept {
-    if (!pbgra || side <= 0) return has_prev ? prev_mask : (fallback_light ? ~0ULL : 0ULL);
+namespace detail {
+template<class Luminance>
+inline uint64_t CoarsePolarityMask(int side, float lo, float hi, uint64_t prev_mask,
+                                   bool has_prev, bool fallback_light, Luminance luminance) noexcept {
     namespace tc = desktop::render::text_contrast;
     uint64_t mask = 0u;
     for (int by = 0; by < 8; ++by) {
@@ -163,9 +159,8 @@ inline uint64_t ComputeCoarsePolarityMask(
             double ysum = 0.0;
             int n = 0;
             for (int y = y0; y < y1; ++y) {
-                const uint32_t* row = pbgra + size_t(y) * size_t(side);
                 for (int x = x0; x < x1; ++x) {
-                    ysum += tc::RelativeLuminance(detail::UnpremulPbgraPixel(row[x]));
+                    ysum += luminance(size_t(y) * size_t(side) + size_t(x));
                     ++n;
                 }
             }
@@ -178,6 +173,19 @@ inline uint64_t ComputeCoarsePolarityMask(
         }
     }
     return mask;
+}
+} // namespace detail
+
+inline uint64_t ComputeCoarsePolarityMask(
+    const uint32_t* pbgra, int side,
+    float lo = kGlassPolarityDarkThreshold,
+    float hi = kGlassPolarityLightThreshold,
+    uint64_t prev_mask = 0u,
+    bool has_prev = false,
+    bool fallback_light = false) noexcept {
+    if (!pbgra || side <= 0) return has_prev ? prev_mask : (fallback_light ? ~0ULL : 0ULL);
+    return detail::CoarsePolarityMask(side, lo, hi, prev_mask, has_prev, fallback_light,
+        [pbgra](size_t i) { return desktop::render::text_contrast::RelativeLuminance(detail::UnpremulPbgraPixel(pbgra[i])); });
 }
 
 // Solves 16 vertical WCAG GlassBackdropZoneMetrics bands directly from a side x side PBGRA
@@ -360,6 +368,10 @@ public:
     bool Valid() const noexcept { return valid_; }
     uint64_t Generation() const noexcept { return generation_; }
     int OpacityPercent() const noexcept { return opacity_percent_; }
+    uint64_t CoarsePolarityMask(uint64_t previous, bool has_previous) const noexcept {
+        return detail::CoarsePolarityMask(int(kGridSide), kGlassPolarityDarkThreshold, kGlassPolarityLightThreshold,
+            previous, has_previous, false, [this](size_t i) { return cell_lins_[i]; });
+    }
 
     bool HasUnconvergedPolarity() const noexcept {
         if (!valid_) return false;
@@ -370,9 +382,8 @@ public:
             if (st.raw_valid) {
                 if (st.rk.gen != generation_) {
                     const Overlay ov = ResolveZoneOverlay(int(i), st.raw_parent);
-                    desktop::render::text_contrast::Samples dummy{};
                     RawStats cur{};
-                    if (ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, dummy, cur) &&
+                    if (ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, nullptr, cur) &&
                         ResolveZonePolarity(cur.eff_lin, true, st.light_ink, ov, st.raw_theme_dark) != st.light_ink) {
                         return true;
                     }
@@ -420,7 +431,7 @@ public:
                     const uint64_t dt = (now >= st.last_tick_ms) ? (now - st.last_tick_ms) : 0u;
                     if (dt > 0u) {
                         RawStats stats = st.raw, sm = st.smooth;
-                        if (stale) { desktop::render::text_contrast::Samples dummy{}; ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, dummy, stats); }
+                        if (stale) ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, nullptr, stats);
                         StepTemporal(dt, stats, ov, st.raw_theme_dark, sm, eff_light, eff_dark_t);
                         eff_mixed = (std::max(0.0f, sm.p90 - sm.p10) > 0.28f);
                     }
@@ -447,8 +458,11 @@ public:
                 const float a = p[3] / 255.0f;
                 tc::Srgb c{p[2] / 255.0f, p[1] / 255.0f, p[0] / 255.0f};
                 if (a > 0.01f && a < 0.999f) c = {tc::Unit(c.r / a), tc::Unit(c.g / a), tc::Unit(c.b / a)};
-                const float l = tc::PerceivedLuma(c);
                 const size_t i = y * kGridSide + x;
+                // Live captures frequently change only a small part of the desktop.
+                // Reuse both luminances only for an exact decoded RGB match.
+                if (was_v && c.r == cells_[i].r && c.g == cells_[i].g && c.b == cells_[i].b) continue;
+                const float l = tc::PerceivedLuma(c);
                 max_d = std::max(max_d, std::fabs(l - lumas_[i]));
                 max_rgb = std::max(max_rgb, std::max({std::fabs(c.r - cells_[i].r), std::fabs(c.g - cells_[i].g), std::fabs(c.b - cells_[i].b)}));
                 cells_[i] = c; lumas_[i] = l; cell_lins_[i] = tc::RelativeLuminance(c);
@@ -468,37 +482,32 @@ public:
                                           const WindowGlassSettings& s, bool drag = false) noexcept {
         if (!pbgra) return {};
         const bool was_v = valid_;
+        const auto previous_generation = generation_;
         const uint64_t sig_before = was_v ? ComputeInkSignature() : 0u;
         frame_tick_ms_ = now_ms ? now_ms : GetTickCount64();
         SetGlassSettings(s);
         SetDragging(drag);
         const bool delta = UpdateGridPbgra(reinterpret_cast<const uint8_t*>(pbgra), uint32_t(kGridSide * 4u), kGridSide);
-        const uint64_t coarse_next = ComputeCoarsePolarityMask(
-            pbgra, int(kGridSide), kGlassPolarityDarkThreshold, kGlassPolarityLightThreshold,
-            last_external_coarse_mask_, has_external_coarse_mask_, false);
+        const uint64_t coarse_next = CoarsePolarityMask(last_external_coarse_mask_, has_external_coarse_mask_);
         const bool coarse_flipped = !has_external_coarse_mask_ || (coarse_next != last_external_coarse_mask_);
         last_external_coarse_mask_ = coarse_next;
         has_external_coarse_mask_ = true;
 
-        bool tracked_pol_flipped = false;
-        if (was_v) {
-            for (size_t i = 0; i < kMaxTrackedZones; ++i) {
-                const auto& st = zones_[i];
-                if (!st.initialized || !st.raw_valid || st.last_frame + 1u < frame_seq_) continue;
-                const Overlay ov = ResolveZoneOverlay(int(i), st.raw_parent);
-                desktop::render::text_contrast::Samples dummy{};
-                RawStats cur{};
-                if (ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, dummy, cur) &&
-                    ResolveZonePolarity(cur.eff_lin, true, st.light_ink, ov, st.raw_theme_dark) != st.light_ink) {
-                    tracked_pol_flipped = true;
-                    break;
-                }
-            }
+        if (!was_v || coarse_flipped) return {true, true};
+        for (size_t i = 0; i < kMaxTrackedZones; ++i) {
+            const auto& st = zones_[i];
+            if (!st.initialized || !st.raw_valid || st.last_frame + 1u < frame_seq_) continue;
+            const Overlay ov = ResolveZoneOverlay(int(i), st.raw_parent);
+            RawStats cur{};
+            if (ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, nullptr, cur) &&
+                ResolveZonePolarity(cur.eff_lin, true, st.light_ink, ov, st.raw_theme_dark) != st.light_ink)
+                return {true, true};
         }
+        // Live text already repaints on every new grid generation. Avoid projecting all
+        // tracked zones a second time just to decide whether to request that same paint.
+        if (s.rate != 0 && generation_ != previous_generation) return {true, false};
         const uint64_t sig_after = ComputeInkSignature();
-        const bool pol_flipped = !was_v || coarse_flipped || tracked_pol_flipped;
-        const bool any_changed = pol_flipped || (sig_before != sig_after) || (delta && HasUnconvergedPolarity());
-        return {any_changed, pol_flipped};
+        return {(sig_before != sig_after) || (delta && HasUnconvergedPolarity()), false};
     }
     // Samples 16 vertical WCAG popup bands from this grid for any normalized rect relative to
     // the window (overhanging coordinates outside [0, 1] clamp cleanly to the nearest edge cell).
@@ -596,9 +605,64 @@ public:
                                   {std::max(0.f, w.right - w.left), std::max(0.f, w.bottom - w.top)}, dk, sz, lo, hi, int(p));
     }
 
-    // A details pane shares one polarity across all ordinary filenames and
-    // metadata. Sample the actual pane overlay on the already-published
-    // refracted grid, not glyph boundaries or rows scrolling underneath it.
+    struct ListBand {
+        GlassBackdropZoneMetrics metrics{};
+        float luminance = 0.f;
+    };
+
+    // Resolve the local glass under a label before the row or input fill.
+    // Three taps avoid letting one highlight flip the entire text run.
+    D2D1_COLOR_F ClearBackdropAt(D2D1_RECT_F area, D2D1_RECT_F window, GlassZoneId surface) const noexcept {
+        namespace tc = desktop::render::text_contrast;
+        const float w = window.right - window.left, h = window.bottom - window.top;
+        if (!valid_ || w <= 0.f || h <= 0.f || area.right <= area.left || area.bottom <= area.top) return {};
+        const auto ov = surface == GlassZoneId::Shell ? shell_veil_ : ResolveZoneOverlay(-1, int(surface));
+        float y = ((area.top + area.bottom) * 0.5f - window.top) * kGridSide / h;
+        const float x = (area.left - window.left) * kGridSide / w;
+        const float span = (area.right - area.left) * kGridSide / w;
+        // Near a hard horizontal edge, ordinary interpolation borrows up to half
+        // a grid cell of the opposite background. Narrow that transition only.
+        if (y > 0.5f && y < kGridSide - 0.5f) {
+            const size_t seam = size_t(y + 0.5f);
+            const size_t col = size_t(std::clamp(x + span * 0.5f, 0.f, float(kGridSide - 1)));
+            const size_t i = seam * kGridSide + col;
+            const float edge = std::fabs(lumas_[i] - lumas_[i - kGridSide]);
+            const float gain = 1.f + std::clamp((edge - 0.28f) * 3.f, 0.f, 1.f);
+            y = float(seam) + std::clamp((y - float(seam)) * gain, -0.5f, 0.5f);
+        }
+        const auto tap = [&](float u) { return SampleBilinear(x + span * u, y); };
+        auto a = tap(0.2f), b = tap(0.5f), c = tap(0.8f);
+        if (tc::PerceivedLuma(a) > tc::PerceivedLuma(b)) std::swap(a, b);
+        if (tc::PerceivedLuma(b) > tc::PerceivedLuma(c)) b = tc::PerceivedLuma(a) > tc::PerceivedLuma(c) ? a : c;
+        if (ov.active) {
+            const float l = tc::PerceivedLuma(b);
+            b = tc::SourceOver({l + (b.r - l) * ov.vib, l + (b.g - l) * ov.vib, l + (b.b - l) * ov.vib},
+                               {ov.rgba.r, ov.rgba.g, ov.rgba.b}, ov.rgba.a);
+        }
+        return {b.r, b.g, b.b, 1.f};
+    }
+
+    // A clear list paints one pane veil. Measure the resulting background directly
+    // without solving another veil per band or registering 48 more animated zones.
+    ListBand SampleClearListBand(D2D1_RECT_F rect, D2D1_RECT_F window, GlassZoneId panel,
+                                 bool preferred_light) const noexcept {
+        const float w = window.right - window.left, h = window.bottom - window.top;
+        if (!valid_ || w <= 0.f || h <= 0.f) return {};
+        const float x0 = std::clamp((rect.left - window.left) / w, 0.f, 1.f);
+        const float x1 = std::clamp((rect.right - window.left) / w, 0.f, 1.f);
+        const float y0 = std::clamp((rect.top - window.top) / h, 0.f, 1.f);
+        const float y1 = std::clamp((rect.bottom - window.top) / h, 0.f, 1.f);
+        if (x1 <= x0 || y1 <= y0) return {};
+        const auto ov = ResolveZoneOverlay(-1, int(panel));
+        RawStats raw{};
+        if (!ComputeZoneStats(x0, y0, x1, y1, ov, nullptr, raw)) return {};
+        const bool light = ResolveZonePolarity(raw.eff_lin, true, preferred_light, ov, preferred_light);
+        const float spread = raw.p90 - raw.p10;
+        return {{raw.mean, raw.p10, raw.p90, spread, light ? 1.f : 0.f, 0.f,
+                 light, spread > 0.28f, true}, raw.eff_lin};
+    }
+
+    // The list's default ink follows fixed column geometry, independent of scrolling.
     bool PreferLightInkForList(D2D1_RECT_F pane, D2D1_RECT_F window, GlassZoneId panel,
                                bool previous_light, bool has_previous,
                                int preferred_ink = 0) const noexcept {
@@ -686,19 +750,21 @@ private:
     }
 
     bool ComputeZoneStats(float nx0, float ny0, float nx1, float ny1, const Overlay& ov,
-                          desktop::render::text_contrast::Samples& samples, RawStats& out) const noexcept {
+                          desktop::render::text_contrast::Samples* samples, RawStats& out) const noexcept {
         namespace tc = desktop::render::text_contrast;
         const tc::Srgb ov_rgb{tc::Unit(ov.rgba.r), tc::Unit(ov.rgba.g), tc::Unit(ov.rgba.b)};
         const float ov_a = tc::Unit(ov.rgba.a);
-        std::array<float, kCellCount> lumas{}, lins{};
-        samples.count = 0; size_t total = 0; double lsum = 0.0, ysum = 0.0; float min_l = 1.0f, max_l = 0.0f;
+        // Only the prefix written by push() participates in the order statistics.
+        std::array<float, kCellCount> lumas, lins;
+        if (samples) samples->count = 0;
+        size_t total = 0; double lsum = 0.0, ysum = 0.0; float min_l = 1.0f, max_l = 0.0f;
         auto push = [&](tc::Srgb c, float l, float y, bool keep_sample) noexcept {
             if (total >= kCellCount) return;
             if (ov.active) {
                 c = tc::SourceOver({tc::Unit(l + (c.r - l) * ov.vib), tc::Unit(l + (c.g - l) * ov.vib), tc::Unit(l + (c.b - l) * ov.vib)}, ov_rgb, ov_a);
                 l = tc::PerceivedLuma(c); y = tc::RelativeLuminance(c);
             } else if (y < 0.0f) y = tc::RelativeLuminance(c);
-            if (keep_sample && samples.count < tc::kMaxSamples) samples.colors[samples.count++] = c;
+            if (samples && keep_sample && samples->count < tc::kMaxSamples) samples->colors[samples->count++] = c;
             lumas[total] = l; lins[total] = y;
             min_l = std::min(min_l, l); max_l = std::max(max_l, l); lsum += l; ysum += y; ++total;
         };
@@ -724,7 +790,7 @@ private:
             const size_t sy_step = (dx * dy > tc::kMaxSamples) ? std::max<size_t>(1u, (dy + tc::kGridSide - 1u) / tc::kGridSide) : 1u;
             for (size_t y = y0; y < y1; ++y)
                 for (size_t x = x0; x < x1; ++x) {
-                    const bool keep = ((y - y0) % sy_step == 0u) && ((x - x0) % sx_step == 0u);
+                    const bool keep = samples && ((y - y0) % sy_step == 0u) && ((x - x0) % sx_step == 0u);
                     push(cells_[y * kGridSide + x], lumas_[y * kGridSide + x], cell_lins_[y * kGridSide + x], keep);
                 }
         }
@@ -804,7 +870,7 @@ private:
         if (raw_hit) {
             raw = zones_[size_t(zone_id)].raw;
         } else {
-            if (!ComputeZoneStats(nx0, ny0, nx1, ny1, ov, samples, raw)) return fallback();
+            if (!ComputeZoneStats(nx0, ny0, nx1, ny1, ov, &samples, raw)) return fallback();
             have_samples = true;
             if (tracked) { auto& st = zones_[size_t(zone_id)]; st.rk = rk; st.raw = raw; st.raw_valid = true; st.solved_valid = false; }
         }
@@ -830,7 +896,7 @@ private:
         if (tracked && raw_hit && zones_[size_t(zone_id)].solved_valid && zones_[size_t(zone_id)].sk == sk) {
             solved = zones_[size_t(zone_id)].solved_veil;
         } else {
-            if (!have_samples) ComputeZoneStats(nx0, ny0, nx1, ny1, ov, samples, raw);
+            if (!have_samples) ComputeZoneStats(nx0, ny0, nx1, ny1, ov, &samples, raw);
             const D2D1_COLOR_F vc = TintGlass(light_ink ? D2D1_COLOR_F{0.078f, 0.090f, 0.122f, 1} : D2D1_COLOR_F{0.985f, 0.992f, 1.f, 1}, light_ink);
             const tc::Srgb vrgb{vc.r, vc.g, vc.b};
             const uint32_t ink = light_ink ? 0xF5F6F8FCu : 0xF011151Cu;

@@ -6,8 +6,10 @@
 
 namespace pulse::ui {
 
-D2D1_COLOR_F MainRenderer::HostedEditInk(D2D1_RECT_F bounds, bool dark, D2D1_COLOR_F fallback) {
+D2D1_COLOR_F MainRenderer::HostedEditInk(D2D1_RECT_F bounds, bool dark, D2D1_COLOR_F fallback, bool address) {
     if (!glass_backdrop_active_) return fallback;
+    if (address && toolbar_glass_zones_cache_ && toolbar_glass_zones_cache_->address_edit_ink.a > 0.f)
+        return toolbar_glass_zones_cache_->address_edit_ink;
     const auto sample = glass_luma_grid_.SampleZonePx(bounds, frame_rect_, dark, -1);
     return MakeGlassZoneTheme(glass_base_theme_, sample, true, GlassZoneRole::Chrome).text;
 }

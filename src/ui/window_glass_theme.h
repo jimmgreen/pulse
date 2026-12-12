@@ -207,4 +207,54 @@ inline Theme MakeGlassZoneTheme(const Theme& base, const GlassBackdropZoneMetric
     return t;
 }
 
+struct ClearAddressColors {
+    D2D1_COLOR_F plate, text, secondary, hover;
+};
+
+inline ClearAddressColors ClearGlassAddressColors(bool dark, bool hovered) noexcept {
+    // A single path can cross both black and white. Bound the *whole* field's
+    // luminance so one ink stays readable even within a long breadcrumb.
+    if (dark) return {HexColor(0x0E1117u, hovered ? 0.82f : 0.78f),
+                      HexColor(0xFBFCFEu), HexColor(0xEFF3FAu), HexColor(0xFFFFFFu, 0.08f)};
+    return {HexColor(0xFFFFFFu, hovered ? 0.78f : 0.70f),
+            HexColor(0x090D15u), HexColor(0x1B2028u), HexColor(0x000000u, 0.07f)};
+}
+
+inline bool ClearGlassLightInk(float luminance, bool previous_light) noexcept {
+    // Leave a little room for panel dithering while retaining more than one
+    // gray step of overlap between the black and white contrast ranges.
+    constexpr float target = 4.54f;
+    constexpr float black_min = target * 0.05f - 0.05f;
+    constexpr float white_max = 1.05f / target - 0.05f;
+    return luminance < black_min || (luminance <= white_max && previous_light);
+}
+
+inline D2D1_COLOR_F ClearGlassReadableInk(D2D1_COLOR_F ink, D2D1_COLOR_F background) noexcept {
+    if (background.a <= 0.f) return ink;
+    const float y = GlassLinearLuminance(background);
+    const float foreground = GlassLinearLuminance(BlendOver(ink, background));
+    if (desktop::render::text_contrast::ContrastRatio(y, foreground) >= 4.6f) return ink;
+    const bool light = ClearGlassLightInk(y, foreground > y);
+    return HexColor(light ? 0xFFFFFFu : 0x000000u);
+}
+
+inline Theme ClearListBandTheme(const Theme& base, const WindowGlassLumaGrid::ListBand& band) noexcept {
+    if (!band.metrics.valid) return base;
+    // The cached theme supplies next frame's polarity, including midtone corrections.
+    auto metrics = band.metrics;
+    const bool light = ClearGlassLightInk(band.luminance, metrics.light_ink);
+    metrics.light_ink = light;
+    metrics.dark_t = light ? 1.f : 0.f;
+    Theme theme = MakeGlassZoneTheme(base, metrics, true, GlassZoneRole::FilePane);
+    // Reserve opaque white/black for the ambiguous midtones. Keep the quieter
+    // metadata ink on easy backgrounds and avoid another glyph/shadow pass.
+    const float boost = std::clamp(light ? (band.luminance - 0.06f) / 0.10f
+                                         : (0.36f - band.luminance) / 0.15f, 0.f, 1.f);
+    const auto strong = HexColor(light ? 0xFFFFFFu : 0x000000u);
+    theme.text = MixColor(HexColor(light ? 0xFBFCFEu : 0x090B11u), strong, boost);
+    theme.text_secondary = WithAlpha(MixColor(HexColor(light ? 0xF0F3F8u : 0x191C24u), strong, boost),
+                                     0.91f + 0.09f * boost);
+    return theme;
+}
+
 } // namespace pulse::ui

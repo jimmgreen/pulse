@@ -61,7 +61,7 @@ public:
         hosted_edit_draw_ = draw;
         hosted_edit_owner_ = owner;
     }
-    D2D1_COLOR_F HostedEditInk(D2D1_RECT_F bounds, bool dark, D2D1_COLOR_F fallback);
+    D2D1_COLOR_F HostedEditInk(D2D1_RECT_F bounds, bool dark, D2D1_COLOR_F fallback, bool address = false);
     D2D1_RECT_F SettingsStoreField(int field) const;
     void SetSettingsStoreEdit(HWND edit) { store_search_edit_ = edit; }
     void SettingsStoreEditColors(D2D1_COLOR_F& back, D2D1_COLOR_F& fore) const {
@@ -1595,6 +1595,8 @@ private:
         static constexpr int kRowBands = 8;
         GlassZoneId host_zone = GlassZoneId::FilePane;
         bool list_ink_valid = false;
+        bool clear_list_ink = false;
+        float dim_alpha = 0.f;
         bool list_light_ink = false;
         bool metadata_light_ink = false;
         bool active = false;
@@ -1643,6 +1645,7 @@ private:
     };
     struct ToolbarGlassZonesCache {
         bool valid = false;
+        D2D1_COLOR_F address_edit_ink{};
         uint64_t luma_gen = 0;
         uint64_t tint_key = 0;
         uint64_t key = 0;

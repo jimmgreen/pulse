@@ -174,6 +174,7 @@ public:
     // Diagnostics / property-test counters:
     uint64_t FramesPresented() const noexcept;
     uint64_t RimOnlyFramesPresented() const noexcept;
+    uint64_t RimCacheBytes() const noexcept;
     uint64_t DeviceRecoveries() const noexcept;
     uint64_t SkippedStillDrawingFrames() const noexcept;
     DXGI_SWAP_EFFECT ActiveSwapEffect() const noexcept;

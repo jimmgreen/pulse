@@ -3838,6 +3838,236 @@ void MainWindowGlassFluencyProperties(GpuEnv& gpu) {
 //         CE-T1 seqlock luma, CE-T2 double-buffered embedded handle, CE-T4 ABA pause/resume,
 //         2-visual DirectComposition tree binding, and clean zero-deadlock Stop()
 // =============================================================================
+void ClearAddressProperties() {
+    SplitMix64 rng(g_cfg.seed);
+    float worst = 21.f;
+    int count = 0;
+    for (bool dark : {false, true}) for (bool hover : {false, true}) {
+        const auto colors = ui::ClearGlassAddressColors(dark, hover);
+        for (int i = 0; i < 264 + g_cfg.trials; ++i) {
+            const unsigned corner = unsigned(i - 256);
+            const unsigned rgb = i < 256 ? i * 0x010101u
+                : i < 264 ? ((corner & 1 ? 0xFF0000u : 0u) | (corner & 2 ? 0xFF00u : 0u) | (corner & 4 ? 0xFFu : 0u))
+                          : uint32_t(rng.NextU64()) & 0xFFFFFFu;
+            const auto field = ui::BlendOver(colors.plate, ui::HexColor(rgb));
+            const auto search_tint = ui::HexColor(dark ? 0xFFFFFFu : 0u, 0.16f);
+            for (auto bg : {field, ui::BlendOver(colors.hover, field), ui::BlendOver(search_tint, field)}) {
+                for (auto ink : {colors.text, colors.secondary, ui::WithAlpha(colors.secondary, 0.96f)}) {
+                    worst = std::min(worst, ui::GlassContrastRatio(ui::BlendOver(ink, bg), bg));
+                    ++count;
+                }
+            }
+        }
+    }
+    std::printf("Clear address samples=%d min_contrast=%.3f\n", count, worst);
+    Report(count > 0 && worst >= 4.5f,
+           "Clear address text, separators and ghost segments stay legible over both extremes and hover fills");
+}
+
+void ClearListProperties(GpuEnv& gpu) {
+    constexpr UINT w = 512, h = 320;
+    constexpr auto pane = ui::GlassZoneId::FilePane;
+    constexpr D2D1_RECT_F win{0, 0, w, h}, body{12, 12, w - 12, h - 12};
+    ui::WindowGlassSettings settings{};
+    settings.ApplyPreset(5);
+    settings.pointer = false;
+    ui::WindowGlassLumaGrid grid;
+    std::array<uint32_t, ui::WindowGlassLumaGrid::kGridPixels> px{};
+    SplitMix64 rng(g_cfg.seed);
+    bool same = true;
+    for (int t = 0; t < 64; ++t) {
+        const auto previous = rng.NextU64();
+        for (auto& pixel : px) pixel = uint32_t(rng.NextU64());
+        grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(px.data()), 32 * 4);
+        same &= grid.CoarsePolarityMask(previous, t != 0) == ui::ComputeCoarsePolarityMask(
+            px.data(), 32, ui::kGlassPolarityDarkThreshold, ui::kGlassPolarityLightThreshold, previous, t != 0);
+    }
+    Report(same, "Cached linear luminance produces identical 8x8 polarity masks including alpha and hysteresis");
+    grid.Reset();
+    const bool missing = !grid.SampleClearListBand(body, win, pane, false).metrics.valid;
+    grid.UpdateGridUniform(ui::HexColor(0x777777));
+    Report(missing && grid.SampleClearListBand(body, win, pane, true).metrics.light_ink &&
+           !grid.SampleClearListBand(body, win, pane, false).metrics.light_ink &&
+           !grid.SampleClearListBand({0, 0, 0, h}, win, pane, false).metrics.valid,
+           "Clear list preserves previous ink on middle gray and rejects absent or empty samples");
+
+    const auto neutral = ui::MakeThemeWith(false, ui::HexColor(0x0078D4), nullptr);
+    const D2D1_RECT_F label{32, 40, 188, 60};
+    bool prior_light = true, prior_drawn = true;
+    auto step = [&](uint32_t gray) {
+        grid.UpdateGridUniform(ui::HexColor(gray * 0x010101u));
+        const auto band = grid.SampleClearListBand(label, win, pane, prior_light);
+        const auto row = ui::ClearListBandTheme(neutral, band);
+        prior_light = ui::ThemeIsDark(row);
+        const auto ink = ui::ClearGlassReadableInk(row.text, grid.ClearBackdropAt(label, win, pane));
+        const bool light = ui::GlassPerceivedLuma(ink) > 0.5f;
+        const bool changed = light != prior_drawn;
+        prior_drawn = light;
+        return changed;
+    };
+    int sweep_flips = 0, jitter_flips = 0;
+    for (int gray = 0; gray < 256; ++gray) sweep_flips += step(gray);
+    for (int gray = 255; gray >= 0; --gray) sweep_flips += step(gray);
+    for (int i = 0; i < 120; ++i) jitter_flips += step(118 + (i & 1));
+    std::printf("Clear grayscale sweep flips=%d, near-gray flips=%d\n", sweep_flips, jitter_flips);
+    Report(sweep_flips == 2 && jitter_flips <= 1,
+           "One switch per luminance ramp without repeated flips on 1-LSB input jitter");
+
+    // A bright sky ends five pixels above the sixth row's baseline on a 780px pane.
+    // The two rows share a cached band, but each label needs its own polarity.
+    constexpr D2D1_RECT_F tall{0, 0, 1280, 780};
+    px.fill(0xff394959u);
+    std::fill_n(px.begin(), px.size() / 2, 0xfff5f8ffu);
+    grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(px.data()), 32 * 4);
+    const auto shared = ui::ClearListBandTheme(neutral, grid.SampleClearListBand(
+        {240, 340, 640, 430}, tall, pane, false));
+    const auto sky = grid.ClearBackdropAt({286, 344, 454, 378}, tall, pane);
+    const auto shade = grid.ClearBackdropAt({286, 378, 454, 412}, tall, pane);
+    const auto stripe = ui::HexColor(0xFFFFFFu, 0.065f);
+    const auto top_ink = ui::ClearGlassReadableInk(shared.text, sky);
+    const auto bottom_ink = ui::ClearGlassReadableInk(shared.text_secondary, ui::BlendOver(stripe, shade));
+    const auto actual = ui::BlendOver(stripe, ui::HexColor(0x394959u));
+    Report(ui::GlassContrastRatio(ui::BlendOver(top_ink, sky), sky) >= 4.5f &&
+           ui::GlassContrastRatio(ui::BlendOver(bottom_ink, actual), actual) >= 4.5f,
+           "Labels spanning a shared band stay legible on both sides of a sharp edge with zebra fill");
+
+    bool guards_ok = true;
+    for (int i = 0; i < g_cfg.trials; ++i) {
+        const auto bg = ui::HexColor(uint32_t(rng.NextU64()) & 0xFFFFFFu);
+        const auto original = ui::HexColor(rng.Bool() ? 0xF0F3F8u : 0x191C24u, rng.Bool() ? 0.80f : 0.91f);
+        const auto guarded = ui::ClearGlassReadableInk(original, bg);
+        guards_ok &= ui::GlassContrastRatio(ui::BlendOver(guarded, bg), bg) >= 4.5f;
+        if (ui::GlassContrastRatio(ui::BlendOver(original, bg), bg) >= 4.6f)
+            guards_ok &= std::memcmp(&guarded, &original, sizeof(original)) == 0;
+    }
+    Report(guards_ok, "Known RGB backgrounds retain readable colors or get at least 4.5:1 after blending");
+
+    // One pane over both sky and shade. Measure against the actual shader output
+    // rather than the theme's synthetic background or the input image.
+    std::vector<uint32_t> pixels(w * h, 0xfff5f8ffu);
+    std::fill_n(pixels.begin(), w * h / 2, 0xff0e1924u);
+    auto src = gpu.MakeSource(w, h, pixels);
+    ComPtr<ID2D1Bitmap1> target, staging;
+    bool ok = src && gpu.CreateTargetAndStaging(w, h, target, staging);
+    float min_name = 21.f, min_meta = 21.f;
+    int samples = 0;
+    for (const bool dark : {false, true}) for (int opacity : {0, 60, 100}) {
+        if (!ok) break;
+        const float scale = dark ? 1.5f : 1.f;
+        settings.opacity = opacity;
+        const auto base = ui::MakeThemeWith(dark, ui::HexColor(0x0078D4), nullptr);
+        const std::array panels{ui::MakeL2FrostedPanePanelPx(body, scale, pane)};
+        ui::WindowRefractedUnderlay underlay;
+        grid.Reset();
+        grid.BeginFrame(1000, settings);
+        gpu.dc->SetTarget(target.Get());
+        gpu.dc->SetDpi(96.f, 96.f);
+        gpu.dc->BeginDraw();
+        gpu.dc->Clear(D2D1::ColorF(0, 0.f));
+        const bool drawn = underlay.DrawLayers(gpu.dc.Get(), src.Get(), RECT{0, 0, w, h}, POINT{},
+            win, panels, scale, dark, settings, &grid, gpu.d3d.Get(), nullptr, 0, 1);
+        const HRESULT hr = gpu.dc->EndDraw();
+        gpu.dc->SetTarget(nullptr);
+        UINT pitch = 0;
+        std::vector<uint8_t> out;
+        ok = drawn && SUCCEEDED(hr) && grid.Valid() && underlay.FrostBakeCountForTest() == 0 &&
+             gpu.Readback(target.Get(), staging.Get(), h, out, pitch);
+        if (!ok) break;
+        for (int y : {80, 240}) {
+            const auto band = grid.SampleClearListBand({64, float(y - 15), 448, float(y + 15)},
+                win, pane, y > 160);
+            const auto theme = ui::ClearListBandTheme(base, band);
+            const auto* p = out.data() + y * pitch + 4 * (w / 2);
+            const tc::Srgb bg{p[2] / 255.f, p[1] / 255.f, p[0] / 255.f};
+            auto ratio = [&](D2D1_COLOR_F ink) {
+                const auto fg = tc::SourceOver(bg, {ink.r, ink.g, ink.b}, ink.a);
+                return tc::ContrastRatio(tc::RelativeLuminance(bg), tc::RelativeLuminance(fg));
+            };
+            const auto plate = grid.ClearBackdropAt({64, float(y - 15), 448, float(y + 15)}, win, pane);
+            min_name = std::min(min_name, ratio(ui::ClearGlassReadableInk(theme.text, plate)));
+            min_meta = std::min(min_meta, ratio(ui::ClearGlassReadableInk(theme.text_secondary, plate)));
+            ok &= band.metrics.valid && ui::ThemeIsDark(theme) == (y < 160);
+            ++samples;
+        }
+    }
+    std::printf("Clear glass readback samples=%d min_name=%.3f min_metadata=%.3f\n", samples, min_name, min_meta);
+    Report(ok && samples == 12 && min_name >= 4.5f && min_meta >= 4.5f,
+           "File names and metadata contrast against both halves of a clear pane at opacity 0/60/100");
+
+    // One ink must work across a striped area. A single division between
+    // columns must keep the original translucency.
+    settings.opacity = 60;
+    const std::array panels{ui::MakeL2FrostedPanePanelPx(body, 1.f, pane)};
+    float stripe_min = 21.f;
+    bool retained = true;
+    for (bool busy : {false, true}) {
+        grid.Reset();
+        grid.BeginFrame(1000, settings);
+        for (size_t i = 0; i < px.size(); ++i)
+            px[i] = (i % 32) / (busy ? 2 : 16) % 2 ? 0xffffffffu : 0xff000000u;
+        grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(px.data()), 32 * 4);
+        ui::detail::SyncLumaPanels(&grid, settings, panels);
+        const auto pattern = ui::detail::ClearPanelPatternWeight(grid, win, panels.front());
+        retained &= busy ? pattern > 0.99f : pattern == 0.f;
+        if (!busy) continue;
+        (void)ui::detail::ComputeGlassLayerPlan(win, 1.f, 8.f, false, panels, settings, &grid);
+        const auto band = grid.SampleClearListBand(label, win, pane, false);
+        const auto ink = ui::ClearGlassReadableInk(ui::ClearListBandTheme(neutral, band).text,
+                                                   grid.ClearBackdropAt(label, win, pane));
+        for (int x : {48, 80, 112, 144}) {
+            const auto bg = grid.ClearBackdropAt({float(x - 4), 40, float(x + 4), 60}, win, pane);
+            stripe_min = std::min(stripe_min, ui::GlassContrastRatio(ui::BlendOver(ink, bg), bg));
+        }
+    }
+    std::printf("Clear striped word minimum=%.3f\n", stripe_min);
+    Report(retained && stripe_min >= 4.5f, "Clear glass protects one word across stripes and leaves one split unchanged");
+}
+
+void ClearIdleProperties() {
+    constexpr int w = 1280, h = 800;
+    HWND hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        L"STATIC", L"GlassIdle", WS_POPUP, 100, 100, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ui::WindowGlassThread gt;
+    const bool started = hwnd && gt.Start(hwnd, w, h, 1.f, WM_APP + 20, WM_APP + 21);
+    ui::WindowGlassScene scene{};
+    scene.width = w;
+    scene.height = h;
+    scene.scale = 1.f;
+    scene.shell_radius_dip = 8.f;
+    scene.settings.ApplyPreset(5);
+    scene.settings.rate = 0;
+    scene.settings.pointer = true;
+    scene.panel_count = 1;
+    scene.panels[0] = ui::MakeL2FrostedPanePanelPx({160, 96, 1264, 784}, 1.f);
+    if (GetFileAttributesW(L"assets\\folder-cards\\mist.jpg") != INVALID_FILE_ATTRIBUTES)
+        scene.background_image = L"assets\\folder-cards\\mist.jpg";
+    if (started) gt.PublishScene(scene, true, 1500);
+    auto hover = [&] {
+        const auto before = gt.RimOnlyFramesPresented();
+        const auto start = GetTickCount64();
+        for (int i = 0; gt.RimOnlyFramesPresented() == before && GetTickCount64() - start < 2000u; ++i) {
+            gt.NotifyPointerMoved(121 + (i % 20) * 20, 160);
+            Sleep(25);
+        }
+        return gt.RimOnlyFramesPresented() > before;
+    };
+    const bool warm = started && hover();
+    const auto bytes = gt.RimCacheBytes();
+    Sleep(150);
+    const auto frames = gt.FramesPresented();
+    const auto start = GetTickCount64();
+    while (gt.RimCacheBytes() && GetTickCount64() - start < 2400u) Sleep(25);
+    const auto idle = gt.RimCacheBytes();
+    const auto idle_frames = gt.FramesPresented() - frames;
+    const bool resumed = warm && hover();
+    std::printf("clear static %dx%d rim bytes=%llu idle=%llu idle_presents=%llu resumed=%d\n",
+        w, h, bytes, idle, idle_frames, resumed);
+    Report(warm && bytes == uint64_t(w) * h * 4 && idle == 0 && idle_frames == 0 && resumed,
+           "Static Clear frees the hover bitmap without input or a redraw and resumes rim-only rendering");
+    gt.Stop();
+    if (hwnd) DestroyWindow(hwnd);
+}
+
 void DedicatedGlassThreadProperties() {
     SplitMix64 rng(g_cfg.seed ^ 0x13131313ULL);
 
@@ -5969,6 +6199,9 @@ int main(int argc, char** argv) {
     if (SuiteSelected("GpuOptical")) GpuOpticalRegressionProperties(gpu);
     if (SuiteSelected("DesktopVideoIpcAndWin10")) DesktopVideoIpcAndWin10Properties(gpu);
     if (SuiteSelected("MainWindowGlassFluency")) MainWindowGlassFluencyProperties(gpu);
+    if (SuiteSelected("ClearAddress")) ClearAddressProperties();
+    if (SuiteSelected("ClearList")) ClearListProperties(gpu);
+    if (SuiteSelected("ClearIdle")) ClearIdleProperties();
     if (SuiteSelected("DedicatedGlassThread")) DedicatedGlassThreadProperties();
     if (SuiteSelected("TextContrastAndPopupLuma")) TextContrastAndPopupLumaProperties();
     if (SuiteSelected("InteractiveDragAndLatencyPacing")) InteractiveDragAndLatencyPacingProperties();

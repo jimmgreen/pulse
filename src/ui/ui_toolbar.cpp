@@ -493,6 +493,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
 
     const bool tb_glass = painter_.GlassMode() && !IsHighContrast() &&
                           frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top;
+    const bool clear_address = tb_glass && !embedded_ &&
+        vm.window_glass.preset == 5 && !vm.window_glass.custom;
+    if (toolbar_glass_zones_cache_) toolbar_glass_zones_cache_->address_edit_ink = {};
     const float saved_tb_veil = painter_.GlassVeilAlpha();
     Theme theme = in_theme;
     const ToolbarGlassZonesCache* tb_cache_ptr = nullptr;
@@ -643,6 +646,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         ink = PrepareIconTones(theme, dark_ui);
     };
     const bool searchOverlay=vm.address_searching && layout.merged_search;
+    const auto address_colors = ClearGlassAddressColors(dark_ui,
+        !vm.address_editing && IsHovered(vm, HitTestResult::AddressBar));
     ToolbarMotion& tm=ToolbarMotionFor(this);
     if (motion_now_-tm.animations_checked > 2000 || !tm.animations_checked) {
         // The Windows animation switch, re-read every couple of seconds.
@@ -673,7 +678,18 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             fluent::ControlState address_state{};
             address_state.focused = vm.address_editing && !vm.address_searching;
             address_state.hovered = !vm.address_editing && IsHovered(vm, HitTestResult::AddressBar);
-            if (AddressTitleStyle() && !address_state.focused) {
+            if (clear_address && address_state.focused) {
+                // Both the edit bitmap and its raster matte need the ink of this field.
+                toolbar_glass_zones_cache_->address_edit_ink = address_colors.text;
+                painter_.DrawTextFieldFrame(layout.address, address_state, true);
+            } else if (clear_address) {
+                const float r = 6.0f * scale_;
+                painter_.FillRoundedRect(layout.address, r, address_colors.plate);
+                if (!AddressTitleStyle()) {
+                    painter_.StrokeRoundedRect(layout.address, r, left_theme.stroke_card, (std::max)(1.f, std::round(scale_)));
+                    DrawGlassCapsuleSpecularRim(dc, layout.address, r, scale_, dark_ui, address_state.hovered);
+                }
+            } else if (AddressTitleStyle() && !address_state.focused) {
                 // 标题式地址栏: a title, not a field; the crumbs keep their own hover.
             } else if (tb_glass && left_m.light_ink != addr_r_m.light_ink && !address_state.focused) {
                 const float r = 6.0f * scale_;
@@ -754,6 +770,13 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     if (!searchOverlay) {
         // Breadcrumb address bar: segments clickable, empty area -> edit mode.
         D2D1_RECT_F addrRc = AddressBarRect(rect.right);
+        if (clear_address) {
+            theme.text = address_colors.text;
+            theme.text_secondary = address_colors.secondary;
+            theme.fill_hover = address_colors.hover;
+            text_background_ = BlendOver(address_colors.plate, theme.bg);
+            painter_.SetGlassMode(true, address_colors.plate.a);
+        }
         // Frame precedes inline refresh/search buttons so it cannot paint over them.
         // A long path scrolled toward its root eases there, and back to its
         // end 1.5 s after the pointer leaves (SettleBreadcrumbScroll).
@@ -826,7 +849,12 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                     toolbar_moving = true;
                 draw_plate(tm.crumbs);
             }
-            {
+            if (clear_address) {
+                // Resizing a collapsed path reveals several ancestors at once. Make
+                // them readable on the first frame without per-crumb fade layers.
+                crumb_born_.clear();
+                crumb_keys_.clear();
+            } else {
                 std::vector<std::wstring> keys;
                 keys.reserve(placed.size());
                 for (const auto& seg : placed) keys.push_back(seg.path + L"|" + seg.text);
@@ -893,7 +921,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 bool seg_override = false;
                 Theme seg_local_theme{};
                 float seg_local_veil = left_m.recommended_veil_alpha;
-                if (tb_glass && seg.rc.right > seg.rc.left) {
+                // The clear field already has a matching plate and ink. Sampling the
+                // wallpaper again would change only the text under a single segment.
+                if (tb_glass && !clear_address && seg.rc.right > seg.rc.left) {
                     const auto seg_m = glass_luma_grid_.SampleZonePx(seg.rc, frame_rect_, vm.dark, -1);
                     if (seg_m.valid && seg_m.light_ink != left_m.light_ink) {
                         seg_override = true;
@@ -922,7 +952,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                     const bool crumb_line = AddressTitleStyle();
                     DrawIconText(chX, crumb_line ? seg.rc.top : addrRc.top, 14.0f * scale_,
                         crumb_line ? seg.rc.bottom - seg.rc.top : addrRc.bottom - addrRc.top,
-                        kIconChevronRight, L">", seg.ghost ? WithAlpha(seg_theme.text_secondary, 0.55f)
+                        kIconChevronRight, L">", seg.ghost && !clear_address ? WithAlpha(seg_theme.text_secondary, 0.55f)
                                                            : seg_theme.text_secondary, kIconSmall);
                 }
                 const bool search_crumb = vm.pane.is_query_search && vm.pane.has_search_origin &&
@@ -947,7 +977,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 // A faint tail segment comes forward under the pointer.
                 // 标题式地址栏: the path under the title is quiet until pointed at.
                 const bool quiet_crumb = AddressTitleStyle() && (int)i != vm.breadcrumb_hover;
-                MakeBrush(dc, seg.ghost && (int)i != vm.breadcrumb_hover ? WithAlpha(seg_theme.text_secondary, 0.85f)
+                MakeBrush(dc, seg.ghost && (int)i != vm.breadcrumb_hover ? WithAlpha(seg_theme.text_secondary, clear_address ? 0.96f : 0.85f)
                               : quiet_crumb ? seg_theme.text_secondary : seg_theme.text, brText_);
                 // Width measured exactly; let the ink use the right padding as slack
                 // so the trailing glyph is not shaved by the clip rect.
@@ -1001,7 +1031,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             // ★⌄: the favorites dropdown while the 收藏栏 is hidden; filled
             // when the current folder is starred.
             const D2D1_RECT_F fb = AddressFavoritesRect(rect.right);
-            const bool fb_split = tb_glass && left_m.light_ink != addr_r_m.light_ink;
+            const bool fb_split = tb_glass && !clear_address && left_m.light_ink != addr_r_m.light_ink;
             const Theme& fb_theme = fb_split ? addr_r_theme : theme;
             if (fb_split) painter_.SetGlassMode(true, addr_r_m.recommended_veil_alpha);
             if (IsHovered(vm, HitTestResult::AddressFavorites))

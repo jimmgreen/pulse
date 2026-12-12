@@ -451,6 +451,47 @@ struct GlassLayerPlan {
     SavedVeils veils{};
 };
 
+// The shader applies a white veil after tinting, followed by zero-mean noise
+// around 50% gray. Fold both into the sampled backdrop, never the draw config.
+inline D2D1_COLOR_F ClearPanelTextTint(const desktop::render::TileGlassConfig& cfg) noexcept {
+    const float white = cfg.white_veil_alpha * std::min(1.f, 2.f * std::max(0.15f, cfg.frost_amount));
+    const float noise = cfg.dither_noise_alpha;
+    const float tint = cfg.tint.a * (1.f - white) * (1.f - noise);
+    const float neutral = white * (1.f - noise) + 0.5f * noise;
+    const float alpha = tint + white * (1.f - noise) + noise;
+    if (alpha <= 0.f) return {};
+    return {(cfg.tint.r * tint + neutral) / alpha, (cfg.tint.g * tint + neutral) / alpha,
+            (cfg.tint.b * tint + neutral) / alpha, alpha};
+}
+
+// Repeated light/dark edges can cross the same word. One horizon or a
+// single light/dark split is handled locally by the row inks. Only increase
+// the existing shader tint when several strong edges repeat across the pane.
+inline float ClearPanelPatternWeight(const WindowGlassLumaGrid& grid, D2D1_RECT_F win,
+                                     const GlassPanelSpec& panel) noexcept {
+    const float step = (win.right - win.left) / WindowGlassLumaGrid::kGridSide;
+    const auto& r = panel.rect_dip;
+    if (step <= 0.f || r.right - r.left < 3.f * step) return 0.f;
+    float weight = 0.f;
+    for (float f : {0.2f, 0.5f, 0.8f}) {
+        const float y = r.top + (r.bottom - r.top) * f;
+        float previous = 0.f, edges = 0.f;
+        bool have_previous = false;
+        for (size_t i = 0; i < WindowGlassLumaGrid::kGridSide; ++i) {
+            const float x = win.left + (float(i) + 0.5f) * step;
+            if (x < r.left || x >= r.right) continue;
+            const auto bg = grid.ClearBackdropAt({x - 0.5f, y - 0.5f, x + 0.5f, y + 0.5f},
+                win, static_cast<GlassZoneId>(panel.zone_id));
+            const float luma = desktop::render::text_contrast::PerceivedLuma({bg.r, bg.g, bg.b});
+            if (have_previous) edges += std::max(0.f, std::fabs(luma - previous) - 0.34f);
+            previous = luma;
+            have_previous = true;
+        }
+        weight += std::clamp(edges - 0.8f, 0.f, 1.f);
+    }
+    return weight / 3.f;
+}
+
 inline GlassLayerPlan ComputeGlassLayerPlan(const D2D1_RECT_F& window_px, float scale, float shell_radius_dip, bool theme_dark,
                                             std::span<const GlassPanelSpec> panels, const WindowGlassSettings& settings,
                                             WindowGlassLumaGrid* luma_grid) noexcept {
@@ -465,18 +506,35 @@ inline GlassLayerPlan ComputeGlassLayerPlan(const D2D1_RECT_F& window_px, float 
     if (luma_grid) luma_grid->SetShellVeil(plan.shell_cfg.tint, plan.shell_cfg.vibrancy);
     plan.veils = {plan.shell_cfg.tint, plan.shell_cfg.vibrancy, {}, {}};
 
+    float strongest_pattern = 0.f;
     for (const auto& spec : panels) {
         if (plan.panel_count >= GlassLayerPlan::kMaxPanels) break;
         if (spec.rect_dip.right <= spec.rect_dip.left || spec.rect_dip.bottom <= spec.rect_dip.top) continue;
         const auto res = ResolveGlassPanelSpec(spec, settings);
         const auto pm = luma_grid ? luma_grid->SampleZone(res.rect_dip, win_sz, theme_dark, res.zone_id, res.min_veil_alpha, res.max_veil_alpha)
                                   : StatelessFallbackMetrics(theme_dark, settings, res.min_veil_alpha, res.max_veil_alpha);
-        const auto pcfg = WindowTileGlassPanelConfig(settings, pm, res);
-        if (luma_grid) luma_grid->SetPanelVeil(res.zone_id, pcfg.tint, pcfg.vibrancy);
+        auto pcfg = WindowTileGlassPanelConfig(settings, pm, res);
+        const bool clear_list = !settings.custom && settings.preset == 5 &&
+            (res.zone_id == int(GlassZoneId::FilePane) || res.zone_id == int(GlassZoneId::FilePane2));
+        if (clear_list && luma_grid && pm.valid && pm.spread > 0.5f) {
+            const float pattern = ClearPanelPatternWeight(*luma_grid, plan.win_dip, res);
+            pcfg.tint.a = std::max(pcfg.tint.a, (pm.light_ink ? 0.76f : 0.66f) * pattern);
+            strongest_pattern = std::max(strongest_pattern, pattern);
+        }
+        const auto text_tint = clear_list ? ClearPanelTextTint(pcfg) : pcfg.tint;
+        if (luma_grid) luma_grid->SetPanelVeil(res.zone_id, text_tint, pcfg.vibrancy);
         if (res.zone_id >= 0 && size_t(res.zone_id) < WindowGlassLumaGrid::kMaxPanelVeils) {
-            plan.veils.p_tint[size_t(res.zone_id)] = pcfg.tint; plan.veils.p_vib[size_t(res.zone_id)] = pcfg.vibrancy;
+            plan.veils.p_tint[size_t(res.zone_id)] = text_tint; plan.veils.p_vib[size_t(res.zone_id)] = pcfg.vibrancy;
         }
         plan.panels[plan.panel_count++] = {res, pcfg};
+    }
+    // The same busy background can extend under the toolbar and sidebar.
+    // Reuse the pane result and keep the foreground and cached plan in sync.
+    if (strongest_pattern > 0.f && shell_m.spread > 0.5f && luma_grid) {
+        auto& tint = plan.shell_cfg.tint;
+        tint.a = std::max(tint.a, (shell_m.light_ink ? 0.76f : 0.66f) * strongest_pattern);
+        luma_grid->SetShellVeil(tint, plan.shell_cfg.vibrancy);
+        plan.veils.shell = tint;
     }
     return plan;
 }
