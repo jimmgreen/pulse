@@ -174,7 +174,7 @@ private:
     HRESULT PinOwner(Microsoft::WRL::ComPtr<IFileDialog>& dialog) {
         const auto owner = owner_.lock();
         if (!owner) return CO_E_OBJNOTCONNECTED;
-        if (GetCurrentThreadId() != owner->thread) return RPC_E_WRONG_THREAD;
+        if (GetCurrentThreadId() != owner->thread.load(std::memory_order_acquire)) return RPC_E_WRONG_THREAD;
         {
             std::lock_guard lock(owner->mutex);
             if (!owner->dialog) return CO_E_OBJNOTCONNECTED;

@@ -20,6 +20,10 @@ struct WireState {
     float x = 0, y = 0, width = 900, height = 650;
 };
 constexpr size_t kMaxBytes = 128 * 1024;
+// The picker saved its placement on every close, so a dialog nobody ever resized
+// carries the default size it was born with. Placements still at the previous
+// default (1000 x 640 DIP) are the old default, not a choice.
+constexpr float kLegacyDefaultWidth = 1000.0f, kLegacyDefaultHeight = 640.0f;
 bool Valid(const State& s) {
     if (s.hidden_places.size() > 64) return false;
     size_t bytes = sizeof(WireState) + sizeof(float);
@@ -240,8 +244,15 @@ bool RestorePlacement(HWND window,HWND owner,const State& s) {
     if (dpi_fn) dpi_fn(monitor,MDT_EFFECTIVE_DPI,&dpi_x,&dpi_y);
     float scale=static_cast<float>(dpi_x ? dpi_x : 96)/96.0f;
     auto work=info.rcWork;
-    const LONG w=std::min(static_cast<LONG>(std::max(640.0f,s.width)*scale),work.right-work.left);
-    const LONG h=std::min(static_cast<LONG>(std::max(420.0f,s.height)*scale),work.bottom-work.top);
+    LONG w=std::min(static_cast<LONG>(std::max(640.0f,s.width)*scale),work.right-work.left);
+    LONG h=std::min(static_cast<LONG>(std::max(420.0f,s.height)*scale),work.bottom-work.top);
+    // Only the position is a choice when the size is still the old default: keep
+    // the size the dialog was created with, which carries the current default.
+    if (std::abs(s.width-kLegacyDefaultWidth)<0.5f && std::abs(s.height-kLegacyDefaultHeight)<0.5f) {
+        RECT current{};
+        if (GetWindowRect(window,&current)) { w=current.right-current.left; h=current.bottom-current.top; }
+        w=std::min(w,work.right-work.left); h=std::min(h,work.bottom-work.top);
+    }
     int x=std::clamp(work.left+static_cast<int>(s.x*scale),work.left,work.right-w), y=std::clamp(work.top+static_cast<int>(s.y*scale),work.top,work.bottom-h);
     return SetWindowPos(window,nullptr,x,y,w,h,SWP_NOACTIVATE|SWP_NOZORDER)!=FALSE;
 }

@@ -49,6 +49,7 @@ public:
         std::function<void(const std::wstring&, const std::wstring&)> open_with_app;
         std::function<void(const std::wstring&, const std::wstring&)> execute_command;
         std::function<void(const std::vector<std::wstring>&, const std::wstring&, bool)> execute_shell_verb;
+        std::function<void(uint32_t)> abort;
     };
     struct QueryCompletion {
         bool accepted = false;
@@ -69,7 +70,7 @@ public:
                     const std::function<void(const std::wstring&)>& prefetch_static);
     void Close();
     void WaitUntilReady(HWND hwnd, const std::function<void()>& pump_messages,
-                        uint32_t timeout_ms = 15000);
+                        uint32_t timeout_ms = 6000);
     std::vector<ui::FluentMenuItem> BuildDisplay(ContextMenuPrefs& prefs,
         const std::vector<ui::FluentMenuItem>& base_items, bool& prefs_changed) const;
     // First frame of a menu: BuildDisplay. Keeps what is on screen; while the

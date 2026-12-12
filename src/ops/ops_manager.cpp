@@ -3791,6 +3791,18 @@ void OpsManager::CloseShellMenu(uint32_t token) {
     menu_cv_.notify_all();
 }
 
+void OpsManager::AbortShellMenu(uint32_t token) {
+    MenuJob job;
+    job.kind = MenuJob::Kind::Abort;
+    job.token = token;
+    {
+        std::lock_guard<std::mutex> lock(menu_mutex_);
+        if (!menu_running_) return;
+        menu_queue_.push_back(std::move(job));
+    }
+    menu_cv_.notify_all();
+}
+
 bool OpsManager::RunShellVerb(std::vector<std::wstring> shell_ids, std::wstring verb, bool background,
                               void* owner_hwnd) {
     if (shell_ids.empty() || std::any_of(shell_ids.begin(), shell_ids.end(),
@@ -3924,6 +3936,26 @@ void OpsManager::DispatchMenuJob(const MenuJob& job) {
             menu_token_by_session_.erase(session);
         }
         client.CloseContextMenu(session);
+        break;
+    }
+    case MenuJob::Kind::Abort: {
+        uint32_t session = 0;
+        {
+            std::lock_guard<std::mutex> lock(menu_mutex_);
+            auto it = menu_session_by_token_.find(job.token);
+            if (it != menu_session_by_token_.end()) {
+                session = it->second;
+                menu_session_by_token_.erase(it);
+                menu_token_by_session_.erase(session);
+            }
+            const HRESULT hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            wchar_t code_text[16]{};
+            swprintf_s(code_text, L"0x%08X", static_cast<unsigned>(hr));
+            shell_verb_error_ = std::wstring(l10n::Get(l10n::StringId::OpFailed).c_str()) + L" | " +
+                Win32Message(ERROR_TIMEOUT) + L" (" + code_text + L")";
+        }
+        if (session != 0) client.Abort(session);
+        if (notify_) notify_();
         break;
     }
     case MenuJob::Kind::Verb:

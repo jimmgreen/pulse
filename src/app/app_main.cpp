@@ -311,6 +311,7 @@ bool TestAiBroker() {
 #include <dbt.h> // WM_DEVICECHANGE / DEV_BROADCAST_HDR
 #include "../ui/device_crumbs.h"
 #include "extensions/statusbar_registry.h"
+#include "extensions/extcapsule_registry.h"
 #include "extensions/file_event_hub.h"
 
 using namespace pulse;
@@ -2104,6 +2105,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                     if (ShellVerbMayCreate(verb)) ArmArrivalSelection(app::CurrentWindow(*s), nullptr, 0, 8000);
                     s->ops.RunShellVerb(paths, verb, background, s->hwnd);
                 },
+                [s](uint32_t token) { s->ops.AbortShellMenu(token); },
             });
             // Explorer verbs arrive on the shell client's reader thread; hop to
             // the UI thread with an owned payload (freed by the WM handler).
@@ -3023,6 +3025,12 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             if (const uint64_t ext_status = ::pulse::extensions::statusbar::Registry::Instance().Revision();
                 ext_status != s->extensionStatusRevision) {
                 s->extensionStatusRevision = ext_status;
+                dirty = true;
+            }
+            // Plugin extension capsules (pulse.extcapsules) changed.
+            if (const uint64_t ext_capsules = ::pulse::extensions::extcapsules::Registry::Instance().Revision();
+                ext_capsules != s->extensionCapsuleRevision) {
+                s->extensionCapsuleRevision = ext_capsules;
                 dirty = true;
             }
             // Sync states of on-screen cloud rows came back: repaint once.

@@ -1,4 +1,5 @@
 #include "package_signature.h"
+#include "custom_trusted_publishers.h"
 #include "package_revision.h"
 #include "../../common/json_value.h"
 #include <windows.h>
@@ -83,6 +84,16 @@ bool VerifyPackageSignature(std::string_view manifest,std::string_view signature
         }
     }
     if(signature.empty())return required?fail("signature_required"):true;
+    if(public_key.empty()){
+        const auto builtin_key=LookupBuiltInTrustedPublisherKey(publisher);
+        if(!builtin_key.empty()){
+            std::vector<UCHAR> blob;
+            if(Hex(builtin_key,blob)&&PublicKey(blob)&&
+               PackageRevision(std::string_view(reinterpret_cast<const char*>(blob.data()),blob.size()))==publisher){
+                public_key=std::move(blob);
+            }
+        }
+    }
     if(public_key.empty())return fail("unknown_publisher");
     std::vector<UCHAR> sig;if(!Hex(signed_value.get_string("signature"),sig))return fail("invalid_signature_format");
     constexpr char prefix[]="Pulse.Extension.Manifest.Signature\0v1\0";

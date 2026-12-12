@@ -183,8 +183,11 @@ bool ReadCache(const std::filesystem::path& path, const std::atomic<bool>& cance
     Notify(hook, Point::BeforeRead);
     if (cancelled) return false;
     Handle file;
-    file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    // A second Pulse window commits a new cache through an atomic rename while this
+    // one reads; sharing write/delete keeps a valid cache readable instead of
+    // turning the store page into a hard failure on a sharing violation.
+    file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file.value == INVALID_HANDLE_VALUE) { error = IoError("cache_open"); return false; }
     LARGE_INTEGER length{};
     BY_HANDLE_FILE_INFORMATION file_info{};
