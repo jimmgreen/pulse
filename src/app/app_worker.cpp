@@ -2,6 +2,7 @@
 // app_worker.cpp
 #include "app_worker.h"
 #include "app_model.h"
+#include "git_pack.h"
 #include "entry_sort.h"
 #include "entry_group.h"
 #include "link_resolve.h"
@@ -246,7 +247,7 @@ WorkResult WorkerPool::Process(const WorkItem& item) {
         return !running_ || it == current_gen_.end() || it->second != item.generation;
     };
 
-    if (item.load_paths && !fs::IsVirtualPath(item.path) && !fs::IsUncPath(item.path))
+    if (item.load_paths && !fs::IsVirtualPath(item.path) && !fs::IsUncPath(item.path) && GitPackReady())
         res.git_root = FindGitRoot(item.path);
     auto t0 = std::chrono::steady_clock::now();
     pulse::app::startup_trace::Mark("worker_listing");
@@ -381,7 +382,7 @@ WorkResult WorkerPool::Process(const WorkItem& item) {
                     }
                     fs::QueryDirectoryIdentity(path, result.identity);
                     if (cancel) throw fs::EnumerationCancelled();
-                    if (!fs::IsVirtualPath(path) && !fs::IsUncPath(path))
+                    if (!fs::IsVirtualPath(path) && !fs::IsUncPath(path) && GitPackReady())
                         result.git_root = FindGitRoot(path);
                     return result;
                 }, batch_cancelled);

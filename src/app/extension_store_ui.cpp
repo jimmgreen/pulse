@@ -1,4 +1,5 @@
 #include "extension_store_ui.h"
+#include "git_pack_ui.h"
 #include "extension_settings_target.h"
 #include "extension_store_item_state.h"
 #include "extension_store_permissions.h"
@@ -451,6 +452,7 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
     s.store_view_generation = catalog.revision;
     auto& view = vm.settings_store_view;
     view = {};
+    FillGitPackView(view.git_pack);
     using State = ui::ExtensionStoreView::State;
     switch (catalog.state) {
     case store::CatalogServiceState::Loading: view.state = catalog.result ? State::Online : State::Loading; break;
@@ -742,6 +744,7 @@ bool OpenPackageSettings(AppState& s, size_t package) {
 }
 bool ExtensionStoreAction(AppState& s, int action) {
     using Action = ui::PackAction;
+    if (GitPackAction(s, action)) return true;
     if (action == static_cast<int>(Action::StoreRestartNow)) {
         const auto controller = Controller(s);
         const auto phase = controller->installer ? controller->installer->GetSnapshot().phase : Phase::Idle;
@@ -859,6 +862,8 @@ bool ExtensionStoreAction(AppState& s, int action) {
     InvalidateRect(s.hwnd, nullptr, FALSE); return true;
 }
 void TickExtensionStoreUi(AppState& s) {
+    // The store can be closed while a download is running.
+    TickGitPackInstall(s);
     if (s.store_saved_at && GetTickCount64() - s.store_saved_at >= 1600) {
         s.store_saved_at = 0; InvalidateRect(s.hwnd, nullptr, FALSE);
     }

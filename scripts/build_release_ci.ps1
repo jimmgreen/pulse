@@ -50,7 +50,7 @@ $testNames = @('pulse_rename_ops_test', 'pulse_child_edit_test', 'pulse_localiza
     'pulse_image_preview_integrity_test', 'pulse_udf_listing_test', 'pulse_preview_integrity_test',
     'pulse_change_tracking_memory_test', 'pulse_change_feed_memory_test', 'pulse_usn_packet_queue_test',
     'pulse_content_progress_ui_test', 'pulse_operation_presentation_test', 'pulse_column_strip_test', 'pulse_entry_sort_key_test',
-    'pulse_file_lock_test', 'pulse_dialogs_test', 'pulse_content_pack_test',
+    'pulse_file_lock_test', 'pulse_dialogs_test', 'pulse_content_pack_test', 'pulse_git_pack_test',
     # AI & Dialog enhancement packs: catalog/install, JSON, broker, tools, MCP over real pipes.
     'pulse_ai_pack_test', 'pulse_dialog_pack_test', 'pulse_ai_json_test', 'pulse_ai_broker_test', 'pulse_ai_tools_test', 'pulse_ai_mcp_test')
 $testTargets = (@('pulse', 'pulse_index_engine_test', 'pulse_index_host_stress',
@@ -213,6 +213,9 @@ $dialogPack = Join-Path $build 'dialog-pack'
 $dialogDist = Join-Path $repo "dist/dialog-pack-$Channel"
 New-Item -ItemType Directory -Path $dialogDist -Force | Out-Null
 Copy-Item -Path (Join-Path $dialogPack '*') -Destination $dialogDist -Force
+# Ship the Git runner only as a matching on-demand pack, even on quick releases.
+& (Join-Path $repo 'scripts/check_content_pack.ps1') -Key git -PackDir (Join-Path $build 'git-pack') -BuildDir $build `
+    -HostPath (Join-Path $build 'pulse.exe') -ExpectedChannel $Channel -StageDir (Join-Path $repo "dist/git-pack-$Channel")
 $licenses = Join-Path $build 'licenses/LumaText'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 Copy-Item -Path (Join-Path $sdkRoot 'share/LumaText/licenses/*') -Destination $licenses -Force

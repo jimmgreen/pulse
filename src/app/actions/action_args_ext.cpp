@@ -17,6 +17,7 @@
 #include "../app_runtime.h"
 #include "../cloud_roots.h"
 #include "../drive_verbs.h"
+#include "../git_pack.h"
 #include "../git_status.h"
 #include "../git_ui.h"
 #include "../../common/localization.h"
@@ -104,6 +105,9 @@ Target SelectionTarget(AppState& s) {
 // ---- Git -------------------------------------------------------------------------------
 
 std::wstring RepoRoot(AppState& s) {
+    // AskGit reads status to build a confirmation card, before the runner.
+    // Both paths must reject stale tabs without probing or launching Git.
+    if (!GitPackReady()) return {};
     const Tab* tab = ActiveTab(s);
     return tab ? tab->git_root : std::wstring();
 }
@@ -178,6 +182,7 @@ json::Value StatusData(const std::wstring& root, const GitRepoStatus* st) {
 }
 
 ArgRun NotRepo() {
+    if (!GitPackReady()) return Fail("Git enhancement pack required", GitPackInstallHint());
     return Fail("not in a Git repository: open a folder inside one first", Text(I::AiGitNotRepo));
 }
 

@@ -3,25 +3,36 @@
 # this version, exactly the pack executables, every LZMS asset with the pinned
 # size and SHA-256. With -BuildDir, the executables there must be the very
 # files the catalog pins - signing after the catalog was generated fails here.
-# -Key content (default): content search; -Key ai: the AI pack.
+# Optionally verify the channel and compiled host pins, then stage only the
+# checked assets and their manifest (never a sibling DLL or stale build files).
 param(
     [Parameter(Mandatory = $true)]
     [string]$PackDir,
     [string]$BuildDir,
-    [ValidateSet('content', 'ai', 'dialog')]
-    [string]$Key = 'content'
+    [ValidateSet('content', 'ai', 'dialog', 'git')]
+    [string]$Key = 'content',
+    [ValidateSet('windows', 'win81')]
+    [string]$ExpectedChannel,
+    [string]$HostPath,
+    [string]$StageDir
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot/release_payload.ps1"
 $version = (Get-Content -LiteralPath (Join-Path $repo 'version.txt') -TotalCount 1).Trim()
-$label = if ($Key -eq 'dialog') { 'Dialog pack' } elseif ($Key -eq 'ai') { 'AI pack' } else { 'Content pack' }
-$executables = if ($Key -eq 'dialog') { $PulseDialogPackExecutables } elseif ($Key -eq 'ai') { $PulseAiPackExecutables } else { $PulseContentPackExecutables }
+$label, $executables = switch ($Key) {
+    'dialog'  { 'Dialog pack', $PulseDialogPackExecutables }
+    'ai'      { 'AI pack', $PulseAiPackExecutables }
+    'git'     { 'Git pack', $PulseGitPackExecutables }
+    'content' { 'Content pack', $PulseContentPackExecutables }
+}
 $manifestPath = Join-Path $PackDir "$Key-pack-assets.json"
 if (-not (Test-Path -LiteralPath $manifestPath)) { throw "Missing $label manifest: $manifestPath" }
 $pack = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ($pack.key -ne $Key) { throw "Unexpected $label key: $($pack.key)" }
+if ($ExpectedChannel -and $pack.channel -cne $ExpectedChannel) { throw "$label is for $($pack.channel), expected $ExpectedChannel" }
+if ($Key -eq 'git' -and $pack.channel -cnotin @('windows', 'win81')) { throw "Unexpected Git pack channel: $($pack.channel)" }
 if ($pack.version -ne $version) { throw "$label is version $($pack.version), expected $version" }
 if ($pack.base_url -ne "https://github.com/jimmgreen/pulse/releases/download/v$version/") {
     throw "$label points at another release: $($pack.base_url)"
@@ -56,6 +67,11 @@ function Get-PeMachine([string]$path) {
     $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).ProviderPath)
     $pe = [BitConverter]::ToInt32($bytes, 0x3C)
     if ($pe -lt 0 -or $pe + 6 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550) { return 0 }
+    # The Git runner must be a DLL, not an executable copied into the DLL slot.
+    if ($Key -eq 'git' -and ($pe + 24 -gt $bytes.Length -or
+            -not ([BitConverter]::ToUInt16($bytes, $pe + 22) -band 0x2000))) {
+        throw "Git pack member is not a DLL: $path"
+    }
     [BitConverter]::ToUInt16($bytes, $pe + 4)
 }
 
@@ -73,12 +89,32 @@ foreach ($file in $pack.files) {
         if ((Get-Item -LiteralPath $binary).Length -ne [int64]$file.size -or (Get-Sha256 $binary) -ne $file.sha256) {
             throw "$($file.name) changed after its catalog was generated; rebuild the pulse target"
         }
-        if ($Key -eq 'dialog') {
+        if ($Key -in @('dialog', 'git')) {
             $machine = Get-PeMachine $binary
             $want = if ($x86Names -contains $file.name) { 0x14c } else { 0x8664 }
             if ($machine -ne $want) { throw ("{0} is machine 0x{1:x}, expected 0x{2:x}" -f $file.name, $machine, $want) }
         }
     }
+}
+if ($HostPath) {
+    # A matching DLL and JSON are not enough if the installer reuses an older
+    # pulse.exe. Its compiled PackRelease stores the URL and pins as wchar_t*.
+    $hostFile = (Resolve-Path -LiteralPath $HostPath).ProviderPath
+    $hostText = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($hostFile))
+    foreach ($file in $pack.files) {
+        foreach ($pin in @($pack.base_url, $file.asset, $file.sha256, $file.packed_sha256)) {
+            if (-not $pin -or -not $hostText.Contains($pin)) {
+                throw "$label does not match the compiled catalog in $HostPath; rebuild the pulse target"
+            }
+        }
+    }
+}
+if ($StageDir) {
+    New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+    foreach ($file in $pack.files) {
+        Copy-Item -LiteralPath (Join-Path $PackDir $file.asset) -Destination $StageDir -Force
+    }
+    Copy-Item -LiteralPath $manifestPath -Destination $StageDir -Force
 }
 $bytes = ($pack.files | Measure-Object -Property packed_size -Sum).Sum
 Write-Output "$label check passed: $($pack.channel) $version, $($pack.files.Count) files, $bytes download bytes."

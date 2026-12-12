@@ -5,6 +5,7 @@
 #include "git_changes.h"
 #include "git_conflict.h"
 #include "git_history.h"
+#include "git_pack.h"
 #include "git_row_lookup.h"
 #include "git_status.h"
 #include "git_terms.h"
@@ -34,6 +35,8 @@ enum class GitJobKind {
 };
 
 struct GitJob {
+    uint64_t pack_generation = 0;
+    std::shared_ptr<void> pack_lease;
     GitJobKind kind = GitJobKind::Status;
     std::wstring root;
     std::wstring arg1;
@@ -47,6 +50,21 @@ struct GitJob {
     uint64_t summary_rev = 0;
     ULONGLONG ms = 0;
 };
+
+// Created and consumed on the UI thread. A job may issue several Git commands
+// or recycle untracked files without invoking git.exe. Pin the verified pack
+// for that whole operation, not just for each individual child process.
+uint64_t pack_generation = 0;
+
+std::unique_ptr<GitJob> NewGitJob(GitJobKind kind, const std::wstring& root) {
+    if (root.empty()) return {};
+    auto job = std::make_unique<GitJob>();
+    if (app::LocateGitPackLibrary(&job->pack_lease).empty() || !job->pack_lease) return {};
+    job->pack_generation = pack_generation;
+    job->kind = kind;
+    job->root = root;
+    return job;
+}
 
 // Per repository, UI thread only.
 struct GitRootState {
@@ -128,6 +146,7 @@ bool ExtractRelativeGitPath(const std::wstring& repo_root, const std::wstring& i
 }
 
 void Post(HWND hwnd, std::unique_ptr<GitJob> job) {
+    job->pack_lease.reset(); // A closing window must not pin a completed operation.
     if (hwnd && PostMessageW(hwnd, WM_GIT_RESULT, 0, reinterpret_cast<LPARAM>(job.get()))) job.release();
 }
 
@@ -137,11 +156,10 @@ void RequestStatus(AppState& s, const std::wstring& root) {
         state.status_again = true;
         return;
     }
+    auto pending = NewGitJob(GitJobKind::Status, root);
+    if (!pending) return;
     state.status_running = true;
-    std::thread([hwnd = s.hwnd, root] {
-        auto job = std::make_unique<GitJob>();
-        job->kind = GitJobKind::Status;
-        job->root = root;
+    std::thread([hwnd = s.hwnd, root, job = std::move(pending)]() mutable {
         const ULONGLONG start = GetTickCount64();
         // --no-optional-locks: never rewrite .git/index, which would wake the
         // folder watcher and ask again forever.
@@ -174,6 +192,8 @@ bool BeginBusyOp(AppState& s, GitRootState& state, GitJobKind kind) {
 }
 
 void StartRemoteOp(AppState& s, GitJobKind kind, const std::wstring& root) {
+    auto pending = NewGitJob(kind, root);
+    if (!pending) return;
     GitRootState& state = RootState(root);
     if (!BeginBusyOp(s, state, kind)) return;
     const auto status = app::GitStatusFor(root);
@@ -185,10 +205,7 @@ void StartRemoteOp(AppState& s, GitJobKind kind, const std::wstring& root) {
     s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Merge,
         l10n::Get(snack_title),
         status ? app::GitBranchLabel(*status) : std::wstring(), {}, {}, 120000);
-    std::thread([hwnd = s.hwnd, root, kind, set_upstream, branch] {
-        auto job = std::make_unique<GitJob>();
-        job->kind = kind;
-        job->root = root;
+    std::thread([hwnd = s.hwnd, root, kind, set_upstream, branch, job = std::move(pending)]() mutable {
         const ULONGLONG start = GetTickCount64();
         switch (kind) {
         case GitJobKind::Pull:
@@ -213,12 +230,11 @@ void StartRemoteOp(AppState& s, GitJobKind kind, const std::wstring& root) {
 
 void StartBranchOrStashOp(AppState& s, GitJobKind kind, const std::wstring& root,
                           const std::wstring& arg1, const std::wstring& arg2, bool flag1) {
+    auto pending = NewGitJob(kind, root);
+    if (!pending) return;
     GitRootState& state = RootState(root);
     if (!BeginBusyOp(s, state, kind)) return;
-    std::thread([hwnd = s.hwnd, root, kind, arg1, arg2, flag1] {
-        auto job = std::make_unique<GitJob>();
-        job->kind = kind;
-        job->root = root;
+    std::thread([hwnd = s.hwnd, root, kind, arg1, arg2, flag1, job = std::move(pending)]() mutable {
         job->arg1 = arg1;
         job->arg2 = arg2;
         const ULONGLONG start = GetTickCount64();
@@ -309,7 +325,7 @@ std::vector<ui::FluentMenuItem> GitRows(const AppState& s, const std::wstring& r
 }
 
 void OpenBranchPopup(AppState& s, const std::wstring& root, POINT screen_pt, bool open_above) {
-    if (root.empty()) return;
+    if (root.empty() || !app::GitPackReady()) return;
     if (!s.gitBranchPopup) {
         s.gitBranchPopup = std::make_unique<ui::GitBranchPopup>();
     }
@@ -378,13 +394,47 @@ void OpenBranchPopup(AppState& s, const std::wstring& root, POINT screen_pt, boo
 
 }  // namespace
 
+std::wstring GitPackInstallHint() {
+    return std::wstring(l10n::Get(Sid::StoreTitle).c_str()) + L" \u203A " +
+           l10n::Get(Sid::StoreTabDiscover).c_str() + L" \u203A Git \u00B7 " + l10n::Get(Sid::GitScTitle).c_str();
+}
+
+void RefreshGitPackUi(AppState& s) {
+    ++pack_generation;
+    Roots().clear();
+    SummaryCache().clear();
+    InFlightSummaries().clear();
+    app::ClearGitStatusCache();
+    s.gitRoots.clear();
+    const bool ready = app::GitPackReady();
+    std::unordered_set<std::wstring> refresh;
+    app::ForEachWindowSharingCore(s, [&](AppState& window) {
+        if (!ready) {
+            if (window.gitBranchPopup) window.gitBranchPopup->Hide();
+            if (window.gitWindow && window.gitWindow->visible()) window.gitWindow->Close();
+        }
+        ForEachPane(window, [&](app::Pane& pane) {
+            auto& tab = pane.view;
+            tab.git_root.clear();
+            const auto& path = tab.current_path;
+            if (ready && !path.empty() && !fs::IsVirtualPath(path) && !fs::IsUncPath(path))
+                refresh.insert(path);
+        });
+        if (window.hwnd) InvalidateRect(window.hwnd, nullptr, FALSE);
+    });
+    // Reuse queued listing generations. A listing started before installation
+    // cannot later erase a newer result. Each physical path is queued once.
+    for (const auto& path : refresh) RefreshPath(s, path);
+}
+
 void FillGitPane(AppState& s, const app::Tab& tab, ui::PaneViewModel& pane) {
     pane.git_marks.reset();
     pane.git_mark_lookup = {};
     pane.git_dir_count_lookup = {};
     pane.git_column = false;
     pane.git_plain_terms = s.appPrefs.git_plain_terms;
-    if (tab.git_root.empty() || tab.current_path.empty() || fs::IsVirtualPath(tab.current_path)) return;
+    if (tab.git_root.empty() || tab.current_path.empty() || fs::IsVirtualPath(tab.current_path) ||
+        !app::GitPackReady()) return;
     const std::wstring& root = tab.git_root;
     GitRootState& state = RootState(root);
     // Ask again when the listing changed or the answer is old; slow repos wait longer.
@@ -405,7 +455,7 @@ void FillGitPane(AppState& s, const app::Tab& tab, ui::PaneViewModel& pane) {
 }
 
 std::wstring GitRowStateText(const AppState& s, const app::Tab& tab, const std::wstring& path, bool is_dir) {
-    if (tab.git_root.empty() || path.empty()) return {};
+    if (tab.git_root.empty() || path.empty() || !app::GitPackReady()) return {};
     const auto status = app::GitStatusFor(tab.git_root);
     if (!status || status->changed == 0) return {};
     std::wstring rel_lower, rel_slash;
@@ -418,7 +468,7 @@ std::wstring GitRowStateText(const AppState& s, const app::Tab& tab, const std::
 }
 
 void AppendGitStatusText(const AppState& s, const app::Tab& tab, std::wstring& text) {
-    if (tab.git_root.empty()) return;
+    if (tab.git_root.empty() || !app::GitPackReady()) return;
     const auto status = app::GitStatusFor(tab.git_root);
     if (!status) return;
     if (!text.empty()) text += L"  \u00B7  ";
@@ -433,7 +483,7 @@ void AppendGitStatusText(const AppState& s, const app::Tab& tab, std::wstring& t
 }
 
 void AppendGitMenu(const AppState& s, const app::Tab& tab, std::vector<ui::FluentMenuItem>& items) {
-    if (tab.git_root.empty()) return;
+    if (tab.git_root.empty() || !app::GitPackReady()) return;
     ui::FluentMenuItem git;
     git.text = l10n::Get(Sid::Git);
     git.glyph = L"\xF003";
@@ -457,7 +507,7 @@ bool HandleGitCommand(AppState& s, int command, const std::wstring& root) {
         command != kCmdGitBranches && command != kCmdGitHistory) {
         return false;
     }
-    if (root.empty()) return true;
+    if (root.empty() || !app::GitPackReady()) return true;
     if (command == kCmdGitSourceControl) {
         OpenGitSourceControl(s, root);
         return true;
@@ -493,7 +543,7 @@ void OpenGitSourceControl(AppState& s, const std::wstring& root) {
 
 void OpenGitSourceControlTab(AppState& s, const std::wstring& root, int tab_index,
                              const std::wstring& focus_full_or_rel_path) {
-    if (root.empty()) return;
+    if (root.empty() || !app::GitPackReady()) return;
     if (!s.gitWindow) {
         s.gitWindow = std::make_unique<ui::GitWindow>();
         s.gitWindow->SetOnChanged([&s](const std::wstring& changed) {
@@ -531,7 +581,8 @@ void OpenGitSourceControlTab(AppState& s, const std::wstring& root, int tab_inde
 
 bool ShowGitProjectMenu(AppState& s, const std::wstring& path, POINT screen_pt) {
     app::Tab* tab = ActiveTab(s);
-    if (!tab || tab->git_root.empty() || path.empty() || _wcsicmp(path.c_str(), tab->git_root.c_str()) != 0)
+    if (!tab || tab->git_root.empty() || path.empty() || _wcsicmp(path.c_str(), tab->git_root.c_str()) != 0 ||
+        !app::GitPackReady())
         return false;
     if (s.places.IsStarred(path) || s.places.IsQuickAccessPinned(path)) return false;  // their own menus
     if (!EnsureMenu(s)) return true;
@@ -545,7 +596,7 @@ bool ShowGitProjectMenu(AppState& s, const std::wstring& path, POINT screen_pt) 
 }
 
 void FillGitDetails(AppState& s, const app::Tab& tab, ui::DetailsPanelView& dv) {
-    if (tab.git_root.empty() || dv.path.empty()) return;
+    if (tab.git_root.empty() || dv.path.empty() || !app::GitPackReady()) return;
     const auto status = app::GitStatusFor(tab.git_root);
     if (!status) return;
     std::wstring rel_lower, rel_slash;
@@ -595,15 +646,14 @@ void FillGitDetails(AppState& s, const app::Tab& tab, ui::DetailsPanelView& dv) 
 
     auto& in_flight = InFlightSummaries();
     if (in_flight.contains(key)) return;
+    auto pending = NewGitJob(GitJobKind::FileSummary, tab.git_root);
+    if (!pending) return;
     if (cache.size() > 64) cache.clear();
     in_flight.insert(key);
 
     const std::wstring root = tab.git_root;
     const HWND hwnd = s.hwnd;
-    std::thread([hwnd, root, rel_slash, rev] {
-        auto job = std::make_unique<GitJob>();
-        job->kind = GitJobKind::FileSummary;
-        job->root = root;
+    std::thread([hwnd, root, rel_slash, rev, job = std::move(pending)]() mutable {
         job->arg1 = rel_slash;
         job->summary_rev = rev;
         job->summary = app::GitReadFileSummary(root, rel_slash);
@@ -613,6 +663,7 @@ void FillGitDetails(AppState& s, const app::Tab& tab, ui::DetailsPanelView& dv) 
 }
 
 void GitDetailsToggleStage(AppState& s, const std::wstring& root, const std::wstring& item_full_path) {
+    if (!app::GitPackReady()) return;
     std::wstring rel_lower, rel_slash;
     if (!ExtractRelativeGitPath(root, item_full_path, rel_lower, rel_slash)) return;
     const std::wstring key = SummaryKey(root, rel_slash);
@@ -628,6 +679,7 @@ void GitDetailsToggleStage(AppState& s, const std::wstring& root, const std::wst
 }
 
 void GitDetailsDiscard(AppState& s, const std::wstring& root, const std::wstring& item_full_path) {
+    if (!app::GitPackReady()) return;
     std::wstring rel_lower, rel_slash;
     if (!ExtractRelativeGitPath(root, item_full_path, rel_lower, rel_slash)) return;
     const std::wstring key = SummaryKey(root, rel_slash);
@@ -658,6 +710,7 @@ void GitDetailsDiscard(AppState& s, const std::wstring& root, const std::wstring
 }
 
 void GitDetailsRestoreCommit(AppState& s, const std::wstring& root, const std::wstring& item_full_path, int history_index) {
+    if (!app::GitPackReady()) return;
     std::wstring rel_lower, rel_slash;
     if (!ExtractRelativeGitPath(root, item_full_path, rel_lower, rel_slash)) return;
     const std::wstring key = SummaryKey(root, rel_slash);
@@ -666,7 +719,8 @@ void GitDetailsRestoreCommit(AppState& s, const std::wstring& root, const std::w
         history_index >= static_cast<int>(it->second.summary.history.size())) {
         return;
     }
-    const auto& entry = it->second.summary.history[static_cast<size_t>(history_index)];
+    // Confirmation pumps messages; pack removal or a status refresh can clear the cache.
+    const auto entry = it->second.summary.history[static_cast<size_t>(history_index)];
     const bool plain = s.appPrefs.git_plain_terms;
     const size_t slash = rel_slash.find_last_of(L'/');
     const std::wstring name = slash == std::wstring::npos ? rel_slash : rel_slash.substr(slash + 1);
@@ -691,7 +745,7 @@ void ShowGitStatusMenu(AppState& s, POINT screen_pt) {
 }
 
 void AppendGitToolbarPins(AppState& s, const app::Tab& tab, std::vector<ui::SelectionChipAction>& pins, size_t cap) {
-    if (tab.git_root.empty()) return;
+    if (tab.git_root.empty() || !app::GitPackReady()) return;
     const auto status = app::GitStatusFor(tab.git_root);
     const bool idle = RootState(tab.git_root).op == GitJobKind::Status;
     const bool plain = s.appPrefs.git_plain_terms;
@@ -736,7 +790,7 @@ void AppendGitToolbarPins(AppState& s, const app::Tab& tab, std::vector<ui::Sele
 
 void ReceiveGitResult(AppState& s, LPARAM lparam) {
     std::unique_ptr<GitJob> job(reinterpret_cast<GitJob*>(lparam));
-    if (!job) return;
+    if (!job || job->pack_generation != pack_generation || !app::GitPackReady()) return;
     GitRootState& state = RootState(job->root);
 
     if (job->kind == GitJobKind::FileSummary) {

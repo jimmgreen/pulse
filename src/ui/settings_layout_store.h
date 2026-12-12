@@ -122,7 +122,7 @@ inline PackCard Pack(const WindowViewModel& vm, int pack) {
             c.button = l10n::Get(I::StorePackInstall); c.action = PackAction::ContentInstall; c.action_enabled = true;
         } else c.state = l10n::Get(I::NotPublished);
         break;
-    default:
+    case 4:
         c.name = pack_text::AiTitle(); c.summary = pack_text::AiDesc(); c.meta = pack_text::AiMeta();
         c.color = 0x8D63C2; c.icon = StoreIcon::Sparkle; c.chip = 4;
         c.installed = pack_text::AiUsable(vm);
@@ -138,10 +138,39 @@ inline PackCard Pack(const WindowViewModel& vm, int pack) {
             c.action = PackAction::AiInstall; c.action_enabled = true;
         } else c.state = l10n::Get(I::NotPublished);
         break;
+    case 5: {
+        using State = GitPackView::State;
+        const auto& git = vm.settings_store_view.git_pack;
+        c.name = L"Git " + l10n::Get(I::GitScTitle);
+        c.summary = l10n::Get(I::GitViewChangesGit) + L" · " + l10n::Get(I::GitScCommit) + L" · " +
+                    l10n::Get(I::GitBranchMenuTipGit) + L" · " + l10n::Get(I::AdvSearchExclude) + L" Git for Windows";
+        c.color = 0xCA563B; c.icon = StoreIcon::Cube; c.chip = 0; // All: Git isn't an archive/preview tool.
+        if (git.progress >= 0) {
+            c.state = pack_text::Downloading(git.progress); c.progress = git.progress;
+            c.button = l10n::Get(I::Cancel); c.action = static_cast<PackAction>(GitPackView::kCancel); c.action_enabled = true;
+            break;
+        }
+        if (git.state == State::Ready || git.state == State::Outdated || git.state == State::Damaged) {
+            c.secondary = l10n::Get(I::StoreUninstall);
+            c.secondary_action = static_cast<PackAction>(GitPackView::kRemove);
+        }
+        if (git.state == State::Ready || git.state == State::Bundled) {
+            c.installed = true;
+            c.state = git.state == State::Ready ? installed_text(git.version) : l10n::Get(I::ContentPackBundled);
+        } else if (git.state == State::Unavailable) {
+            c.state = l10n::Get(I::NotPublished);
+        } else {
+            c.meta = git.download_size;
+            c.button = l10n::Get(git.state == State::Outdated ? I::StoreUpdateItem :
+                                 git.state == State::Damaged ? I::StorePackRepair : I::StorePackInstall);
+            c.action = static_cast<PackAction>(GitPackView::kInstall); c.action_enabled = true;
+        }
+        break;
+    }
     }
     return c;
 }
-inline constexpr int kPackCount = 5;
+inline constexpr int kPackCount = 6;
 
 inline std::wstring Fill(std::wstring text, std::wstring_view key, std::wstring_view value) {
     const auto at = text.find(key);
@@ -697,7 +726,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
     // one baseline: content from the top, status and actions from the bottom.
     struct CardFit { float name_h, sum_h, status_h, head; bool stacked; float h; };
     auto fit_card = [&](std::wstring_view name, std::wstring_view summary, std::wstring_view status,
-                        std::wstring_view button, bool settings) {
+                        std::wstring_view button, std::wstring_view secondary) {
         const float pad = 16*s, tile = 44*s;
         const float tw = w - 2*pad;
         CardFit f{};
@@ -706,15 +735,15 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         f.sum_h = (std::min)(height(summary, tw), summary_limit);
         f.status_h = status.empty() ? 0.0f : height(status, tw) + 8*s;
         f.head = (std::max)(tile, f.name_h + 2*s + 20*s*font);
-        f.stacked = settings && !button.empty() && width(button)+width(l10n::Get(I::Settings))+8*s > tw;
+        f.stacked = !secondary.empty() && !button.empty() && width(button)+width(secondary)+8*s > tw;
         f.h = pad + f.head + 12*s + f.sum_h + 10*s + f.status_h + bh + pad + (f.stacked ? bh+8*s : 0);
         return f;
     };
     auto card = [&](SettingsLayout::StoreCard& c, std::wstring_view name, std::wstring_view publisher, std::wstring_view summary,
-                    std::wstring_view status, std::wstring_view button, bool settings, float section_h) {
+                    std::wstring_view status, std::wstring_view button, std::wstring_view secondary, float section_h) {
         const float pad = 16*s, tile = 44*s;
         const float tw = w - 2*pad;
-        const CardFit f = fit_card(name, summary, status, button, settings);
+        const CardFit f = fit_card(name, summary, status, button, secondary);
         const auto r = place((std::max)(f.h, section_h));
         const float tl = r.left + pad, tr = r.right - pad;
         c.bounds = r;
@@ -734,11 +763,12 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
             c.button = D2D1::RectF(actions - bw, cy, actions, cy + bh);
             actions = c.button.left - 8*s;
         }
-        if (settings) {
-            const float sw = (std::min)(tw, width(l10n::Get(I::Settings)));
-            if (f.stacked) { cy+=bh+8*s; actions=tr; }
-            c.settings = D2D1::RectF(actions - sw, cy, actions, cy + bh);
-            actions = c.settings.left - 8*s;
+        if (!secondary.empty()) {
+            const float sw = (std::min)(tw, width(secondary));
+            const float edge = f.stacked ? tr : actions;
+            if (f.stacked) cy += bh + 8*s;
+            c.settings = D2D1::RectF(edge - sw, cy, edge, cy + bh);
+            if (!f.stacked) actions = c.settings.left - 8*s;
         }
         c.version.right = (std::max)(c.version.left, actions - 4*s);
     };
@@ -774,7 +804,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
     for (int p = 0; p < store_view::kPackCount; ++p) {
         const auto info = store_view::Pack(vm, p);
         if (!store_view::Shown(view, info.chip, info.name, info.summary)) continue;
-        official_h = (std::max)(official_h, fit_card(info.name, info.summary, L"", info.button, false).h);
+        official_h = (std::max)(official_h, fit_card(info.name, info.summary, L"", info.button, info.secondary).h);
     }
     for (size_t i = 0; i < view.items.size(); ++i) {
         const auto& item = view.items[i];
@@ -789,17 +819,11 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         if (!store_view::Shown(view, info.chip, info.name, info.summary)) continue;
         if (!official_any) { section(true); official_any = true; }
         SettingsLayout::StoreCard c;
-        card(c, info.name, L"", info.summary, info.progress >= 0 ? std::wstring{} : std::wstring{}, info.button, false, official_h);
+        card(c, info.name, L"", info.summary, L"", info.button, info.secondary, official_h);
         SettingsLayout::StorePack pack;
         pack.pack = p; pack.bounds = c.bounds; pack.icon = c.icon; pack.name = c.name; pack.publisher = c.publisher;
         pack.summary = c.summary; pack.meta = c.version; pack.button = c.button;
-        if (!info.secondary.empty()) {
-            const float sw = width(info.secondary);
-            const float right_edge = store_view::Has(pack.button) ? pack.button.left - 8*s : c.version.right + 4*s;
-            const float edge = store_view::Has(pack.button) ? right_edge : c.bounds.right - 16*s;
-            pack.secondary = D2D1::RectF(edge - sw, c.version.top, edge, c.version.bottom);
-            pack.meta.right = (std::max)(pack.meta.left, pack.secondary.left - 8*s);
-        }
+        pack.secondary = c.settings;
         if (!info.state.empty()) { pack.state = pack.meta; pack.meta = {}; }
         if (info.progress >= 0 && store_view::Has(pack.state)) {
             pack.progress = D2D1::RectF(pack.state.left,pack.state.bottom-3*s,pack.state.right,pack.state.bottom);

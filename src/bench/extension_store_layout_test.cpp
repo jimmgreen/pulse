@@ -419,7 +419,48 @@ int main(int argc, char** argv) {
             }
             {
                 vm.settings_store_view={}; vm.settings_store_view.state=S::Online;
-                Check(layout().store_packs.size()==5,"unfiltered browse contains all five real official pack models");
+                Check(layout().store_packs.size()==6,"unfiltered browse contains all six real official pack models");
+                {
+                    using G = GitPackView;
+                    using GS = G::State;
+                    using Sid = l10n::StringId;
+                    auto& git = vm.settings_store_view.git_pack;
+                    vm.settings_store_view.search = L"gIt";
+                    git.version = L"1.0.63";
+                    git.download_size = L"123 KB";
+                    for (const auto state : {GS::Missing, GS::Outdated, GS::Damaged, GS::Ready, GS::Bundled, GS::Unavailable}) {
+                        git.state = state;
+                        const auto page = layout();
+                        const bool one = page.store_packs.size() == 1 && page.store_packs.front().pack == 5;
+                        Check(one, "case-insensitive Git search isolates the Git pack");
+                        if (!one) continue;
+                        const auto& tile = page.store_packs.front();
+                        const auto data = store_view::Pack(vm, tile.pack);
+                        const bool installable = state == GS::Missing || state == GS::Outdated || state == GS::Damaged;
+                        const bool removable = state == GS::Ready || state == GS::Outdated || state == GS::Damaged;
+                        Check(data.summary.find(L"Git for Windows") != std::wstring::npos &&
+                              data.installed == (state == GS::Ready || state == GS::Bundled),
+                              "Git card distinguishes the Windows dependency, installed and unavailable states");
+                        Check(installable ? Has(tile.button) && Hit(page, vm, tile.button) == G::kInstall &&
+                              data.button == l10n::Get(state == GS::Outdated ? Sid::StoreUpdateItem :
+                                                       state == GS::Damaged ? Sid::StorePackRepair : Sid::StorePackInstall)
+                                         : !Has(tile.button), "Git install, update and repair target the pack only");
+                        Check(removable ? Has(tile.secondary) && Hit(page, vm, tile.secondary) == G::kRemove
+                                        : !Has(tile.secondary), "only a locally installed Git pack can be removed");
+                        Check(Apart(tile.secondary, tile.button) && Apart(tile.state, tile.secondary) &&
+                              Apart(tile.meta, tile.secondary) && Inside(tile.secondary, tile.bounds) &&
+                              Inside(tile.button, tile.bounds), "Git footer fits without overlapping the actions");
+                    }
+                    git.state = GS::Outdated;
+                    git.progress = .42f;
+                    const auto active = layout();
+                    Check(active.store_packs.size() == 1 && Has(active.store_packs[0].progress) &&
+                          Apart(active.store_packs[0].state, active.store_packs[0].progress) &&
+                          !Has(active.store_packs[0].secondary) && Hit(active, vm, active.store_packs[0].button) == G::kCancel,
+                          "updating Git has one cancel action, no uninstall, and a distinct progress track");
+                    git = {};
+                    vm.settings_store_view.search.clear();
+                }
                 vm.settings_pack_images_installed=true;
                 vm.settings_pack_images_version=L"2026.11-long-installed-version";
                 const auto installed_packs=layout();

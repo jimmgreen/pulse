@@ -36,7 +36,7 @@ function Invoke-Sign([string[]]$names) {
         if ($LASTEXITCODE -ne 0) { throw "Code signing failed: $path" }
     }
 }
-# The enhancement packs (content search, AI) go first: pulse.exe compiles in the
+# The enhancement packs go first: pulse.exe compiles in the
 # SHA-256 of the signed pack files, so the catalogs and LZMS assets are
 # regenerated from them and pulse.exe is rebuilt before it is signed itself.
 Invoke-Sign $PulsePackExecutables
@@ -48,6 +48,9 @@ $aiPack = Join-Path $buildPath "ai-pack"
 & "$PSScriptRoot/check_content_pack.ps1" -Key ai -PackDir $aiPack -BuildDir $buildPath
 $dialogPack = Join-Path $buildPath "dialog-pack"
 & "$PSScriptRoot/check_content_pack.ps1" -Key dialog -PackDir $dialogPack -BuildDir $buildPath
+$gitDist = Join-Path $repo "dist\git-pack-windows"
+& "$PSScriptRoot/check_content_pack.ps1" -Key git -PackDir (Join-Path $buildPath "git-pack") -BuildDir $buildPath `
+    -HostPath (Join-Path $buildPath "pulse.exe") -ExpectedChannel windows -StageDir $gitDist
 Invoke-Sign $PulseReleaseExecutables
 $binaries = $PulseSignedExecutables
 $contentDist = Join-Path $repo "dist\content-pack-windows"
@@ -79,6 +82,7 @@ $buildId = (Get-Content -LiteralPath (Join-Path $buildPath "pulse_build_id.txt")
 $hashArtifacts = @($installer, $manifest)
 foreach ($name in $binaries) { $hashArtifacts += Join-Path $buildPath $name }
 $hashArtifacts += @(Get-ChildItem -LiteralPath $contentDist, $aiDist, $dialogDist -Filter "*.lzms" | ForEach-Object { $_.FullName })
+foreach ($name in $PulseGitPackExecutables) { $hashArtifacts += Join-Path $gitDist "git-windows-$name.lzms" }
 $hashes = foreach ($path in $hashArtifacts) {
     $item = Get-Item -LiteralPath $path
     [ordered]@{

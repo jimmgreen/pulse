@@ -1,5 +1,6 @@
 #include "git_window.h"
 
+#include "../app/git_pack.h"
 #include "../app/git_terms.h"
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
@@ -502,13 +503,19 @@ bool GitWindow::StartOp(OpRequest request) {
         else queued_op_ = std::make_unique<OpRequest>(std::move(request));
         return false;
     }
+    // Pin the verified pack for the full operation, not just individual git
+    // processes. Conflict resolution and recycling untracked paths also write
+    // files directly. A queued request must reacquire its lease at dispatch.
+    std::shared_ptr<void> pack_lease;
+    if (app::LocateGitPackLibrary(&pack_lease).empty() || !pack_lease) return false;
     JoinOp();
     op_busy_ = true;
     const uint64_t generation = ++op_generation_;
     const HWND target = hwnd_;
     const std::wstring root = root_;
     const bool need_identity = identity_.name.empty();
-    op_thread_ = std::thread([this, target, generation, root, need_identity, request = std::move(request)]() {
+    op_thread_ = std::thread([this, target, generation, root, need_identity, request = std::move(request),
+                              pack_lease = std::move(pack_lease)]() {
         auto res = std::make_unique<OpResult>();
         res->generation = generation;
         res->kind = request.kind;

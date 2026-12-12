@@ -15,6 +15,7 @@
 #include "../cloud_roots.h"
 #include "../drive_verbs.h"
 #include "../git_ui.h"
+#include "../git_pack.h"
 #include "../app_messages.h"
 #include "../ai_assistant.h"
 #include "../ai_assistant_chat.h"
@@ -569,6 +570,11 @@ constexpr const wchar_t* kNoKey = nullptr;
 // ---- P4b: Git, cloud files, drives, the toolbar's apps -----------------------
 
 void FillGit(AppState& s, ActionView& v) {
+    if (!GitPackReady()) {
+        v.enabled = false;
+        v.why = GitPackInstallHint();
+        return;
+    }
     const Tab* tab = ActiveTab(s);
     if (!tab || tab->git_root.empty()) Off(v, I::AiGitNotRepo);
 }

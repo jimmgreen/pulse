@@ -79,6 +79,7 @@
 #include "search_refresh_log.h"
 #include "link_resolve.h"
 #include "content_pack_ui.h"
+#include "git_pack.h"
 #include "content_size_notice.h"
 #include "startup_location.h"
 #include "last_tab_close.h"
@@ -1653,7 +1654,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.search_retaining_results = false;
     tab.current_path = normalized;
     tab.group_by = FolderGroupFor(s, normalized);
-    if (const auto git = s.gitRoots.find(normalized); git != s.gitRoots.end())
+    if (const auto git = s.gitRoots.find(normalized); git != s.gitRoots.end() && app::GitPackReady())
         tab.git_root = git->second;
     else
         tab.git_root.clear();
@@ -1874,7 +1875,10 @@ static ListingRefresh ApplyWorkerResultData(AppCore& core, const app::WorkResult
         refresh.evidence = (arm_missed ? 1u : 0u) | (dirty ? 2u : 0u);
         core.store.Update(res.path, res.generation, res.snapshot, res.identity, res.listed_at);
     }
-    if (!fs::IsVirtualPath(res.path)) core.gitRoots[res.path] = res.git_root;
+    // A listing can outlive the optional pack. Never resurrect a removed
+    // project row, or keep an empty entry for every folder ever visited.
+    if (!res.git_root.empty() && app::GitPackReady()) core.gitRoots[res.path] = res.git_root;
+    else core.gitRoots.erase(res.path);
     return refresh;
 }
 
@@ -2097,7 +2101,8 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             const int loaded_group = tab->EffectiveGroup();
             if (std::exchange(tab->auto_view_pending, false) && res.snapshot)
                 ApplyPictureFolderView(s, *tab, *res.snapshot);
-            tab->git_root = res.git_root;
+            if (!res.git_root.empty() && app::GitPackReady()) tab->git_root = res.git_root;
+            else tab->git_root.clear();
             tab->loading = false;
             tab->pending_generation = 0;
             tab->applied_generation = res.generation;

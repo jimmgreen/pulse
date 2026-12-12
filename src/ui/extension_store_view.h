@@ -79,6 +79,15 @@ struct InstalledExtensionItem {
     int development_index = -1;
     std::wstring package_version; // the signed manifest's own version (showcase.version); empty if it has none
 };
+// The release-pinned Git pack is managed here, not in the native plug-in registry.
+struct GitPackView {
+    // Reserved immediately after PackAction::StoreBrowseThemes.
+    static constexpr int kInstall = 1006, kCancel = 1007, kRemove = 1008;
+    enum class State { Bundled, Ready, Missing, Outdated, Damaged, Unavailable };
+    State state = State::Unavailable;
+    std::wstring version, download_size;
+    float progress = -1.0f; // -1 idle; otherwise a download shared by all Pulse windows
+};
 struct ExtensionStoreView {
     enum class State { Idle, Loading, Failed, Offline, Online };
     enum class NoticeKind { Information, Success, Warning, Error };
@@ -91,6 +100,7 @@ struct ExtensionStoreView {
     bool busy = false; // Shows StoreCancel; app decides whether cancellation is available.
     bool catalog_refreshing = false; // a background catalog check runs while a catalog is shown
     bool notice_refresh = false;     // the notice carries its own 刷新 (PackAction::StoreNoticeRefresh)
+    GitPackView git_pack;
     std::vector<ExtensionStoreItem> items;
     std::vector<InstalledExtensionItem> installed;
     bool installed_loading = false;

@@ -1,7 +1,6 @@
 #include "git_status.h"
 
 #include <algorithm>
-#include <vector>
 
 namespace pulse::app {
 namespace {
@@ -48,41 +47,6 @@ int ParseCount(std::string_view text) {
         if (n > 1000000) break;
     }
     return n;
-}
-
-std::wstring FindGitExe() {
-    wchar_t found[MAX_PATH]{};
-    if (SearchPathW(nullptr, L"git.exe", nullptr, MAX_PATH, found, nullptr)) return found;
-    const wchar_t* roots[] = { L"ProgramFiles", L"ProgramW6432", L"LOCALAPPDATA" };
-    for (const wchar_t* var : roots) {
-        wchar_t base[MAX_PATH]{};
-        if (!GetEnvironmentVariableW(var, base, MAX_PATH)) continue;
-        std::wstring path = base;
-        path += wcscmp(var, L"LOCALAPPDATA") == 0 ? L"\\Programs\\Git\\cmd\\git.exe" : L"\\Git\\cmd\\git.exe";
-        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return path;
-    }
-    return {};
-}
-
-// The current environment plus the variables that keep git from waiting on a
-// console nobody can see.
-std::vector<wchar_t> GitEnvironment() {
-    std::vector<wchar_t> block;
-    if (wchar_t* env = GetEnvironmentStringsW()) {
-        const wchar_t* p = env;
-        while (*p) {
-            const size_t len = wcslen(p);
-            const std::wstring_view entry(p, len);
-            if (!entry.starts_with(L"GIT_TERMINAL_PROMPT=")) block.insert(block.end(), p, p + len + 1);
-            p += len + 1;
-        }
-        FreeEnvironmentStringsW(env);
-    }
-    const std::wstring_view add = L"GIT_TERMINAL_PROMPT=0";
-    block.insert(block.end(), add.begin(), add.end());
-    block.push_back(L'\0');
-    block.push_back(L'\0');
-    return block;
 }
 
 struct Cache {
@@ -248,72 +212,6 @@ std::wstring GitBadgeText(const GitRepoStatus& st) {
     return label;
 }
 
-GitRunResult RunGit(const std::wstring& cwd, const std::wstring& args, DWORD timeout_ms, bool merge_stderr) {
-    GitRunResult result;
-    static const std::wstring exe = FindGitExe();
-    if (exe.empty()) return result;
-
-    SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
-    HANDLE read_end = nullptr, write_end = nullptr;
-    if (!CreatePipe(&read_end, &write_end, &sa, 0)) return result;
-    SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
-    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
-                             OPEN_EXISTING, 0, nullptr);
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = nul;
-    si.hStdOutput = write_end;
-    si.hStdError = merge_stderr ? write_end : nul;
-    std::wstring command = L"\"" + exe + L"\" " + args;
-    std::vector<wchar_t> env = GitEnvironment();
-    PROCESS_INFORMATION pi{};
-    const BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
-                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env.data(),
-                                   cwd.c_str(), &si, &pi);
-    CloseHandle(write_end);
-    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-    if (!ok) {
-        CloseHandle(read_end);
-        return result;
-    }
-    result.started = true;
-    const ULONGLONG start = GetTickCount64();
-    char buffer[16384];
-    auto drain = [&] {
-        DWORD avail = 0;
-        // A noisy git/helper must yield to the process-exit and timeout checks.
-        // Keep all output, but bound the work performed by each polling pass.
-        constexpr unsigned kMaxReadsPerPass = 16;
-        for (unsigned reads = 0; reads < kMaxReadsPerPass &&
-             PeekNamedPipe(read_end, nullptr, 0, nullptr, &avail, nullptr) && avail; ++reads) {
-            DWORD got = 0;
-            if (!ReadFile(read_end, buffer, (std::min)(avail, static_cast<DWORD>(sizeof(buffer))), &got, nullptr) || !got)
-                return;
-            result.out.append(buffer, got);
-        }
-    };
-    for (;;) {
-        drain();
-        // Credential helpers can inherit the pipe and outlive git: stop at
-        // git's own exit, not at the pipe's end.
-        if (WaitForSingleObject(pi.hProcess, 15) == WAIT_OBJECT_0) {
-            drain();
-            break;
-        }
-        if (GetTickCount64() - start > timeout_ms) {
-            TerminateProcess(pi.hProcess, 1);
-            result.timed_out = true;
-            break;
-        }
-    }
-    GetExitCodeProcess(pi.hProcess, &result.exit_code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    CloseHandle(read_end);
-    return result;
-}
-
 std::shared_ptr<const GitRepoStatus> GitStatusFor(const std::wstring& root) {
     if (root.empty()) return nullptr;
     const auto& map = TheCache().by_root;
@@ -325,6 +223,12 @@ void StoreGitStatus(std::shared_ptr<const GitRepoStatus> status) {
     if (!status) return;
     Cache& cache = TheCache();
     cache.by_root[GitLowerPath(status->root)] = std::move(status);
+    ++cache.revision;
+}
+
+void ClearGitStatusCache() {
+    Cache& cache = TheCache();
+    cache.by_root.clear();
     ++cache.revision;
 }
 

@@ -10,6 +10,8 @@ $PulseContentPackExecutables = @('Pulse.Content.exe', 'Pulse.Document.exe')
 # The AI enhancement pack (the MCP server AI apps connect to), released the same
 # way: the pulse_ai_pack target writes <build>/ai-pack, key "ai".
 $PulseAiPackExecutables = @('Pulse.AI.exe')
+# Git is signed and cataloged, but is never part of the installer/runtime payload.
+$PulseGitPackExecutables = @('Pulse.Git.dll')
 # On-demand dialog takeover pack (excluded from PulseSetup to avoid AV false positives):
 # the pulse_dialog_pack target writes <build>/dialog-pack, key "dialog".
 $PulseDialogPackExecutables = @('PulseDialogStub64.dll', 'PulseDialogCore64.dll', 'PulseDialogBroker.exe',
@@ -19,5 +21,5 @@ $PulseDialogPackExecutables = @('PulseDialogStub64.dll', 'PulseDialogCore64.dll'
 # <build>, so they stay out of the signed/hashed executable lists below.
 $PulseDialogPackX86Executables = @('PulseDialogStub32.dll', 'PulseDialogCore32.dll', 'PulseDialogInject32.exe',
     'pulse_explorer_bridge32.exe')
-$PulsePackExecutables = $PulseContentPackExecutables + $PulseAiPackExecutables + $PulseDialogPackExecutables
+$PulsePackExecutables = $PulseContentPackExecutables + $PulseAiPackExecutables + $PulseGitPackExecutables + $PulseDialogPackExecutables
 $PulseSignedExecutables = @($PulsePackExecutables + $PulseReleaseExecutables | Select-Object -Unique)
