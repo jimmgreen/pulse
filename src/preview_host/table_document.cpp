@@ -1289,6 +1289,7 @@ struct XlsxStreamSession {
 };
 thread_local XlsxStreamSession g_xlsx_stream;
 thread_local OfficePageCache g_xlsx_first_pages;
+thread_local OfficePageCache g_xlsx_chunks{128, 32u << 20};
 
 // Replaying a continuation can call MakeXlsxTable inside the same request.
 // Keep both readers live during replay, but never hold the workbook between
@@ -1631,12 +1632,27 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
                                         AppendEscaped, extras.xlsx_overlay);
         remaining -= extras.xlsx_overlay.size();
     }
-    if (!has_more && !s.sheet.cut && cf_pos != std::string::npos && remaining &&
-        !s.numbers.cells.empty() && GetTickCount64() - started < kXlsxBudgetMs) {
+    // The ZIP reader may already have buffered the end of the sheet.
+    // Resolve self-contained rules now without another read or moving
+    // the stream cursor. Do not accept a partial set of priority rules.
+    if (first_batch && has_more && !s.sheet.cut && remaining && s.sheet.buf.size() <= 128 * 1024 &&
+        s.sheet.buf.find("conditionalFormatting") != std::string::npos &&
+        GetTickCount64() - started < kXlsxBudgetMs) {
+        XmlReader pending(s.sheet.buf);
+        size_t after_rows = std::string::npos;
+        for (auto k = pending.Next(); k != XmlReader::Kind::End; k = pending.Next()) {
+            if (IsCurrentRequestCancelled()) return false;
+            if (k != XmlReader::Kind::Close) continue;
+            if (pending.name() == "sheetData") after_rows = pending.position();
+            if (pending.name() == "worksheet") { cf_pos = after_rows; break; }
+        }
+    }
+    if (!s.sheet.cut && cf_pos != std::string::npos && remaining &&
+        GetTickCount64() - started < kXlsxBudgetMs) {
         XmlReader tail(std::string_view(s.sheet.buf).substr(cf_pos));
         const auto rules = xlsx::ReadRules(tail, s.styles.dxfs,
             [&](const auto& node) { return ResolveXlsxColor(node, s.styles.theme); }, ToUnsigned);
-        extras.xlsx_overlay += xlsx::Evaluate(rules, s.numbers, remaining);
+        extras.xlsx_overlay += xlsx::Evaluate(rules, s.numbers, remaining, s.next_abs_row, s.columns, has_more);
     }
     return true;
 }
@@ -1962,14 +1978,20 @@ bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_
         g_xlsx_stream.Reset();
         return false;
     }
+    const uint64_t key = (static_cast<uint64_t>(sheet_index) << 32) | chunk_index;
+    if (g_xlsx_chunks.Get(path, stamp, key, payload, bytes_read, truncated)) return true;
     if (!g_xlsx_stream.active || g_xlsx_stream.path != path || !(g_xlsx_stream.stamp == stamp) ||
-        g_xlsx_stream.sheet_index != sheet_index || g_xlsx_stream.next_chunk != chunk_index) {
+        g_xlsx_stream.sheet_index != sheet_index || g_xlsx_stream.next_chunk > chunk_index) {
         // Re-open and advance cleanly if session was evicted or host restarted.
         std::wstring ignored;
         uint32_t b = 0;
         if (!MakeXlsxTable(path, ignored, b, sheet_index)) return false;
         if (!g_xlsx_stream.active || g_xlsx_stream.next_chunk > chunk_index ||
             g_xlsx_stream.stamp != stamp) return false;
+    }
+    // Replayed packets do not advance the reader. On a later miss, walk
+    // forward from the last live cursor instead of reopening the workbook.
+    if (g_xlsx_stream.next_chunk < chunk_index) {
         const ULONGLONG started = GetTickCount64();
         while (g_xlsx_stream.active && g_xlsx_stream.next_chunk < chunk_index) {
             std::vector<Row> skip_rows;
@@ -2056,6 +2078,8 @@ bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_
               std::to_wstring(chunk_index) + L"\t" + std::to_wstring(cols) + L"\t" +
               std::to_wstring(written) + L"\t" + (has_more ? L"1" : L"0") + L"\n";
     payload += body;
+    if (!cell_cut && written == rows.size())
+        g_xlsx_chunks.Put(path, stamp, key, payload, bytes_read, has_more);
     return true;
 }
 

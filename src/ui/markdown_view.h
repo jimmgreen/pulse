@@ -75,7 +75,8 @@ public:
     }
     bool IsStreamTruncated() const noexcept { return stream_truncated_; }
     bool NeedsStreamChunk(uint32_t& chunk_index) const noexcept;
-    bool AppendChunkPayload(const std::wstring& payload, uint32_t* prepended_chars = nullptr);
+    bool AppendChunkPayload(const std::wstring& payload, uint32_t* inserted_chars = nullptr,
+                            uint32_t* insertion_offset = nullptr);
     bool HasAppendedChunks() const noexcept { return stream_chunks_applied_; }
     void FailStreamChunk() noexcept { stream_exhausted_ = true; }
     // The contents sidebar and the next-chapter link. Click returns true when
@@ -194,6 +195,7 @@ private:
     bool stream_exhausted_ = false;
     bool stream_chunks_applied_ = false;
     bool received_header_ = false;
+    std::vector<std::pair<uint32_t, size_t>> section_starts_;
     size_t pending_body_anchor_ = 0;
     float previous_body_top_ = 0.f;
     uint32_t next_stream_chunk_ = 1;

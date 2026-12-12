@@ -724,6 +724,10 @@ private:
     bool failed_ = false;
 };
 
+std::wstring SectionAnchor(uint32_t section) {
+    return L"A\tsection\t" + std::to_wstring(section) + L'\n';
+}
+
 class Converter {
 public:
     explicit Converter(const std::wstring& path)
@@ -734,8 +738,10 @@ public:
     bool Open() { return x_.Open(path_, parts_.document); }
     void Pause() noexcept { x_.Pause(); }
 
-    // One complete leaf or table per call. An empty result marks clean EOF.
-    bool Next(std::wstring& block) {
+    // One complete leaf, table or section margin. A numbered header must
+    // be inserted at the already emitted section anchor, not appended here.
+    bool Next(std::wstring& block, uint32_t* header_section = nullptr) {
+        if (header_section) *header_section = 0;
         DocPayload out(kDocxPayloadChars);
         out.str().clear();
         while (!out.blocks()) {
@@ -757,14 +763,35 @@ public:
                 ParseTable();
                 continue;
             }
+            // Paragraph sectPr precedes the paragraph runs in XML. Drain
+            // those runs before closing the section or emitting its footer.
+            if (!section_header_.empty()) {
+                block = std::exchange(section_header_, {});
+                if (need_anchor_) {
+                    block.insert(0, SectionAnchor(section_));
+                    need_anchor_ = false;
+                } else if (header_section) {
+                    *header_section = section_;
+                }
+                return true;
+            }
+            if (end_section_) {
+                end_section_ = false;
+                ++section_;
+                need_anchor_ = true;
+                if (!section_footer_.empty()) {
+                    block = std::exchange(section_footer_, {});
+                    return true;
+                }
+            }
             const auto k = x_.Next();
             if (k == XmlPull::Eof) {
                 if (!saw_document_ || x_.failed() || IsCurrentRequestCancelled()) return false;
                 if (owner_ && !part_closed_) return false;
                 pending_page_ = false;
                 if (next_note_ == note_order_.size()) {
-                    if (footer_id_.empty()) break;
-                    block = ReadMargin(std::exchange(footer_id_, {}), RelationshipKind::Footer);
+                    if (section_footer_.empty()) break;
+                    block = std::exchange(section_footer_, {});
                     return !IsCurrentRequestCancelled();
                 }
                 if (!note_rule_) {
@@ -819,6 +846,10 @@ public:
         // the marker with the next block also prevents a dangling page end
         // when the response size or block count crosses a stream boundary.
         if (out.blocks()) {
+            if (need_anchor_) {
+                out.str().insert(0, SectionAnchor(section_));
+                need_anchor_ = false;
+            }
             if (pending_page_ && emitted_body_) {
                 DocPayload page(64);
                 page.str().clear();
@@ -834,10 +865,7 @@ public:
     }
 
     size_t words() const noexcept { return words_; }
-    std::wstring TakeHeader() {
-        if (header_id_.empty()) return {};
-        return ReadMargin(std::exchange(header_id_, {}), RelationshipKind::Header);
-    }
+    std::wstring TakeHeader() { return std::exchange(first_header_, {}); }
 
 private:
     // Running headers and footers share styles and the document image budget,
@@ -851,24 +879,35 @@ private:
         parts_.rels = ToUtf8(base_dir_w_ + L"_rels/" + target.substr(base) + L".rels");
     }
 
+    struct MarginState {
+        std::wstring standard, title;
+        std::wstring active_id, active_content;
+    };
+
+    std::wstring ChangedMargin(MarginState& state, bool title_page, RelationshipKind kind) {
+        const auto& id = title_page ? state.title : state.standard;
+        if (id == state.active_id) return {};
+        state.active_id = id;
+        auto content = ReadMargin(id, kind);
+        if (content == state.active_content) return {};
+        state.active_content = content;
+        return content;
+    }
+
     bool ReadSection(bool final_section) {
-        const bool first = !saw_section_;
-        saw_section_ = true;
-        if (x_.self_closing()) return false;
-        struct References { std::wstring header, footer; bool ambiguous = false; };
+        // Missing references link to the previous section by type. An
+        // explicitly invalid or external relationship must not inherit.
+        struct References { std::optional<std::wstring> header, footer; };
         References standard, title;
         bool title_page = false, next_page = false;
-        for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
+        bool closed = x_.self_closing();
+        while (!closed) {
+            const auto k = x_.Next();
+            if (k == XmlPull::Eof) return false;
             const auto& n = x_.name();
             if (k == XmlPull::Close && n == L"sectPr") {
-                // A separate first page with no first reference is blank.
-                // Never fall back to an inactive default or even-page part.
-                auto& selected = title_page ? title : standard;
-                if (!selected.ambiguous) {
-                    if (first) header_id_ = std::move(selected.header);
-                    if (final_section) footer_id_ = std::move(selected.footer);
-                }
-                return !final_section && next_page;
+                closed = true;
+                break;
             }
             if (k != XmlPull::Open) continue;
             if (n == L"titlePg") title_page = title_page || On(x_);
@@ -878,14 +917,20 @@ private:
                 if (type == L"default" || type == L"first") {
                     auto& refs = type == L"first" ? title : standard;
                     auto& id = n == L"headerReference" ? refs.header : refs.footer;
-                    if (!id.empty()) refs.ambiguous = true;
-                    id = x_.QAttr(L"r:id");
-                    if (id.empty()) refs.ambiguous = true;
+                    id = id ? std::wstring{} : x_.QAttr(L"r:id");
                 }
             }
             x_.SkipElement();  // Includes prior revisions inside sectPrChange.
         }
-        return false;
+        if (standard.header) headers_.standard = std::move(*standard.header);
+        if (standard.footer) footers_.standard = std::move(*standard.footer);
+        if (title.header) headers_.title = std::move(*title.header);
+        if (title.footer) footers_.title = std::move(*title.footer);
+        auto& header = section_ == 1 ? first_header_ : section_header_;
+        header = ChangedMargin(headers_, title_page, RelationshipKind::Header);
+        section_footer_ = ChangedMargin(footers_, title_page, RelationshipKind::Footer);
+        end_section_ = !final_section;
+        return !final_section && next_page;
     }
 
     std::wstring ReadMargin(const std::wstring& id, RelationshipKind kind) {
@@ -1428,8 +1473,11 @@ private:
     WordTheme theme_{path_, parts_};
     Converter* owner_ = nullptr;
     std::wstring_view root_ = L"document";
-    std::wstring header_id_, footer_id_;
-    bool in_body_ = false, saw_section_ = false, part_closed_ = false;
+    MarginState headers_, footers_;
+    std::wstring first_header_, section_header_, section_footer_;
+    uint32_t section_ = 1;
+    bool end_section_ = false, need_anchor_ = false;
+    bool in_body_ = false, part_closed_ = false;
     bool pending_page_ = false, emitted_body_ = false;
     size_t margin_images_left_ = 8, margin_bytes_left_ = 24u * 1024u * 1024u;
     DocumentXml x_;
@@ -1639,6 +1687,7 @@ struct DocxStreamSession {
 
     bool ReadPage(std::wstring& body, bool& more) {
         body.clear();
+        bool has_prefix = !header_carry.empty();
         if (header_carry.empty()) {
             body.swap(carry);
         } else {
@@ -1658,7 +1707,32 @@ struct DocxStreamSession {
         for (;;) {
             // Look ahead to a displayable block, including at exact page
             // boundaries. Trailing empty paragraphs must not advertise a page.
-            if (pending.empty() && !converter.Next(pending)) return false;
+            if (pending.empty() && !converter.Next(pending, &pending_header)) return false;
+            if (pending_header) {
+                const auto anchor = SectionAnchor(pending_header);
+                const size_t at = body.find(anchor);
+                if (at != std::wstring::npos) {
+                    // Both ends of this section are in the current response.
+                    if (body.size() + pending.size() > kDocxPayloadChars) break;
+                    const size_t insert = at + anchor.size();
+                    body.insert(insert, pending);
+                    if (insert <= first_end) first_end += pending.size();
+                } else {
+                    // Only one insertion may precede ordinary records after H.
+                    // Keep the whole event pending if this packet cannot fit it.
+                    if (!next_chunk || has_prefix) break;
+                    const auto begin = L"A\theader\tbegin\t" + std::to_wstring(pending_header) + L'\n';
+                    constexpr std::wstring_view end = L"A\theader\tend\n";
+                    if (body.size() + begin.size() + pending.size() + end.size() > kDocxPayloadChars) break;
+                    body.insert(0, end);
+                    body.insert(0, pending);
+                    body.insert(0, begin);
+                    has_prefix = true;
+                }
+                pending_header = 0;
+                pending.clear();
+                continue;
+            }
             if (pending.empty() || blocks >= kDocxStreamBatchBlocks ||
                 body.size() + pending.size() > kDocxPayloadChars) break;
             body += pending;
@@ -1682,7 +1756,7 @@ struct DocxStreamSession {
                 body.insert(0, header);
             } else {
                 header_carry = L"A\theader\tbegin\n" + header + L"A\theader\tend\n";
-                if (next_chunk && body.size() + header_carry.size() <= kDocxPayloadChars) {
+                if (next_chunk && !has_prefix && body.size() + header_carry.size() <= kDocxPayloadChars) {
                     body.insert(0, header_carry);
                     header_carry.clear();
                 } else {
@@ -1699,29 +1773,40 @@ struct DocxStreamSession {
     PreviewFileStamp stamp;
     Converter converter;
     uint32_t next_chunk = 0;
+    uint32_t pending_header = 0;
     std::wstring pending, carry, header_carry;
     size_t carry_blocks = 0;
 };
 thread_local std::unique_ptr<DocxStreamSession> g_docx_stream;
 thread_local OfficePageCache g_docx_first_pages;
+thread_local OfficePageCache g_docx_chunks{128, 32u << 20};
+// A replay needs a revision check even if no XML cursor has been opened.
+struct DocxReplay {
+    std::wstring path;
+    PreviewFileStamp stamp{};
+};
+thread_local DocxReplay g_docx_replay;
 
 bool ReadDocxPage(const std::wstring& path, uint32_t chunk_index, std::wstring& payload,
                   uint32_t& bytes_read, bool& truncated) {
     // A cancelled, failed or exhausted cursor must never answer a later request.
     auto session = std::move(g_docx_stream);
+    auto replay = std::exchange(g_docx_replay, DocxReplay{});
     if (IsCurrentRequestCancelled()) return false;
     const auto stamp = ReadPreviewFileStamp(path);
     if (!stamp.valid) return false;
-    if (!chunk_index) {
-        if (session && (session->path != path || session->stamp != stamp)) session.reset();
-        if (g_docx_first_pages.Get(path, stamp, 0, payload, bytes_read, truncated)) {
-            if (truncated) g_docx_stream = std::move(session);
-            return true;
+    if (chunk_index && ((session && session->path == path && session->stamp != stamp) ||
+                        (replay.path == path && replay.stamp != stamp))) return false;
+    if (session && (session->path != path || session->stamp != stamp)) session.reset();
+    auto& cache = chunk_index ? g_docx_chunks : g_docx_first_pages;
+    if (cache.Get(path, stamp, chunk_index, payload, bytes_read, truncated)) {
+        if (truncated) {
+            if (session) g_docx_stream = std::move(session);
+            else g_docx_replay = {path, stamp};
         }
-    } else if (session && session->path == path && session->stamp != stamp) {
-        return false;
+        return true;
     }
-    if (!session || session->path != path || chunk_index < session->next_chunk) {
+    if (!session || chunk_index < session->next_chunk) {
         session.reset();
         session = std::make_unique<DocxStreamSession>(path, stamp);
         if (!session->converter.Open()) return false;
@@ -1740,7 +1825,7 @@ bool ReadDocxPage(const std::wstring& path, uint32_t chunk_index, std::wstring& 
         payload += L"M\tdocx\t" + std::to_wstring(more ? 0 : session->converter.words()) + L'\n';
     bytes_read = static_cast<uint32_t>((std::min)(stamp.size, uint64_t{0xffffffffu}));
     truncated = more;
-    if (!chunk_index) g_docx_first_pages.Put(path, stamp, 0, payload, bytes_read, more);
+    cache.Put(path, stamp, chunk_index, payload, bytes_read, more);
     if (more) {
         session->converter.Pause();
         g_docx_stream = std::move(session);
@@ -1757,11 +1842,15 @@ bool MakeDocxDocument(const std::wstring& path, std::wstring& payload, uint32_t&
     truncated = false;
     if (IsCurrentRequestCancelled()) {
         g_docx_stream.reset();
+        g_docx_replay = {};
         return false;
     }
     const WordFileFormat fmt = SniffWordFile(path);
     if (fmt == WordFileFormat::Binary || fmt == WordFileFormat::Rtf ||
-        fmt == WordFileFormat::WordXml || fmt == WordFileFormat::Html) g_docx_stream.reset();
+        fmt == WordFileFormat::WordXml || fmt == WordFileFormat::Html) {
+        g_docx_stream.reset();
+        g_docx_replay = {};
+    }
     if (fmt == WordFileFormat::Binary) {
         if (IsEncryptedOfficeCompoundFile(path)) return false;
         return MakeLegacyWordDocument(path, payload, bytes_read, truncated);

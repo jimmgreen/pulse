@@ -15,6 +15,7 @@
 #include <dwrite.h>
 #include <functional>
 #include <map>
+#include <numbers>
 #include <objidl.h>
 #include <set>
 #include <shlwapi.h>
@@ -38,8 +39,50 @@ ID2D1Factory* SlideD2D() { return codec_utils::SharedD2D1Factory(); }
 
 struct SlideBox {
     double x = -1.0, y = 0.0, w = 0.0, h = 0.0;
+    double degrees = 0;
+    bool flip_h = false, flip_v = false;
+    D2D1::Matrix3x2F transform = D2D1::Matrix3x2F::Identity();
     bool Valid() const noexcept {
         return x >= 0.0 && w > 0.001 && h > 0.001 && x < 1000 && std::abs(y) < 1000 && w < 1000 && h < 1000;
+    }
+
+    // Coordinates are normalized per axis. Rotate in physical slide space
+    // so a quarter turn on a widescreen slide preserves the object's size.
+    void Orient(double aspect) {
+        if ((!degrees && !flip_h && !flip_v) || !(aspect > 0) || !std::isfinite(aspect)) return;
+        const double radians = degrees * (std::numbers::pi / 180.0);
+        const double c = std::cos(radians), s = std::sin(radians);
+        const double a = flip_h ? -c : c, b = (flip_h ? -s : s) * aspect;
+        const double d = flip_v ? -c : c, e = (flip_v ? s : -s) / aspect;
+        const double cx = x + w * 0.5, cy = y + h * 0.5;
+        transform = D2D1::Matrix3x2F(static_cast<float>(a), static_cast<float>(b),
+            static_cast<float>(e), static_cast<float>(d), static_cast<float>(cx - cx * a - cy * e),
+            static_cast<float>(cy - cx * b - cy * d));
+    }
+
+    void Place(const SlideBox& parent, double sx, double sy, double tx, double ty) {
+        if (!(sx > 0 && sy > 0) || !std::isfinite(sx) || !std::isfinite(sy)) return;
+        x = x * sx + tx;
+        y = y * sy + ty;
+        w *= sx;
+        h *= sy;
+        if (!transform.IsIdentity()) {
+            // The box is already in the parent coordinate system. Rebase
+            // its local rotation through the same scale and translation.
+            const auto to_parent = D2D1::Matrix3x2F(static_cast<float>(sx), 0, 0, static_cast<float>(sy),
+                                                   static_cast<float>(tx), static_cast<float>(ty));
+            const auto to_child = D2D1::Matrix3x2F(static_cast<float>(1 / sx), 0, 0, static_cast<float>(1 / sy),
+                                                  static_cast<float>(-tx / sx), static_cast<float>(-ty / sy));
+            transform = to_child * transform * to_parent;
+        }
+        if (!parent.transform.IsIdentity()) transform = transform * parent.transform;
+        flip_h ^= parent.flip_h;
+        flip_v ^= parent.flip_v;
+    }
+
+    D2D1::Matrix3x2F Pixels(float width, float height) const {
+        return D2D1::Matrix3x2F::Scale(1.f / width, 1.f / height) * transform *
+               D2D1::Matrix3x2F::Scale(width, height);
     }
 };
 
@@ -49,8 +92,7 @@ struct SlideGroup {
     void Apply(SlideBox& box) const {
         if (child.w <= 0 || child.h <= 0 || outer.w <= 0 || outer.h <= 0) return;
         const double sx = outer.w / child.w, sy = outer.h / child.h;
-        box = {outer.x + (box.x - child.x) * sx, outer.y + (box.y - child.y) * sy,
-               box.w * sx, box.h * sy};
+        box.Place(outer, sx, sy, outer.x - child.x * sx, outer.y - child.y * sy);
     }
 };
 
@@ -550,6 +592,13 @@ bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_p
         }
         const float pad = (shape.has_fill ? 10.0f : 4.0f) * unit;
         const auto inner = D2D1::RectF(dst.left + pad, dst.top + 4 * unit, dst.right - pad, dst.bottom);
+        if ((shape.box.flip_h || shape.box.flip_v) && !shape.paragraphs.empty()) {
+            // Flipping the shape must not mirror its text.
+            const auto center = D2D1::Point2F((dst.left + dst.right) * .5f, (dst.top + dst.bottom) * .5f);
+            const auto undo = D2D1::Matrix3x2F::Scale(shape.box.flip_h ? -1.f : 1.f,
+                                                     shape.box.flip_v ? -1.f : 1.f, center);
+            rt->SetTransform(undo * shape.box.Pixels(W, H));
+        }
         DrawSlideText(rt.Get(), shape, inner, shape.kind, shape.has_fill ? palette.Resolve(shape.fill_rgb) : bg,
                       scale, unit, shape.anchor, false, palette);
     };
@@ -563,6 +612,22 @@ bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_p
     for (const auto& [source, layer] : resources.layers) {
         const auto& slide = *source;
         if (IsCurrentRequestCancelled()) break;
+        const auto& box = layer.kind == SlideLayer::Shape ? slide.shapes[layer.index].box :
+                          layer.kind == SlideLayer::Picture ? slide.pictures[layer.index].box :
+                          layer.kind == SlideLayer::Table ? slide.tables[layer.index].box :
+                          layer.kind == SlideLayer::Chart ? slide.charts[layer.index].box :
+                          slide.diagrams[layer.index].box;
+        const bool transformed = !box.transform.IsIdentity();
+        if (transformed) {
+            const auto matrix = box.Pixels(W, H);
+            if (!std::isfinite(matrix._11) || !std::isfinite(matrix._12) ||
+                !std::isfinite(matrix._21) || !std::isfinite(matrix._22) ||
+                !std::isfinite(matrix._31) || !std::isfinite(matrix._32)) {
+                missing_content = true;
+                continue;
+            }
+            rt->SetTransform(matrix);
+        }
         switch (layer.kind) {
         case SlideLayer::Shape: draw_shape(slide.shapes[layer.index]); break;
         case SlideLayer::Picture: draw_picture(slide.pictures[layer.index]); break;
@@ -578,6 +643,7 @@ bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_p
         }
         case SlideLayer::Diagram: missing_content = true; break; // no usable cached drawing
         }
+        if (transformed || box.flip_h || box.flip_v) rt->SetTransform(D2D1::Matrix3x2F::Identity());
     }
     if (!painted || IsCurrentRequestCancelled()) {
         rt->EndDraw();
@@ -893,6 +959,15 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                      } else if (n == L"ph" && in_sp) {
                          cur_shape.kind = PhKind(Attr(r, L"type"));
                          cur_shape.placeholder = PlaceholderId(r);
+                     } else if (n == L"xfrm" && !empty) {
+                         auto* target = in_sp ? &cur_shape.box : in_pic ? &cur_pic.box : in_gframe ? &gframe_box :
+                                        !groups.empty() ? &groups.back().outer : nullptr;
+                         if (target) {
+                             const auto angle = ToDouble(Attr(r, L"rot"));
+                             if (std::isfinite(angle)) target->degrees = std::fmod(angle / 60000.0, 360.0);
+                             target->flip_h = XmlTrue(Attr(r, L"flipH"));
+                             target->flip_v = XmlTrue(Attr(r, L"flipV"));
+                         }
                      } else if ((n == L"off" || n == L"ext" || n == L"chOff" || n == L"chExt") &&
                                 !stack.empty() && stack.back() == Parent::Transform) {
                          SlideBox* target = in_sp ? &cur_shape.box
@@ -1014,12 +1089,15 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                  } else if (t == XmlNodeType_EndElement) {
                      if (!stack.empty()) stack.pop_back();
                      if ((n == L"grpSp" || n == L"spTree") && !groups.empty()) groups.pop_back();
-                     if (n == L"xfrm" && !groups.empty()) {
+                     if (n == L"xfrm") {
                          auto* box = in_sp ? &cur_shape.box : in_pic ? &cur_pic.box : in_gframe ? &gframe_box : nullptr;
                          if (box) {
+                             box->Orient(slide_w_emu / slide_h_emu);
                              for (auto group = groups.rbegin(); group != groups.rend(); ++group) group->Apply(*box);
                              if (!std::isfinite(box->x) || !std::isfinite(box->y) ||
                                  !std::isfinite(box->w) || !std::isfinite(box->h)) *box = {};
+                         } else if (!groups.empty()) {
+                             groups.back().outer.Orient(slide_w_emu / slide_h_emu);
                          }
                      }
                      if (n == L"t") in_text = false;

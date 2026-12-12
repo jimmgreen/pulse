@@ -164,6 +164,45 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
     Check(replace(doc, with_margins(revised)) && request(doc, next) &&
           next.text.find(L"Edit0") != std::wstring::npos && next.text.find(L"Part0") == std::wstring::npos,
           "DOCX same-size replacement invalidates first response even with an unchanged mtime");
+    const auto section = [](const std::string& refs) {
+        return "<w:p><w:pPr><w:sectPr><w:type w:val=\"continuous\"/>" + refs +
+               "</w:sectPr></w:pPr></w:p>";
+    };
+    const auto running = [](const std::string& id) {
+        return "<w:headerReference w:type=\"default\" r:id=\"" + id + "\"/>";
+    };
+    Write(doc, ZipEntries({
+        {"word/document.xml", "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" "
+            "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>" +
+            para("Body1") + section(running("a")) + para("Body2") +
+            section(running("b") + "<w:footerReference w:type=\"default\" r:id=\"tail\"/>") +
+            para("Linked3") + section("") + para("Cover4") +
+            section("<w:titlePg/><w:headerReference w:type=\"first\" r:id=\"first\"/>") +
+            para("Body5") + "<w:sectPr>" + running("ext") + "</w:sectPr></w:body></w:document>"},
+        {"word/_rels/document.xml.rels", "<Relationships>"
+            "<Relationship Id=\"a\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"one.xml\"/>"
+            "<Relationship Id=\"b\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"two.xml\"/>"
+            "<Relationship Id=\"first\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"first.xml\"/>"
+            "<Relationship Id=\"tail\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"tail.xml\"/>"
+            "<Relationship Id=\"ext\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" "
+            "TargetMode=\"External\" Target=\"ignore.xml\"/></Relationships>"},
+        {"word/one.xml", "<w:hdr>" + para("SectionOne") + "</w:hdr>"},
+        {"word/two.xml", "<w:hdr>" + para("SectionTwo") + "</w:hdr>"},
+        {"word/first.xml", "<w:hdr>" + para("CoverTitle") + "</w:hdr>"},
+        {"word/tail.xml", "<w:ftr>" + para("SecondEnd") + "</w:ftr>"},
+        {"word/ignore.xml", "<w:hdr>" + para("ExternalHeader") + "</w:hdr>"}}));
+    bool ordered_sections = request(doc, first);
+    size_t cursor = 0;
+    for (const auto marker : {L"SectionOne", L"Body1", L"SectionTwo", L"Body2", L"SecondEnd",
+                              L"Linked3", L"CoverTitle", L"Cover4", L"Body5"}) {
+        const auto found = first.text.find(marker, cursor);
+        if (found == std::wstring::npos) { ordered_sections = false; break; }
+        cursor = found + 1;
+    }
+    Check(ordered_sections && first.text.find(L"SectionTwo") == first.text.rfind(L"SectionTwo") &&
+          first.text.find(L"ExternalHeader") == std::wstring::npos && first.text.find(L"B\tr\tpage\t") == std::wstring::npos,
+          "DOCX continuous sections keep changed margins in order, inherit once, and reject an external header");
+
     const auto xlsx = dir / L"shared.xlsx";
     std::string sheet = "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData>";
     std::string strings = "<sst><si/><si><r><t>R&amp;</t></r><r><t>D</t></r><rPh sb=\"0\" eb=\"1\"><t>phonetic</t></rPh></si>";
@@ -298,12 +337,48 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           request(xlsx, last, ipc::PackStreamSheetChunk(0, 1), true) && last.text == next.text,
           "XLSX cached first page resumes the correct worksheet with full conditional styles");
 
+    sheet = "<worksheet><sheetData>";
+    for (int i = 1; i <= 1001; ++i) {
+        const auto row = std::to_string(i);
+        sheet += "<row r=\"" + row + "\"><c r=\"A" + row + "\" t=\"inlineStr\"><is><t>Label</t></is></c>"
+                 "<c r=\"B" + row + "\"><v>" + row + "</v></c></row>";
+    }
+    sheet += "</sheetData><conditionalFormatting sqref=\"A1:B1001\">"
+        "<cfRule type=\"expression\" dxfId=\"1\" priority=\"1\"><formula>OR([Other.xlsx]Sheet!B2=1,1=1)</formula></cfRule>"
+        "<cfRule type=\"expression\" dxfId=\"0\" priority=\"2\" stopIfTrue=\"1\">"
+        "<formula>AND($B1&gt;=$B$1000,$B1&lt;1001)</formula></cfRule>"
+        "<cfRule type=\"expression\" dxfId=\"1\" priority=\"3\"><formula>$B1&gt;=1000</formula></cfRule>"
+        "</conditionalFormatting><conditionalFormatting sqref=\"A2\">"
+        "<cfRule type=\"expression\" dxfId=\"0\" priority=\"4\" stopIfTrue=\"1\">"
+        "<formula>$B$1001=1001</formula></cfRule>"
+        "<cfRule type=\"expression\" dxfId=\"1\" priority=\"5\"><formula>$B2&gt;0</formula></cfRule>"
+        "</conditionalFormatting></worksheet>";
+    Write(xlsx, ZipEntries({
+        {"xl/workbook.xml", "<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+            "<sheets><sheet name=\"Score\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"},
+        {"xl/_rels/workbook.xml.rels", "<Relationships><Relationship Id=\"rId1\" "
+            "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" "
+            "Target=\"worksheets/sheet1.xml\"/></Relationships>"},
+        {"xl/styles.xml", "<styleSheet><dxfs count=\"2\"><dxf><fill><patternFill><bgColor rgb=\"FF338877\"/>"
+            "</patternFill></fill></dxf><dxf><fill><patternFill><bgColor rgb=\"FFAA5511\"/></patternFill></fill></dxf>"
+            "</dxfs></styleSheet>"},
+        {"xl/worksheets/sheet1.xml", sheet}}));
+    Check(request(xlsx, first) && request(xlsx, next, ipc::PackStreamSheetChunk(0, 1), true) &&
+          next.text.find(L"J\t999\t0\tFF338877\t") != std::wstring::npos &&
+          next.text.find(L"J\t999\t1\tFF338877\t") != std::wstring::npos &&
+          next.text.find(L"J\t1000\t0\tFFAA5511\t") != std::wstring::npos &&
+          next.text.find(L"J\t0\t0\t") == std::wstring::npos,
+          "XLSX mixed references and priority style whole rows across pages without running external expressions");
+    Check(first.text.find(L"J\t999\t0\tFF338877\t") != std::wstring::npos &&
+          first.text.find(L"J\t1\t0\t") == std::wstring::npos &&
+          next.text.find(L"J\t1\t0\tFF338877\t") != std::wstring::npos,
+          "XLSX first page shows known colors but defers a priority decision referencing the last page");
     const auto deck = dir / L"background.pptx";
     std::string bmp(70, '\0');
     bmp[0] = 'B'; bmp[1] = 'M'; bmp[2] = 70; bmp[10] = 54; bmp[14] = 40;
     bmp[18] = 2; bmp[22] = 2; bmp[26] = 1; bmp[28] = 24;
     for (int i : {54, 57, 62, 65}) bmp[i] = static_cast<char>(0xff);
-    const auto background = [&] { return ZipEntries({
+    const auto background = [&](const std::string& tree = "<p:spTree/>") { return ZipEntries({
         {"_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
             "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" "
             "Target=\"ppt/presentation.xml\"/></Relationships>"},
@@ -318,7 +393,7 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
             "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" "
             "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
             "<p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"art\"/><a:stretch><a:fillRect/>"
-            "</a:stretch></a:blipFill></p:bgPr></p:bg><p:spTree/></p:cSld></p:sld>"},
+            "</a:stretch></a:blipFill></p:bgPr></p:bg>" + tree + "</p:cSld></p:sld>"},
         {"ppt/slides/_rels/slide1.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"art\" "
             "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" "
             "Target=\"../media/art.bmp\"/></Relationships>"}, {"ppt/media/art.bmp", bmp}}); };
@@ -344,5 +419,26 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           request(next.text, last) && last.pixels.size() == 4 * 2048 * 1152 &&
           last.pixels[4 * 2048 * 576 + 4096] < 20 && last.pixels[4 * 2048 * 576 + 4098] > 240,
           "PPTX replacement preserving file size and mtime invalidates cached layout and pixels");
+    const auto turned = dir / L"turned.pptx";
+    Write(turned, background(
+        "<p:spTree><p:grpSp><p:grpSpPr><a:xfrm rot=\"5400000\" flipH=\"1\">"
+        "<a:off x=\"3000000\" y=\"2000000\"/><a:ext cx=\"4000000\" cy=\"2400000\"/>"
+        "<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"4000000\" cy=\"2400000\"/></a:xfrm></p:grpSpPr>"
+        "<p:sp><p:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"2000000\" cy=\"2400000\"/>"
+        "</a:xfrm><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"165E87\"/></a:solidFill></p:spPr></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x=\"2000000\" y=\"0\"/><a:ext cx=\"2000000\" cy=\"2400000\"/>"
+        "</a:xfrm><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"B86318\"/></a:solidFill></p:spPr></p:sp>"
+        "</p:grpSp><p:sp><p:spPr><a:xfrm><a:off x=\"9000000\" y=\"2000000\"/>"
+        "<a:ext cx=\"1500000\" cy=\"2400000\"/></a:xfrm><a:prstGeom prst=\"rect\"/>"
+        "<a:solidFill><a:srgbClr val=\"26864B\"/></a:solidFill></p:spPr></p:sp></p:spTree>"));
+    const auto pixel = [&](size_t x, size_t y, unsigned rgb) {
+        const auto* p = last.pixels.data() + 4 * (y * 2048 + x);
+        return p[0] == (rgb & 255) && p[1] == ((rgb >> 8) & 255) && p[2] == (rgb >> 16);
+    };
+    Check(request(turned, first) && request(turned, next, pulse::preview::SlideCanvasToken(0, 2048), true) &&
+          request(next.text, last) && last.response.width == 2048 && last.response.height == 1152 &&
+          last.pixels.size() == 4 * 2048 * 1152 && pixel(840, 353, 0xB86318) &&
+          pixel(840, 690, 0x165E87) && pixel(1620, 450, 0x26864B),
+          "PPTX group flip and rotation preserve both child fills and the following shape's geometry");
 }
 } // namespace

@@ -144,6 +144,34 @@ float HeadingSize(int level) {
     return kSizes[std::clamp(level, 1, 6) - 1];
 }
 
+// Keep the three outermost heading levels. A later stream packet can
+// introduce a higher level, in which case the old entries need re-filtering.
+void UpdateOutline(const auto& blocks, auto& toc, size_t start) {
+    int top = 6;
+    if (toc.empty()) start = 0;
+    if (start) {
+        const auto& first = toc.front();
+        top = static_cast<int>(ToU32(blocks[first.block].arg)) - first.level;
+    }
+    const int old_top = top;
+    for (size_t i = start; i < blocks.size(); ++i)
+        if (blocks[i].kind == L'h')
+            top = (std::min)(top, static_cast<int>(ToU32(blocks[i].arg)));
+    if (top < old_top) start = 0;
+    if (!start) toc.clear();
+    for (size_t i = start; i < blocks.size(); ++i) {
+        const auto& b = blocks[i];
+        if (b.kind != L'h' || b.text.empty()) continue;
+        const int level = static_cast<int>(ToU32(b.arg));
+        if (level > top + 2) continue;
+        auto& entry = toc.emplace_back();
+        entry.level = (std::max)(0, level - top);
+        entry.block = static_cast<int>(i);
+        entry.title = b.text;
+    }
+    if (toc.size() < 3) toc.clear();
+}
+
 } // namespace
 
 // Notebook markers: l<label> code cell, n<label> cell output (no box).
@@ -205,6 +233,7 @@ void MarkdownView::Clear() {
     stream_exhausted_ = false;
     stream_chunks_applied_ = false;
     received_header_ = false;
+    section_starts_.clear();
     pending_body_anchor_ = 0;
     next_stream_chunk_ = 1;
 }
@@ -249,7 +278,11 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         pos = end + 1;
         if (line.empty()) continue;
         const auto f = Split(line, L'\t');
-        if (f[0] == L"S" && f.size() >= 2) {
+        if (f[0] == L"A" && f.size() == 3 && f[1] == L"section" && table < 0) {
+            const auto id = ToU32(f[2]);
+            if (id >= 2 && (section_starts_.empty() || id > section_starts_.back().first))
+                section_starts_.emplace_back(id, blocks_.size());
+        } else if (f[0] == L"S" && f.size() >= 2) {
             source_ = Unescape(f[1]);
         } else if (f[0] == L"G" && f.size() >= 2) {
             gutter_ = static_cast<int>((std::min)(ToU32(f[1]), 8u));
@@ -343,22 +376,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         tables_.clear();
         ShowSection(0);
     } else {
-        // Plain Markdown: a contents list from h1-h3 once there are three of them.
-        toc_.clear();
-        int top = 6;
-        for (const Block& b : blocks_)
-            if (b.kind == L'h') top = (std::min)(top, static_cast<int>(ToU32(b.arg)));
-        for (size_t i = 0; i < blocks_.size(); ++i) {
-            const Block& b = blocks_[i];
-            const int level = static_cast<int>(ToU32(b.arg));
-            if (b.kind != L'h' || level > top + 2 || b.text.empty()) continue;
-            TocEntry entry;
-            entry.level = (std::max)(0, level - top);
-            entry.block = static_cast<int>(i);
-            entry.title = b.text;
-            toc_.push_back(std::move(entry));
-        }
-        if (toc_.size() < 3) toc_.clear();
+        UpdateOutline(blocks_, toc_, 0);
     }
     return true;
 }
@@ -521,17 +539,21 @@ bool MarkdownView::NeedsStreamChunk(uint32_t& chunk_index) const noexcept {
     return true;
 }
 
-bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* prepended_chars) {
-    if (prepended_chars) *prepended_chars = 0;
+bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* inserted_chars,
+                                      uint32_t* insertion_offset) {
+    if (inserted_chars) *inserted_chars = 0;
+    if (insertion_offset) *insertion_offset = 0;
     if (!parsed_ || !sections_.empty() || payload.rfind(L"PULSEMDCHUNK\t1\n", 0) != 0) return false;
     size_t pos = payload.find(L'\n') + 1;
     uint32_t chunk_index = 0;
     bool has_more = false;
     bool got_header = false;
     int table = -1, row = -1, col = 0;
+    const auto old_headings = headings_;
     const size_t old_block_count = blocks_.size();
     const size_t old_table_count = tables_.size();
-    size_t header_end = 0, prefix_blocks = 0;
+    size_t header_end = 0, prefix_blocks = 0, insert_at = 0;
+    uint32_t header_section = 1;
     while (pos < payload.size()) {
         size_t end = payload.find(L'\n', pos);
         if (end == std::wstring::npos) end = payload.size();
@@ -543,12 +565,25 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* pre
             chunk_index = ToU32(f[1]);
             has_more = f[2] == L"1";
             if (chunk_index != next_stream_chunk_) return false;
-            // The first section may end many requests after its body started.
-            // Parse the late header with the same block and table decoder.
-            constexpr std::wstring_view begin = L"A\theader\tbegin\n";
+            // A Word section's running header is identified at its end.
+            // Decode it with the normal block and table reader, then move it
+            // to the saved start of that section, even across stream packets.
+            constexpr std::wstring_view begin = L"A\theader\tbegin";
             if (format_ == L"docx" && pos <= payload.size() && std::wstring_view(payload).substr(pos).starts_with(begin)) {
-                if (received_header_) return false;
                 pos += begin.size();
+                const auto eol = payload.find(L'\n', pos);
+                if (eol == std::wstring::npos) return false;
+                if (eol != pos) {
+                    if (payload[pos] != L'\t') return false;
+                    header_section = ToU32(std::wstring_view(payload).substr(pos + 1, eol - pos - 1));
+                    const auto it = std::find_if(section_starts_.rbegin(), section_starts_.rend(),
+                        [&](const auto& entry) { return entry.first == header_section; });
+                    if (it == section_starts_.rend() || it->second > old_block_count) return false;
+                    insert_at = it->second;
+                } else if (received_header_) {
+                    return false;
+                }
+                pos = eol + 1;
                 header_end = payload.find(L"\nA\theader\tend\n", pos);
                 if (header_end == std::wstring::npos) return false;
                 ++header_end;
@@ -559,6 +594,10 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* pre
         } else if (header_end && static_cast<size_t>(line.data() - payload.data()) == header_end) {
             prefix_blocks = blocks_.size() - old_block_count;
             table = -1;
+        } else if (format_ == L"docx" && f[0] == L"A" && f.size() == 3 && f[1] == L"section" && table < 0) {
+            const auto id = ToU32(f[2]);
+            if (id >= 2 && (section_starts_.empty() || id > section_starts_.back().first))
+                section_starts_.emplace_back(id, blocks_.size());
         } else if (!has_more && format_ == L"docx" && f.size() >= 3 &&
                    f[0] == L"M" && f[1] == L"docx") {
             // The host only knows the total after reading the final block.
@@ -594,37 +633,45 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* pre
     }
     if (!got_header) return false;
     if (prefix_blocks) {
-        received_header_ = true;
-        if (old_block_count && scroll_ > 0.f) {
-            pending_body_anchor_ = prefix_blocks;
-            previous_body_top_ = blocks_.front().box_top;
+        if (header_section == 1) received_header_ = true;
+        for (auto& [id, block] : section_starts_) {
+            if (id == header_section) block = SIZE_MAX;
+            else if (block >= insert_at && block < old_block_count) block += prefix_blocks;
         }
-        // Only one rotation per document. Keep existing layouts and rebase
-        // table references and text offsets instead of parsing old pages again.
-        std::rotate(blocks_.begin(), blocks_.begin() + old_block_count,
+        for (auto& entry : toc_)
+            if (entry.block >= static_cast<int>(insert_at)) entry.block += static_cast<int>(prefix_blocks);
+        if (pending_body_anchor_ && pending_body_anchor_ >= insert_at) pending_body_anchor_ += prefix_blocks;
+        const bool within_body = insert_at < old_block_count;
+        const auto offset = within_body ? blocks_[insert_at].plain_start : static_cast<uint32_t>(plain_.size());
+        std::rotate(blocks_.begin() + insert_at, blocks_.begin() + old_block_count,
                     blocks_.begin() + old_block_count + prefix_blocks);
         for (size_t i = 0; i < tables_.size(); ++i) {
             for (int& cell : tables_[i].cells) {
-                if (i < old_table_count) cell += static_cast<int>(prefix_blocks);
-                else if (cell < static_cast<int>(old_block_count + prefix_blocks))
-                    cell -= static_cast<int>(old_block_count);
+                if (i < old_table_count) {
+                    if (cell >= static_cast<int>(insert_at)) cell += static_cast<int>(prefix_blocks);
+                } else if (cell < static_cast<int>(old_block_count + prefix_blocks)) {
+                    cell -= static_cast<int>(old_block_count - insert_at);
+                }
             }
         }
         std::wstring prefix;
+        if (!within_body && insert_at) prefix += L'\n';
         for (size_t i = 0; i < prefix_blocks; ++i) {
-            auto& b = blocks_[i];
+            auto& b = blocks_[insert_at + i];
             if (i) prefix += b.table >= 0 && b.col > 0 ? L'\t' : L'\n';
-            b.plain_start = static_cast<uint32_t>(prefix.size());
+            b.plain_start = offset + static_cast<uint32_t>(prefix.size());
             prefix += b.text;
             if (b.kind == L'h') ++headings_;
         }
-        if (old_block_count) prefix += L'\n';
+        if (within_body) prefix += L'\n';
         const auto shift = static_cast<uint32_t>(prefix.size());
-        for (size_t i = prefix_blocks; i < old_block_count + prefix_blocks; ++i)
+        for (size_t i = insert_at + prefix_blocks; i < old_block_count + prefix_blocks; ++i)
             blocks_[i].plain_start += shift;
-        if (pending_reveal_) pending_offset_ += shift;
-        if (prepended_chars) *prepended_chars = shift;
-        plain_.insert(0, prefix);
+        if (pending_reveal_ && pending_offset_ >= offset) pending_offset_ += shift;
+        if (pending_block_ >= static_cast<int>(insert_at)) pending_block_ += static_cast<int>(prefix_blocks);
+        if (inserted_chars) *inserted_chars = shift;
+        if (insertion_offset) *insertion_offset = offset;
+        plain_.insert(offset, prefix);
     }
     for (size_t i = old_block_count + prefix_blocks; i < blocks_.size(); ++i) {
         Block& b = blocks_[i];
@@ -632,6 +679,22 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* pre
         b.plain_start = static_cast<uint32_t>(plain_.size());
         plain_ += b.text;
         if (b.kind == L'h') ++headings_;
+    }
+    if (format_ == L"docx") {
+        const bool outline_was_empty = toc_.empty();
+        if (headings_ >= 3 && old_headings != headings_)
+            UpdateOutline(blocks_, toc_, prefix_blocks ? 0 : old_block_count);
+        // Preserve the visible paragraph when a late header moves the text
+        // or an outline first appears and changes the available line width.
+        if ((prefix_blocks || outline_was_empty != toc_.empty()) && scroll_ > 0 && !pending_body_anchor_) {
+            for (size_t i = 0; i < old_block_count; ++i) {
+                const size_t body = i >= insert_at ? i + prefix_blocks : i;
+                if (blocks_[body].box_bottom < scroll_) continue;
+                pending_body_anchor_ = body;
+                previous_body_top_ = blocks_[body].box_top;
+                break;
+            }
+        }
     }
     if (format_.empty()) words_ = CountWords(plain_);
     stream_chunks_applied_ = true;
@@ -720,6 +783,13 @@ void MarkdownView::EnsureBrushes(ID2D1DeviceContext* dc, bool dark) {
     relayout_ = true;  // drawing effects hold brushes
 }
 
+static DWRITE_TEXT_ALIGNMENT ParagraphAlignment(uint32_t alignment) {
+    if (alignment == 1) return DWRITE_TEXT_ALIGNMENT_CENTER;
+    if (alignment == 2) return DWRITE_TEXT_ALIGNMENT_TRAILING;
+    if (alignment == 3) return DWRITE_TEXT_ALIGNMENT_JUSTIFIED;
+    return DWRITE_TEXT_ALIGNMENT_LEADING;
+}
+
 WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, const Block& b,
                                                    float width, bool wrap) {
     WrlPtr<IDWriteTextLayout> layout;
@@ -730,12 +800,7 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
                                          (std::max)(1.0f, width), 1.0e6f, &layout)) || !layout)
         return layout;
     layout->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-    if (wrap) {
-        if (b.alignment == 1) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        else if (b.alignment == 2) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-        else if (b.alignment == 3) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_JUSTIFIED);
-        else if (b.alignment == 4) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-    }
+    if (wrap && b.alignment) layout->SetTextAlignment(ParagraphAlignment(b.alignment));
     const DWRITE_TEXT_RANGE all{0, static_cast<UINT32>(b.text.size())};
     const float base = mono ? 13.0f * scale_ : 14.5f * scale_;
     if (b.kind == L'h') {
@@ -844,7 +909,7 @@ void MarkdownView::PrepareWordViewport(size_t target) {
     const size_t anchor = target != SIZE_MAX ? target : at_end ? blocks_.size() - 1 :
         (std::min)(static_cast<size_t>(first - blocks_.begin()), blocks_.size() - 1);
     const float offset = target == SIZE_MAX ? scroll_ - blocks_[anchor].box_top : 0;
-    bool changed = false;
+    bool measured = false, height_changed = false;
     const auto measure = [&](Block& b) {
         if (b.table >= 0)
             return b.col == 0 ? b.box_bottom - b.box_top : 0.f;
@@ -852,8 +917,10 @@ void MarkdownView::PrepareWordViewport(size_t target) {
             b.layout = MakeLayout(factory_, b, b.w);
             DWRITE_TEXT_METRICS metrics{};
             if (b.layout && SUCCEEDED(b.layout->GetMetrics(&metrics))) {
-                b.h = (std::max)(1.f, metrics.height);
-                changed = true;
+                const float measured_height = (std::max)(1.f, metrics.height);
+                height_changed |= b.h != measured_height;
+                b.h = measured_height;
+                measured = true;
             }
         }
         return b.h;
@@ -863,11 +930,24 @@ void MarkdownView::PrepareWordViewport(size_t target) {
     const float within = (std::min)(offset, (std::max)(0.f, anchor_height - 1.f));
     float above = height * (at_end || target != SIZE_MAX ? 1.6f : 0.65f) + 64.f * scale_;
     float below = height * 1.65f + 64.f * scale_ - anchor_height + within;
-    while (start && above > 0) above -= measure(blocks_[--start]);
-    while (end < blocks_.size() && below > 0) below -= measure(blocks_[end++]);
-    if (!changed) return;
-    Layout(factory_, layout_width_, layout_scale_);
-    if (target == SIZE_MAX) {
+    // The previous pass already knows the exact gaps between paragraphs.
+    // Count those as well as text height, keeping the same prefetch distance.
+    const auto gap = [&](size_t i) {
+        return (std::max)(0.f, blocks_[i].box_top - blocks_[i - 1].box_bottom);
+    };
+    while (start && above > 0) {
+        above -= gap(start);
+        above -= measure(blocks_[--start]);
+    }
+    while (end < blocks_.size() && below > 0) {
+        below -= gap(end);
+        below -= measure(blocks_[end++]);
+    }
+    if (!measured) return;
+    // Returning to an evicted paragraph restores its DirectWrite layout,
+    // but its measured height is still valid at this width and scale.
+    if (height_changed) Layout(factory_, layout_width_, layout_scale_);
+    if (height_changed && target == SIZE_MAX) {
         scroll_ = at_end ? doc_height_ : blocks_[anchor].box_top + within;
         ClampScroll();
     }
@@ -908,7 +988,8 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 prev = &b;
                 continue;
             }
-            const float padx = 10.0f * s, pady = 6.0f * s;
+            float padx = 10.0f * s;
+            const float pady = 6.0f * s;
             std::vector<float> natural(t.columns, 24.0f * s);
             for (int cell : t.cells) {
                 Block& c = blocks_[cell];
@@ -916,14 +997,47 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 DWRITE_TEXT_METRICS m{};
                 if (c.layout && SUCCEEDED(c.layout->GetMetrics(&m)))
                     natural[c.col] = (std::max)(natural[c.col], m.widthIncludingTrailingWhitespace);
+                else
+                    c.layout.Reset();
             }
             float sum = 0.0f;
             for (float n : natural) sum += n;
-            const float room = avail - t.columns * padx * 2.0f;
+            float room = avail - t.columns * padx * 2.0f;
             t.col_w.assign(t.columns, 0.0f);
-            for (int c = 0; c < t.columns; ++c) {
-                const float w = sum <= room ? natural[c] : (std::max)(48.0f * s, natural[c] * room / sum);
-                t.col_w[c] = w + padx * 2.0f;
+            if (format_ == L"docx" && sum > room) {
+                // Preserve short headings and numbers first. Only the space
+                // left after the longest unbreakable words is shared by
+                // columns whose content can usefully wrap.
+                padx = 5.0f * s;
+                room = avail - t.columns * padx * 2.0f;
+                for (int cell : t.cells) {
+                    const auto& c = blocks_[cell];
+                    float word = 0;
+                    if (c.layout && SUCCEEDED(c.layout->DetermineMinWidth(&word)))
+                        t.col_w[c.col] = (std::max)(t.col_w[c.col], std::ceil(word) + 1.f);
+                }
+                float required = 0;
+                for (int c = 0; c < t.columns; ++c) {
+                    t.col_w[c] = (std::min)(natural[c], (std::max)(32.f * s, t.col_w[c]));
+                    required += t.col_w[c];
+                }
+                if (required > room) {
+                    // Very long tokens can still break. Keep a readable
+                    // floor for truly wide tables and allow horizontal pan.
+                    required = 0;
+                    for (int c = 0; c < t.columns; ++c) {
+                        t.col_w[c] = (std::min)(natural[c], 32.f * s);
+                        required += t.col_w[c];
+                    }
+                }
+                const float fraction = sum > required ? std::clamp((room - required) / (sum - required), 0.f, 1.f) : 0.f;
+                for (int c = 0; c < t.columns; ++c)
+                    t.col_w[c] += (natural[c] - t.col_w[c]) * fraction + 2.f * padx;
+            } else {
+                for (int c = 0; c < t.columns; ++c) {
+                    const float w = sum <= room ? natural[c] : (std::max)(48.0f * s, natural[c] * room / sum);
+                    t.col_w[c] = w + padx * 2.0f;
+                }
             }
             t.col_x.assign(t.columns, 0.0f);
             float cx = 0.0f;
@@ -933,7 +1047,20 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             t.row_h.assign(t.rows, 0.0f);
             for (int cell : t.cells) {
                 Block& c = blocks_[cell];
-                c.layout = MakeLayout(factory, c, t.col_w[c.col] - padx * 2.0f);
+                const float cell_width = (std::max)(1.f, t.col_w[c.col] - padx * 2.0f);
+                // Reuse the styled measurement. At natural width, fractional
+                // rounding in a second wrap pass can strand a final letter
+                // on its own line. Only compressed columns need soft wrapping.
+                // Inline equations still need the final width at creation.
+                if (format_ != L"docx" || !c.layout ||
+                    std::any_of(c.runs.begin(), c.runs.end(), [](const Run& r) {
+                        return (r.flags & (kMath | kDisplayMath)) != 0;
+                    }) ||
+                    FAILED(c.layout->SetMaxWidth(cell_width)) ||
+                    (cell_width + .01f < natural[c.col] && FAILED(c.layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP))) ||
+                    (c.alignment && FAILED(c.layout->SetTextAlignment(ParagraphAlignment(c.alignment))))) {
+                    c.layout = MakeLayout(factory, c, cell_width);
+                }
                 DWRITE_TEXT_METRICS m{};
                 if (c.layout && SUCCEEDED(c.layout->GetMetrics(&m)))
                     t.row_h[c.row] = (std::max)(t.row_h[c.row], m.height + pady * 2.0f);
@@ -1172,6 +1299,21 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
 
     dc->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
+    // Word lays out blocks in document order, with a common vertical
+    // interval for all cells in a row. Seek straight to the visible rows.
+    auto first_visible = blocks_.begin(), last_visible = blocks_.end();
+    if (WindowWordLayout()) {
+        first_visible = std::lower_bound(blocks_.begin(), blocks_.end(), top_doc,
+            [](const Block& b, float y) { return b.box_bottom < y; });
+        last_visible = std::upper_bound(first_visible, blocks_.end(), bottom_doc,
+            [](float y, const Block& b) { return y < b.box_top; });
+    }
+    auto first_quote = first_visible;
+    if (first_quote != last_visible && first_quote->table >= 0) {
+        const auto& cells = tables_[first_quote->table].cells;
+        if (!cells.empty()) first_quote = blocks_.begin() + cells.front();
+    }
+
     // Quote bars: one per level across consecutive blocks inside the quote.
     for (int level = 1; level <= 8; ++level) {
         float run_top = -1.0f, run_bottom = 0.0f;
@@ -1183,7 +1325,8 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             run_top = -1.0f;
         };
         bool any = false;
-        for (const Block& b : blocks_) {
+        for (auto it = first_quote; it != last_visible; ++it) {
+            const Block& b = *it;
             if (b.table >= 0 && (tables_[b.table].cells.empty() || &blocks_[tables_[b.table].cells[0]] != &b)) continue;
             const float top = b.table >= 0 ? tables_[b.table].y : b.box_top;
             const float bottom = b.table >= 0 ? tables_[b.table].y + tables_[b.table].h : b.box_bottom;
@@ -1224,7 +1367,8 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         }
     }
 
-    for (Block& b : blocks_) {
+    for (auto it = first_visible; it != last_visible; ++it) {
+        Block& b = *it;
         if (b.box_bottom < top_doc || b.box_top > bottom_doc) continue;
         const float bx = origin_x_ + b.x, by = oy + b.y;
         // Notebook In [n]: / Out[n]: label, right-aligned in the gutter.
@@ -1672,8 +1816,9 @@ void MarkdownView::Reveal(uint32_t offset) {
         }
     }
     if (blocks_.empty()) return;
-    size_t index = 0;
-    for (size_t i = 0; i < blocks_.size(); ++i) if (blocks_[i].plain_start <= offset) index = i;
+    const auto next = std::upper_bound(blocks_.begin(), blocks_.end(), offset,
+        [](uint32_t pos, const Block& b) { return pos < b.plain_start; });
+    const size_t index = next == blocks_.begin() ? 0 : static_cast<size_t>(next - blocks_.begin() - 1);
     PrepareWordViewport(index);
     const Block& b = blocks_[index];
     float y = b.y, h = (std::max)(b.h, 20.0f * scale_);

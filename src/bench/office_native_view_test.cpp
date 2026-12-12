@@ -97,6 +97,36 @@ struct ThumbnailCacheTestAccess {
                 return {b.text, b.box_top - view.scroll_};
         return {};
     }
+    static bool SectionOutline(const MarkdownView& view) {
+        if (view.toc_.size() != 3) return false;
+        size_t i = 0;
+        for (const auto name : {L"AlphaStart", L"BetaStart", L"GammaStart"}) {
+            const auto& entry = view.toc_[i++];
+            if (entry.title != name || static_cast<size_t>(entry.block) >= view.blocks_.size() ||
+                view.blocks_[entry.block].text != name) return false;
+        }
+        return true;
+    }
+    static bool TableWrapping(const MarkdownView& view, bool narrow) {
+        bool quarter = false, forecast = false, wrapped = false;
+        for (const auto& b : view.blocks_) {
+            if (b.table < 0) continue;
+            DWRITE_TEXT_METRICS m{};
+            if (!b.layout || FAILED(b.layout->GetMetrics(&m)) || m.height > b.h + .1f ||
+                m.widthIncludingTrailingWhitespace > b.w + 1.f) {
+                printf("cell row=%d col=%d width=%.2f/%.2f height=%.2f/%.2f\n",
+                       b.row, b.col, m.widthIncludingTrailingWhitespace, b.w, m.height, b.h);
+                return false;
+            }
+            if (b.text == L"Quarter")
+                quarter = m.lineCount == 1 && b.layout->GetTextAlignment() == DWRITE_TEXT_ALIGNMENT_CENTER;
+            if (b.text == L"Forecast")
+                forecast = m.lineCount == 1 && b.layout->GetTextAlignment() == DWRITE_TEXT_ALIGNMENT_TRAILING;
+            if (b.text.starts_with(L"Long reference ") && m.lineCount > 1) wrapped = true;
+        }
+        return quarter && forecast && (!narrow || wrapped) &&
+               view.doc_width_ <= view.view_.right - view.view_.left;
+    }
     static void TraceSlide(const MarkdownView& view, ThumbnailCache& cache) {
         if (view.blocks_.empty()) { printf("no blocks\n"); return; }
         const auto& b = view.blocks_.front();
@@ -142,13 +172,16 @@ struct ThumbnailCacheTestAccess {
 
 int wmain(int argc, wchar_t** argv) {
     const bool timed = argc == 5 && std::wstring_view(argv[2]) == L"--first-draw";
-    const bool formatted = argc == 5 && std::wstring_view(argv[2]) == L"--format";
+    const bool word_table = argc == 5 && std::wstring_view(argv[2]) == L"--word-table";
+    const bool formatted = word_table || (argc == 5 && std::wstring_view(argv[2]) == L"--format");
     const bool slides = argc == 4 && std::wstring_view(argv[2]) == L"--slide-view";
     const bool letterhead = argc == 4 && std::wstring_view(argv[2]) == L"--letterhead";
     const bool sheet = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-pictures";
     const bool header = argc == 6 && std::wstring_view(argv[2]) == L"--header-stream";
-    const bool read_tail = header || (argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream");
-    if (argc != 2 && !timed && !read_tail && !formatted && !slides && !letterhead && !sheet) return 2;
+    const bool sections = argc == 5 && std::wstring_view(argv[2]) == L"--section-stream";
+    const bool rules = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules";
+    const bool read_tail = sections || header || (argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream");
+    if (argc != 2 && !timed && !read_tail && !formatted && !slides && !letterhead && !sheet && !rules) return 2;
     OleInitialize(nullptr);
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
     const std::filesystem::path root(argv[1]);
@@ -177,7 +210,38 @@ int wmain(int argc, wchar_t** argv) {
         if (FAILED(dc->CreateBitmap(D2D1::SizeU(1100, 800), nullptr, 0, props, &bitmap))) return 2;
         dc->SetTarget(bitmap.Get()); dc->SetDpi(96, 96);
         ui::MarkdownView view;
-        if (sheet) {
+        if (rules) {
+            ui::TableView table;
+            pulse_test::Result first, second;
+            const auto path = std::filesystem::absolute(argv[3]).wstring();
+            const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                ipc::kPreviewRequestFlagRichText) && !first.response.status &&
+                table.SetPayload(first.text) && table.IsSpreadsheet();
+            check(ready && first.text.find(L"J\t2\t0\tFFB7E7C8\t") != std::wstring::npos &&
+                  first.text.find(L"J\t4\t3\tFF83B9E8\t") != std::wstring::npos &&
+                  first.text.find(L"J\t1040\t") == std::wstring::npos &&
+                  first.text.find(L"FF437C95") == std::wstring::npos,
+                  "first viewport gets known colors and rankings, future references wait");
+            const auto draw_rules = [&](bool dark, const wchar_t* name) {
+                const auto bg = ui::HexColor(dark ? 0x202020 : 0xffffff);
+                dc->BeginDraw();
+                dc->Clear(bg);
+                table.Draw(dc, comp.DwriteFactory(), D2D1::RectF(0, 0, 1100, 800),
+                    ui::MakeTheme(dark, ui::HexColor(0x0078d4)), dark, dark ? 1.5f : 1.f, bg, {});
+                return SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / name);
+            };
+            check(ready && draw_rules(false, L"rules-first.png"), "first viewport paints before any continuation");
+            const bool applied = ready && host.Request(path, second, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk, ipc::PackStreamSheetChunk(0, 1)) &&
+                !second.response.status && table.AppendChunkPayload(second.text);
+            check(applied && second.text.find(L"J\t2\t0\tFFB7E7C8\t") != std::wstring::npos &&
+                  second.text.find(L"J\t1040\t0\tFF48D7A9\t") != std::wstring::npos &&
+                  second.text.find(L"J\t3\t4\tFF437C95\t") != std::wstring::npos &&
+                  second.text.find(L"FFDEAD00") == std::wstring::npos && second.text.find(L"FFABCD00") == std::wstring::npos,
+                  "formula on a later page decorates text on both pages, external references stay inactive");
+            check(draw_rules(false, L"rules.png") && draw_rules(true, L"rules-dark.png"),
+                  "real table view draws the updated rules in light and high-DPI dark themes");
+        } else if (sheet) {
             ui::TableView table;
             pulse_test::Result first;
             const bool ready = host.Request(std::filesystem::absolute(argv[3]).wstring(), first,
@@ -302,6 +366,9 @@ int wmain(int argc, wchar_t** argv) {
                                                   (scale > 1 ? L"-150.png" : L"-100.png");
                     check(SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / filename),
                           "formatted DOCX draws in light/dark and narrow high-DPI layouts");
+                    if (word_table)
+                        check(ui::ThumbnailCacheTestAccess::TableWrapping(view, scale > 1.f),
+                              "natural-width headers stay aligned, compressed cells wrap within their bounds");
                 }
             }
         } else if (read_tail) {
@@ -334,22 +401,54 @@ int wmain(int argc, wchar_t** argv) {
             view.Key(VK_END);
             uint32_t token = 0;
             check(draw() && view.NeedsStreamChunk(token) && token == 1, "end of first viewport range triggers continuation");
-            if (header) {
+            if (header || sections) {
                 view.Key(VK_PRIOR);
                 check(draw(), "position inside first chunk before late header");
             }
             const auto anchor = ui::ThumbnailCacheTestAccess::Anchor(view);
             bool ok = ready;
+            unsigned inserted_headers = 0;
             for (uint32_t n = 1; ok && view.IsStreamTruncated() && n <= 512; ++n) {
                 pulse_test::Result page;
+                uint32_t shift = 0, at = 0;
                 ok = host.Request(path, page, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                     ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk, n) &&
-                    !page.response.status && view.AppendChunkPayload(page.text);
+                    !page.response.status && view.AppendChunkPayload(page.text, &shift, &at);
+                if (sections && shift) {
+                    const auto& text = view.PlainText();
+                    const auto start = text.find(inserted_headers ? L"GammaStart" : L"BetaStart");
+                    check(at > 0 && at + shift == start && draw(),
+                          "late header moves exactly its own section's text offsets");
+                    ++inserted_headers;
+                }
                 if (view.IsStreamTruncated() && view.WordCount()) ok = false;
             }
             check(ok && !view.IsStreamTruncated() && view.WordCount() &&
                   view.PlainText().find(argv[4]) != std::wstring::npos, "final chunk supplies total and selectable tail");
-            if (header) {
+            if (sections) {
+                const auto& text = view.PlainText();
+                size_t prev = 0;
+                bool ordered = inserted_headers == 2;
+                for (const wchar_t* marker : {L"AlphaHeader", L"AlphaStart", L"AlphaFooter", L"BetaHeader",
+                     L"BetaCode", L"BetaStart", L"BetaBodyTable", L"BetaEnd", L"BetaFooter", L"LinkedBody",
+                     L"GammaHeader", L"GammaStart", L"GammaEnd", L"GammaFooter"}) {
+                    const size_t pos = text.find(marker);
+                    if (pos == std::wstring::npos || pos < prev || text.find(marker, pos + 1) != std::wstring::npos)
+                        ordered = false;
+                    prev = pos;
+                }
+                check(ordered, "four Word sections retain unique running headers, footers and table order");
+                check(ui::ThumbnailCacheTestAccess::SectionOutline(view),
+                      "late headings and inserted table headers retain all outline destinations");
+                const auto updated = ui::ThumbnailCacheTestAccess::Anchor(view);
+                check(!anchor.first.empty() && updated.first == anchor.first &&
+                      std::abs(updated.second - anchor.second) <= 1.f, "inserting before and below the viewport keeps the reader in place");
+                for (const auto name : {L"BetaHeader", L"GammaHeader"}) {
+                    view.Reveal(static_cast<uint32_t>(text.find(name)));
+                    check(draw(name) && SavePng(dc, bitmap.Get(), root / (std::wstring(name) + L".png")),
+                          "search lands on the late section header");
+                }
+            } else if (header) {
                 const auto& text = view.PlainText();
                 const auto pos = text.find(argv[5]);
                 check(pos < 16 && text.find(argv[5], pos + 1) == std::wstring::npos,

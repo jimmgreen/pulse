@@ -3571,11 +3571,12 @@ void QuickPreviewWindow::Render() {
                     const auto chunk = thumbnails_.FetchStreamChunk(
                         item_.path, item_.attrs, generation_, item_.modified, item_.size, need_md_chunk);
                     if (chunk.status == ThumbnailCache::StreamChunkStatus::Ready && chunk.text) {
-                        uint32_t prefix = 0;
-                        if (markdown_.AppendChunkPayload(*chunk.text, &prefix)) {
-                            if (prefix && sel_anchor_ != sel_focus_) {
-                                sel_anchor_ += prefix;
-                                sel_focus_ += prefix;
+                        uint32_t inserted = 0, offset = 0;
+                        if (markdown_.AppendChunkPayload(*chunk.text, &inserted, &offset)) {
+                            if (inserted && sel_anchor_ != sel_focus_) {
+                                const bool forward = sel_anchor_ < sel_focus_;
+                                if (sel_anchor_ > offset || (forward && sel_anchor_ == offset)) sel_anchor_ += inserted;
+                                if (sel_focus_ > offset || (!forward && sel_focus_ == offset)) sel_focus_ += inserted;
                             }
                             InvalidateRect(hwnd_, nullptr, FALSE);
                         } else

@@ -152,7 +152,7 @@ bool ReadDiagram(PptxSession& session, const Slide& source, const SlideChart& fr
         text->insert(text->end(), diagram.text.begin(), diagram.text.end());
     auto place = [box](SlideBox& b) {
         if (b.x < 0) return;
-        b = {box.x + b.x * box.w, box.y + b.y * box.h, b.w * box.w, b.h * box.h};
+        b.Place(box, box.w, box.h, box.x, box.y);
     };
     for (auto& shape : diagram.shapes) place(shape.box);
     for (auto& pic : diagram.pictures) place(pic.box);
