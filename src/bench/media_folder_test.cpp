@@ -110,6 +110,12 @@ void GroupTests() {
 }  // namespace
 
 int main() {
+    Tally models;
+    for (const auto* name : {L"a.OBJ", L"b.stl", L"c.ply", L"d.OFF", L"e.txt"})
+        models.Add(name, false);
+    Check(Classify(models) == Kind::Model, "mixed model extensions select the model profile");
+    models.Add(L"ignored.obj", true);
+    Check(models.files == 5 && models.model == 4, "model-looking folder excluded");
     Check(KindOfName(L"IMG_0001.JPG") == Kind::Photo, "extension case does not matter");
     Check(KindOfName(L"a.heic") == Kind::Photo && KindOfName(L"b.CR3") == Kind::Photo, "heic and raw are photos");
     Check(KindOfName(L"a.flac") == Kind::Music && KindOfName(L"a.m4a") == Kind::Music, "music extensions");

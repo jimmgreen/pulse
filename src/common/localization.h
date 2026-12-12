@@ -7054,6 +7054,23 @@ enum class StringId : UINT {
     PickerSuggestFolder = IDS_PICKER_SUGGEST_FOLDER,
     PickerSuggestStartVersion = IDS_PICKER_SUGGEST_START_VERSION,
     PhotoWallAuto = IDS_PHOTO_WALL_AUTO,
+    ColumnMediaTrack = IDS_COLUMN_MEDIA_TRACK,
+    ColumnMediaGenre = IDS_COLUMN_MEDIA_GENRE,
+    ColumnMediaYear = IDS_COLUMN_MEDIA_YEAR,
+    ColumnMediaBitrate = IDS_COLUMN_MEDIA_BITRATE,
+    ColumnMediaSampleRate = IDS_COLUMN_MEDIA_SAMPLE_RATE,
+    ColumnMediaChannels = IDS_COLUMN_MEDIA_CHANNELS,
+    ColumnMediaCodec = IDS_COLUMN_MEDIA_CODEC,
+    ColumnMediaVertices = IDS_COLUMN_MEDIA_VERTICES,
+    ColumnMediaFaces = IDS_COLUMN_MEDIA_FACES,
+    ColumnMediaIso = IDS_COLUMN_MEDIA_ISO,
+    ColumnMediaLens = IDS_COLUMN_MEDIA_LENS,
+    MediaHeader = IDS_MEDIA_HEADER,
+    MediaModels = IDS_MEDIA_MODELS,
+    MediaAutomatic = IDS_MEDIA_AUTOMATIC,
+    MediaUseHere = IDS_MEDIA_USE_HERE,
+    MediaReset = IDS_MEDIA_RESET,
+    MediaNone = IDS_MEDIA_NONE,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

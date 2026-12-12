@@ -24,6 +24,7 @@ int wmain(int argc, wchar_t** argv) {
     Props direct;
     ReadMatroskaProps(job.path, direct);
     check(direct.width == 320 && direct.height == 180 && direct.fps_milli == 23976, "container without Shell handler");
+    check(!direct.codec.empty(), "Matroska video codec from the video track");
     Props existing;
     existing.width = 640; existing.height = 360; existing.fps_milli = 30000;
     ReadMatroskaProps(job.path, existing);

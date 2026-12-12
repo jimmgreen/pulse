@@ -691,17 +691,11 @@ MainRenderer::DetailsColumnLayout MainRenderer::ThisPcColumns(
 }
 
 SortColumn MainRenderer::MediaSortColumn(ColumnKind kind) noexcept {
-    switch (kind) {
-    case ColumnKind::MediaTaken: return SortColumn::MediaTaken;
-    case ColumnKind::MediaDims: return SortColumn::MediaDims;
-    case ColumnKind::MediaCamera: return SortColumn::MediaCamera;
-    case ColumnKind::MediaTitle: return SortColumn::MediaTitle;
-    case ColumnKind::MediaArtist: return SortColumn::MediaArtist;
-    case ColumnKind::MediaAlbum: return SortColumn::MediaAlbum;
-    case ColumnKind::MediaDuration: return SortColumn::MediaDuration;
-    case ColumnKind::MediaFps: return SortColumn::MediaFps;
-    default: return SortColumn::Name;
-    }
+    if (!IsMediaColumn(kind)) return SortColumn::Name;
+    static_assert(static_cast<int>(ColumnKind::MediaLens) - static_cast<int>(ColumnKind::MediaTaken) ==
+                  static_cast<int>(SortColumn::MediaLens) - static_cast<int>(SortColumn::MediaTaken));
+    return static_cast<SortColumn>(static_cast<int>(SortColumn::MediaTaken) +
+                                   static_cast<int>(kind) - static_cast<int>(ColumnKind::MediaTaken));
 }
 
 std::wstring MainRenderer::MediaColumnLabel(ColumnKind kind, uint8_t media_columns) {
@@ -716,6 +710,17 @@ std::wstring MainRenderer::MediaColumnLabel(ColumnKind kind, uint8_t media_colum
     case ColumnKind::MediaAlbum: return pulse::l10n::Get(StringId::ColumnMediaAlbum);
     case ColumnKind::MediaDuration: return pulse::l10n::Get(StringId::ColumnMediaDuration);
     case ColumnKind::MediaFps: return pulse::l10n::Get(StringId::ColumnMediaFps);
+    case ColumnKind::MediaTrack: return pulse::l10n::Get(StringId::ColumnMediaTrack);
+    case ColumnKind::MediaGenre: return pulse::l10n::Get(StringId::ColumnMediaGenre);
+    case ColumnKind::MediaYear: return pulse::l10n::Get(StringId::ColumnMediaYear);
+    case ColumnKind::MediaBitrate: return pulse::l10n::Get(StringId::ColumnMediaBitrate);
+    case ColumnKind::MediaSampleRate: return pulse::l10n::Get(StringId::ColumnMediaSampleRate);
+    case ColumnKind::MediaChannels: return pulse::l10n::Get(StringId::ColumnMediaChannels);
+    case ColumnKind::MediaCodec: return pulse::l10n::Get(StringId::ColumnMediaCodec);
+    case ColumnKind::MediaVertices: return pulse::l10n::Get(StringId::ColumnMediaVertices);
+    case ColumnKind::MediaFaces: return pulse::l10n::Get(StringId::ColumnMediaFaces);
+    case ColumnKind::MediaIso: return pulse::l10n::Get(StringId::ColumnMediaIso);
+    case ColumnKind::MediaLens: return pulse::l10n::Get(StringId::ColumnMediaLens);
     default: return std::wstring();
     }
 }
@@ -724,47 +729,44 @@ MainRenderer::DetailsColumnLayout MainRenderer::MediaColumns(
     const D2D1_RECT_F& pane_bounds, const PaneViewModel& vm) const {
     auto out = DetailsColumns(pane_bounds, vm.details_column_dividers, false, {}, StatusColumnFor(vm));
     if (!compositor_ || !compositor_->HeaderFormat()) return out;
-    struct Col { ColumnKind kind; float dip; int drop; };
-    using K = ColumnKind;
-    std::vector<Col> cols;
-    switch (vm.media_columns) {
-    case 1: cols = {{K::MediaTaken, 150, 2}, {K::MediaDims, 112, 1}, {K::MediaCamera, 160, 0}}; break;
-    case 2: cols = {{K::MediaTitle, 220, 0}, {K::MediaArtist, 160, 2}, {K::MediaAlbum, 180, 1}, {K::MediaDuration, 76, 3}}; break;
-    case 3: cols = {{K::MediaDuration, 84, 2}, {K::MediaDims, 120, 1}, {K::MediaFps, 72, 0}}; break;
-    default: return out;
-    }
+    const auto cols = MediaFields(vm.media_columns);
+    if (cols.empty()) return out;
+    const uint32_t selected = vm.media_selection == kDefaultMediaSelection
+        ? kDefaultMediaMasks[vm.media_columns - 1] : vm.media_selection;
+    std::vector<bool> shown(cols.size());
+    for (size_t i = 0; i < cols.size(); ++i) shown[i] = (selected & (1u << i)) != 0;
     // User-selected columns take precedence; media uses only the spare name width.
     const float total = out.widths[0];
     std::vector<float> widths;
     std::vector<float> default_widths;
     widths.reserve(cols.size());
-    for (const Col& c : cols) {
-        // Header text, both cell insets and room for a sort mark.
-        const std::wstring label = c.kind == K::Size ? pulse::l10n::Get(pulse::l10n::StringId::ColumnSize)
-                                                     : MediaColumnLabel(c.kind, vm.media_columns);
-        const float header = MeasureTextWidth(compositor_->DwriteFactory(), compositor_->HeaderFormat(), label) +
-                             35.0f * scale_;
+    for (size_t i = 0; i < cols.size(); ++i) {
+        const auto& c = cols[i];
+        const auto label = shown[i] ? MediaColumnLabel(c.kind, vm.media_columns) : std::wstring{};
+        const float header = shown[i] ? MeasureTextWidth(compositor_->DwriteFactory(),
+            compositor_->HeaderFormat(), label) + 35.0f * scale_ : 0;
         default_widths.push_back(std::max(c.dip * scale_, header));
-        const int slot = MediaColumnSlot(c.kind, vm.media_columns);
-        const float manual = vm.media_column_widths[vm.media_columns - 1][slot];
-        widths.push_back(manual > 1.0f ? std::max(48.0f, manual) * scale_
-                                      : std::max(c.dip * scale_, header));
+        const float manual = vm.media_column_widths[vm.media_columns - 1][i];
+        widths.push_back(manual > 1.0f ? std::max(48.0f, manual) * scale_ : default_widths.back());
     }
-    std::vector<bool> shown(cols.size(), true);
-    const float name_min = 200.0f * scale_;
-    // Narrow-pane visibility follows the default layout, so shrinking a column
-    // cannot make a hidden column appear underneath the divider being dragged.
-    for (int rank = 0; rank < static_cast<int>(cols.size()); ++rank) {
-        float used = 0.0f;
-        for (size_t i = 0; i < cols.size(); ++i) if (shown[i]) used += default_widths[i];
-        if (total - used >= name_min) break;
-        for (size_t i = 0; i < cols.size(); ++i) if (cols[i].drop == rank) shown[i] = false;
-    }
-    for (int rank = 0; rank < static_cast<int>(cols.size()); ++rank) {
-        float used = 0.0f;
-        for (size_t i = 0; i < cols.size(); ++i) if (shown[i]) used += widths[i];
-        if (total - used >= name_min) break;
-        for (size_t i = 0; i < cols.size(); ++i) if (cols[i].drop == rank) shown[i] = false;
+    // Fit both layouts so resizing cannot make a hidden field appear under the
+    // divider. Keep explicitly added fields ahead of the default fields.
+    const bool custom = std::any_of(vm.details_column_dividers.begin(), vm.details_column_dividers.end(),
+                                    [](float width) { return width > 1.0f; });
+    const float default_total = custom
+        ? DetailsColumns(pane_bounds, {}, false, {}, StatusColumnFor(vm)).widths[0] : total;
+    for (const auto* sizes : {&default_widths, &widths}) {
+        const float available = sizes == &default_widths ? default_total : total;
+        float required = 200.0f * scale_;
+        for (size_t i = 0; i < cols.size(); ++i) if (shown[i]) required += (*sizes)[i];
+        while (required > available) {
+            size_t drop = cols.size();
+            for (size_t i = 0; i < cols.size(); ++i)
+                if (shown[i] && (drop == cols.size() || cols[i].priority < cols[drop].priority)) drop = i;
+            if (drop == cols.size()) break;
+            shown[drop] = false;
+            required -= (*sizes)[drop];
+        }
     }
     float used = 0.0f;
     for (size_t i = 0; i < cols.size(); ++i) if (shown[i]) used += widths[i];
@@ -1622,20 +1624,40 @@ std::array<float, N> ResizeColumns(const MainRenderer::DetailsColumnLayout& layo
 }
 }
 
-int MainRenderer::MediaColumnSlot(ColumnKind kind, int media) noexcept {
+std::span<const MainRenderer::MediaField> MainRenderer::MediaFields(int profile) noexcept {
     using K = ColumnKind;
-    static constexpr K kinds[3][4] = {
-        {K::MediaTaken, K::MediaDims, K::MediaCamera, K::Size},
-        {K::MediaTitle, K::MediaArtist, K::MediaAlbum, K::MediaDuration},
-        {K::MediaDuration, K::MediaDims, K::MediaFps, K::Size}};
-    if (media < 1 || media > 3) return -1;
-    for (int i = 0; i < 4; ++i) if (kinds[media - 1][i] == kind) return i;
+    static constexpr MediaField photo[] = {
+        {K::MediaTaken, 150, 2}, {K::MediaDims, 112, 1}, {K::MediaCamera, 160, 0},
+        {K::MediaIso, 84, 3}, {K::MediaLens, 165, 4}};
+    static constexpr MediaField music[] = {
+        {K::MediaTitle, 180, 0}, {K::MediaArtist, 140, 2}, {K::MediaAlbum, 150, 1},
+        {K::MediaDuration, 80, 3}, {K::MediaTrack, 78, 4}, {K::MediaGenre, 108, 5},
+        {K::MediaYear, 72, 6}, {K::MediaBitrate, 110, 7}, {K::MediaSampleRate, 112, 8},
+        {K::MediaChannels, 80, 9}};
+    static constexpr MediaField video[] = {
+        {K::MediaDuration, 84, 2}, {K::MediaDims, 120, 1}, {K::MediaFps, 72, 0},
+        {K::MediaCodec, 124, 6}, {K::MediaBitrate, 116, 7}, {K::MediaTitle, 160, 3},
+        {K::MediaSampleRate, 112, 4}, {K::MediaChannels, 80, 5}};
+    static constexpr MediaField model[] = {{K::MediaVertices, 104, 0}, {K::MediaFaces, 104, 1}};
+    switch (profile) {
+    case 1: return photo;
+    case 2: return music;
+    case 3: return video;
+    case 4: return model;
+    default: return {};
+    }
+}
+
+int MainRenderer::MediaColumnSlot(ColumnKind kind, int media) noexcept {
+    const auto fields = MediaFields(media);
+    for (size_t i = 0; i < fields.size(); ++i)
+        if (fields[i].kind == kind) return static_cast<int>(i);
     return -1;
 }
 
-std::array<float, 4> MainRenderer::ResizeMediaColumnDivider(
+MediaWidths MainRenderer::ResizeMediaColumnDivider(
     const D2D1_RECT_F& bounds, const PaneViewModel& view, int divider, float cursor_x) const {
-    if (view.media_columns < 1 || view.media_columns > 3) return {};
+    if (view.media_columns < 1 || view.media_columns > kMediaProfileCount) return {};
     return ResizeColumns(MediaColumns(bounds, view), view.media_column_widths[view.media_columns - 1],
                          false, divider, cursor_x, scale_, view.media_columns);
 }
@@ -5362,6 +5384,10 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 break;
             case ColumnKind::MediaTaken: case ColumnKind::MediaDims: case ColumnKind::MediaCamera:
             case ColumnKind::MediaTitle: case ColumnKind::MediaArtist: case ColumnKind::MediaAlbum:
+            case ColumnKind::MediaTrack: case ColumnKind::MediaGenre: case ColumnKind::MediaYear:
+            case ColumnKind::MediaBitrate: case ColumnKind::MediaSampleRate: case ColumnKind::MediaChannels:
+            case ColumnKind::MediaCodec: case ColumnKind::MediaVertices: case ColumnKind::MediaFaces:
+            case ColumnKind::MediaIso: case ColumnKind::MediaLens:
             case ColumnKind::MediaDuration: case ColumnKind::MediaFps: {
                 const ColumnKind media_kind = columns.kinds[static_cast<size_t>(col)];
                 drawCol(MediaColumnLabel(media_kind, pane.media_columns), MediaSortColumn(media_kind), cw,

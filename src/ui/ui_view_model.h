@@ -4,6 +4,7 @@
 // then rebuild only the sources that call it.
 #pragma once
 #include "window_glass_settings.h"
+#include "media_column_set.h"
 #include "../index/content_result_store.h"
 #include "window_material.h"
 #include "fluent_components.h"
@@ -69,9 +70,11 @@ int FluentSvgIdForGlyph(std::wstring_view glyph);
 enum class SortColumn { Name, Mtime, Type, Size, Path, Created, Accessed,
                         MediaTaken, MediaDims, MediaCamera, MediaTitle, MediaArtist, MediaAlbum,
                         MediaDuration, MediaFps,
+                        MediaTrack, MediaGenre, MediaYear, MediaBitrate, MediaSampleRate,
+                        MediaChannels, MediaCodec, MediaVertices, MediaFaces, MediaIso, MediaLens,
                         Extension0, Extension1, Extension2, Extension3 };
 constexpr bool IsMediaSortColumn(SortColumn col) noexcept {
-    return col >= SortColumn::MediaTaken && col <= SortColumn::MediaFps;
+    return col >= SortColumn::MediaTaken && col <= SortColumn::MediaLens;
 }
 constexpr bool IsExtensionSortColumn(SortColumn col) noexcept {
     return col >= SortColumn::Extension0 && col <= SortColumn::Extension3;
@@ -322,6 +325,7 @@ struct PaneViewModel {
     // columns. media_cell gives a row's text for one SortColumn::Media* value,
     // empty while it is unknown or still being read.
     uint8_t media_columns = 0;
+    uint32_t media_selection = kDefaultMediaSelection;
     std::function<std::wstring(int source, SortColumn column)> media_cell;
     // Extension columns (pulse.columns) of a local folder in details view,
     // after the other columns; display-only. extension_cell gives a row's
@@ -479,7 +483,7 @@ struct PaneViewModel {
     // Manual details column widths (DIP, see DetailsColumnWidths). All zeroes
     // select the responsive defaults.
     DetailsColumnWidths details_column_dividers{};
-    std::array<std::array<float, 4>, 3> media_column_widths{};
+    std::array<MediaWidths, kMediaProfileCount> media_column_widths{};
     std::array<float, 4> search_column_dividers{};
     // "Group by" (app::GroupBy value) and its spans over view rows.
     int group_by = 0;

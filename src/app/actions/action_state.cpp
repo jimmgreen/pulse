@@ -87,6 +87,17 @@ const char* SortName(ui::SortColumn column) {
     case ui::SortColumn::MediaAlbum: return "album";
     case ui::SortColumn::MediaDuration: return "length";
     case ui::SortColumn::MediaFps: return "frame_rate";
+    case ui::SortColumn::MediaTrack: return "track";
+    case ui::SortColumn::MediaGenre: return "genre";
+    case ui::SortColumn::MediaYear: return "year";
+    case ui::SortColumn::MediaBitrate: return "bit_rate";
+    case ui::SortColumn::MediaSampleRate: return "sample_rate";
+    case ui::SortColumn::MediaChannels: return "channels";
+    case ui::SortColumn::MediaCodec: return "video_codec";
+    case ui::SortColumn::MediaVertices: return "vertices";
+    case ui::SortColumn::MediaFaces: return "faces";
+    case ui::SortColumn::MediaIso: return "iso";
+    case ui::SortColumn::MediaLens: return "lens";
     case ui::SortColumn::Extension0: return "extension_0";
     case ui::SortColumn::Extension1: return "extension_1";
     case ui::SortColumn::Extension2: return "extension_2";

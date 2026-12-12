@@ -4254,7 +4254,7 @@ void TestFolderSorts() {
           prefs.folder_sorts.Find(L"pulse:this-pc") == newest &&
           !prefs.folder_sorts.Set(L"pulse:this-pc", newest),
           L"folder sorts: This PC empty path saves under its stable virtual key");
-    const auto invalid_column = static_cast<SortColumn>(static_cast<int>(SortColumn::MediaFps) + 1);
+    const auto invalid_column = static_cast<SortColumn>(static_cast<int>(SortColumn::MediaLens) + 1);
     Check(!prefs.folder_sorts.Set(L"pulse:search:x", newest) &&
           !prefs.folder_sorts.Set(L"relative", newest) &&
           !prefs.folder_sorts.Set(L"C:\\Bad", { static_cast<SortColumn>(-1), SortDirection::Asc }) &&
@@ -4274,7 +4274,7 @@ void TestFolderSorts() {
           reloaded.folder_sorts.Find(L"C:\\A") == by_name,
           L"folder sorts: preferences round trip including UNC and Unicode");
     bool every_survives = true;
-    for (int c = 0; c <= static_cast<int>(SortColumn::MediaFps); ++c) {
+    for (int c = 0; c <= static_cast<int>(SortColumn::MediaLens); ++c) {
         for (int d = 0; d < 2; ++d) {
             const FolderSort each{ static_cast<SortColumn>(c), static_cast<SortDirection>(d) };
             prefs.folder_sorts.Set(L"C:\\Every", each);

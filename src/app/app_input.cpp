@@ -4534,7 +4534,7 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     }
                     search = slot.pane.is_search;
                 }
-                ShowDetailsColumnMenu(*s, sp, visible, search, shown_extensions);
+                ShowDetailsColumnMenu(*s, sp, visible, search, shown_extensions, hit.pane_index);
                 shown = true;
             } else if (hit.pane_index >= 0 ||
                 (mx >= content.left && mx < content.right && my >= content.top && my < content.bottom)) {

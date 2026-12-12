@@ -4694,7 +4694,7 @@ ColumnMediaDuration	IDS_COLUMN_MEDIA_DURATION	5938	时长	Length	長度
 ColumnMediaResolution	IDS_COLUMN_MEDIA_RESOLUTION	5939	分辨率	Resolution	解析度
 ColumnMediaFps	IDS_COLUMN_MEDIA_FPS	5940	帧率	Frame rate	影格速率
 MediaColumnsTitle	IDS_MEDIA_COLUMNS_TITLE	5941	媒体文件夹使用专用列	Media columns in media folders	媒體資料夾使用專用欄
-MediaColumnsDesc	IDS_MEDIA_COLUMNS_DESC	5942	以图片、音乐或视频为主的文件夹，显示拍摄日期、艺术家、时长等列	Folders that are mostly pictures, music or videos show date taken, artist, length and more	以圖片、音樂或影片為主的資料夾，顯示拍攝日期、演出者、長度等欄
+MediaColumnsDesc	IDS_MEDIA_COLUMNS_DESC	5942	自动识别图片、音乐、视频和三维模型文件夹。右键表头可自定义媒体列	Detect photo, music, video and 3D model folders. Right-click a header to choose columns.	自動辨識圖片、音樂、影片和 3D 模型資料夾。右鍵按一下欄標題即可自訂媒體欄
 GroupMediaUnknown	IDS_GROUP_MEDIA_UNKNOWN	5943	未知	Unknown	未知
 GroupMediaMonth	IDS_GROUP_MEDIA_MONTH	5944	%d年%d月	%d/%d	%d年%d月
 GroupByTakenMonth	IDS_GROUP_BY_TAKEN_MONTH	5945	拍摄月份	Month taken	拍攝月份
@@ -7071,3 +7071,20 @@ PickerSuggestTimestamp	IDS_PICKER_SUGGEST_TIMESTAMP	8535	加日期和时间	Add 
 PickerSuggestFolder	IDS_PICKER_SUGGEST_FOLDER	8536	加文件夹名	Prefix with folder name	加資料夾名稱
 PickerSuggestStartVersion	IDS_PICKER_SUGGEST_START_VERSION	8537	加版本号	Add version	加版本號
 PhotoWallAuto	IDS_PHOTO_WALL_AUTO	8538	图片文件夹默认使用照片墙	Use Photo wall for picture folders	圖片資料夾預設使用相片牆
+ColumnMediaTrack	IDS_COLUMN_MEDIA_TRACK	8539	音轨号	Track number	曲目編號
+ColumnMediaGenre	IDS_COLUMN_MEDIA_GENRE	8540	流派	Genre	曲風
+ColumnMediaYear	IDS_COLUMN_MEDIA_YEAR	8541	年份	Year	年份
+ColumnMediaBitrate	IDS_COLUMN_MEDIA_BITRATE	8542	码率	Bit rate	位元速率
+ColumnMediaSampleRate	IDS_COLUMN_MEDIA_SAMPLE_RATE	8543	采样率	Sample rate	取樣率
+ColumnMediaChannels	IDS_COLUMN_MEDIA_CHANNELS	8544	声道数	Channels	聲道數
+ColumnMediaCodec	IDS_COLUMN_MEDIA_CODEC	8545	视频编码	Video codec	影片編碼
+ColumnMediaVertices	IDS_COLUMN_MEDIA_VERTICES	8546	顶点数	Vertices	頂點數
+ColumnMediaFaces	IDS_COLUMN_MEDIA_FACES	8547	面数	Faces	面數
+ColumnMediaIso	IDS_COLUMN_MEDIA_ISO	8548	感光度	ISO speed	感光度
+ColumnMediaLens	IDS_COLUMN_MEDIA_LENS	8549	镜头	Lens	鏡頭
+MediaHeader	IDS_MEDIA_HEADER	8550	媒体列	Media columns	媒體欄
+MediaModels	IDS_MEDIA_MODELS	8551	三维模型	3D models	3D 模型
+MediaAutomatic	IDS_MEDIA_AUTOMATIC	8552	自动识别	Detect automatically	自動偵測
+MediaUseHere	IDS_MEDIA_USE_HERE	8553	在此文件夹使用	Use in this folder	在此資料夾使用
+MediaReset	IDS_MEDIA_RESET	8554	恢复此类默认列	Reset these columns	還原此類預設欄
+MediaNone	IDS_MEDIA_NONE	8555	不显示媒体列	Hide media columns	隱藏媒體欄

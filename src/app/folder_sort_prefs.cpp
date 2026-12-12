@@ -18,8 +18,12 @@ std::wstring SortPrefKey(const std::wstring& path) {
 constexpr const wchar_t* kColumnNames[] = { L"name", L"modified", L"type", L"size", L"path",
                                             L"created", L"accessed", L"taken", L"dimensions",
                                             L"camera", L"title", L"artist", L"album", L"duration",
-                                            L"frame_rate" };
+                                            L"frame_rate", L"track", L"genre", L"year", L"bit_rate",
+                                            L"sample_rate", L"channels", L"video_codec", L"vertices",
+                                            L"faces", L"iso", L"lens" };
 constexpr int kColumnCount = static_cast<int>(sizeof(kColumnNames) / sizeof(kColumnNames[0]));
+
+static_assert(kColumnCount == static_cast<int>(ui::SortColumn::MediaLens) + 1);
 
 bool Valid(FolderSort sort) {
     const int column = static_cast<int>(sort.column);

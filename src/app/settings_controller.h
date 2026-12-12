@@ -270,6 +270,7 @@ public:
     void DoubleClickInterval(int milliseconds);
     void ClickMode(int index);      // 鼠标与选择: 0/1 double/single click, 2/3 name band on hover/always
     // Optional Details columns (ui/details_column_set.h bits), every folder.
+    void MediaColumns(bool enabled, const ui::MediaMasks& masks);
     void DetailsColumns(uint32_t mask);
     void DetailsColumnOrder(const ui::DetailsColumnOrder& order);
     // Extension columns and badges (pulse.columns): hidden keys and widths.

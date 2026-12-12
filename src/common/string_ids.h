@@ -7064,5 +7064,22 @@
 #define IDS_PICKER_SUGGEST_FOLDER                                                        8536
 #define IDS_PICKER_SUGGEST_START_VERSION                                                 8537
 #define IDS_PHOTO_WALL_AUTO                                                              8538
+#define IDS_COLUMN_MEDIA_TRACK                                                           8539
+#define IDS_COLUMN_MEDIA_GENRE                                                           8540
+#define IDS_COLUMN_MEDIA_YEAR                                                            8541
+#define IDS_COLUMN_MEDIA_BITRATE                                                         8542
+#define IDS_COLUMN_MEDIA_SAMPLE_RATE                                                     8543
+#define IDS_COLUMN_MEDIA_CHANNELS                                                        8544
+#define IDS_COLUMN_MEDIA_CODEC                                                           8545
+#define IDS_COLUMN_MEDIA_VERTICES                                                        8546
+#define IDS_COLUMN_MEDIA_FACES                                                           8547
+#define IDS_COLUMN_MEDIA_ISO                                                             8548
+#define IDS_COLUMN_MEDIA_LENS                                                            8549
+#define IDS_MEDIA_HEADER                                                                 8550
+#define IDS_MEDIA_MODELS                                                                 8551
+#define IDS_MEDIA_AUTOMATIC                                                              8552
+#define IDS_MEDIA_USE_HERE                                                               8553
+#define IDS_MEDIA_RESET                                                                  8554
+#define IDS_MEDIA_NONE                                                                   8555
 
 #endif  // PULSE_STRING_IDS_H

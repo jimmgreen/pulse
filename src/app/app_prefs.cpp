@@ -91,6 +91,7 @@ void AppPrefs::ResetToDefaults() {
     folder_card_fan = true;
     folder_card_glass = 55;
     media_columns = true;
+    media_masks = ui::kDefaultMediaMasks;
     list_mtime_hint = 1;
     list_mtime_range = 7;
     list_mtime_palette = 0;
@@ -329,6 +330,10 @@ std::wstring AppPrefs::ToJson() const {
     out += std::to_wstring(folder_card_glass >= 0 && folder_card_glass <= 100 ? folder_card_glass : 55);
     out += L",\n  \"media_columns\":";
     out += media_columns ? L"true" : L"false";
+    for (size_t i = 0; i < media_masks.size(); ++i) {
+        out += L",\n  \"media_fields_" + std::to_wstring(i + 1) + L"\":";
+        out += std::to_wstring(media_masks[i] & ui::kAllowedMediaMasks[i]);
+    }
     out += L",\n  \"list_mtime_hint\":" + std::to_wstring(list_mtime_hint);
     out += L",\n  \"list_mtime_range\":" + std::to_wstring(list_mtime_range);
     out += L",\n  \"list_mtime_palette\":" + std::to_wstring(list_mtime_palette);
@@ -817,6 +822,11 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     folder_card_glass = pulse::json::ExtractInt(json, L"folder_card_glass", 55);
     if (folder_card_glass < 0 || folder_card_glass > 100) folder_card_glass = 55;
     media_columns = pulse::json::ExtractBool(json, L"media_columns", true);
+    for (size_t i = 0; i < media_masks.size(); ++i) {
+        const auto key = L"media_fields_" + std::to_wstring(i + 1);
+        const int value = pulse::json::ExtractInt(json, key.c_str(), static_cast<int>(ui::kDefaultMediaMasks[i]));
+        media_masks[i] = value < 0 ? ui::kDefaultMediaMasks[i] : static_cast<uint32_t>(value) & ui::kAllowedMediaMasks[i];
+    }
     list_mtime_hint = std::clamp(pulse::json::ExtractInt(json, L"list_mtime_hint", 1), 0, 3);
     list_mtime_range = ui::ClampMtimeRange(pulse::json::ExtractInt(json, L"list_mtime_range", 7));
     list_mtime_palette = std::clamp(pulse::json::ExtractInt(json, L"list_mtime_palette", 0), 0, ui::kMtimePaletteCount - 1);

@@ -7477,7 +7477,7 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         s.renderer.SetFolderCardLook(s.appPrefs.folder_card_preset, s.appPrefs.folder_card_photos,
             s.appPrefs.folder_card_tags, s.appPrefs.folder_card_fan,
             s.appPrefs.folder_card_glass);
-        app::SetMediaColumnsEnabled(s.appPrefs.media_columns);
+        app::SetMediaColumnsEnabled(s.appPrefs.media_columns, s.appPrefs.media_masks);
         app::SetExtensionColumnPrefs(s.appPrefs.extension_columns_hidden, s.appPrefs.extension_column_widths);
     }
     if (app::HasEffect(effects, app::SettingsEffect::FolderSort)) {

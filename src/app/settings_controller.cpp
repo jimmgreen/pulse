@@ -960,6 +960,13 @@ void SettingsController::ClickMode(int index) {
     if (changed) SaveAndApply(SettingsEffect::ListStyle);
 }
 
+void SettingsController::MediaColumns(bool enabled, const ui::MediaMasks& masks) {
+    if (!prefs_ || (prefs_->media_masks == masks && prefs_->media_columns == enabled)) return;
+    prefs_->media_masks = masks;
+    prefs_->media_columns = enabled;
+    SaveAndApply(SettingsEffect::ListStyle);
+}
+
 void SettingsController::DetailsColumns(uint32_t mask) {
     mask = ui::NormalizeDetailsColumns(mask);
     if (!prefs_ || prefs_->details_columns == mask) return;

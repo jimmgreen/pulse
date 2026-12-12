@@ -1,12 +1,80 @@
 #include "../ui/ui_renderer_internal.h"
 #include "../common/windows_compat.h"
+#include "app_prefs.h"
+#include "app_model.h"
+#include "media_columns_ui.h"
+#include "media_props.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 
+#include "media_column_menu.h"
+
 namespace pulse::ui {
+static bool CheckMediaMenuCommands() {
+    app::AppPrefs prefs;
+    app::Tab tab;
+    tab.current_path = L"C:\\mixed";
+    const auto automatic = app::media_menu::Build(prefs, 0, 0, UINT32_MAX);
+    if (automatic.children.size() != 6 || !automatic.children[0].checked ||
+        !app::media_menu::Apply(tab, prefs.media_masks, 0, automatic.children[2].command) ||
+        app::MediaOverride(tab) != 2) return false;
+    const auto music = app::media_menu::Build(prefs, 2, 2, 0);
+    if (music.children.size() != 17 || !music.children[2].checked ||
+        music.children[6].badge_text.empty() || music.children[10].checked ||
+        !app::media_menu::Apply(tab, prefs.media_masks, 2, music.children[10].command) ||
+        prefs.media_masks[1] != 31 || prefs.media_masks[2] != 7) return false;
+    const auto updated = app::media_menu::Build(prefs, 2, 2, UINT32_MAX);
+    if (!updated.children[10].checked || !updated.children.back().enabled ||
+        !app::media_menu::Apply(tab, prefs.media_masks, 2, updated.children.back().command) ||
+        prefs.media_masks != ui::kDefaultMediaMasks) return false;
+    if (!app::media_menu::Apply(tab, prefs.media_masks, 2, music.children[5].command) ||
+        app::MediaOverride(tab) != -1) return false;
+    tab.current_path += L"2";
+    return app::MediaOverride(tab) == 0 && !app::media_menu::Apply(tab, prefs.media_masks, 0, 0);
+}
+
+static bool CheckMixedModels(const std::filesystem::path& root) {
+    const auto folder = std::filesystem::absolute(root / L"mixed");
+    std::filesystem::create_directories(folder);
+    app::Pane pane;
+    auto& tab = pane.view;
+    tab.current_path = tab.snapshot_path = folder.wstring();
+    auto entries = std::make_shared<std::vector<fs::DirEntry>>();
+    for (int count : {2, 10, 0}) {
+        auto& e = entries->emplace_back();
+        e.name = std::to_wstring(count) + L".obj";
+        std::ofstream file(folder / e.name, std::ios::binary);
+        for (int i = 0; i < count; ++i) file << "v 1 2 3\n";
+        file.close();
+        e.size = std::filesystem::file_size(folder / e.name);
+    }
+    tab.SetSnapshot(entries);
+    PaneViewModel vm;
+    app::FillPaneViewModel(vm, pane);
+    if (vm.media_columns) return false;
+    tab.media_override_path = tab.current_path;
+    tab.media_override = 4;
+    app::FillPaneViewModel(vm, pane);
+    const auto start = GetTickCount64();
+    while (app::media::Pending() && GetTickCount64() - start < 5000) Sleep(10);
+    app::media::Cancel(&tab);
+    if (vm.media_columns != 4 || !vm.media_cell || vm.media_cell(0, SortColumn::MediaVertices) != L"2" ||
+        vm.media_cell(1, SortColumn::MediaVertices) != L"10" ||
+        !vm.media_cell(2, SortColumn::MediaVertices).empty()) return false;
+    auto sorted = *entries;
+    const app::ScopedMediaSortFolder scope(tab.current_path);
+    app::SortEntries(sorted, SortColumn::MediaVertices, SortDirection::Desc);
+    if (sorted[0].name != L"10.obj" || sorted[2].name != L"0.obj") return false;
+    app::SortEntries(sorted, SortColumn::MediaVertices, SortDirection::Asc);
+    if (sorted[0].name != L"2.obj" || sorted[2].name != L"0.obj") return false;
+    tab.media_override = -1;
+    app::FillPaneViewModel(vm, pane);
+    return !vm.media_columns && !vm.media_cell;
+}
+
 struct ColumnResizeUiTest {
     static bool Run(bool media_only = false) {
         const std::filesystem::path root = L"bench_data/column-resize";
@@ -24,6 +92,17 @@ struct ColumnResizeUiTest {
             if (!hwnd || !compositor.Init(hwnd)) { if (hwnd) DestroyWindow(hwnd); return false; }
             MainRenderer renderer; renderer.SetCompositor(&compositor);
             if (media_only) {
+                check(CheckMediaMenuCommands(), "menu selection, checkmarks, no-room, reset and per-folder hiding");
+                check(CheckMixedModels(root), "manual model profile, worker cells, numeric sorts, unknown last and hide");
+                app::AppPrefs prefs, loaded;
+                prefs.media_masks = {0, 0x201, 0x55, 2};
+                const app::FolderSort by_faces{SortColumn::MediaFaces, SortDirection::Desc};
+                prefs.folder_sorts.Set(L"C:\\media-test", by_faces);
+                check(loaded.FromJson(prefs.ToJson()) && loaded.media_masks == prefs.media_masks &&
+                      loaded.folder_sorts.Find(L"C:\\media-test") == by_faces,
+                      "independent masks including zero and model sort survive preferences round trip");
+                check(loaded.FromJson(L"{\"media_columns\":true}") && loaded.media_masks == kDefaultMediaMasks,
+                      "legacy preferences retain default media columns");
                 WindowViewModel settings; settings.settings_open = true; settings.settings_page = 9;
                 const auto settings_bounds = D2D1::RectF(0, 0, 1200, 4000);
                 const auto layout = MakeSettingsLayout(settings, settings_bounds, 1.0f,
@@ -33,11 +112,11 @@ struct ColumnResizeUiTest {
                     (row.left + row.right) * 0.5f, (row.top + row.bottom) * 0.5f);
                 check(row.bottom > row.top && hit.region == HitTestResult::SettingsToggle && hit.index == 80,
                       "media settings row hits its dedicated toggle id 80");
-                for (float scale : {1.0f, 1.5f, 2.0f}) for (int media : {1, 2, 3})
+                for (float scale : {1.0f, 1.5f, 2.0f}) for (int media : {1, 2, 3, 4})
                 for (int width : {540, 1200, 2000}) {
                     renderer.SetScale(scale); compositor.RecreateTextFormats(scale);
                     compositor.Resize(static_cast<UINT>(width * scale), static_cast<UINT>(700 * scale));
-                    const auto theme = MakeTheme(false, HexColor(0x0078D4));
+                    const auto theme = MakeTheme(media == 4, HexColor(0x0078D4));
                     renderer.UpdateBrushes(theme); renderer.text_background_ = theme.bg;
                     renderer.painter_.BeginFrame(theme, false);
                     PaneViewModel pane; pane.view_mode = ViewMode::Details; pane.media_columns = static_cast<uint8_t>(media);
@@ -59,6 +138,21 @@ struct ColumnResizeUiTest {
                     const auto unchecked = renderer.DetailsColumns(body, pane);
                     check(!unchecked.Has(MainRenderer::ColumnKind::Date) && !unchecked.Has(MainRenderer::ColumnKind::Size),
                           "media layout respects unchecked ordinary columns");
+                    pane.media_selection = 0;
+                    const auto none = renderer.DetailsColumns(body, pane);
+                    check(none.count == 1 && none.kinds[0] == MainRenderer::ColumnKind::Name,
+                          "all media fields can be unchecked");
+                    const auto fields = MainRenderer::MediaFields(media);
+                    for (size_t i = 0; i < fields.size(); ++i) {
+                        pane.media_selection = 1u << i;
+                        const auto single = renderer.DetailsColumns(body, pane);
+                        check(single.count == 2 && single.kinds[1] == fields[i].kind &&
+                              MainRenderer::MediaColumnSlot(fields[i].kind, media) == static_cast<int>(i) &&
+                              IsMediaSortColumn(MainRenderer::MediaSortColumn(fields[i].kind)) &&
+                              !MainRenderer::MediaColumnLabel(fields[i].kind, pane.media_columns).empty(),
+                              "individual media field has a header, width slot and sort column");
+                    }
+                    pane.media_selection = kDefaultMediaSelection;
                     renderer.SetDetailsColumns(kDetailsColumnsAll);
                     const auto before = renderer.DetailsColumns(body, pane);
                     if (width >= 1200) check(before.Has(MainRenderer::ColumnKind::Date) &&

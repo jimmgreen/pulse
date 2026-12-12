@@ -20,11 +20,19 @@ struct MediaColumnsState {
     fs::SnapshotPtr snapshot;
     std::wstring prefix;   // the folder, ending in a backslash
     media::Kind kind = media::Kind::None;
+    int profile_override = 0;
+    bool reading = false;
 };
 
 namespace {
 
 std::atomic<bool> g_enabled{true};
+ui::MediaMasks g_masks = ui::kDefaultMediaMasks; // UI thread only
+
+bool NeedsValues(const Tab& tab, media::Kind kind) {
+    return kind != media::Kind::None && (g_masks[static_cast<size_t>(kind) - 1] != 0 ||
+        IsMediaGroup(GroupByFromInt(tab.EffectiveGroup())) || ui::IsMediaSortColumn(tab.sort_column));
+}
 
 uint64_t Ticks(const FILETIME& t) noexcept {
     return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
@@ -43,16 +51,25 @@ bool Eligible(const std::wstring& path) {
 std::shared_ptr<const MediaColumnsState> Build(const Tab& tab) {
     auto state = std::make_shared<MediaColumnsState>();
     state->snapshot = tab.snapshot;
-    media::Tally tally;
-    for (const fs::DirEntry& e : *tab.snapshot) tally.Add(e.name, e.is_dir);
-    state->kind = media::Classify(tally);
-    if (state->kind == media::Kind::None) { media::Cancel(&tab); return state; }
+    state->profile_override = MediaOverride(tab);
+    if (state->profile_override > 0) {
+        state->kind = static_cast<media::Kind>(state->profile_override);
+    } else if (state->profile_override == 0) {
+        media::Tally tally;
+        for (const fs::DirEntry& e : *tab.snapshot) tally.Add(e.name, e.is_dir);
+        state->kind = media::Classify(tally);
+    }
+    state->reading = NeedsValues(tab, state->kind);
+    if (!state->reading) { media::Cancel(&tab); return state; }
     state->prefix = Prefix(tab.current_path);
     std::vector<media::Job> jobs;
     for (const fs::DirEntry& e : *tab.snapshot) {
         if (e.is_dir) continue;
         const media::Kind kind = media::KindOfName(e.name);
         if (kind == media::Kind::None) continue;
+        // A model scan is useful only in the model profile. In mixed audio and
+        // video folders keep shared properties such as duration available.
+        if ((kind == media::Kind::Model) != (state->kind == media::Kind::Model)) continue;
         media::Job job;
         job.path = state->prefix + e.name;
         job.mtime = Ticks(e.mtime);
@@ -84,6 +101,19 @@ std::wstring Cell(const MediaColumnsState& state, int source, ui::SortColumn col
     case ui::SortColumn::MediaAlbum: return props->album;
     case ui::SortColumn::MediaDuration: return media::FormatDuration(props->duration);
     case ui::SortColumn::MediaFps: return media::FormatFrameRate(props->fps_milli);
+    case ui::SortColumn::MediaTrack: return props->track ? std::to_wstring(props->track) : L"";
+    case ui::SortColumn::MediaGenre: return props->genre;
+    case ui::SortColumn::MediaYear: return props->year ? std::to_wstring(props->year) : L"";
+    case ui::SortColumn::MediaBitrate:
+        return props->bitrate ? std::to_wstring((props->bitrate + 500ull) / 1000) + L" kbps" : L"";
+    case ui::SortColumn::MediaSampleRate:
+        return props->sample_rate ? std::to_wstring(props->sample_rate) + L" Hz" : L"";
+    case ui::SortColumn::MediaChannels: return props->channels ? std::to_wstring(props->channels) : L"";
+    case ui::SortColumn::MediaCodec: return props->codec;
+    case ui::SortColumn::MediaVertices: return props->vertices ? std::to_wstring(props->vertices) : L"";
+    case ui::SortColumn::MediaFaces: return props->faces ? std::to_wstring(props->faces) : L"";
+    case ui::SortColumn::MediaIso: return props->iso ? std::to_wstring(props->iso) : L"";
+    case ui::SortColumn::MediaLens: return props->lens;
     default: return {};
     }
 }
@@ -102,12 +132,16 @@ void Decorate(const Tab& tab, ui::PaneViewModel& out) {
         }
         return;
     }
-    if (tab.media_snapshot != tab.snapshot || !tab.media_state) {
+    if (tab.media_snapshot != tab.snapshot || !tab.media_state ||
+        tab.media_state->profile_override != MediaOverride(tab) ||
+        tab.media_state->reading != NeedsValues(tab, tab.media_state->kind)) {
         tab.media_snapshot = tab.snapshot;
         tab.media_state = Build(tab);
     }
     const std::shared_ptr<const MediaColumnsState>& state = tab.media_state;
-    if (state->kind == media::Kind::None) return;
+    if (state->kind == media::Kind::None || !state->reading) return;
+    out.media_selection = g_masks[static_cast<size_t>(state->kind) - 1];
+    if (!out.media_selection) return;
     out.media_columns = static_cast<uint8_t>(state->kind);
     out.media_cell = [state](int source, ui::SortColumn column) { return Cell(*state, source, column); };
 }
@@ -148,6 +182,17 @@ void SortKeys(const std::wstring& folder, const std::vector<fs::DirEntry>& entri
             break;
         case ui::SortColumn::MediaDuration: key.number = props->duration; key.known = key.number != 0; break;
         case ui::SortColumn::MediaFps: key.number = props->fps_milli; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaTrack: key.number = props->track; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaGenre: key.text = props->genre; key.known = !key.text.empty(); break;
+        case ui::SortColumn::MediaYear: key.number = props->year; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaBitrate: key.number = props->bitrate; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaSampleRate: key.number = props->sample_rate; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaChannels: key.number = props->channels; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaCodec: key.text = props->codec; key.known = !key.text.empty(); break;
+        case ui::SortColumn::MediaVertices: key.number = props->vertices; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaFaces: key.number = props->faces; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaIso: key.number = props->iso; key.known = key.number != 0; break;
+        case ui::SortColumn::MediaLens: key.text = props->lens; key.known = !key.text.empty(); break;
         default: break;
         }
     }
@@ -237,13 +282,26 @@ void InstallMediaColumns() {
     SetMediaGroupSource(&MediaGroups);
 }
 
-void SetMediaColumnsEnabled(bool on) noexcept { g_enabled.store(on, std::memory_order_relaxed); }
+void SetMediaColumnsEnabled(bool on, const ui::MediaMasks& masks) noexcept {
+    g_masks = masks;
+    g_enabled.store(on, std::memory_order_relaxed);
+}
+
+bool SupportsMediaColumns(const Tab& tab) {
+    return !tab.content_results && !tab.loading && tab.snapshot && Eligible(tab.current_path);
+}
+
+int MediaOverride(const Tab& tab) {
+    return tab.media_override_path == tab.current_path ? tab.media_override : 0;
+}
 
 int MediaFolderKindFor(const Tab& tab) {
     if (!g_enabled.load(std::memory_order_relaxed) || tab.content_results || tab.loading || !tab.snapshot ||
         !Eligible(tab.current_path))
         return 0;
-    if (tab.media_state && tab.media_snapshot == tab.snapshot) return static_cast<int>(tab.media_state->kind);
+    if (const int profile = MediaOverride(tab)) return std::max(0, profile);
+    if (tab.media_state && tab.media_snapshot == tab.snapshot && !tab.media_state->profile_override)
+        return static_cast<int>(tab.media_state->kind);
     media::Tally tally;
     for (const fs::DirEntry& e : *tab.snapshot) tally.Add(e.name, e.is_dir);
     return static_cast<int>(media::Classify(tally));

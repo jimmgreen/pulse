@@ -1,6 +1,7 @@
 #include "media_matroska.h"
 #include <algorithm>
 #include <cmath>
+#include <bit>
 #include <span>
 
 namespace pulse::app::media {
@@ -40,21 +41,43 @@ uint64_t UInt(std::span<const unsigned char> bytes) {
 }
 
 bool Tracks(std::span<const unsigned char> bytes, Props& out) {
+    bool have_video = false;
     size_t pos = 0;
     Element entry;
     while (pos < bytes.size() && Next(bytes, pos, entry)) {
         if (entry.id != 0xAE) continue;
         auto track = bytes.subspan(entry.begin, entry.end - entry.begin);
         uint64_t type = 0, duration = 0, width = 0, height = 0, enabled = 1;
+        std::wstring codec;
+        uint64_t channels = 0;
+        double sample_rate = 0;
         size_t at = 0;
         Element field;
         while (at < track.size()) {
             if (!Next(track, at, field)) return false;
             const auto data = track.subspan(field.begin, field.end - field.begin);
             if (field.id == 0x83) type = UInt(data);
+            else if (field.id == 0x86 && data.size() <= 64) {
+                codec.assign(data.begin(), data.end());
+                if (codec == L"V_MPEG4/ISO/AVC") codec = L"H.264";
+                else if (codec == L"V_MPEGH/ISO/HEVC") codec = L"H.265";
+                else if (codec.starts_with(L"V_")) codec.erase(0, 2);
+            }
             else if (field.id == 0xB9) enabled = UInt(data);
             else if (field.id == 0x23E383) duration = UInt(data);
-            else if (field.id == 0xE0) {
+            else if (field.id == 0xE1) {
+                size_t audio_at = 0;
+                Element audio;
+                while (audio_at < data.size()) {
+                    if (!Next(data, audio_at, audio)) return false;
+                    const auto value = data.subspan(audio.begin, audio.end - audio.begin);
+                    if (audio.id == 0x9F) channels = UInt(value);
+                    if (audio.id == 0xB5) {
+                        if (value.size() == 4) sample_rate = std::bit_cast<float>(static_cast<uint32_t>(UInt(value)));
+                        if (value.size() == 8) sample_rate = std::bit_cast<double>(UInt(value));
+                    }
+                }
+            } else if (field.id == 0xE0) {
                 size_t video_at = 0;
                 Element video;
                 while (video_at < data.size()) {
@@ -65,7 +88,15 @@ bool Tracks(std::span<const unsigned char> bytes, Props& out) {
                 }
             }
         }
-        if (type != 1 || !enabled || !width || !height || width > UINT32_MAX || height > UINT32_MAX) continue;
+        if (type == 2 && enabled) {
+            if (!out.channels && channels <= UINT32_MAX) out.channels = static_cast<uint32_t>(channels);
+            if (!out.sample_rate && sample_rate >= 1 && sample_rate <= UINT32_MAX)
+                out.sample_rate = static_cast<uint32_t>(std::llround(sample_rate));
+        }
+        if (have_video || type != 1 || !enabled || !width || !height ||
+            width > UINT32_MAX || height > UINT32_MAX) continue;
+        have_video = true;
+        if (out.codec.empty()) out.codec = codec;
         if (!out.width) out.width = static_cast<uint32_t>(width);
         if (!out.height) out.height = static_cast<uint32_t>(height);
         // DefaultDuration is nanoseconds per frame; absent for variable frame rate.
@@ -73,14 +104,13 @@ bool Tracks(std::span<const unsigned char> bytes, Props& out) {
             const double rate = 1.0e12 / static_cast<double>(duration);
             if (rate >= 1 && rate <= UINT32_MAX) out.fps_milli = static_cast<uint32_t>(std::llround(rate));
         }
-        return true;
     }
-    return false;
+    return have_video;
 }
 }
 
 void ReadMatroskaProps(const std::wstring& path, Props& out) {
-    if (out.width && out.height && out.fps_milli) return;
+    if (out.width && out.height && out.fps_milli && !out.codec.empty() && out.channels && out.sample_rate) return;
     const auto dot = path.find_last_of(L'.');
     if (dot == std::wstring::npos) return;
     const auto ext = path.substr(dot);

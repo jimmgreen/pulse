@@ -3,6 +3,7 @@
 #include <map>
 // ui_renderer.h — Full-window Fluent renderer (title bar, toolbar, sidebar, pane, tray).
 #pragma once
+#include <span>
 #include "ui_view_model.h"
 #include "address_search_layout.h"
 #include "ui_compositor.h"
@@ -755,9 +756,11 @@ public:
     enum class ColumnKind : uint8_t { Name, Path, Date, Type, Size, Created, Accessed, Status, Total,
                                       MediaTaken, MediaDims, MediaCamera, MediaTitle, MediaArtist,
                                       MediaAlbum, MediaDuration, MediaFps,
+                                      MediaTrack, MediaGenre, MediaYear, MediaBitrate, MediaSampleRate,
+                                      MediaChannels, MediaCodec, MediaVertices, MediaFaces, MediaIso, MediaLens,
                                       Extension0, Extension1, Extension2, Extension3 };
     static constexpr bool IsMediaColumn(ColumnKind kind) noexcept {
-        return kind >= ColumnKind::MediaTaken && kind <= ColumnKind::MediaFps;
+        return kind >= ColumnKind::MediaTaken && kind <= ColumnKind::MediaLens;
     }
     static constexpr size_t kMaxExtensionColumns = 4;
     float Scale() const noexcept { return scale_; }
@@ -771,6 +774,8 @@ public:
         return static_cast<size_t>(kind) - static_cast<size_t>(ColumnKind::Extension0);
     }
     static SortColumn MediaSortColumn(ColumnKind kind) noexcept;
+    struct MediaField { ColumnKind kind; float dip; int priority; };
+    static std::span<const MediaField> MediaFields(int profile) noexcept;
     static std::wstring MediaColumnLabel(ColumnKind kind, uint8_t media_columns);
     DetailsColumnWidths ResizeMediaDetailsColumnDivider(const D2D1_RECT_F& bounds,
         const PaneViewModel& view, int divider, float cursor_x) const;
@@ -971,7 +976,7 @@ public:
     DetailsColumnLayout MediaColumns(const D2D1_RECT_F& pane_bounds,
                                      const PaneViewModel& vm) const;
     static int MediaColumnSlot(ColumnKind kind, int media) noexcept;
-    std::array<float, 4> ResizeMediaColumnDivider(const D2D1_RECT_F& bounds,
+    MediaWidths ResizeMediaColumnDivider(const D2D1_RECT_F& bounds,
         const PaneViewModel& view, int divider, float cursor_x) const;
     DetailsColumnWidths ResizeDetailsColumnDivider(
         const D2D1_RECT_F& pane_bounds,

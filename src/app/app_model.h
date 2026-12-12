@@ -109,7 +109,9 @@ struct Tab {
     std::map<std::wstring, std::set<std::wstring>> collapsed_groups;
     uint64_t group_collapse_rev = 0;
     ui::DetailsColumnWidths details_column_dividers{};
-    std::array<std::array<float, 4>, 3> media_column_widths{};
+    std::array<ui::MediaWidths, ui::kMediaProfileCount> media_column_widths{};
+    int media_override = 0; // -1 hidden, 0 automatic, 1..4 manually chosen
+    std::wstring media_override_path;
     std::array<float, 4> search_column_dividers{};
     std::wstring filter_text;
     bool show_hidden_files = false;
