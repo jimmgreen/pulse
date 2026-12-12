@@ -11,7 +11,9 @@
 //                             table of contents entry: section index and the
 //                             block (within that section) it points at
 //   B optional suffix: \t alignment (0 default, 1 center, 2 right, 3 justify,
-//                        4 left) \t background (RRGGBB)
+//                        4 left) \t background (RRGGBB) [\t column span]
+//   DOCX tables: T may append \t comma-separated column widths in twips.
+//   A spanning B t cell is followed by span - 1 empty physical cells.
 //   Runs: start,length,flags[,target[,color,highlight,half_points,font]].
 //   Colors are RRGGBB or empty. Font uses target escaping. Preserve empty
 //   fields within a suffix and omit the entire suffix for unstyled records.
@@ -27,7 +29,7 @@ namespace pulse::preview {
 
 enum : unsigned {
     kDocBold = 1, kDocItalic = 2, kDocCode = 4, kDocStrike = 8, kDocLink = 16, kDocImage = 32,
-    kDocUnderline = 64,
+    kDocUnderline = 64, kDocSuperscript = 512, kDocSubscript = 1024,
 };
 
 void AppendPayloadField(std::wstring& out, std::wstring_view text);  // escapes \ tab newline
@@ -60,7 +62,7 @@ public:
     // Leaf block: Begin, any number of Text runs, End. End drops blocks with
     // no text unless keep_empty (table cells).
     void Begin(wchar_t kind, std::wstring arg = {}, int quote = 0, int indent = 0,
-               std::wstring marker = {}, int alignment = 0, uint32_t background = kDocNoColor);
+               std::wstring marker = {}, int alignment = 0, uint32_t background = kDocNoColor, size_t span = 1);
     void Text(std::wstring_view text, unsigned flags = 0, const std::wstring& target = {},
               const DocTextStyle& style = {});
     bool open() const noexcept { return open_; }
@@ -70,7 +72,7 @@ public:
     void Image(const std::wstring& path, const std::wstring& alt, int quote = 0, int indent = 0);
     void Rule();
     // Tables: every row must get exactly `columns` cells (Begin('t') ... End(true)).
-    void TableBegin(size_t columns, int quote = 0, int indent = 0);
+    void TableBegin(size_t columns, int quote = 0, int indent = 0, const std::vector<int>& grid = {});
     void TableRow();
     void TableEnd();
 
@@ -86,6 +88,7 @@ private:
     std::wstring arg_, marker_, text_;
     int quote_ = 0, indent_ = 0, alignment_ = 0;
     uint32_t background_ = kDocNoColor;
+    size_t span_ = 1;
     std::vector<Run> runs_;
 };
 

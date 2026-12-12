@@ -15,6 +15,22 @@ struct Raster {
     UINT width = 0, height = 0, stride = 0, source_width = 0, source_height = 0, pages = 0;
     std::wstring error;
 };
+std::string MakePdf(const std::vector<std::string>& objects) {
+    std::string pdf = "%PDF-1.4\n";
+    std::vector<size_t> offsets;
+    for (size_t i = 0; i < objects.size(); ++i) {
+        offsets.push_back(pdf.size());
+        pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const size_t xref = pdf.size();
+    const auto count = std::to_string(objects.size() + 1);
+    pdf += "xref\n0 " + count + "\n0000000000 65535 f \n";
+    for (const auto offset : offsets) {
+        char line[32]; std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offset);
+        pdf += line;
+    }
+    return pdf + "trailer\n<< /Size " + count + " /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -32,19 +48,8 @@ int wmain(int argc, wchar_t** argv) {
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 6 0 R >>",
         "<< /Length " + std::to_string(blue.size()) + " >>\nstream\n" + blue + "endstream",
     };
-    std::string pdf = "%PDF-1.4\n";
-    std::vector<size_t> offsets;
-    for (size_t i = 0; i < objects.size(); ++i) {
-        offsets.push_back(pdf.size());
-        pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
-    }
-    const size_t xref = pdf.size();
-    pdf += "xref\n0 7\n0000000000 65535 f \n";
-    for (const auto offset : offsets) {
-        char line[32]; std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offset);
-        pdf += line;
-    }
-    pdf += "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+    const auto pdf = MakePdf(objects);
+    const size_t xref = pdf.find("xref\n");
     { std::ofstream file(path, std::ios::binary); file << pdf; Check(file.good(), "write isolated two-page fixture"); }
     if (argc == 2) {
         Raster rejected;
@@ -78,10 +83,12 @@ int wmain(int argc, wchar_t** argv) {
         return RasterizePdfFile(file.wstring(), edge, r.pixels, r.width, r.height, r.stride,
             r.source_width, r.source_height, &r.error, page, &r.pages, false);
     };
+    const auto stores = GetPdfCacheStats().page_stores;
     Raster original;
     Check(render_file(path, 2048, 0, original) && original.width == 2048 && original.height == 1024 &&
           original.stride == 8192 && original.pixels.size() == 8192 * 1024,
           "high resolution keeps full paper dimensions and stride");
+    Check(GetPdfCacheStats().page_stores == stores, "first PDF visit avoids copying the page into the host cache");
     bool opaque = !original.pixels.empty();
     for (size_t i = 3; i < original.pixels.size(); i += 4) opaque &= original.pixels[i] == 255;
     Check(opaque && original.pixels[0] == 255 && original.pixels[1] == 255 && original.pixels[2] == 255,
@@ -97,6 +104,53 @@ int wmain(int argc, wchar_t** argv) {
     }
     Check(render_file(path, 2048, 0, retry) && retry.pixels == original.pixels,
           "retry after cancellation preserves high resolution pixels");
+    Check(GetPdfCacheStats().page_stores == stores + 1, "a repeated PDF page is retained at the original resolution");
+    const auto page_hits = GetPdfCacheStats().page_hits;
+    Raster other, zoomed, again;
+    Check(render_file(path, 2048, 1, other) && other.pixels != original.pixels &&
+          render_file(path, 1536, 0, zoomed) && zoomed.width == 1536 &&
+          GetPdfCacheStats().page_hits == page_hits,
+          "PDF page cache keeps other pages and zoom levels separate");
+    Check(render_file(path, 2048, 0, again) && again.pixels == original.pixels &&
+          again.source_width == original.source_width && again.source_height == original.source_height &&
+          again.pages == 2 && GetPdfCacheStats().page_hits == page_hits + 1,
+          "PDF return after zoom and page switch reuses exact pixels and paper metadata");
+    ClearPdfDocumentCache();
+    Check(render_file(path, 2048, 0, again) && again.pixels == original.pixels &&
+          GetPdfCacheStats().page_hits == page_hits + 1, "clearing documents also releases cached PDF pages");
+
+    const auto sealed = directory / L"widgets.pdf";
+    auto widgets = objects;
+    widgets[0] = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R 9 0 R] /SigFlags 3 >> >>";
+    widgets[2] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Annots [8 0 R 9 0 R 11 0 R] >>";
+    widgets.emplace_back("<< /FT /Sig /T (Visible) /V << /Type /Sig /Name (Test) >> /Kids [8 0 R] >>");
+    widgets.emplace_back("<< /Type /Annot /Subtype /Widget /Parent 7 0 R /P 3 0 R /F 4 /Rect [56 35 88 65] "
+                         "/AP << /N 10 0 R >> >>");
+    widgets.emplace_back("<< /Type /Annot /Subtype /Widget /FT /Sig /T (Hidden) /P 3 0 R /F 2 /Rect [112 35 144 65] "
+                         "/AP << /N 10 0 R >> >>");
+    const std::string paint = "0 1 0 rg 0 0 32 30 re f\n";
+    widgets.emplace_back("<< /Type /XObject /Subtype /Form /BBox [0 0 32 30] /Resources << >> /Length " +
+                         std::to_string(paint.size()) + " >>\nstream\n" + paint + "endstream");
+    widgets.emplace_back("<< /Type /Annot /Subtype /Stamp /P 3 0 R /F 4 /Rect [148 35 180 65] /AP << /N 10 0 R >> >>");
+    { std::ofstream file(sealed, std::ios::binary); file << MakePdf(widgets); }
+    const auto correct_marks = [](const Raster& r) {
+        if (!r.width || !r.height || r.pixels.size() != size_t{r.stride} * r.height) return false;
+        const auto mid = r.pixels.data() + (r.height / 2) * r.stride;
+        return mid[(72 * r.width / 200) * 4 + 1] == 255 && mid[(72 * r.width / 200) * 4 + 2] == 0 &&
+               mid[(128 * r.width / 200) * 4 + 1] == 0 && mid[(128 * r.width / 200) * 4 + 2] == 255 &&
+               mid[(164 * r.width / 200) * 4 + 1] == 255 && mid[(164 * r.width / 200) * 4 + 2] == 0;
+    };
+    Raster mark, thumb, turned, resized;
+    Check(render_file(sealed, 1024, 0, mark) && correct_marks(mark),
+          "signature appearance under a parent field and ordinary stamp render while the hidden field stays hidden");
+    Check(RasterizePdfFile(sealed.wstring(), 256, thumb.pixels, thumb.width, thumb.height, thumb.stride,
+                           thumb.source_width, thumb.source_height, &thumb.error, 0, &thumb.pages, true) && correct_marks(thumb),
+          "grid thumbnail includes visible PDF widgets");
+    Check(render_file(sealed, 1024, 1, turned) && turned.pixels != mark.pixels &&
+          render_file(sealed, 2048, 0, resized) && correct_marks(resized) &&
+          render_file(sealed, 1024, 0, again) && again.pixels == mark.pixels &&
+          render_file(sealed, 1024, 0, again) && again.pixels == mark.pixels,
+          "signature stays aligned through zoom, paging and cached replay");
 
     const auto large = directory / L"large.pdf";
     // Pad between objects and the cross-reference table, leaving object offsets unchanged.
@@ -127,6 +181,7 @@ int wmain(int argc, wchar_t** argv) {
           "same-size atomic replacement with preserved timestamp invalidates the cached document");
     ClearPdfDocumentCache();
     std::filesystem::remove(replacement);
+    std::filesystem::remove(sealed);
     std::filesystem::remove(large);
     std::filesystem::remove(path);
     std::filesystem::remove(directory);

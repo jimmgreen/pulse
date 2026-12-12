@@ -125,7 +125,7 @@ private:
         std::vector<Run> runs;
         int quote = 0, indent = 0;
         uint32_t alignment = 0, fill = UINT32_MAX;
-        int table = -1, row = -1, col = -1;
+        int table = -1, row = -1, col = -1, span = 1;
         bool header = false;
         uint32_t plain_start = 0;
         // Image paragraph: resolved local path, or empty for a placeholder.
@@ -145,9 +145,18 @@ private:
         int columns = 0, quote = 0, indent = 0;
         std::vector<int> cells;  // block indices, row-major
         int rows = 0;
+        bool merged = false;
+        std::vector<float> grid;  // DOCX twips
         std::vector<float> col_x, col_w, row_y, row_h;
         float x = 0, y = 0, w = 0, h = 0;
+        float CellWidth(const Block& b) const {
+            if (b.span == 1) return col_w[b.col];
+            const int end = b.col + b.span;
+            return (end == columns ? w : col_x[end]) - col_x[b.col];
+        }
     };
+    Table DecodeTable(const std::vector<std::wstring_view>& fields) const;
+    bool AddTableCell(Block& b, int table, int row, int& col);
     struct Section {
         std::wstring name;
         size_t begin = 0, end = 0;

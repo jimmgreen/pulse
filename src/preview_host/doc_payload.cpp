@@ -158,7 +158,7 @@ void DocPayload::Record(const std::wstring& line) {
 }
 
 void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, std::wstring marker,
-                       int alignment, uint32_t background) {
+                       int alignment, uint32_t background, size_t span) {
     if (open_) End();
     open_ = true;
     kind_ = kind;
@@ -168,6 +168,7 @@ void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, st
     marker_ = std::move(marker);
     alignment_ = alignment;
     background_ = background;
+    span_ = span;
     text_.clear();
     runs_.clear();
 }
@@ -239,9 +240,10 @@ void DocPayload::End(bool keep_empty) {
         }
         line += L';';
     }
-    if (alignment_ || background_ <= 0xffffff) {
+    if (alignment_ || background_ <= 0xffffff || span_ > 1) {
         line += L'\t' + std::to_wstring(alignment_) + L'\t';
         AppendRgb(line, background_);
+        if (span_ > 1) line += L'\t' + std::to_wstring(span_);
     }
     const bool was_full = full_;
     Record(line);
@@ -262,9 +264,13 @@ void DocPayload::Rule() {
     End(true);
 }
 
-void DocPayload::TableBegin(size_t columns, int quote, int indent) {
+void DocPayload::TableBegin(size_t columns, int quote, int indent, const std::vector<int>& grid) {
     if (open_) End();
-    Record(L"T\t" + std::to_wstring(columns) + L'\t' + std::to_wstring(quote) + L'\t' + std::to_wstring(indent));
+    auto line = L"T\t" + std::to_wstring(columns) + L'\t' + std::to_wstring(quote) + L'\t' + std::to_wstring(indent);
+    if (grid.size() == columns && std::all_of(grid.begin(), grid.end(), [](int width) { return width > 0; })) {
+        for (size_t i = 0; i < grid.size(); ++i) line += (i ? L',' : L'\t') + std::to_wstring(grid[i]);
+    }
+    Record(line);
 }
 
 void DocPayload::TableRow() {

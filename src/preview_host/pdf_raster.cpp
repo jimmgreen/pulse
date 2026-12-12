@@ -3,6 +3,8 @@
 #include "preview_file_stamp.h"
 #include "request_cancel.h"
 #include "../../third_party/pdfium/include/fpdfview.h"
+#include "../../third_party/pdfium/include/fpdf_annot.h"
+#include "../../third_party/pdfium/include/fpdf_formfill.h"
 #include "../../third_party/pdfium/include/fpdf_progressive.h"
 #include "../../third_party/pdfium/include/fpdf_text.h"
 #include "../../third_party/pdfium/include/fpdf_searchex.h"
@@ -79,6 +81,10 @@ struct PdfApi {
     PDF_FN(FPDFBookmark_GetTitle); PDF_FN(FPDFBookmark_GetDest);
     PDF_FN(FPDFBookmark_GetAction); PDF_FN(FPDFAction_GetDest);
     PDF_FN(FPDFDest_GetDestPageIndex);
+    PDF_FN(FPDFPage_GetAnnotCount); PDF_FN(FPDFPage_GetAnnot);
+    PDF_FN(FPDFAnnot_GetSubtype); PDF_FN(FPDFPage_CloseAnnot);
+    PDF_FN(FPDFDOC_InitFormFillEnvironment); PDF_FN(FPDFDOC_ExitFormFillEnvironment);
+    PDF_FN(FORM_OnAfterLoadPage); PDF_FN(FORM_OnBeforeClosePage); PDF_FN(FPDF_FFLDraw);
 #undef PDF_FN
     bool ready = false;
 
@@ -115,6 +121,10 @@ struct PdfApi {
         PDF_OPT(FPDFBookmark_GetTitle); PDF_OPT(FPDFBookmark_GetDest);
         PDF_OPT(FPDFBookmark_GetAction); PDF_OPT(FPDFAction_GetDest);
         PDF_OPT(FPDFDest_GetDestPageIndex);
+        PDF_OPT(FPDFPage_GetAnnotCount); PDF_OPT(FPDFPage_GetAnnot);
+        PDF_OPT(FPDFAnnot_GetSubtype); PDF_OPT(FPDFPage_CloseAnnot);
+        PDF_OPT(FPDFDOC_InitFormFillEnvironment); PDF_OPT(FPDFDOC_ExitFormFillEnvironment);
+        PDF_OPT(FORM_OnAfterLoadPage); PDF_OPT(FORM_OnBeforeClosePage); PDF_OPT(FPDF_FFLDraw);
 #undef PDF_OPT
         FPDF_LIBRARY_CONFIG config{};
         config.version = 2;
@@ -127,6 +137,66 @@ PdfApi& Api() {
     static PdfApi api;
     return api;
 }
+
+// FPDF_ANNOT includes stamps but excludes all widgets, including the normal
+// appearance of a signature field. Only create a read-only form environment
+// for a page that needs one. Some writers omit the catalog's AcroForm entry.
+bool HasPageWidgets(const PdfApi& api, FPDF_PAGE page) {
+    if (!api.FPDFDOC_InitFormFillEnvironment_fn || !api.FPDFDOC_ExitFormFillEnvironment_fn ||
+        !api.FORM_OnAfterLoadPage_fn || !api.FORM_OnBeforeClosePage_fn || !api.FPDF_FFLDraw_fn)
+        return false;
+    if (!api.FPDFPage_GetAnnotCount_fn || !api.FPDFPage_GetAnnot_fn ||
+        !api.FPDFAnnot_GetSubtype_fn || !api.FPDFPage_CloseAnnot_fn) return true;
+    const int count = api.FPDFPage_GetAnnotCount_fn(page);
+    for (int i = 0; i < count; ++i) {
+        if (IsCurrentRequestCancelled()) return false;
+        // On heavily annotated pages let the renderer traverse the full list once.
+        if (i >= 64) return true;
+        const auto annot = api.FPDFPage_GetAnnot_fn(page, i);
+        if (!annot) continue;
+        const bool widget = api.FPDFAnnot_GetSubtype_fn(annot) == FPDF_ANNOT_WIDGET;
+        api.FPDFPage_CloseAnnot_fn(annot);
+        if (widget) return true;
+    }
+    return false;
+}
+
+struct PdfWidgetLayer final : FPDF_FORMFILLINFO {
+    const PdfApi& api;
+    FPDF_PAGE page;
+    int index;
+    FPDF_FORMHANDLE handle = nullptr;
+
+    PdfWidgetLayer(const PdfApi& funcs, FPDF_DOCUMENT doc, FPDF_PAGE current, int number)
+        : FPDF_FORMFILLINFO{}, api(funcs), page(current), index(number) {
+        // No JavaScript platform, document actions, timers, focus or navigation.
+        version = 2;
+        xfa_disabled = 1;
+        FFI_Invalidate = [](FPDF_FORMFILLINFO*, FPDF_PAGE, double, double, double, double) {};
+        FFI_SetCursor = [](FPDF_FORMFILLINFO*, int) {};
+        FFI_SetTimer = [](FPDF_FORMFILLINFO*, int, TimerCallback) { return 0; };
+        FFI_KillTimer = [](FPDF_FORMFILLINFO*, int) {};
+        FFI_GetLocalTime = [](FPDF_FORMFILLINFO*) { return FPDF_SYSTEMTIME{}; };
+        FFI_GetPage = [](FPDF_FORMFILLINFO* info, FPDF_DOCUMENT, int requested) {
+            auto& self = *static_cast<PdfWidgetLayer*>(info);
+            return self.index == requested ? self.page : nullptr;
+        };
+        FFI_GetCurrentPage = [](FPDF_FORMFILLINFO* info, FPDF_DOCUMENT) {
+            return static_cast<PdfWidgetLayer*>(info)->page;
+        };
+        FFI_GetRotation = [](FPDF_FORMFILLINFO*, FPDF_PAGE) { return 0; };
+        FFI_ExecuteNamedAction = [](FPDF_FORMFILLINFO*, FPDF_BYTESTRING) {};
+        handle = api.FPDFDOC_InitFormFillEnvironment_fn(doc, this);
+        if (handle) api.FORM_OnAfterLoadPage_fn(page, handle);
+    }
+    PdfWidgetLayer(const PdfWidgetLayer&) = delete;
+    PdfWidgetLayer& operator=(const PdfWidgetLayer&) = delete;
+    ~PdfWidgetLayer() {
+        if (!handle) return;
+        api.FORM_OnBeforeClosePage_fn(page, handle);
+        api.FPDFDOC_ExitFormFillEnvironment_fn(handle);
+    }
+};
 
 struct ThumbnailBudget {
     bool enabled = false, exceeded = false;
@@ -200,6 +270,24 @@ struct Reader {
     }
 };
 
+struct CachedPdfPage {
+    int index;
+    UINT edge, width, height, source_width, source_height;
+    std::vector<unsigned char> pixels;
+};
+
+void MakeOpaque(std::vector<unsigned char>& pixels) {
+    // Use unaligned-safe word loads and stores. Windows BGRA is little endian.
+    size_t i = 0;
+    for (; i + 8 <= pixels.size(); i += 8) {
+        uint64_t pair;
+        std::memcpy(&pair, pixels.data() + i, sizeof(pair));
+        pair |= 0xff000000ff000000ull;
+        std::memcpy(pixels.data() + i, &pair, sizeof(pair));
+    }
+    if (i + 4 <= pixels.size()) pixels[i + 3] = 0xff;
+}
+
 struct CachedPdfDoc {
     std::wstring path;
     PreviewFileStamp stamp;
@@ -209,6 +297,9 @@ struct CachedPdfDoc {
     FPDF_DOCUMENT doc = nullptr;
     int page_count = 0;
     PdfApi* api = nullptr;
+    std::vector<std::shared_ptr<const CachedPdfPage>> rasters;
+    std::array<std::pair<int, UINT>, 64> seen{};
+    size_t next_seen = 0;
 
     ~CachedPdfDoc() {
         if (doc && api && api->FPDF_CloseDocument_fn) {
@@ -220,10 +311,71 @@ struct CachedPdfDoc {
 
 struct PdfDocCache {
     static constexpr size_t kMaxDocs = 2;
+    static constexpr size_t kPageBytesPerDoc = 96u << 20;
     std::mutex mutex;
     std::vector<std::shared_ptr<CachedPdfDoc>> entries;
     uint64_t use_seq = 0;
     PdfCacheStats stats{};
+
+    // The document has already been reopened and its identity checked. Never
+    // reuse scaled pixels for another zoom level or retain PDFium page handles.
+    std::shared_ptr<const CachedPdfPage> Page(CachedPdfDoc& doc, int index, UINT edge) {
+        std::lock_guard lock(mutex);
+        auto& pages = doc.rasters;
+        for (auto it = pages.begin(); it != pages.end(); ++it) {
+            if ((*it)->index != index || (*it)->edge != edge) continue;
+            std::rotate(pages.begin(), it, it + 1);
+            ++stats.page_hits;
+            return pages.front();
+        }
+        return {};
+    }
+
+    void Remember(CachedPdfDoc& doc, int index, UINT edge, UINT width, UINT height,
+                  UINT source_width, UINT source_height, const std::vector<unsigned char>& pixels) {
+        if (!doc.stamp.valid || pixels.size() > kPageBytesPerDoc ||
+            (doc.reader && doc.reader->failed) || IsCurrentRequestCancelled()) return;
+        // The view already holds the visible bitmaps. Avoid copying every new
+        // page on a linear read. A repeated request for the same page and size
+        // indicates the view had to evict it, so retain it in the host as well.
+        {
+            std::lock_guard lock(mutex);
+            const auto key = std::pair{index, edge};
+            if (std::find(doc.seen.begin(), doc.seen.end(), key) == doc.seen.end()) {
+                doc.seen[doc.next_seen] = key;
+                doc.next_seen = (doc.next_seen + 1) % doc.seen.size();
+                return;
+            }
+        }
+        try {
+            auto page = std::make_shared<CachedPdfPage>();
+            page->index = index;
+            page->edge = edge;
+            page->width = width;
+            page->height = height;
+            page->source_width = source_width;
+            page->source_height = source_height;
+            page->pixels = pixels;
+            if (IsCurrentRequestCancelled()) return;
+            std::lock_guard lock(mutex);
+            auto& pages = doc.rasters;
+            size_t bytes = pixels.size();
+            for (const auto& p : pages) bytes += p->pixels.size();
+            while (!pages.empty() && (bytes > kPageBytesPerDoc || pages.size() >= 8)) {
+                bytes -= pages.back()->pixels.size();
+                pages.pop_back();
+            }
+            pages.insert(pages.begin(), std::move(page));
+            ++stats.page_stores;
+        } catch (const std::bad_alloc&) {
+            // A completed render remains usable even without a cache slot.
+        }
+    }
+
+    void DropPages() {
+        std::lock_guard lock(mutex);
+        for (const auto& doc : entries) doc->rasters.clear();
+    }
 
     std::shared_ptr<CachedPdfDoc> Find(const std::wstring& path, const PreviewFileStamp& stamp,
                                        bool mem_only) {
@@ -627,6 +779,8 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     trace.Log("library_begin");
     PdfApi& api = Api();
     trace.Log("library_end");
+    // Grid thumbnails have a separate 128 MiB process-private budget.
+    if (thumbnail) DocCache().DropPages();
     if (cancelled_or_budget()) return false;
     if (!api.ready) {
         SetError(error, L"pdfium-unavailable");
@@ -641,6 +795,23 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     const int pages = sess.pages;
 
     const int index = static_cast<int>((std::min)(page_index, static_cast<UINT>(pages - 1)));
+    const UINT edge = (std::clamp)(max_edge ? max_edge : 256u, 16u, kMaxRenderEdge);
+    const bool reusable = !thumbnail && edge >= 640 && sess.cached_doc && sess.cached_doc->stamp.valid;
+    if (reusable) {
+        if (const auto cached = DocCache().Page(*sess.cached_doc, index, edge)) {
+            if (cancelled_or_budget()) return false;
+            pixels = cached->pixels;
+            if (cancelled_or_budget()) return false;
+            width = cached->width;
+            height = cached->height;
+            stride = cached->width * 4;
+            source_width = cached->source_width;
+            source_height = cached->source_height;
+            if (page_count) *page_count = static_cast<UINT>(pages);
+            trace.Log("page_cache_hit");
+            return true;
+        }
+    }
     trace.Log("page_load_begin");
     FPDF_PAGE page = api.FPDF_LoadPage_fn(doc, index);
     trace.Log("page_load_end");
@@ -664,7 +835,6 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     source_width = static_cast<UINT>(std::lround(page_w * 96.0f / 72.0f));
     source_height = static_cast<UINT>(std::lround(page_h * 96.0f / 72.0f));
 
-    const UINT edge = (std::clamp)(max_edge ? max_edge : 256u, 16u, kMaxRenderEdge);
     const float scale = static_cast<float>(edge) / (std::max)(page_w, page_h);
     const int bw = (std::max)(1, static_cast<int>(std::lround(page_w * scale)));
     const int bh = (std::max)(1, static_cast<int>(std::lround(page_h * scale)));
@@ -707,12 +877,31 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     }
     trace.Log("render_end");
 
+    if (cancelled_or_budget()) return false;
+    if (HasPageWidgets(api, page)) {
+        if (cancelled_or_budget()) return false;
+        PdfWidgetLayer forms(api, doc, page, index);
+        if (cancelled_or_budget()) return false;
+        if (forms.handle) {
+            // Use the same transform as the completed progressive page, before
+            // opacity normalization, cache publication and bitmap handoff.
+            api.FPDF_FFLDraw_fn(forms.handle, bitmap, page, 0, 0, bw, bh, 0,
+                                thumbnail ? FPDF_RENDER_LIMITEDIMAGECACHE : 0);
+            trace.Log("widgets_drawn");
+        }
+    }
+    if (cancelled_or_budget()) return false;
+
     // Retain the opaque output contract, including translucent annotations.
-    for (size_t a = 3; a < rendered.size(); a += 4) rendered[a] = 0xff;
+    MakeOpaque(rendered);
     if (cancelled_or_budget()) return false;
     width = static_cast<UINT>(bw);
     height = static_cast<UINT>(bh);
     stride = static_cast<UINT>(pitch);
+    if (reusable) {
+        DocCache().Remember(*sess.cached_doc, index, edge, width, height, source_width, source_height, rendered);
+        if (cancelled_or_budget()) return false;
+    }
     pixels.swap(rendered);
     if (page_count) *page_count = static_cast<UINT>(pages);
     return true;

@@ -178,8 +178,8 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources)
     const auto* layout = LoadDesign(session, LinkedPart(rels, slide.part_w, L"/slideLayout"), false);
     const auto* master = layout ? LoadDesign(session, layout->parent, true) : nullptr;
     if (master) resources.palette = LoadPalette(session, master->parent);
-    for (auto& shape : slide.shapes) {
-        if (shape.box.Valid() || shape.placeholder.empty()) continue;
+    auto inherit_box = [&](auto& shape) {
+        if (shape.box.Valid() || shape.placeholder.empty()) return;
         for (const auto* part : {layout, master}) {
             if (!part) continue;
             const auto it = part->placeholders.find(shape.placeholder);
@@ -188,10 +188,13 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources)
                 break;
             }
         }
-    }
+    };
+    for (auto& shape : slide.shapes) inherit_box(shape);
+    for (auto& picture : slide.pictures) inherit_box(picture);
     auto background = [&](const Slide& source, const SlideRels& links) {
         if (source.has_bg) {
             resources.paper = resources.palette.Resolve(source.bg_rgb);
+            if (!source.bg_gradient.stops.empty()) resources.paper_gradient = &source.bg_gradient;
             resources.painted = true;
         }
         if (!source.background.rel_id.empty()) {
@@ -213,6 +216,8 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources)
             if (IsCurrentRequestCancelled()) return;
             if (&source != &slide && layer.kind == SlideLayer::Shape &&
                 !source.shapes[layer.index].placeholder.empty()) continue;
+            if (&source != &slide && layer.kind == SlideLayer::Picture &&
+                !source.pictures[layer.index].placeholder.empty()) continue;
             if (layer.kind == SlideLayer::Diagram && resources.diagrams.size() < 8) {
                 auto& drawing = resources.diagrams.emplace_back();
                 if (ReadDiagram(session, source, source.diagrams[layer.index], links, drawing, budget,

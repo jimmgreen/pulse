@@ -85,11 +85,28 @@ static bool FirstDraw(pulse_test::Host& host, pulse::ui::Compositor& comp, ID2D1
 
 namespace pulse::ui {
 struct ThumbnailCacheTestAccess {
-    static bool HasSheetImage(ThumbnailCache& cache) {
+    static bool HasSheetImage(ThumbnailCache& cache, unsigned needed = 1) {
         std::lock_guard lock(cache.mutex_);
-        for (auto& [key, item] : cache.items_)
-            if (item.bitmap.get() && item.w > 0 && item.h > 0) return true;
+        // One image can have multiple DPI buckets. Each chart must have its own bitmap.
+        std::vector<std::wstring_view> paths;
+        for (const auto& [key, item] : cache.items_) {
+            if (!item.bitmap.get() || !item.w || !item.h) continue;
+            const auto path = std::wstring_view(key).substr(0, key.find(L'\n'));
+            if (std::find(paths.begin(), paths.end(), path) != paths.end()) continue;
+            paths.push_back(path);
+            if (paths.size() >= needed) return true;
+        }
         return false;
+    }
+    static bool MergedGrid(const MarkdownView& view) {
+        if (view.tables_.empty()) return false;
+        const auto& t = view.tables_.front();
+        if (!t.merged || t.columns != 3 || t.cells.empty() || t.col_w.size() != 3 || t.w <= 0) return false;
+        const auto& head = view.blocks_[t.cells.front()];
+        return head.col == 0 && head.span == 2 && head.layout &&
+               std::abs(t.CellWidth(head) - t.w * .5f) < 1.f &&
+               std::abs(t.col_w[1] - 2.f * t.col_w[0]) < 1.f &&
+               std::abs(t.col_w[2] - 3.f * t.col_w[0]) < 1.f;
     }
     static std::pair<std::wstring, float> Anchor(const MarkdownView& view) {
         for (const auto& b : view.blocks_)
@@ -173,10 +190,12 @@ struct ThumbnailCacheTestAccess {
 int wmain(int argc, wchar_t** argv) {
     const bool timed = argc == 5 && std::wstring_view(argv[2]) == L"--first-draw";
     const bool word_table = argc == 5 && std::wstring_view(argv[2]) == L"--word-table";
-    const bool formatted = word_table || (argc == 5 && std::wstring_view(argv[2]) == L"--format");
+    const bool word_grid = argc == 5 && std::wstring_view(argv[2]) == L"--word-grid";
+    const bool formatted = word_grid || word_table || (argc == 5 && std::wstring_view(argv[2]) == L"--format");
     const bool slides = argc == 4 && std::wstring_view(argv[2]) == L"--slide-view";
     const bool letterhead = argc == 4 && std::wstring_view(argv[2]) == L"--letterhead";
-    const bool sheet = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-pictures";
+    const bool charts = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-charts";
+    const bool sheet = charts || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-pictures");
     const bool header = argc == 6 && std::wstring_view(argv[2]) == L"--header-stream";
     const bool sections = argc == 5 && std::wstring_view(argv[2]) == L"--section-stream";
     const bool rules = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules";
@@ -254,9 +273,8 @@ int wmain(int argc, wchar_t** argv) {
             images.SetDeviceContext(dc);
             images.SetNotifyWindow(window);
             std::shared_ptr<ui::DocumentImageSession> session;
-            for (const bool dark : {false, true}) {
+            const auto draw_sheet = [&](bool dark, unsigned count, const wchar_t* name) {
                 const auto deadline = GetTickCount64() + 8000;
-                bool shown = false;
                 const auto bg = ui::HexColor(dark ? 0x202020 : 0xffffff);
                 while (ready && GetTickCount64() < deadline) {
                     images.BeginFrame();
@@ -266,11 +284,20 @@ int wmain(int argc, wchar_t** argv) {
                         ui::MakeTheme(dark, ui::HexColor(0x0078d4)), dark, dark ? 1.5f : 1.f, bg, {},
                         ui::SheetImageDrawer(images, dc, 1, session));
                     if (FAILED(dc->EndDraw())) break;
-                    if (ui::ThumbnailCacheTestAccess::HasSheetImage(images)) { shown = true; break; }
+                    if (ui::ThumbnailCacheTestAccess::HasSheetImage(images, count))
+                        return SavePng(dc, bitmap.Get(), root / name);
                     Sleep(12);
                 }
-                check(shown && SavePng(dc, bitmap.Get(), root / (dark ? L"sheet-dark.png" : L"sheet.png")),
+                return false;
+            };
+            for (const bool dark : {false, true}) {
+                check(draw_sheet(dark, charts ? 2 : 1, dark ? L"sheet-dark.png" : L"sheet.png"),
                       "worksheet image loaded via the Quick Look thumbnail queue and drawn to the device");
+            }
+            if (charts) {
+                check(table.Scroll(-100.f, false), "chart anchors extend the scroll range below the last data row");
+                check(draw_sheet(true, 3, L"sheet-bottom.png"),
+                      "third chart loads when scrolling to the end of the sheet at high DPI");
             }
         } else if (letterhead) {
             const auto path = std::filesystem::absolute(argv[3]).wstring();
@@ -382,6 +409,9 @@ int wmain(int argc, wchar_t** argv) {
                     if (word_table)
                         check(ui::ThumbnailCacheTestAccess::TableWrapping(view, scale > 1.f),
                               "natural-width headers stay aligned, compressed cells wrap within their bounds");
+                    if (word_grid)
+                        check(ui::ThumbnailCacheTestAccess::MergedGrid(view),
+                              "merged header spans the first two columns of a 1:2:3 Word grid");
                 }
             }
         } else if (read_tail) {

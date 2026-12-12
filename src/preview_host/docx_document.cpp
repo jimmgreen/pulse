@@ -16,6 +16,7 @@
 
 #include "../ipc/preview_protocol.h"
 #include "doc_payload.h"
+#include "docx_math.h"
 #include "legacy_word_document.h"
 #include "office_doc_model.h"
 #include "office_page_cache.h"
@@ -294,7 +295,14 @@ void ReadRunProperties(auto& x, RunFormat& run, WordTheme& theme, std::wstring* 
         else if (n == L"i") flag = kDocItalic;
         else if (n == L"u") flag = kDocUnderline;
         else if (n == L"strike" || n == L"dstrike") flag = kDocStrike;
-        else if (n == L"rStyle" && character_style) *character_style = x.Attr(L"val");
+        else if (n == L"vertAlign") {
+            const auto value = x.Attr(L"val");
+            constexpr unsigned scripts = kDocSuperscript | kDocSubscript;
+            run.mask |= scripts;
+            run.flags &= ~scripts;
+            if (value == L"superscript") run.flags |= kDocSuperscript;
+            else if (value == L"subscript") run.flags |= kDocSubscript;
+        } else if (n == L"rStyle" && character_style) *character_style = x.Attr(L"val");
         else if (n == L"color") run.text.color = theme.Color(x);
         else if (n == L"lang") language = x.Attr(L"eastAsia");
         else if (n == L"highlight") run.text.highlight = Highlight(x.Attr(L"val"));
@@ -651,9 +659,11 @@ Numbering ReadNumbering(const std::wstring& path, const std::string& numbering_p
     return numbering;
 }
 
-constexpr size_t kFootnotePartBudget = 4u * 1024 * 1024;
-constexpr size_t kFootnoteCountBudget = 512;
-constexpr size_t kFootnoteTextBudget = 4096;
+constexpr size_t kNotePartBudget = 4u * 1024 * 1024;
+constexpr size_t kNoteCountBudget = 512;
+constexpr size_t kNoteTextBudget = 4096;
+struct Note { std::wstring text; size_t number = 0; };
+using Notes = std::map<std::wstring, Note>;
 
 bool IsNoteId(std::wstring_view id) {
     if (!id.empty() && id.front() == L'-') id.remove_prefix(1);
@@ -661,37 +671,40 @@ bool IsNoteId(std::wstring_view id) {
         std::all_of(id.begin(), id.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; });
 }
 
-std::map<std::wstring, std::wstring> ReadFootnotes(const std::wstring& path, const WordPackageParts& parts) {
+Notes ReadNotes(const std::wstring& path, const WordPackageParts& parts, std::string_view type_suffix,
+                std::wstring_view item) {
     std::string member;
-    if (!FindOpcRelationshipTarget(path, parts.rels, parts.base_dir, "/footnotes", member)) return {};
+    if (!FindOpcRelationshipTarget(path, parts.rels, parts.base_dir, type_suffix, member)) return {};
     std::vector<unsigned char> bytes;
-    if (!ReadZipEntry(path, member, kFootnotePartBudget, bytes, nullptr)) return {};
+    if (!ReadZipEntry(path, member, kNotePartBudget, bytes, nullptr)) return {};
 
     const std::wstring xml = DecodeDocumentText(bytes);
     XmlPull x(xml, false);
-    std::map<std::wstring, std::wstring> notes;
-    for (XmlPull::Kind k; !IsCurrentRequestCancelled() && notes.size() < kFootnoteCountBudget &&
+    Notes notes;
+    for (XmlPull::Kind k; !IsCurrentRequestCancelled() && notes.size() < kNoteCountBudget &&
                           (k = x.Next()) != XmlPull::Eof;) {
-        if (k != XmlPull::Open || x.name() != L"footnote" || x.self_closing()) continue;
+        if (k != XmlPull::Open || x.name() != item || x.self_closing()) continue;
         const auto id = x.Attr(L"id");
         const auto type = x.Attr(L"type");
         if (!IsNoteId(id) || (!type.empty() && type != L"normal")) { x.SkipElement(); continue; }
         std::wstring text;
-        bool in_text = false;
+        bool in_text = false, hidden = false;
         bool paragraph_break = false;
         const auto append = [&](std::wstring_view value) {
-            text.append(value.substr(0, kFootnoteTextBudget - text.size()));
+            text.append(value.substr(0, kNoteTextBudget - text.size()));
         };
         for (XmlPull::Kind t; !IsCurrentRequestCancelled() && (t = x.Next()) != XmlPull::Eof;) {
             const auto& name = x.name();
             if (t == XmlPull::Close) {
-                if (name == L"footnote") break;
+                if (name == item) break;
                 if (name == L"p") paragraph_break = !text.empty();
                 if (name == L"t") in_text = false;
             } else if (t == XmlPull::Open) {
-                if (name == L"del" || name == L"moveFrom" || name == L"Fallback")
+                if (name == L"del" || name == L"moveFrom" || name == L"Fallback" || name == L"rPrChange")
                     x.SkipElement();
-                else if (name == L"t" && !x.self_closing())
+                else if (name == L"r") hidden = false;
+                else if (name == L"vanish" || name == L"webHidden" || name == L"specVanish") hidden |= On(x);
+                else if (name == L"t" && !hidden && !x.self_closing())
                     in_text = true;
                 else if (name == L"tab" || name == L"br" || name == L"cr")
                     append(L" ");
@@ -701,7 +714,7 @@ std::map<std::wstring, std::wstring> ReadFootnotes(const std::wstring& path, con
             }
         }
         if (text.find_first_not_of(L" \t\r\n") != std::wstring::npos)
-            notes.try_emplace(id, std::move(text));
+            notes.try_emplace(id, Note{std::move(text)});
     }
     return notes;
 }
@@ -733,6 +746,7 @@ struct ParagraphPart {
 };
 struct Para : ParagraphPart {
     Style style;
+    std::wstring trailing_notes;
     int outline = 0;
     int num_id = -1, ilvl = -1;
     bool pageable = false, page_after = false;
@@ -956,7 +970,7 @@ public:
                 } else {
                     out.Begin(L'p');
                     out.Text(L"[" + std::to_wstring(next_note_ + 1) + L"] ", kDocBold);
-                    out.Text(notes_->at(note_order_[next_note_++]));
+                    out.Text(note_order_[next_note_++]->text);
                     out.End();
                 }
                 continue;
@@ -980,8 +994,15 @@ public:
                 p.pageable = in_body_ && !owner_;
                 ParseParagraph(p);
                 Queue(p);
+            } else if (n == L"oMathPara" || n == L"oMath") {
+                Para p;
+                p.style = StyleSheet().defaults;
+                ParseMath(p);
+                Queue(p);
             } else if (n == L"tbl" && !x_.self_closing()) {
                 table_columns_ = table_rows_seen_ = 0;
+                table_grid_.clear();
+                preserve_grid_ = false;
                 table_style_ = {};
                 table_rules_ = {};
                 auto& styles = StyleSheet();
@@ -1152,16 +1173,26 @@ private:
         if (!file.empty()) p.pictures.push_back({file, alt, width_emu});
     }
 
-    void AddFootnote(Para& p) {
+    void AddNote(Para& p, std::wstring_view reference) {
         if (owner_) return;
         const auto id = x_.Attr(L"id");
         if (!IsNoteId(id)) return;
-        if (!notes_) notes_.emplace(ReadFootnotes(path_, parts_));
-        if (!notes_->contains(id)) return;
-        const auto [it, inserted] = note_numbers_.try_emplace(id, note_order_.size() + 1);
-        if (inserted) note_order_.push_back(id);
+        const size_t kind = reference == L"footnoteReference" ? 0 : reference == L"endnoteReference" ? 1 : 2;
+        static constexpr std::string_view suffix[] = {"/footnotes", "/endnotes", "/comments"};
+        static constexpr std::wstring_view item[] = {L"footnote", L"endnote", L"comment"};
+        auto& notes = notes_[kind];
+        if (!notes) notes.emplace(ReadNotes(path_, parts_, suffix[kind], item[kind]));
+        const auto it = notes->find(id);
+        if (it == notes->end()) return;
+        auto& note = it->second;
+        if (!note.number) {
+            note_order_.push_back(&note);
+            note.number = note_order_.size();
+        }
         // These labels link the reflowed copy to its note, not Word's page-specific numbering.
-        AddText(p, L" [" + std::to_wstring(it->second) + L"]", p.style.run);
+        const auto label = L" [" + std::to_wstring(note.number) + L"]";
+        if (kind == 0) AddText(p, label, p.style.run);
+        else p.trailing_notes += label;  // Review anchors can fall in the middle of a searchable word.
     }
 
     void ParseRun(Para& p) {
@@ -1213,11 +1244,10 @@ private:
                 ParseDrawing(p, L"drawing");
             } else if (n == L"pict" || n == L"object") {
                 ParseDrawing(p, n == L"pict" ? L"pict" : L"object");
-            } else if (n == L"footnoteReference") {
-                AddFootnote(p);
+            } else if (n == L"footnoteReference" || n == L"endnoteReference" || n == L"commentReference") {
+                if (!run.hidden) AddNote(p, n);
                 x_.SkipElement();
-            } else if (n == L"delText" || n == L"instrText" ||
-                       n == L"endnoteReference" || n == L"commentReference" || n == L"Fallback") {
+            } else if (n == L"delText" || n == L"instrText" || n == L"Fallback") {
                 x_.SkipElement();
             }
         }
@@ -1269,6 +1299,13 @@ private:
         }
     }
 
+    void ParseMath(Para& p) {
+        if (owner_ && p.style.run.hidden) { x_.SkipElement(); return; }
+        if (x_.name() == L"oMathPara" && !p.style.alignment) p.style.alignment = 1;
+        ReadDocxMath(x_, [&](std::wstring_view text) { AddText(p, text, p.style.run); },
+                     [&] { ParseRun(p); });
+    }
+
     void ParseParagraph(Para& p, const Style* table = nullptr) {
         if (x_.self_closing()) return;
         p.deferred_style = table && !table_rules_.regions.empty();
@@ -1281,7 +1318,10 @@ private:
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close) {
-                if (n == L"p") return;
+                if (n == L"p") {
+                    if (!p.trailing_notes.empty()) AddText(p, p.trailing_notes, p.style.run);
+                    return;
+                }
                 if (n == L"hyperlink") link_.clear();
                 continue;
             }
@@ -1290,6 +1330,8 @@ private:
                 ParseParagraphProperties(p);
             } else if (n == L"r") {
                 if (!x_.self_closing()) ParseRun(p);
+            } else if (n == L"oMath" || n == L"oMathPara") {
+                ParseMath(p);
             } else if (n == L"txbxContent") {
                 ParseTextBox(p);
             } else if (n == L"hyperlink") {
@@ -1309,7 +1351,7 @@ private:
             } else if (n == L"del" || n == L"moveFrom" || n == L"Fallback") {
                 x_.SkipElement();
             }
-            // ins, smartTag, sdt, sdtContent, fldSimple, customXml, oMath: their runs follow.
+            // ins, smartTag, sdt, sdtContent, fldSimple, customXml: their runs follow.
         }
     }
 
@@ -1567,6 +1609,12 @@ private:
             if (n == L"tbl") { if (!x_.self_closing()) ++nested; continue; }
             if (nested == 0 && n == L"tblStyle") {
                 StyleSheet().ApplyTable(table_style_, table_rules_, x_.Attr(L"val"), theme_);
+            } else if (!nested && n == L"tblLayout" && x_.Attr(L"type") == L"fixed") {
+                preserve_grid_ = true;
+            } else if (!nested && n == L"tblW" && x_.Attr(L"type") != L"auto" && ToInt(x_.Attr(L"w"), 0) > 0) {
+                preserve_grid_ = true;
+            } else if (!nested && n == L"gridCol" && !row && table_grid_.size() < kMaxColumns) {
+                table_grid_.push_back(ToInt(x_.Attr(L"w"), 0));
             } else if (nested == 0 && n == L"shd") {
                 const auto fill = x_.Attr(L"val") == L"nil" ? kAutoColor : theme_.Color(x_, true);
                 if (cell) cell->background = fill;
@@ -1600,6 +1648,7 @@ private:
                 continued = false;
             } else if (nested == 0 && n == L"gridSpan") {
                 span = (std::clamp)(ToInt(x_.Attr(L"val"), 1), 1, 64);
+                if (span > 1) preserve_grid_ = true;
             } else if (nested == 0 && n == L"vMerge") {
                 const std::wstring v = x_.Attr(L"val");
                 continued = v.empty() || v == L"continue";
@@ -1632,12 +1681,13 @@ private:
                     }
                 }
             } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom" ||
-                       n == L"tcPrChange" || n == L"tblPrChange" || n == L"trPrChange") {
+                       n == L"tcPrChange" || n == L"tblPrChange" || n == L"tblGridChange" || n == L"trPrChange") {
                 x_.SkipElement();
             }
         }
         QueuePictures(table_pictures, 0, 0);
         for (const auto& r : rows) table_columns_ = (std::max)(table_columns_, r.size());
+        if (table_columns_) table_columns_ = (std::max)(table_columns_, table_grid_.size());
         const bool header_look = (table_rules_.look.bits & TableLook::FirstRow) != 0;
         table_header_ = !table_rows_seen_ && (header_look || header_row) && (rows.size() > 1 || in_table_);
         if (!table_rules_.regions.empty()) FormatTableRows();
@@ -1650,7 +1700,13 @@ private:
         // Keep every column in place, but leave later cells empty until the
         // current cell is complete so reading and copying stay in row order.
         constexpr size_t kRowReserve = 64 * kMaxColumns + 32;
-        out.TableBegin(table_columns_);
+        // Exporters seed auto-fit tables with equal placeholder grid widths.
+        // Leave those columns to the reader's content-based measurement.
+        if (preserve_grid_ || std::any_of(table_grid_.begin(), table_grid_.end(),
+                [this](int width) { return width != table_grid_.front(); }))
+            out.TableBegin(table_columns_, 0, 0, table_grid_);
+        else
+            out.TableBegin(table_columns_);
         while (next_row_ < rows_.size() && out.str().size() < kDocxPayloadChars / 2) {
             if (out.full() || IsCurrentRequestCancelled()) return;
             out.TableRow();
@@ -1659,7 +1715,7 @@ private:
             for (size_t c = 0; c < table_columns_; ++c) {
                 auto* current = c < row.size() ? &row[c] : nullptr;
                 out.Begin(L't', L"", 0, 0, table_header_ && !next_row_ ? L"h" : L"", current ? current->alignment : 0,
-                          current ? current->background : table_style_.cell_background);
+                          current ? current->background : table_style_.cell_background, current ? current->span : 1);
                 if (complete && current) {
                     const size_t used = out.str().size() + kRowReserve;
                     if (used < kDocxPayloadChars)
@@ -1693,6 +1749,8 @@ private:
     FragmentCursor leaf_cursor_;
     bool saw_document_ = false, in_table_ = false;
     size_t table_columns_ = 0, table_rows_seen_ = 0;
+    std::vector<int> table_grid_;
+    bool preserve_grid_ = false;
     Style table_style_;
     TableStyle table_rules_;
     std::vector<std::vector<Cell>> rows_;
@@ -1702,9 +1760,8 @@ private:
     size_t next_note_ = 0;
     std::optional<std::map<std::wstring, Relationship>> rels_;
     std::optional<Styles> styles_;
-    std::optional<std::map<std::wstring, std::wstring>> notes_;
-    std::map<std::wstring, size_t> note_numbers_;
-    std::vector<std::wstring> note_order_;
+    std::optional<Notes> notes_[3];
+    std::vector<const Note*> note_order_;
     std::optional<Numbering> numbering_;
     std::map<int, std::vector<int>> counters_;
     PreviewImageCache images_;

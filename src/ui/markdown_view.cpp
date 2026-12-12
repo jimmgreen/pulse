@@ -12,6 +12,7 @@
 #include <climits>
 #include <cwctype>
 #include <initializer_list>
+#include <wrl/implements.h>
 
 namespace pulse::ui {
 namespace {
@@ -42,7 +43,37 @@ template <class T> using WrlPtr = Microsoft::WRL::ComPtr<T>;
 
 enum : uint32_t {
     kBold = 1, kItalic = 2, kCode = 4, kStrike = 8, kLink = 16, kImage = 32,
-    kUnderline = 64, kMath = 128, kDisplayMath = 256
+    kUnderline = 64, kMath = 128, kDisplayMath = 256, kSuperscript = 512, kSubscript = 1024
+};
+
+// DirectWrite has no per-range baseline offset. An inline layout also works
+// for fonts and scripts which have no dedicated OpenType super/sub glyphs.
+class ScriptInline final : public Microsoft::WRL::RuntimeClass<
+        Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDWriteInlineObject> {
+public:
+    ScriptInline(WrlPtr<IDWriteTextLayout> layout, DWRITE_INLINE_OBJECT_METRICS metrics)
+        : layout_(std::move(layout)), metrics_(metrics) {}
+    HRESULT STDMETHODCALLTYPE Draw(void* context, IDWriteTextRenderer* renderer, FLOAT x, FLOAT y, BOOL, BOOL rtl,
+                                   IUnknown*) override {
+        return layout_->Draw(context, renderer, rtl ? x - metrics_.width : x, y);
+    }
+    HRESULT STDMETHODCALLTYPE GetMetrics(DWRITE_INLINE_OBJECT_METRICS* metrics) override {
+        if (!metrics) return E_POINTER;
+        *metrics = metrics_;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetOverhangMetrics(DWRITE_OVERHANG_METRICS* metrics) override {
+        return layout_->GetOverhangMetrics(metrics);
+    }
+    HRESULT STDMETHODCALLTYPE GetBreakConditions(DWRITE_BREAK_CONDITION* before,
+                                                 DWRITE_BREAK_CONDITION* after) override {
+        if (!before || !after) return E_POINTER;
+        *before = *after = DWRITE_BREAK_CONDITION_NEUTRAL;
+        return S_OK;
+    }
+private:
+    WrlPtr<IDWriteTextLayout> layout_;
+    DWRITE_INLINE_OBJECT_METRICS metrics_{};
 };
 
 std::wstring Unescape(std::wstring_view field) {
@@ -268,6 +299,11 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
     base_dir_ = slash == std::wstring::npos ? std::wstring() : file_path.substr(0, slash);
 
     const std::wstring_view all(Payload());
+    // DOCX writes its word count after the body. Identify the format before
+    // decoding the first table, just as we can on continuation requests.
+    const size_t last_record = all.rfind(L'\n', all.find_last_not_of(L"\r\n"));
+    if (last_record != std::wstring_view::npos && all.substr(last_record).starts_with(L"\nM\tdocx\t"))
+        format_ = L"docx";
     size_t pos = all.find(L'\n') + 1;
     int table = -1, row = -1, col = 0;
     size_t math_count = 0, math_chars = 0;
@@ -313,11 +349,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
             kernel_ = Unescape(f[1]);
             cells_ = ToU32(f[2]);
         } else if (f[0] == L"T" && f.size() >= 4) {
-            Table t;
-            t.columns = static_cast<int>((std::min)(ToU32(f[1]), 64u));
-            t.quote = static_cast<int>(ToU32(f[2]));
-            t.indent = static_cast<int>(ToU32(f[3]));
-            tables_.push_back(std::move(t));
+            tables_.push_back(DecodeTable(f));
             table = static_cast<int>(tables_.size()) - 1;
             row = -1;
         } else if (f[0] == L"R") {
@@ -337,16 +369,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
                     }
                 }
             }
-            if (b.kind == L't') {
-                if (table < 0 || row < 0) continue;
-                b.table = table;
-                b.row = row;
-                b.col = col++;
-                b.header = b.marker == L"h";
-                b.marker.clear();
-                if (b.col >= tables_[table].columns) continue;  // ragged row
-                tables_[table].cells.push_back(static_cast<int>(blocks_.size()));
-            }
+            if (b.kind == L't' && !AddTableCell(b, table, row, col)) continue;
             b.image = b.kind == L'p' && b.runs.size() == 1 && (b.runs[0].flags & kImage) &&
                       b.runs[0].start == 0 && b.runs[0].length == b.text.size();
 
@@ -421,6 +444,45 @@ bool MarkdownView::ShowSection(int index, int block, bool at_end) {
     return true;
 }
 
+MarkdownView::Table MarkdownView::DecodeTable(const std::vector<std::wstring_view>& f) const {
+    Table t;
+    t.columns = static_cast<int>((std::min)(ToU32(f[1]), 64u));
+    t.quote = static_cast<int>(ToU32(f[2]));
+    t.indent = static_cast<int>(ToU32(f[3]));
+    if (format_ == L"docx" && f.size() > 4 && f[4].size() <= 64 * 11) {
+        for (const auto width : Split(f[4], L',')) {
+            const auto twips = ToU32(width);
+            if (!twips) { t.grid.clear(); break; }
+            t.grid.push_back(static_cast<float>(twips));
+        }
+        if (static_cast<int>(t.grid.size()) != t.columns) t.grid.clear();
+    }
+    return t;
+}
+
+bool MarkdownView::AddTableCell(Block& b, int table, int row, int& col) {
+    if (table < 0 || row < 0 || col >= tables_[table].columns) return false;
+    auto& t = tables_[table];
+    b.table = table;
+    b.row = row;
+    b.col = col++;
+    b.header = b.marker == L"h";
+    b.marker.clear();
+    if (format_ != L"docx" || b.span > t.columns - b.col) b.span = 1;
+    // The wire format keeps a slot per grid column. Exclude covered slots
+    // from layout, hit testing and the searchable/copyable text alike.
+    if (t.merged && !t.cells.empty()) {
+        auto& prev = blocks_[t.cells.back()];
+        if (prev.row == row && b.col < prev.col + prev.span) {
+            if (b.text.empty()) return false;
+            prev.span = b.col - prev.col;  // Preserve text from a malformed row.
+        }
+    }
+    t.merged |= b.span > 1;
+    t.cells.push_back(static_cast<int>(blocks_.size()));
+    return true;
+}
+
 MarkdownView::Block MarkdownView::DecodeBlock(const std::vector<std::wstring_view>& f) {
     Block b;
     b.kind = f[1].empty() ? L'p' : f[1][0];
@@ -431,6 +493,7 @@ MarkdownView::Block MarkdownView::DecodeBlock(const std::vector<std::wstring_vie
     b.text = Unescape(f[6]);
     if (f.size() > 8) b.alignment = ToU32(f[8]);
     if (f.size() > 9) b.fill = DocumentRgb(f[9]);
+    if (b.kind == L't' && f.size() > 10) b.span = static_cast<int>(std::clamp(ToU32(f[10]), 1u, 64u));
     for (const auto run_text : Split(f[7], L';')) {
         if (run_text.empty()) continue;
         const auto parts = Split(run_text, L',');
@@ -603,11 +666,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
             // The host only knows the total after reading the final block.
             words_ = ToU32(f[2]);
         } else if (f[0] == L"T" && f.size() >= 4) {
-            Table t;
-            t.columns = static_cast<int>((std::min)(ToU32(f[1]), 64u));
-            t.quote = static_cast<int>(ToU32(f[2]));
-            t.indent = static_cast<int>(ToU32(f[3]));
-            tables_.push_back(std::move(t));
+            tables_.push_back(DecodeTable(f));
             table = static_cast<int>(tables_.size()) - 1;
             row = -1;
         } else if (f[0] == L"R") {
@@ -616,16 +675,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
             table = -1;
         } else if (f[0] == L"B" && f.size() >= 8) {
             Block b = DecodeBlock(f);
-            if (b.kind == L't') {
-                if (table < 0 || row < 0) continue;
-                b.table = table;
-                b.row = row;
-                b.col = col++;
-                b.header = b.marker == L"h";
-                b.marker.clear();
-                if (b.col >= tables_[table].columns) continue;
-                tables_[table].cells.push_back(static_cast<int>(blocks_.size()));
-            }
+            if (b.kind == L't' && !AddTableCell(b, table, row, col)) continue;
             b.image = b.kind == L'p' && b.runs.size() == 1 && (b.runs[0].flags & kImage) &&
                       b.runs[0].start == 0 && b.runs[0].length == b.text.size();
             blocks_.push_back(std::move(b));
@@ -829,6 +879,7 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
             layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, spacing, spacing * 0.72f);
         }
     }
+    unsigned script_count = 0;
     for (const Run& run : b.runs) {
         const DWRITE_TEXT_RANGE range{run.start, run.length};
         if (run.flags & kBold) layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
@@ -861,6 +912,35 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
         if ((run.flags & kImage) && !b.image && dim_brush_) {
             layout->SetDrawingEffect(dim_brush_.Get(), range);
             layout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+        }
+        if (format_ == L"docx" && (run.flags & (kSuperscript | kSubscript)) && run.length) {
+            float size = base;
+            layout->GetFontSize(run.start, &size);
+            layout->SetFontSize(size * 0.68f, range);
+            // Long runs must remain breakable. Cap auxiliary layouts even for
+            // malformed documents that alternate script on every character.
+            if (run.length > 64 || ++script_count > 128) continue;
+            Block script;
+            script.text = b.text.substr(run.start, run.length);
+            script.fill = b.fill;
+            script.header = b.header;
+            script.runs.push_back(run);
+            script.runs[0].start = 0;
+            script.runs[0].flags &= ~(kSuperscript | kSubscript | kMath | kDisplayMath);
+            auto child = MakeLayout(factory, script, 1.0e5f, false);
+            if (!child) continue;
+            child->SetFontSize(size * 0.68f, {0, run.length});
+            DWRITE_TEXT_METRICS m{};
+            DWRITE_LINE_METRICS line{};
+            UINT32 count = 0;
+            if (FAILED(child->GetMetrics(&m)) || m.widthIncludingTrailingWhitespace > width ||
+                FAILED(child->GetLineMetrics(&line, 1, &count)) || count != 1) continue;
+            const float shift = (run.flags & kSuperscript) ? 0.38f * size : -0.2f * size;
+            const float baseline = (std::max)(0.f, line.baseline + shift);
+            const DWRITE_INLINE_OBJECT_METRICS metrics{m.widthIncludingTrailingWhitespace,
+                (std::max)(line.height, baseline), baseline, FALSE};
+            auto object = Microsoft::WRL::Make<ScriptInline>(std::move(child), metrics);
+            if (object) layout->SetInlineObject(object.Get(), range);
         }
     }
     bool display_rendered = false;
@@ -991,20 +1071,45 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             float padx = 10.0f * s;
             const float pady = 6.0f * s;
             std::vector<float> natural(t.columns, 24.0f * s);
-            for (int cell : t.cells) {
+            if (t.grid.empty()) for (int cell : t.cells) {
                 Block& c = blocks_[cell];
                 c.layout = MakeLayout(factory, c, 1.0e5f, false);
                 DWRITE_TEXT_METRICS m{};
-                if (c.layout && SUCCEEDED(c.layout->GetMetrics(&m)))
-                    natural[c.col] = (std::max)(natural[c.col], m.widthIncludingTrailingWhitespace);
-                else
+                if (c.layout && SUCCEEDED(c.layout->GetMetrics(&m))) {
+                    const float share = m.widthIncludingTrailingWhitespace / c.span;
+                    for (int j = c.col; j < c.col + c.span; ++j) natural[j] = (std::max)(natural[j], share);
+                } else
                     c.layout.Reset();
             }
             float sum = 0.0f;
             for (float n : natural) sum += n;
             float room = avail - t.columns * padx * 2.0f;
             t.col_w.assign(t.columns, 0.0f);
-            if (format_ == L"docx" && sum > room) {
+            if (!t.grid.empty()) {
+                // 1 DIP = 15 twips. Keep the same proportions across batches,
+                // allowing horizontal scrolling when even minimums cannot fit.
+                float total = 0;
+                for (float twips : t.grid) total += twips;
+                const float floor = 34.f * s;
+                float remaining = (std::max)(floor * t.columns, (std::min)(avail, total * s / 15.f));
+                if (remaining < 84.f * s * t.columns) padx = 5.f * s;
+                for (;;) {
+                    const float factor = total > 0 ? remaining / total : 0;
+                    bool pinned = false;
+                    for (int c = 0; c < t.columns; ++c) {
+                        if (t.col_w[c] > 0 || t.grid[c] * factor >= floor) continue;
+                        t.col_w[c] = floor;
+                        total -= t.grid[c];
+                        remaining -= floor;
+                        pinned = true;
+                    }
+                    if (!pinned) {
+                        for (int c = 0; c < t.columns; ++c)
+                            if (t.col_w[c] == 0) t.col_w[c] = t.grid[c] * factor;
+                        break;
+                    }
+                }
+            } else if (format_ == L"docx" && sum > room) {
                 // Preserve short headings and numbers first. Only the space
                 // left after the longest unbreakable words is shared by
                 // columns whose content can usefully wrap.
@@ -1013,7 +1118,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 for (int cell : t.cells) {
                     const auto& c = blocks_[cell];
                     float word = 0;
-                    if (c.layout && SUCCEEDED(c.layout->DetermineMinWidth(&word)))
+                    if (c.span == 1 && c.layout && SUCCEEDED(c.layout->DetermineMinWidth(&word)))
                         t.col_w[c.col] = (std::max)(t.col_w[c.col], std::ceil(word) + 1.f);
                 }
                 float required = 0;
@@ -1047,14 +1152,14 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             t.row_h.assign(t.rows, 0.0f);
             for (int cell : t.cells) {
                 Block& c = blocks_[cell];
-                const float cell_width = (std::max)(1.f, t.col_w[c.col] - padx * 2.0f);
+                const float cell_width = (std::max)(1.f, t.CellWidth(c) - padx * 2.0f);
                 // Reuse the styled measurement. At natural width, fractional
                 // rounding in a second wrap pass can strand a final letter
                 // on its own line. Only compressed columns need soft wrapping.
                 // Inline equations still need the final width at creation.
-                if (format_ != L"docx" || !c.layout ||
+                if (!t.grid.empty() || c.span > 1 || format_ != L"docx" || !c.layout ||
                     std::any_of(c.runs.begin(), c.runs.end(), [](const Run& r) {
-                        return (r.flags & (kMath | kDisplayMath)) != 0;
+                        return (r.flags & (kMath | kDisplayMath | kSuperscript | kSubscript)) != 0;
                     }) ||
                     FAILED(c.layout->SetMaxWidth(cell_width)) ||
                     (cell_width + .01f < natural[c.col] && FAILED(c.layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP))) ||
@@ -1077,7 +1182,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 Block& c = blocks_[cell];
                 c.x = t.x + t.col_x[c.col] + padx;
                 c.y = t.y + t.row_y[c.row] + pady;
-                c.w = t.col_w[c.col] - padx * 2.0f;
+                c.w = t.CellWidth(c) - padx * 2.0f;
                 c.h = t.row_h[c.row] - pady * 2.0f;
                 c.box_top = t.y + t.row_y[c.row];
                 c.box_bottom = c.box_top + t.row_h[c.row];
@@ -1354,7 +1459,7 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             if (cell.fill == UINT32_MAX || cell.box_bottom < top_doc || cell.box_top > bottom_doc) continue;
             const float x = tx + t.col_x[cell.col], y = ty + t.row_y[cell.row];
             brush_->SetColor(HexColor(cell.fill));
-            dc->FillRectangle(R(x, y, x + t.col_w[cell.col], y + t.row_h[cell.row]), brush_.Get());
+            dc->FillRectangle(R(x, y, x + t.CellWidth(cell), y + t.row_h[cell.row]), brush_.Get());
         }
         brush_->SetColor(line);
         for (int r = 0; r <= t.rows; ++r) {
@@ -1362,8 +1467,17 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             dc->FillRectangle(R(tx, yy, tx + t.w, yy + 1.0f), brush_.Get());
         }
         for (int c = 0; c <= t.columns; ++c) {
+            if (t.merged && c && c < t.columns) continue;
             const float xx = tx + (c < t.columns ? t.col_x[c] : t.w);
             dc->FillRectangle(R(xx, ty, xx + 1.0f, ty + t.h), brush_.Get());
+        }
+        if (t.merged) {
+            for (int index : t.cells) {
+                const auto& cell = blocks_[index];
+                if (!cell.col || cell.box_bottom < top_doc || cell.box_top > bottom_doc) continue;
+                const float xx = tx + t.col_x[cell.col];
+                dc->FillRectangle(R(xx, oy + cell.box_top, xx + 1.0f, oy + cell.box_bottom), brush_.Get());
+            }
         }
     }
 
@@ -1513,10 +1627,10 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         DrawRanges(dc, b, bx, by, sel_start, sel_end, selection_color);
         brush_->SetColor(b.fill != UINT32_MAX ? HexColor(DocumentInk(UINT32_MAX, b.fill, dark)) :
                          b.quote > 0 ? theme.text_secondary : theme.text);
-        const bool has_math = std::any_of(b.runs.begin(), b.runs.end(), [](const Run& run) {
-            return (run.flags & (kMath | kDisplayMath)) != 0;
+        const bool has_inline = std::any_of(b.runs.begin(), b.runs.end(), [](const Run& run) {
+            return (run.flags & (kMath | kDisplayMath | kSuperscript | kSubscript)) != 0;
         });
-        if (has_math) DrawMathTextLayout(dc, b.layout.Get(), D2D1::Point2F(bx, by), brush_.Get());
+        if (has_inline) DrawMathTextLayout(dc, b.layout.Get(), D2D1::Point2F(bx, by), brush_.Get());
         else dc->DrawTextLayout(D2D1::Point2F(bx, by), b.layout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
         if (b.kind == L'h' && ToU32(b.arg) <= 2) {
             brush_->SetColor(line);
@@ -1737,7 +1851,8 @@ int MarkdownView::BlockAt(float x, float doc_y) const {
         const float bottom = b.table >= 0 ? b.box_bottom : b.y + b.h;
         float dy = doc_y < top ? top - doc_y : doc_y > bottom ? doc_y - bottom : 0.0f;
         if (b.table >= 0) {
-            const float left = origin_x_ + b.x - 10.0f * scale_, right = origin_x_ + b.x + b.w + 10.0f * scale_;
+            const auto& t = tables_[b.table];
+            const float left = origin_x_ + t.x + t.col_x[b.col], right = left + t.CellWidth(b);
             dy += x < left ? left - x : x > right ? x - right : 0.0f;
         }
         if (dy < best_distance) { best_distance = dy; best = static_cast<int>(i); }

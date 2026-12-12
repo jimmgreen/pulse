@@ -70,6 +70,7 @@ struct SheetExtras {
     std::vector<CellExtra> cell_attrs;
     std::wstring xlsx_formats;  // Y format definitions, B cell ranges and D row heights
     std::wstring xlsx_overlay;  // sheet-absolute drawing and conditional records
+    OfficePageCache::Assets assets;
     size_t frozen_rows = 0, frozen_cols = 0;
 };
 inline size_t SafePrefix(std::wstring_view text, size_t limit) noexcept {
@@ -1307,7 +1308,7 @@ struct XlsxRequestScope {
 
 bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULONGLONG started,
                     std::vector<Row>& rows, SheetExtras& extras, bool& has_more, bool& truncated,
-                    size_t payload_space = ipc::kPreviewMaxTableChars) {
+                    size_t payload_space = ipc::kPreviewMaxTableChars, std::wstring_view sheet_name = {}) {
     rows.clear();
     extras = {};
     has_more = false;
@@ -1646,8 +1647,9 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
     size_t remaining = payload_space > used ? payload_space - used : 0;
     if (first_batch && remaining) {
         xlsx::AppendDrawings<XmlReader>(s.path, s.sheet_part, drawing_id, has_more, s.styles.theme,
+                                        {sheet_name, rows, s.numbers.cells, kMaxColumns, {}},
                                         remaining, s.total_read, started, kXlsxBudgetMs,
-                                        AppendEscaped, extras.xlsx_overlay);
+                                        AppendEscaped, extras.xlsx_overlay, extras.assets);
         remaining -= extras.xlsx_overlay.size();
     }
     // The ZIP reader may already have buffered the end of the sheet.
@@ -1915,6 +1917,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
     payload = L"PULSETBL\t1\n";
     size_t loaded = 0;
     bool cacheable = false;
+    OfficePageCache::Assets assets;
     for (size_t index = 0; index < sheets.size(); ++index) {
         const SheetRef& sheet = sheets[index];
         std::vector<Row> rows;
@@ -1943,9 +1946,10 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
                 bool has_more = false;
                 if (ParseXlsxBatch(g_xlsx_stream, true, kXlsxStreamBatchRows, started,
                                    rows, extras, has_more, truncated,
-                                   ipc::kPreviewMaxTableChars - payload.size() - metadata_chars - 128)) {
+                                   ipc::kPreviewMaxTableChars - payload.size() - metadata_chars - 128, sheet.name)) {
                     read = true;
                     cacheable = !truncated;
+                    assets = std::move(extras.assets);
                     columns = g_xlsx_stream.columns;
                     total = g_xlsx_stream.total_read;
                     if (has_more) {
@@ -1980,7 +1984,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
                L'\t' + std::to_wstring(sheet_index) + L'\n';
     bytes_read = static_cast<uint32_t>((std::min)(total, uint64_t{0xFFFFFFFFu}));
     if (cacheable && g_xlsx_stream.request_depth == 1)
-        g_xlsx_first_pages.Put(path, stamp, sheet_index, payload, bytes_read, g_xlsx_stream.active);
+        g_xlsx_first_pages.Put(path, stamp, sheet_index, payload, bytes_read, g_xlsx_stream.active, std::move(assets));
     return true;
 }
 

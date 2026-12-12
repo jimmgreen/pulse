@@ -236,6 +236,35 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           "DOCX table inherits two-row bands, explicit fills and a footer exactly at the batch limit");
     Check(stripe_table(251) && row_fill(250, L"BFEEDD") && row_fill(251, L"257777"),
           "DOCX table applies the footer only to the real last row across batches");
+    const auto math = dir / L"merged.docx";
+    Write(math, ZipEntries({
+        {"word/document.xml", R"(<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>
+            <w:tbl><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="2880"/><w:gridCol w:w="4320"/></w:tblGrid>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>Right</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>Inter</w:t></w:r><w:r><w:commentReference w:id="0"/></w:r>
+            <w:r><w:t>nal</w:t></w:r><w:r><w:endnoteReference w:id="3"/></w:r></w:p>
+            <w:p><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den>
+            </m:f><m:r><m:t>+</m:t></m:r><m:rad><m:deg/><m:e><m:r><m:t>c</m:t></m:r></m:e></m:rad></m:oMath></w:p>
+            </w:body></w:document>)"},
+        {"word/_rels/document.xml.rels", R"(<Relationships>
+            <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+            Target="comments.xml"/><Relationship Id="r2"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/>
+            </Relationships>)"},
+        {"word/comments.xml", R"(<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:comment w:id="0"><w:p><w:r><w:t>ReviewComment</w:t></w:r></w:p></w:comment></w:comments>)"},
+        {"word/endnotes.xml", R"(<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:endnote w:id="3"><w:p><w:r><w:t>FinalNote</w:t></w:r></w:p></w:endnote>
+            <w:endnote w:id="5"><w:p><w:r><w:t>UnusedNote</w:t></w:r></w:p></w:endnote></w:endnotes>)"}}));
+    Check(request(math, first) && first.text.find(L"T\t3\t0\t0\t1440,2880,4320\n") != std::wstring::npos &&
+          first.text.find(L"\t0\t\t2\n") != std::wstring::npos && first.text.find(L"Right") != std::wstring::npos,
+          "DOCX transmits original grid widths and horizontal spans without losing the adjacent cell");
+    Check(first.text.find(L"(a)/(b)+√(c)") != std::wstring::npos && first.text.find(L"Internal") != std::wstring::npos &&
+          first.text.find(L"ReviewComment") != std::wstring::npos && first.text.find(L"FinalNote") != std::wstring::npos &&
+          first.text.find(L"UnusedNote") == std::wstring::npos,
+          "DOCX keeps fraction and radical structure and referenced notes without splitting searchable words");
 
     const auto xlsx = dir / L"shared.xlsx";
     std::string sheet = "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData>";
@@ -446,6 +475,47 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"J\t3\t1\tFFAA5511\t") != std::wstring::npos,
           "XLSX text conditions preserve priority, case-insensitive duplicates and escaped literal quotes");
 
+    const auto sales = dir / L"sales.xlsx";
+    const auto sales_chart = [](const std::string& range) {
+        return ZipEntries({
+            {"xl/workbook.xml", R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sheets><sheet name="Sales" sheetId="1" r:id="s"/></sheets></workbook>)"},
+            {"xl/_rels/workbook.xml.rels", R"(<Relationships><Relationship Id="s"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+                Target="worksheets/sheet1.xml"/></Relationships>)"},
+            {"xl/worksheets/sheet1.xml", R"(<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="A2"><v>5</v></c></row></sheetData>
+                <drawing r:id="d"/></worksheet>)"},
+            {"xl/worksheets/_rels/sheet1.xml.rels", R"(<Relationships><Relationship Id="d"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"
+                Target="../drawings/drawing1.xml"/></Relationships>)"},
+            {"xl/drawings/drawing1.xml", R"(<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <xdr:oneCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:row>0</xdr:row></xdr:from>
+                <xdr:ext cx="4572000" cy="2286000"/><xdr:graphicFrame><a:graphic>
+                <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">
+                <c:chart r:id="plot"/></a:graphicData></a:graphic></xdr:graphicFrame>
+                <xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>)"},
+            {"xl/drawings/_rels/drawing1.xml.rels", R"(<Relationships><Relationship Id="plot"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+                Target="../charts/chart1.xml"/></Relationships>)"},
+            {"xl/charts/chart1.xml", R"(<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+                <c:chart><c:plotArea><c:pieChart><c:ser><c:idx val="0"/><c:order val="0"/>
+                <c:val><c:numRef><c:f>)" + range + R"(</c:f></c:numRef></c:val></c:ser></c:pieChart>
+                </c:plotArea></c:chart></c:chartSpace>)"}});
+    };
+    Write(sales, sales_chart("'Sales'!$A$1:$A$2"));
+    Check(request(sales, first) && first.text.find(L"G\tpic\t2\t0\t") != std::wstring::npos &&
+          request(sales, next) && next.text == first.text,
+          "XLSX chart without cached points reads the local range and preserves its anchor on reopen");
+    const auto external = dir / L"external.xlsx";
+    Write(external, sales_chart("'[other.xlsx]Sales'!$A$1:$A$2"));
+    Check(request(external, first) && first.text.find(L"G\tpic\t") == std::wstring::npos &&
+          first.text.find(L"10") != std::wstring::npos,
+          "XLSX chart with an external source never substitutes cells from the current sheet");
+
     const auto deck = dir / L"background.pptx";
     std::string bmp(70, '\0');
     bmp[0] = 'B'; bmp[1] = 'M'; bmp[2] = 70; bmp[10] = 54; bmp[14] = 40;
@@ -513,6 +583,9 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           last.pixels.size() == 4 * 2048 * 1152 && pixel(840, 353, 0xB86318) &&
           pixel(840, 690, 0x165E87) && pixel(1620, 450, 0x26864B),
           "PPTX group flip and rotation preserve both child fills and the following shape's geometry");
+    Check(request(deck, first) && first.text.find(next.text.substr(next.text.find_last_of(L'\\') + 1)) == std::wstring::npos &&
+          request(turned, last) && last.text.find(next.text.substr(next.text.find_last_of(L'\\') + 1)) != std::wstring::npos,
+          "PPTX switching between files restores only the matching deck's sharp canvas");
 
     const auto ring = dir / L"ring.pptx";
     Write(ring, ZipEntries({
