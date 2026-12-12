@@ -11,6 +11,7 @@ namespace pulse::desktop::render {
 // remains in DamageRect for reveal, drag, inline tips and window placement.
 struct DockMotionBounds {
     model::RectI rect{};
+    bool row_moving = false;
 
     void Include(float l, float t, float r, float b) noexcept {
         if (!(r > l && b > t)) return;
@@ -38,8 +39,15 @@ struct DockMotionBounds {
             const auto& row = dock.flow_pills_clip;
             if (row.right > row.left) Include(row.left, row.top, row.right, row.bottom);
         }
-        for (const auto& item : dock.items) {
+        // Flow magnification leaves the other slots fixed. An unfolding row can
+        // shift the entire group, including the last tick when it disappears.
+        if (dock.flow_style && !dock.flow_open_key.empty()) row_moving = true;
+        for (size_t i = 0; i < dock.items.size(); ++i) {
+            const auto& item = dock.items[i];
             if (item.draw_size <= 0) continue;
+            if (dock.flow_style && !row_moving && item.scale == 1.f && item.slot_factor == 1.f &&
+                !item.is_ghost && item.draw_cx == item.rest_cx && !dock.IsNowPlayingItem(item) &&
+                static_cast<int>(i) != dock.flow_ripple.index) continue;
             const float extent = .5f * item.draw_size + 16.f;
             Include(item.draw_cx - extent, item.draw_cy - extent, item.draw_cx + extent, item.draw_cy + extent);
         }

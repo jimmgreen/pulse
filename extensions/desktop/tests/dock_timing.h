@@ -9,7 +9,94 @@
 
 namespace {
 
+// Record the first user-visible response, separately from later pointer motion.
+// A submission with unchanged geometry does not count as a hover response.
+struct DockFirstFrame {
+    bool armed = false;
+    double input{}, post{}, dispatch{}, wait{}, handler{}, tip{}, submit{}, row{}, half{}, close{}, closed{};
+    double first_tick{}, draw{}, upload{}, setup{};
+    const char* source = "none";
+    unsigned timed = 0, worker = 0, pointer = 0;
+    trace::Counters before{};
+    std::array<double, static_cast<size_t>(trace::Stage::Count)> parts{};
+    ULONG64 first_cycles{}, response_cycles{};
+
+    void Arm() {
+        *this = {};
+        armed = true;
+    }
+    void OnInput(double now, const trace::Counters& counters) {
+        if (!armed || input) return;
+        input = now;
+        before = counters;
+        QueryThreadCycleTime(GetCurrentThread(), &first_cycles);
+    }
+    void OnFrame(double now, WPARAM wp, LPARAM lp) {
+        if (!input) return;
+        if (wp >= 2) ++worker;
+        else if (wp) ++timed;
+        else ++pointer;
+        if (dispatch) return;
+        dispatch = now;
+        post = static_cast<double>(lp) / 1000.;
+        source = wp >= 2 ? "dwm" : (wp ? "deadline" : "input");
+        wait = wp >= 2 ? static_cast<double>(wp - 2) / 1000. : 0.;
+    }
+    void AfterMessage(double now, HWND label, const trace::Counters& counters) {
+        if (!input) return;
+        if (dispatch && !handler) handler = now;
+        if (!tip && label && IsWindowVisible(label)) {
+            tip = now;
+            const auto elapsed = [&](trace::Stage stage) {
+                const auto i = static_cast<size_t>(stage);
+                return counters[i].total - before[i].total;
+            };
+            draw = elapsed(trace::Stage::Draw);
+            upload = elapsed(trace::Stage::Upload);
+            setup = elapsed(trace::Stage::Tip);
+            ULONG64 cycles{};
+            if (first_cycles && QueryThreadCycleTime(GetCurrentThread(), &cycles) && cycles >= first_cycles)
+                response_cycles = cycles - first_cycles;
+            for (size_t i = 0; i < parts.size(); ++i) parts[i] = counters[i].total - before[i].total;
+        }
+    }
+    void OnSubmit(double now, double tick, float presence, float amount, bool opening) {
+        if (!input) return;
+        if (!submit && presence > .01f) {
+            submit = now;
+            first_tick = tick;
+        }
+        if (opening && amount >= .01f && !row) row = now;
+        if (opening && amount >= .50f && !half) half = now;
+        if (row && !opening && !close) close = now;
+        if (close && !opening && amount == 0 && !closed) closed = now;
+    }
+    void Report(int round, const char* phase) {
+        if (!input) return;
+        const auto delay = [&](double at) { return at ? at - input : -1.; };
+        std::printf("[FIRST] round=%d phase=%s source=%s wait=%.3f post=%.3f queue=%.3f dispatch=%.3f "
+                    "handler=%.3f tip=%.3f tip_work=%.3f draw=%.3f upload=%.3f submit=%.3f tick=%.3f "
+                    "row=%.3f half=%.3f fold_start=%.3f folded=%.3f worker=%u deadline=%u pointer=%u\n",
+                    round, phase, source, wait, delay(post), dispatch ? dispatch - post : -1.,
+                    delay(dispatch), handler ? handler - dispatch : -1., delay(tip), setup, draw, upload,
+                    delay(submit), first_tick, delay(row), delay(half), delay(close), delay(closed),
+                    worker, timed, pointer);
+        if (tip) {
+            std::printf("[TIP_FIRST] round=%d phase=%s thread_cycles=%llu", round, phase, response_cycles);
+            for (size_t i = 0; i < parts.size(); ++i) {
+                // Window through Monitor are nested within Tip, Draw or Upload.
+                if (i < static_cast<size_t>(trace::Stage::Window) &&
+                    i != static_cast<size_t>(trace::Stage::Hit) && i != static_cast<size_t>(trace::Stage::Layout)) continue;
+                std::printf(" %s=%.3f", DockTraceData::names[i], parts[i]);
+            }
+            std::putchar('\n');
+        }
+        *this = {};
+    }
+};
+
 struct DockTiming {
+    DockFirstFrame first;
     DockTraceData trace_data;
     struct Samples {
         std::vector<double> values;
@@ -39,6 +126,7 @@ struct DockTiming {
     unsigned icon_requests = 0;
 
     void OnInput(double now, LPARAM point) {
+        first.OnInput(now, trace_data.counters);
         if (!changes || point != last_point) {
             last_point = point;
             ++changes;
@@ -98,6 +186,7 @@ struct DockTiming {
         commit.Print("commit");
         updates.Print("area");
         std::putchar('\n');
+        first.Report(round, phase);
         trace_data.Report(round, phase);
         pixels = icon_requests = 0;
         first_input = last_frame = 0;

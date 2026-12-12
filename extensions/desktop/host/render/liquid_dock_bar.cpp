@@ -1918,13 +1918,34 @@ void LiquidDockBarState::OpenFlowPills(const std::wstring& key, std::vector<Flow
     }
     for (auto& p : pills) p.width = FlowPillWidth(p.title);
     if (key != flow_open_key || !flow_open_target) {
-        if (key != flow_open_key) { flow_open_amt = 0.0f; flow_open_vel = 0.0f; }   // another app: start folded
-        flow_open_ms = now_ms;
+        const bool resume = key == flow_open_key && flow_pause_ms > 0.0 && now_ms >= flow_pause_ms;
+        if (key != flow_open_key) { flow_open_amt = 0.0f; flow_open_vel = 0.0f; }
+        // Reversing the same row keeps both its spring and its per-title entrance.
+        flow_open_ms = resume ? flow_open_ms + (now_ms - flow_pause_ms) : now_ms;
+        flow_open_step_ms = now_ms;
+        flow_pause_ms = 0.0;
     }
     flow_open_key = key;
     flow_open_target = true;
     flow_pills = std::move(pills);
     if (flow_hot_pill >= static_cast<int>(flow_pills.size())) flow_hot_pill = -1;
+}
+
+void LiquidDockBarState::CloseFlowPills(double now_ms) noexcept {
+    if (flow_open_target) {
+        flow_pause_ms = flow_open_step_ms;
+        if (now_ms > 0.0) flow_open_step_ms = now_ms;
+        flow_open_target = false;
+    }
+    flow_hot_pill = -1;
+}
+
+float LiquidDockBarState::FlowPillProgress(size_t index, double now_ms) const noexcept {
+    if (now_ms <= 0.0) return 1.0f;
+    const double sample = flow_open_target ? now_ms : flow_pause_ms;
+    if (!flow_open_target && sample <= 0.0) return 1.0f;
+    const double elapsed = sample - flow_open_ms - kFlowPillStaggerMs * static_cast<double>(index);
+    return static_cast<float>(std::clamp(elapsed / kFlowPillInMs, 0.0, 1.0));
 }
 
 int LiquidDockBarState::HitTestAppScroll(float x, float y) const noexcept {
@@ -1971,7 +1992,7 @@ bool LiquidDockBarState::HasActiveFlowMotion(double now_ms) const noexcept {
     if (!flow_style) return false;
     if (!flow_open_key.empty() &&
         (std::fabs(flow_open_vel) > 0.01f || (flow_open_target ? flow_open_amt < 0.999f : flow_open_amt > 0.0f) ||
-         (flow_open_target && now_ms - flow_open_ms < kFlowPillInMs + kFlowPillStaggerMs * kFlowMaxPills)))
+         (flow_open_target && !flow_pills.empty() && FlowPillProgress(flow_pills.size() - 1, now_ms) < 1.f)))
         return true;
     if (flow_ripple.index >= 0 && now_ms - flow_ripple.start_ms >= 0.0 && now_ms - flow_ripple.start_ms < kFlowRippleMs)
         return true;
@@ -4947,12 +4968,7 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         dc->PushAxisAlignedClip(dock.flow_pills_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         for (size_t i = 0; i < dock.flow_pills.size(); ++i) {
             const auto& p = dock.flow_pills[i];
-            float u = 1.0f;
-            if (now_ms > 0.0 && dock.flow_open_target) {
-                u = static_cast<float>((now_ms - dock.flow_open_ms - LiquidDockBarState::kFlowPillStaggerMs * static_cast<double>(i)) /
-                                       LiquidDockBarState::kFlowPillInMs);
-                u = std::clamp(u, 0.0f, 1.0f);
-            }
+            const float u = dock.FlowPillProgress(i, now_ms);
             if (u <= 0.0f) continue;
             // cubic-bezier(.34,1.36,.5,1)-like: a quick rise with a soft overshoot
             const float c1 = 1.70158f * 0.9f, c3 = c1 + 1.0f, t = u - 1.0f;
@@ -4963,6 +4979,9 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             const float cy = (p.rect.top + p.rect.bottom) * 0.5f;
             const float hw = (p.rect.right - p.rect.left) * 0.5f * s, hh = (p.rect.bottom - p.rect.top) * 0.5f * s;
             const D2D1_RECT_F r = D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh);
+            // The row clip hides the rest even while the title springs are still
+            // advancing. Skip text shaping for fully clipped cards, keeping a fringe for AA.
+            if (r.left > dock.flow_pills_clip.right + 2.f || r.right < dock.flow_pills_clip.left - 2.f) continue;
             const bool hot = static_cast<int>(i) == dock.flow_hot_pill;
             const bool pressed = hot && dock.flow_pill_pressed;
             // flow-bar.html: a press squeezes the capsule to 0.93.
@@ -4983,16 +5002,12 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                                                            6.5f * s * pk, 6.5f * s * pk), br.Get(), 1.0f);
             }
             if (draw_text && a > 0.05f && !p.title.empty()) {
-                // Fit the title, ending in "…" when it is longer than the capsule.
-                const float room = (p.rect.right - p.rect.left) - 18.0f;
-                std::wstring label = p.title;
-                if (!p.overflow && measure_text && measure_text(label, 10.5f) > room) {
-                    while (label.size() > 1 && measure_text(label + L"…", 10.5f) > room) label.pop_back();
-                    while (label.size() > 1 && (label.back() == L' ' || label.back() == L'-' || label.back() == L'.')) label.pop_back();
-                    label += L"…";
-                }
+                // The cached DirectWrite layout trims to the animated width with an
+                // ellipsis. Keep the original UTF-16 text intact for shaping.
+                const float inset = (p.overflow ? 6.f : 9.f) * s * pk;
                 const uint32_t col = dark_ink ? 0xFFE9EEF7u : 0xFF1D2129u;
-                draw_text(label, D2D1::RectF(rp.left + 6.0f, rp.top, rp.right - 6.0f, rp.bottom), 10.5f * s, p.focused, col, a);
+                draw_text(p.title, D2D1::RectF(rp.left + inset, rp.top, rp.right - inset, rp.bottom),
+                          10.5f * s, p.focused, col, a);
             }
         }
         dc->PopAxisAlignedClip();

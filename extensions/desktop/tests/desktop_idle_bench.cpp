@@ -12,9 +12,12 @@ POINT sample_cursor{};
 BOOL WINAPI ReadSampleCursor(LPPOINT point) { *point = sample_cursor; return TRUE; }
 }
 #define GetCursorPos ReadSampleCursor
+#include "dock_first_frame.h"
+#define PULSE_DESKTOP_CLOCK_PROBE
 #define main DesktopPluginEntryForIdleBench
 #include "host/host_main.cpp"
 #undef main
+#undef PULSE_DESKTOP_CLOCK_PROBE
 #undef GetCursorPos
 #include "dock_timing.h"
 #include "dock_cache_checks.h"
@@ -59,7 +62,7 @@ namespace {
 
 struct ProcessSample {
     double at_ms = 0;
-    ULONGLONG cpu = 0;
+    ULONGLONG cpu = 0, cycles = 0;
     SIZE_T private_bytes = 0, working_set = 0;
     DWORD handles = 0, user = 0, gdi = 0;
     render::RenderMetrics metrics{};
@@ -77,6 +80,7 @@ struct ProcessSample {
             return (static_cast<ULONGLONG>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
         };
         cpu = ticks(kernel) + ticks(app);
+        if (!QueryProcessCycleTime(process, &cycles)) cycles = 0;
         private_bytes = memory.PrivateUsage;
         working_set = memory.WorkingSetSize;
         user = GetGuiResources(process, GR_USEROBJECTS);
@@ -94,6 +98,8 @@ struct ProcessSample {
         const auto delta = [](auto value, auto start) {
             return static_cast<long long>(value) - static_cast<long long>(start);
         };
+        if (before.cycles && cycles >= before.cycles)
+            std::printf("[WORK] round=%d phase=%s process_cycles=%llu\n", round, phase, cycles - before.cycles);
         std::printf("round=%d phase=%s elapsed_ms=%.2f cpu_ms=%.2f cpu_one_core_pct=%.3f "
                     "private_bytes=%zu private_delta=%lld working_set=%zu ws_delta=%lld "
                     "handles=%lu handles_delta=%lld user=%lu user_delta=%lld gdi=%lu gdi_delta=%lld "
@@ -120,6 +126,9 @@ struct BenchWindows {
 
 struct DesktopPreviewHostTestPeer {
     static bool FrameChecks(DesktopHostSession& host, const model::RectI& work);
+    static bool IdleTipChecks(DesktopHostSession& host);
+    static bool ProgressiveChecks(DesktopHostSession& host, const std::vector<HWND>& sources);
+    static bool PreviewReuseChecks(DesktopHostSession& host, HWND one, HWND two);
     static int Run(int phase_ms, int rounds, bool flow) {
         if (FindWindowW(L"Progman", nullptr) || FindWindowW(L"WorkerW", nullptr))
             return Fail("private desktop contains shell windows");
@@ -143,10 +152,24 @@ struct DesktopPreviewHostTestPeer {
                 handled = true;
                 return 0;
             }
+            // Run only the idle-label part of the 120 ms host timer. The rest
+            // would touch the real taskbar and sample unrelated foreground windows.
+            if (msg == WM_TIMER && wp == kTimerDockAutoHide) {
+                KillTimer(h, kTimerDockAutoHide);
+                host.PrepareIdleDockTip();
+                handled = true;
+                return 0;
+            }
+            if (msg == kMsgDockTipReady) {
+                const auto result = host.OnSurfaceMessage(h, msg, wp, lp, handled);
+                timing.first.AfterMessage(NowAnimMs(), host.dock_name_tip_.Hwnd(), timing.trace_data.counters);
+                return result;
+            }
             if (msg == kMsgAnimFrame || msg == WM_MOUSEMOVE) {
                 const double start = NowAnimMs();
                 if (msg == kMsgAnimFrame) {
                     ++frames;
+                    timing.first.OnFrame(start, wp, lp);
                     timing.OnFrame(start);
                 } else {
                     ++moves;
@@ -154,7 +177,9 @@ struct DesktopPreviewHostTestPeer {
                 }
                 trace::Scope dispatch(msg == kMsgAnimFrame ? trace::Stage::Animation : trace::Stage::Input);
                 const LRESULT result = host.OnSurfaceMessage(h, msg, wp, lp, handled);
-                (msg == kMsgAnimFrame ? timing.frame_handler : timing.input).Add(NowAnimMs() - start);
+                const double end = NowAnimMs();
+                timing.first.AfterMessage(end, host.dock_name_tip_.Hwnd(), timing.trace_data.counters);
+                (msg == kMsgAnimFrame ? timing.frame_handler : timing.input).Add(end - start);
                 if (msg == WM_MOUSEMOVE && !host.vsync_active_.load() && !host.renderer_.HasDirtyWork())
                     timing.pending_submit = 0;
                 return result;
@@ -243,6 +268,8 @@ struct DesktopPreviewHostTestPeer {
         if (GetEnvironmentVariableW(L"PULSE_DESKTOP_BENCH_CHECKS", nullptr, 0)) {
             if (!render::DockCacheTestAccess::Run(hwnd, windows.handles[1], windows.handles[2],
                     render::DesktopRendererTestAccess::Context(renderer), timing.icon_requests)) return Fail("icon checks");
+            if (!IdleTipChecks(host)) return Fail("idle name tip checks");
+            const HWND idle_tip = host.dock_name_tip_.Hwnd();
             if (!render::DesktopRendererTestAccess::Native(renderer, work, host.live_data_)) return Fail("backdrop checks");
             if (!render::DesktopRendererTestAccess::Pixels()) return Fail("partial frame checks");
             if (!render::DesktopRendererTestAccess::CompareArt()) return Fail("icon vector checks");
@@ -297,6 +324,53 @@ struct DesktopPreviewHostTestPeer {
             if (preview.IsOpen() || host.dock_preview_timer_armed_ || open_count() != initial + 2)
                 return Fail("drag reopened a pending preview");
             std::printf("[PASS] drag cancels pending replacement and disarms preview timer\n");
+
+            // Only the external label changes when a stationary preview opens or closes.
+            host.dock_preview_hover_.Reset();
+            host.interaction_.dock_bar_tooltip_alpha = 1.f;
+            host.interaction_.dock_bar_tooltip_index = 0;
+            point(0, 2000);
+            host.SyncDockNameTip();
+            const HWND tip = host.dock_name_tip_.Hwnd();
+            const auto paint = [&] {
+                return renderer.Tick(host.state_, {}, {}, host.live_data_, host.interaction_);
+            };
+            renderer.InvalidateAll();
+            if (!IsWindowVisible(tip) || !paint() || renderer.HasDirtyWork())
+                return Fail("stationary preview needs a visible label and a clean frame");
+            if (tip != idle_tip) return Fail("first label replaced its idle window");
+            std::printf("[PASS] the first displayed label reuses the hidden window\n");
+            const auto before = renderer.Metrics().total_presents;
+            point(0, 2000 + Hover::kEnterMs);
+            if (!shown(0) || IsWindowVisible(tip) || renderer.HasDirtyWork())
+                return Fail("opening a preview should hide the external label without repainting the bar");
+            std::printf("[PASS] opening a preview hides the external label without repainting the bar\n");
+            point(1, 2300);
+            point(1, 2300 + Hover::kSwitchMs);
+            if (!shown(1) || IsWindowVisible(tip) || renderer.HasDirtyWork())
+                return Fail("switching a preview should keep the external bar clean");
+            std::printf("[PASS] switching the preview keeps the external label hidden and bar clean\n");
+            point(parked_index, 2500);
+            point(parked_index, 2500 + Hover::kLeaveMs);
+            if (preview.IsOpen() || !IsWindowVisible(tip) || renderer.HasDirtyWork() ||
+                renderer.Metrics().total_presents != before)
+                return Fail("leaving a preview should restore the external label without submitting a frame");
+            std::printf("[PASS] closing the preview restores the external label without a bar frame\n");
+
+            host.dock_name_tip_.Hide();
+            host.interaction_.external_dock_name_tip = false;
+            point(0, 3000);
+            point(0, 3000 + Hover::kEnterMs);
+            if (!shown(0) || !renderer.HasDirtyWork() || !paint() || renderer.HasDirtyWork())
+                return Fail("opening a preview still needs an inline label repaint");
+            point(parked_index, 3300);
+            point(parked_index, 3300 + Hover::kLeaveMs);
+            if (preview.IsOpen() || !renderer.HasDirtyWork() || !paint())
+                return Fail("closing a preview still needs an inline label repaint");
+            std::printf("[PASS] both preview transitions still repaint an inline label\n");
+            if (!ProgressiveChecks(host, windows.handles)) return Fail("progressive preview");
+            if (!PreviewReuseChecks(host, windows.handles[1], windows.handles[2]))
+                return Fail("live preview reuse");
             renderer.Shutdown();
             host.mount_.Unmount(false);
             return 0;
@@ -314,6 +388,8 @@ struct DesktopPreviewHostTestPeer {
                 if (!ok) ++render_failures;
                 const double end = NowAnimMs();
                 timing.OnRender(end, end - start, renderer.Metrics());
+                timing.first.OnSubmit(end, end - start, host.dock_bar_hover_presence_,
+                                      dock.flow_open_amt, dock.flow_open_target);
             }
             host.SyncHoverGlassTimer();
         };
@@ -405,6 +481,7 @@ struct DesktopPreviewHostTestPeer {
         }
         std::printf("[INFO] artwork=%s magnification=%d\n", with_icons ? "window" : "fallback", settings.dock_magnification);
         timing.Report(0, "init");
+        if (!SetTimer(hwnd, kTimerDockAutoHide, 120, nullptr)) return Fail("idle label timer");
         for (int round = 1; round <= rounds; ++round) {
             ProcessSample previous{};
             if (!previous.Read(renderer, frames, moves)) return Fail("initial process sample");
@@ -424,8 +501,12 @@ struct DesktopPreviewHostTestPeer {
                        !host.hover_glass_timer_active_;
             };
             if (!idle("idle")) return Fail("idle work unexpectedly presented or failed");
+            const HWND idle_tip = host.dock_name_tip_.Hwnd();
+            if (round == 1 && (!IsWindow(idle_tip) || IsWindowVisible(idle_tip)))
+                return Fail("idle window missing or unexpectedly visible");
             const double begin = NowAnimMs();
             const auto before = previous.metrics.total_presents;
+            timing.first.Arm();
             bool hit = false, expanded = false;
             for (int ms = 0; ms < phase_ms; ms += 40) {
                 if (!pump_until(begin + ms)) return Fail("interaction message pump");
@@ -443,6 +524,7 @@ struct DesktopPreviewHostTestPeer {
                 expanded |= flow ? dock.flow_open_target && dock.flow_pills.size() == 6 : host.dock_preview_.IsOpen();
             }
             if (!pump_until(begin + phase_ms) || !report("hover")) return Fail("interaction sample");
+            if (host.dock_name_tip_.Hwnd() != idle_tip) return Fail("prepared label replaced the idle window");
             if (!hit || !expanded || previous.metrics.total_presents <= before) {
                 diagnose("hover");
                 return Fail("interaction did not hit, expand or present");
@@ -450,6 +532,7 @@ struct DesktopPreviewHostTestPeer {
             // Leave the many-window row first: its folding shifts the neighboring icons.
             // Start the dwell only after the layout returns to its resting coordinates.
             if (!leave() || !settled()) return Fail("bar did not settle before stationary hover");
+            timing.first.Arm();
             const POINT parked = targets[parked_index];
             if (!sample(parked)) return Fail("stationary sample dispatch");
             const auto still_hovered = [&] {
@@ -481,6 +564,9 @@ struct DesktopPreviewHostTestPeer {
 };
 
 #include "dock_frame_checks.h"
+#include "dock_idle_checks.h"
+#include "dock_preview_reuse_checks.h"
+#include "dock_progressive_checks.h"
 
 bool ParseBounded(std::string_view text, int low, int high, int& out) {
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), out);

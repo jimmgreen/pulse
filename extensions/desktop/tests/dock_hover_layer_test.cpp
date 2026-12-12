@@ -167,6 +167,50 @@ struct DesktopPreviewHostTestPeer {
         const auto ex_tip = GetWindowLongPtrW(tip, GWL_EXSTYLE);
         check(tip && (ex_tip & WS_EX_NOACTIVATE) && WindowFromPoint(p) == app && focus_intact(),
               "label passes actual point hit to app and leaves focus there");
+        {
+            namespace trace = overlays::dock_trace;
+            trace::Counters counts{};
+            auto* previous = trace::active;
+            trace::active = &counts;
+            const auto calls = [&](trace::Stage stage) { return counts[static_cast<size_t>(stage)].calls; };
+            const auto hits = [&] { return calls(trace::Stage::Hit); };
+            const auto initial = host.interaction_.dock_bar_tooltip_alpha;
+            for (int i = 0; i < 80; ++i) move_icon();
+            std::printf("[TIP] repeated=80 queries=%u uploads=%u\n", hits(), calls(trace::Stage::Upload));
+            check(hits() == 0 && calls(trace::Stage::Upload) == 0 && IsWindowVisible(tip),
+                  "identical pointer messages do not re-query or upload an unchanged visible label");
+            counts = {};
+            host.interaction_.dock_bar_tooltip_alpha = 0;
+            move_icon();
+            check(!IsWindowVisible(tip) && hits() == 0, "invisible label fades out without a window lookup");
+            host.interaction_.dock_bar_tooltip_alpha = initial;
+            move_icon();
+            check(IsWindowVisible(tip) && hits() == 1, "redisplaying a hidden label requires a fresh window hit");
+            counts = {};
+            qa_cursor.x += 1;
+            move_icon();
+            check(hits() == 1, "changed screen coordinates revalidate even within the same icon");
+            qa_cursor = icon;
+            move_icon();
+            counts = {};
+            host.live_data_.dock.items[0].title = L"Renamed editor";
+            move_icon();
+            check(IsWindowVisible(tip) && hits() == 1 && calls(trace::Stage::Upload) == 1,
+                  "renaming an icon under a stationary pointer refreshes the label");
+            host.live_data_.dock.items[0].title = item.title;
+            move_icon();
+            SetWindowPos(app, HWND_TOP, ar.left, ar.top, ar.right - ar.left, icon.y + 64 - ar.top, SWP_NOACTIVATE);
+            check(WindowFromPoint(icon) == app, "foreground window can cover the stationary pointer");
+            host.SyncDockNameTip();
+            check(!IsWindowVisible(tip) && focus_intact(), "visibility refresh hides an unchanged but occluded tip");
+            move_icon();
+            check(!IsWindowVisible(tip), "late move cannot resurrect a covered tip");
+            SetWindowPos(app, HWND_TOP, ar.left, ar.top, ar.right - ar.left, ar.bottom - ar.top, SWP_NOACTIVATE);
+            move_icon();
+            check(IsWindowVisible(tip) && focus_intact() && WindowFromPoint(icon) == dock,
+                  "uncovering restores the label without activation");
+            trace::active = previous;
+        }
         host.live_data_.dock.items[0].running = true;
         host.live_data_.dock.items[0].windows = {app};
         const ULONGLONG start = GetTickCount64();

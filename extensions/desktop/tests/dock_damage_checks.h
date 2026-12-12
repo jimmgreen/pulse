@@ -169,9 +169,10 @@ struct DesktopRendererTestAccess {
         in.dock_now_ms = 2000;
         const model::RectI work{0, 0, 1280, 720};
         bool all_same = true;
-        for (int style = 0; style < 4; ++style) {
-            cfg.dock_style = style == 3 ? 1 : 0;
-            cfg.dock_position = static_cast<uint8_t>(style == 3 ? 0 : style);
+        // Flow styles 3..5 cover a window row, a nearby icon and a return to rest.
+        for (int style = 0; style < 6; ++style) {
+            cfg.dock_style = style >= 3 ? 1 : 0;
+            cfg.dock_position = static_cast<uint8_t>(style >= 3 ? 0 : style);
             cfg.dark_mode = style % 2 != 0;
             LiveTileRuntimeData old{}, next{};
             for (int i = 0; i < 8; ++i) {
@@ -191,13 +192,19 @@ struct DesktopRendererTestAccess {
                 next.dock.OpenFlowPills(f.key, pills, 1100.);
             }
             for (int k = 1; k <= 50; ++k) {
-                const auto& last = next.dock.items.back();
+                const auto& last = style >= 4 ? next.dock.items[1] : next.dock.items.back();
                 next.dock.ComputeGeometry(work, cfg, next.dock.IsVertical() ? last.rest_cy : last.rest_cx,
-                                          .85f, 1100. + k * 18., nullptr, .018f, 1.f);
+                                          style == 5 ? 0.f : .85f, 1100. + k * 18., nullptr, .018f, 1.f);
             }
             DockMotionBounds damage;
             damage.Add(old.dock);
             damage.Add(next.dock);
+            if (style >= 4) {
+                const bool local = !damage.rect.empty() && damage.rect.right() < next.dock.items[4].draw_cx;
+                std::printf("[%s] nearby flow motion skips distant stationary icons style=%d width=%d\n",
+                            local ? "PASS" : "FAIL", style, damage.rect.w);
+                if (!local) all_same = false;
+            }
             r.full_dirty_ = false;
             r.dirty_rects_.clear();
             r.InvalidateDockMotion(damage.rect);
@@ -223,6 +230,29 @@ struct DesktopRendererTestAccess {
                     pixels.insert(pixels.end(), data + y * pitch, data + y * pitch + w * 4);
                 return true;
             };
+            if (style == 3) {
+                auto row = next.dock;
+                if (row.flow_pills.size() != 6) return false;
+                unsigned labels = 0;
+                const auto paint = [&](ID2D1DeviceContext* dc) {
+                    DrawLiquidDockBarContents(r.d2d_factory_.Get(), dc, r.dock_icon_cache_, row, -1, -1, 0.f, 0,
+                        true, 1280.f, {}, [&](const std::wstring& text, const D2D1_RECT_F&, float, bool, uint32_t, float) {
+                            if (text == L"Window title") ++labels;
+                        }, nullptr, 2000.);
+                };
+                row.flow_pills_clip.right = row.flow_pills[1].rect.left + 5.f;
+                if (!r.RenderCompositeMapped(state, {}, {}, next, in, paint, copy)) return false;
+                const auto partial_labels = labels;
+                labels = 0;
+                pixels.clear();
+                row.flow_pills_clip = next.dock.flow_pills_clip;
+                if (!r.RenderCompositeMapped(state, {}, {}, next, in, paint, copy)) return false;
+                pixels.clear();
+                const bool visible_only = partial_labels == 2 && labels == 6;
+                std::printf("[%s] title draws with second card partially visible=%u expanded=%u\n",
+                            visible_only ? "PASS" : "FAIL", partial_labels, labels);
+                if (!visible_only) all_same = false;
+            }
             // Identical cold full draws can differ as the D2D geometry cache warms up.
             // Check the first partial draw outside its clip, then compare the entire
             // surface with both paths using the same warmed resources.

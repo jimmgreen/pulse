@@ -12,7 +12,7 @@ namespace pulse::desktop::overlays {
 
 class DockPreviewIcons {
 public:
-    struct Source { HWND window; bool needs_large; };
+    struct Source { HWND window; bool needs_large; RECT damage; };
     DockPreviewIcons() = default;
     DockPreviewIcons(const DockPreviewIcons&) = delete;
     DockPreviewIcons& operator=(const DockPreviewIcons&) = delete;
@@ -107,7 +107,7 @@ private:
             Card& card = cards_[index];
             card.small_icon = std::move(small_icon);
             card.large_icon = std::move(large_icon);
-            InvalidateRect(surface_, nullptr, FALSE);
+            InvalidateRect(surface_, &source.damage, FALSE);
         }
     }
 

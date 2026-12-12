@@ -286,6 +286,7 @@ struct LiquidDockBarState {
     float flow_open_amt = 0.0f;      // 0..1 (springs a little past 1) how far the row is unfolded
     float flow_open_vel = 0.0f;
     double flow_open_step_ms = 0.0;
+    double flow_pause_ms = 0.0;      // last displayed stagger position while the row folds
     std::vector<FlowPill> flow_pills;
     D2D1_RECT_F flow_pills_clip{};   // the unfolded part of the row
     bool flow_pills_above = false;   // the capsules need a second row to stay inside the monitor
@@ -296,7 +297,8 @@ struct LiquidDockBarState {
     static constexpr double kFlowPillInMs = 440.0;
     static float FlowPillWidth(const std::wstring& title) noexcept;
     void OpenFlowPills(const std::wstring& key, std::vector<FlowPill> pills, double now_ms) noexcept;
-    void CloseFlowPills() noexcept { flow_open_target = false; flow_hot_pill = -1; }
+    void CloseFlowPills(double now_ms = 0.0) noexcept;
+    float FlowPillProgress(size_t index, double now_ms) const noexcept;
     int HitTestFlowPill(float x, float y) const noexcept;
     int FlowOpenItemIndex() const noexcept;
     bool HasActiveFlowMotion(double now_ms) const noexcept;

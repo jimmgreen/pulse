@@ -211,6 +211,7 @@ namespace stage = pulse::desktop::stage;
 constexpr UINT kMsgDrainIpc = WM_APP + 41;
 constexpr UINT kMsgFolderChanged = WM_APP + 42;
 constexpr UINT kMsgDirectoryReady = WM_APP + 65;
+constexpr UINT kMsgDockTipReady = WM_APP + 67;
 constexpr UINT_PTR kTimerApplyDirectories = 124;
 constexpr UINT kMsgAiPlanReady = WM_APP + 43;
 constexpr UINT kMsgIconsReady = WM_APP + 44;
@@ -2557,9 +2558,14 @@ private:
         renderer_.SetLiveWallpaperDecision(live_watcher_.Current());
     }
 
-    void QueueAnimationFrame(HWND hwnd) noexcept {
-        if (!vsync_frame_pending_.exchange(true) && !PostMessageW(hwnd, kMsgAnimFrame, 0, 0))
-            vsync_frame_pending_.store(false);
+    void QueueAnimationFrame(HWND hwnd, bool deadline = false) noexcept {
+        if (vsync_frame_pending_.exchange(true)) return;
+        WPARAM source = deadline ? 1 : 0;
+        LPARAM posted = 0;
+#ifdef PULSE_DESKTOP_CLOCK_PROBE
+        dock_bench_clock::Stamp(source, posted, NowAnimMs());
+#endif
+        if (!PostMessageW(hwnd, kMsgAnimFrame, source, posted)) vsync_frame_pending_.store(false);
     }
 
     void StartVsyncClockThread() {
@@ -2577,6 +2583,9 @@ private:
                     WaitForSingleObject(vsync_wake_event_, INFINITE);
                     if (vsync_stop_.load()) break;
                 }
+#ifdef PULSE_DESKTOP_CLOCK_PROBE
+                dock_bench_clock::wait_start = NowAnimMs();
+#endif
                 if (FAILED(DwmFlush())) Sleep(8);
                 if (vsync_stop_.load() || !vsync_active_.load()) continue;
                 if (IsWindow(hwnd)) QueueAnimationFrame(hwnd);
@@ -2585,6 +2594,7 @@ private:
     }
 
     void StopVsyncClockThread() noexcept {
+        dock_response_pending_ = false;
         vsync_active_.store(false);
         vsync_stop_.store(true);
         if (vsync_wake_event_) SetEvent(vsync_wake_event_);
@@ -2707,7 +2717,23 @@ private:
         }
     }
 
-    void SyncDockNameTip() {
+    enum class DockTipRefresh { Verify, Motion };
+
+    void PrepareIdleDockTip() {
+        // Reuse the low-priority Dock timer, after the first frame. Do not create
+        // graphics resources or wake a timer just for the label.
+        if (dock_tip_idle_attempted_ || dock_name_tip_.Hwnd() || !state_.settings.dock_enabled ||
+            !interaction_.external_dock_name_tip || session_locked_ || display_off_ ||
+            state_.settings.active_scene == model::DesktopScene::Present || interaction_.side_drawer_open ||
+            dock_bar_pointer_inside_ || interaction_.dock_bar_drag.active || interaction_.dragging_items ||
+            renderer_.ActivitySuspended() || !renderer_.Metrics().total_presents || renderer_.HasDirtyWork() ||
+            vsync_active_.load() || live_data_.dock.items.empty() || !dock_name_tip_.CanPrepare() ||
+            !IsWindowVisible(mount_.Hwnd())) return;
+        dock_tip_idle_attempted_ = true;
+        dock_name_tip_.EnsureWindow(); // Show retries on demand if creation fails.
+    }
+
+    void SyncDockNameTip(DockTipRefresh refresh = DockTipRefresh::Verify) {
         overlays::dock_trace::Scope tip_time(overlays::dock_trace::Stage::Tip);
         if (!interaction_.external_dock_name_tip) return;
         const HWND host = mount_.Hwnd();
@@ -2722,18 +2748,6 @@ private:
             return;
         }
 
-        // A foreground window can move over the stationary pointer (including entering fullscreen)
-        // without a new mouse move. Never display a stale label over a now-covered Dock icon.
-        POINT pt{};
-        HWND under = nullptr;
-        {
-            overlays::dock_trace::Scope hit_time(overlays::dock_trace::Stage::Hit);
-            if (GetCursorPos(&pt)) under = WindowFromPoint(pt);
-        }
-        if (under != host && (!under || !IsChild(host, under))) {
-            dock_name_tip_.Hide();
-            return;
-        }
         D2D1_RECT_F anchor{};
         const std::wstring* title = nullptr;
         float alpha = 1.f;
@@ -2752,20 +2766,47 @@ private:
                 alpha = interaction_.dock_bar_tooltip_alpha;
             }
         }
-        if (!title || title->empty() || alpha <= 0.01f) { dock_name_tip_.Hide(); return; }
+        const bool prepare = alpha <= 0.01f && dock_response_pending_ && vsync_active_.load() &&
+                             dock_name_tip_.CanPrepare();
+        if (!title || title->empty() || (!prepare && alpha <= 0.01f)) { dock_name_tip_.Hide(); return; }
 
         const POINT tl = mount_.ClientDipToScreenPx({static_cast<LONG>(std::floor(anchor.left)),
                                                       static_cast<LONG>(std::floor(anchor.top))});
         const POINT br = mount_.ClientDipToScreenPx({static_cast<LONG>(std::ceil(anchor.right)),
                                                       static_cast<LONG>(std::ceil(anchor.bottom))});
         RECT icon{tl.x, tl.y, br.x, br.y};
-        MONITORINFO mi{};
-        mi.cbSize = sizeof(mi);
-        if (!GetMonitorInfoW(MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST), &mi)) {
+        const UINT dpi = mount_.CurrentDpi();
+        POINT pt{};
+        if (!GetCursorPos(&pt)) { dock_name_tip_.Hide(); return; }
+
+        // Only coalesce identical motion samples. Foreground changes and the visibility
+        // timer must still catch a window covering an otherwise stationary pointer.
+        if (refresh == DockTipRefresh::Motion && pt.x == dock_tip_point_.x && pt.y == dock_tip_point_.y &&
+            dock_name_tip_.MatchesVisible(icon, dpi, dock.dock_position, *title, alpha)) return;
+        HWND under = nullptr;
+        {
+            overlays::dock_trace::Scope hit_time(overlays::dock_trace::Stage::Hit);
+            under = WindowFromPoint(pt);
+        }
+        if (under != host && (!under || !IsChild(host, under))) {
             dock_name_tip_.Hide();
             return;
         }
-        dock_name_tip_.Show(icon, mi.rcWork, mount_.CurrentDpi(), dock.dock_position, *title, alpha);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        {
+            overlays::dock_trace::Scope monitor_time(overlays::dock_trace::Stage::Monitor);
+            if (!GetMonitorInfoW(MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST), &mi)) {
+                dock_name_tip_.Hide();
+                return;
+            }
+        }
+        if (prepare) {
+            dock_name_tip_.Prepare(host, kMsgDockTipReady, icon, mi.rcWork, dpi, dock.dock_position, *title);
+            return;
+        }
+        if (dock_name_tip_.Show(icon, mi.rcWork, dpi, dock.dock_position, *title, alpha))
+            dock_tip_point_ = pt;
     }
 
     void InvalidateDockBar(const model::RectI& extra = {}) noexcept {
@@ -4928,6 +4969,13 @@ private:
 #endif
     }
 
+    void SyncDockPreviewTip() {
+        // An external name tip and the preview own their windows. Preserve any
+        // pending motion damage without expanding it to the entire bar.
+        if (interaction_.external_dock_name_tip) SyncDockNameTip();
+        else InvalidateDockBar();
+    }
+
     bool ShowDockPreview(size_t idx, bool picker = false) {
         overlays::dock_trace::Scope open_time(overlays::dock_trace::Stage::Open);
         if (idx >= live_data_.dock.items.size()) return false;
@@ -4990,7 +5038,7 @@ private:
 #endif
         });
         const bool shown = picker ? dock_preview_.ShowPicker(rq) : dock_preview_.Show(rq);
-        if (shown) InvalidateDockBar();   // the tooltip gives way
+        if (shown) SyncDockPreviewTip();
         return shown;
     }
 
@@ -5066,8 +5114,8 @@ private:
             break;
         }
         case overlays::DockPreviewHover::Action::Close:
-            dock_preview_.Close();
-            InvalidateDockBar();
+            dock_preview_.HideAfterHover();
+            SyncDockPreviewTip();
             break;
         default:
             break;
@@ -5131,10 +5179,10 @@ private:
                           (overlays_.IsOpen() && overlays_.ActiveKind() != overlays::OverlayKind::ToastCapsule &&
                            overlays_.ActiveKind() != overlays::OverlayKind::DockVolumeOsd);
         if (!d.flow_style || busy || !state_.settings.dock_enabled) {
-            if (d.flow_open_target) d.CloseFlowPills();
+            if (d.flow_open_target) d.CloseFlowPills(NowAnimMs());
         } else if (!dock_bar_pointer_inside_) {
             if (d.flow_open_target && flow_pill_pressed_ < 0 && !(dock_preview_.IsOpen() && PointerOverDockPreview()))
-                d.CloseFlowPills();
+                d.CloseFlowPills(NowAnimMs());
         } else {
             const float fx = static_cast<float>(x), fy = static_cast<float>(y);
             const int hot = d.HitTestFlowPill(fx, fy);
@@ -5160,23 +5208,24 @@ private:
                     }
                     if (!same) d.OpenFlowPills(it.key, BuildFlowPills(it, wins), NowAnimMs());
                 } else if (d.flow_open_target) {
-                    d.CloseFlowPills();
+                    d.CloseFlowPills(NowAnimMs());
                 }
             }
         }
-        if (prev_open != d.flow_open_target || prev_key != d.flow_open_key || prev_n != d.flow_pills.size()) {
-            // The first motion frame lays out the row and redraws its old and new bounds.
-            // Computing it here too would commit an extra full surface for every crossing.
+        if (prev_open != d.flow_open_target || prev_key != d.flow_open_key || prev_n != d.flow_pills.size() ||
+            prev_hot != d.flow_hot_pill) {
+            // Coalesce row changes and title crossings into the same motion frame.
+            // Preview dwell already sees the new target, even before this frame is drawn.
             if (vsync_wake_event_ && !renderer_.ActivitySuspended() && d.flow_style &&
                 interaction_.external_dock_name_tip && !busy && dock_bar_reveal_ == 1.f) {
-                if (d.flow_open_target) d.flow_open_step_ms = d.flow_open_ms;
                 dock_bar_finish_frame_ = true;
-                StartAnimClock();
+                StartDockInputClock(true);
+                // A row opening or folding can change the layout without hitting a title.
+                // Reuse any pending frame for the final state of this input batch.
+                QueueAnimationFrame(mount_.Hwnd());
             } else {
                 RecomputeDockSysLayout();
             }
-        } else if (prev_hot != d.flow_hot_pill) {
-            RecomputeDockSysLayout();
         }
     }
 
@@ -6199,7 +6248,19 @@ private:
         SyncHoverGlassTimer();
     }
 
+    void StartDockInputClock(bool changed_target) noexcept {
+        const bool resting = !vsync_active_.load();
+        StartAnimClock();
+        // Give the first response a shorter fallback if the compositor is late.
+        // Further moves share that deadline until the first tick consumes it.
+        if ((resting || changed_target) && vsync_active_.load() && !dock_response_pending_) {
+            dock_response_pending_ = true;
+            dock_frame_deadline_base_ = -1.;
+        }
+    }
+
     void StopAnimClock() noexcept {
+        dock_response_pending_ = false;
         if (vsync_wake_event_) {
             vsync_active_.store(false);
             ResetEvent(vsync_wake_event_);
@@ -6218,9 +6279,11 @@ private:
             // real animation tick only. Repeated input must not defer it.
             const bool watch = want && !renderer_.ActivitySuspended() && !dock_genie_.IsActive() &&
                                HasActiveDockBarMotion(NowAnimMs());
+            if (!watch) dock_response_pending_ = false;
             if (watch && (!hover_glass_timer_active_ || dock_frame_deadline_base_ != last_motion_ms_)) {
                 dock_frame_deadline_base_ = last_motion_ms_;
-                hover_glass_timer_active_ = SetTimer(hwnd, kTimerHoverGlass, 40, nullptr) != 0;
+                hover_glass_timer_active_ = SetTimer(hwnd, kTimerHoverGlass,
+                                                     dock_response_pending_ ? USER_TIMER_MINIMUM : 40, nullptr) != 0;
             } else if (!watch && hover_glass_timer_active_) {
                 KillTimer(hwnd, kTimerHoverGlass);
                 hover_glass_timer_active_ = false;
@@ -6237,6 +6300,7 @@ private:
     }
 
     bool TickMotionAnimations(double now_ms) {
+        dock_response_pending_ = false;
         const double elapsed_ms = last_motion_ms_ > 0.0 ? now_ms - last_motion_ms_ : 16.0;
         const double dt_ms = std::clamp(elapsed_ms, 4.0, 50.0);
         last_motion_ms_ = now_ms;
@@ -6376,7 +6440,7 @@ private:
                 bar_changed = true;
             }
 
-            if (!bar_changed && tip) SyncDockNameTip();
+            if (!bar_changed && tip) SyncDockNameTip(DockTipRefresh::Motion);
             if (bar_changed) {
                 const auto& dock = live_data_.dock;
                 const model::RectI wa = DockWorkAreaClient();
@@ -6402,7 +6466,7 @@ private:
                 if (motion.rect.empty()) {
                     InvalidateDockBar(before_dmg);
                 } else {
-                    SyncDockNameTip();
+                    SyncDockNameTip(DockTipRefresh::Motion);
                     renderer_.InvalidateDockMotion(motion.rect);
                 }
             }
@@ -12628,6 +12692,10 @@ private:
             return 0;
         }
 
+        case kMsgDockTipReady:
+            handled = true;
+            if (dock_name_tip_.WantsPreparedTip()) SyncDockNameTip();
+            return 0;
         case kMsgAnimFrame: {
             handled = true;
             vsync_frame_pending_.store(false);
@@ -12720,8 +12788,8 @@ private:
                 if (vsync_wake_event_) {
                     const double now = NowAnimMs();
                     if (hover_glass_timer_active_ && vsync_active_.load() && !renderer_.ActivitySuspended() &&
-                        now - last_motion_ms_ >= 32. && HasActiveDockBarMotion(now))
-                        QueueAnimationFrame(hwnd);
+                        now - last_motion_ms_ >= (dock_response_pending_ ? 8. : 32.) && HasActiveDockBarMotion(now))
+                        QueueAnimationFrame(hwnd, true);
                     return 0;
                 }
                 if (renderer_.ActivitySuspended()) {
@@ -13000,6 +13068,7 @@ private:
                 handled = true;
                 const double now_ms = NowAnimMs();
                 EvaluateDockAutoHide(now_ms);
+                PrepareIdleDockTip();
                 if (state_.settings.dock_enabled && !interaction_.dock_bar_drag.active) {
                     const HWND fg_now = GetForegroundWindow();
                     if (fg_now != last_dock_fg_hwnd_) {
@@ -13862,15 +13931,17 @@ private:
                     }
                     interaction_.dock_bar_hovered = true;
                     if (HasActiveDockBarMotion(dock_bar_last_reveal_touch_ms_)) {
-                        StartAnimClock();
-                        // Preview dwell no longer forces a repaint on every crossed icon.
-                        // If a refresh is already overdue, let the magnification follow
-                        // the new target through the same coalesced animation queue.
+                        StartDockInputClock(fresh);
+                        // Crossing icons changes the magnification target. Share the queued
+                        // tick with vsync instead of waiting another refresh under load.
                         const bool crossed = previous_icon >= 0 && dock_bar_hovered_idx_ >= 0 &&
-                            previous_icon != dock_bar_hovered_idx_ && previous_axis != dock_bar_target_x_ &&
-                            dock_preview_.IsOpen() && (live_data_.dock.flow_style || state_.settings.dock_magnification);
+                            previous_icon != dock_bar_hovered_idx_ && previous_axis != dock_bar_target_x_;
+                        const bool new_target = crossed && (live_data_.dock.flow_style || state_.settings.dock_magnification);
                         const double since_frame = dock_bar_last_reveal_touch_ms_ - last_motion_ms_;
-                        if (vsync_active_.load() && since_frame >= (crossed ? 16.0 : 32.0))
+                        // In an expanded row, the pointer can move between titles without
+                        // hitting an icon. Bound the fallback only while the axis is moving.
+                        const bool flow_move = live_data_.dock.flow_style && previous_axis != dock_bar_target_x_;
+                        if (vsync_active_.load() && (new_target || since_frame >= (flow_move ? 16.0 : 32.0)))
                             QueueAnimationFrame(hwnd);
                     }
                 } else if (dock_bar_pointer_inside_) {
@@ -13900,7 +13971,8 @@ private:
                 TickDockPreview(GetTickCount64());
             else
                 dock_preview_hover_.Reset(); // release click suppression once the pointer leaves the Dock
-            if (dock_bar_pointer_inside_ || IsWindowVisible(dock_name_tip_.Hwnd())) SyncDockNameTip();
+            if (dock_bar_pointer_inside_ || IsWindowVisible(dock_name_tip_.Hwnd()))
+                SyncDockNameTip(DockTipRefresh::Motion);
 
             if (dock_target_hover_ && !state_.settings.tiles_enabled) {
                 dock_target_hover_ = false;
@@ -15230,6 +15302,8 @@ private:
     overlays::AppDrawerScanner app_drawer_scanner_{}; // Background STA scanner & icon worker for special:apps
     bool app_drawer_state_loaded_ = false;
     overlays::DockNameTip dock_name_tip_{};
+    bool dock_tip_idle_attempted_ = false;
+    POINT dock_tip_point_{};
     overlays::DockWindowPreview dock_preview_{};       // 窗口预览 above a running app
     overlays::DockPreviewHover dock_preview_hover_{};
     bool dock_preview_timer_armed_ = false;
@@ -15288,6 +15362,7 @@ private:
     uint64_t last_activity_tick_ = 0;
     bool working_set_trimmed_ = false;
     double dock_frame_deadline_base_ = 0.;
+    bool dock_response_pending_ = false;
     bool hover_glass_timer_active_ = false;
     bool tracking_mouse_leave_ = false;
     bool session_locked_ = false;

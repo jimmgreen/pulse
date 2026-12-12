@@ -23,9 +23,15 @@ namespace pulse::desktop::overlays {
 // ---------------------------------------------------------------------------------------------
 // Pure layout (unit tested). Everything is screen px; `scale` is px per DIP.
 // ---------------------------------------------------------------------------------------------
+struct DockPreviewBox {
+    float left, top, width, height;
+    RECT Fit(SIZE source) const noexcept;
+};
+
 struct DockPreviewLayout {
     RECT panel{};                 // the whole preview window
     std::vector<RECT> cards;      // one per shown window (hover / click area)
+    std::vector<DockPreviewBox> boxes; // stable frame, known before the live aspect arrives
     std::vector<RECT> thumbs;     // where the live thumbnail goes, aspect kept, centred in its box
     std::vector<RECT> titles;     // the title line (after a small app icon)
     std::vector<RECT> closes;     // the × button
@@ -107,6 +113,7 @@ public:
     // Explicit user action only. Unlike a hover preview, this focuses a native title search field.
     bool ShowPicker(const DockWindowPreviewRequest& request);
     bool IsPickerOpen() const noexcept;
+    void HideAfterHover() noexcept;
     void Close() noexcept;
     bool IsOpen() const noexcept;
     bool IsOpenFor(std::wstring_view key) const noexcept;

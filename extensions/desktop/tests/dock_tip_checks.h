@@ -70,7 +70,10 @@ struct DockNameTipTestAccess {
         const auto len = GetEnvironmentVariableW(L"PULSE_DESKTOP_BENCH_TIP_DIR", dir, MAX_PATH);
         if (!len) return true;
         if (len >= MAX_PATH) return false;
-        const auto path = std::filesystem::path(dir) / name;
+        return WritePng(tip.SurfaceBitmap(), WICBitmapUsePremultipliedAlpha, std::filesystem::path(dir) / name);
+    }
+
+    static bool WritePng(HBITMAP bitmap, WICBitmapAlphaChannelOption alpha, const std::filesystem::path& path) {
         using Microsoft::WRL::ComPtr;
         ComPtr<IWICImagingFactory> wic;
         ComPtr<IWICStream> stream;
@@ -80,8 +83,7 @@ struct DockNameTipTestAccess {
         GdiFlush();
         return SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                           IID_PPV_ARGS(&wic))) &&
-               SUCCEEDED(wic->CreateBitmapFromHBITMAP(tip.SurfaceBitmap(), nullptr, WICBitmapUsePremultipliedAlpha,
-                                                      &source)) &&
+               SUCCEEDED(wic->CreateBitmapFromHBITMAP(bitmap, nullptr, alpha, &source)) &&
                SUCCEEDED(wic->CreateStream(&stream)) &&
                SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
                SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) &&
@@ -89,6 +91,58 @@ struct DockNameTipTestAccess {
                SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
                SUCCEEDED(frame->WriteSource(source.Get(), nullptr)) && SUCCEEDED(frame->Commit()) &&
                SUCCEEDED(enc->Commit());
+    }
+
+    static bool Preparation(HWND notify, RECT icon, RECT area, const std::wstring& title,
+                            const std::vector<uint32_t>& expected) {
+        constexpr UINT ready = WM_APP + 67;
+        const auto wait = [](auto predicate) {
+            const ULONGLONG end = GetTickCount64() + 10000;
+            while (!predicate()) {
+                if (GetTickCount64() >= end) return false;
+                Sleep(1);
+            }
+            return true;
+        };
+        const auto counts = [] { return (*dock_trace::active)[static_cast<size_t>(dock_trace::Stage::Draw)].calls; };
+        const HWND active = GetActiveWindow();
+        DockNameTip warm;
+        warm.Prepare(notify, ready, icon, area, 144, 0, title);
+        warm.Prepare(notify, ready, icon, area, 144, 0, L"Superseded");
+        if (!Check(wait([&] { return warm.PreparationReady(); }) && !warm.Hwnd(),
+                   "preparing the first icon creates no window or second request")) return false;
+        const auto draws = counts();
+        if (!Check(warm.Show(icon, area, 144, 0, title, 1.f) && counts() == draws &&
+                   Pixels(warm) == expected && GetActiveWindow() == active,
+                   "first show reuses worker pixels byte-for-byte without activation")) return false;
+        if (!Check(warm.Show(icon, area, 144, 0, L"Next", 1.f) && counts() == draws + 1 &&
+                   warm.Show(icon, area, 144, 0, title, 1.f) && Pixels(warm) == expected,
+                   "the adopted renderer draws the next icon and restores the first")) return false;
+        warm.Hide();
+
+        DockNameTip switched;
+        switched.Prepare(notify, ready, icon, area, 144, 0, title);
+        const std::wstring next = L"Changed";
+        bool shown = switched.Show(icon, area, 120, 1, next, 1.f);
+        if (!shown) {
+            MSG msg{};
+            if (!Check(!switched.Hwnd() && wait([&] { return PeekMessageW(&msg, notify, ready, ready, PM_REMOVE); }) &&
+                       switched.WantsPreparedTip(), "late preparation wakes the requesting window")) return false;
+            shown = switched.Show(icon, area, 120, 1, next, 1.f);
+        }
+        DockNameTip reference;
+        if (!Check(shown && reference.Show(icon, area, 120, 1, next, 1.f) &&
+                   Pixels(switched) == Pixels(reference) && switched.MatchesVisible(icon, 120, 1, next, 1.f) &&
+                   !switched.MatchesVisible(icon, 144, 0, title, 1.f) && GetActiveWindow() == active,
+                   "rapid icon, side and DPI changes never publish the first label")) return false;
+
+        DockNameTip dismissed;
+        dismissed.Prepare(notify, ready, icon, area, 144, 0, title);
+        const bool early = dismissed.Show(icon, area, 144, 0, title, 1.f);
+        dismissed.Hide();
+        return Check((early || wait([&] { return dismissed.PreparationReady(); })) &&
+                     !dismissed.WantsPreparedTip() && !IsWindowVisible(dismissed.Hwnd()) && GetActiveWindow() == active,
+                     "dismissed preparation cannot display a label by itself");
     }
 
     static bool Run() {
@@ -116,6 +170,13 @@ struct DockNameTipTestAccess {
                        Capture(tip, L"tip-bottom.png"), "layered name tip paints a transparent hit target")) return false;
             RECT moved = center;
             OffsetRect(&moved, 90, -15);
+            if (!Check(tip.MatchesVisible(center, 144, 0, title, 1) &&
+                       !tip.MatchesVisible(moved, 144, 0, title, 1) &&
+                       !tip.MatchesVisible(center, 120, 0, title, 1) &&
+                       !tip.MatchesVisible(center, 144, 1, title, 1) &&
+                       !tip.MatchesVisible(center, 144, 0, L"Another application", 1) &&
+                       !tip.MatchesVisible(center, 144, 0, title, .6f),
+                       "tip reuse requires unchanged anchor, DPI, edge, title and opacity")) return false;
             if (!Check(tip.Show(center, work, 144, 0, title, 1) && tip.Show(moved, work, 144, 0, title, 1) &&
                        GetWindowRect(window, &after) && after.left == before.left + 90 && after.top == before.top - 15 &&
                        calls(Stage::Move) == moves + 1 && calls(Stage::Upload) == uploads &&
@@ -128,6 +189,7 @@ struct DockNameTipTestAccess {
                        tip.Show(center, work, 144, 0, title, 1) && Pixels(tip) == first &&
                        calls(Stage::Draw) == draws + 1 && calls(Stage::Layout) == layouts + 1,
                        "returning to a previous title restores its pixels without layout or draw")) return false;
+            if (!Preparation(window, center, work, title, first)) return false;
             const RECT negative{-1200, -900, 0, 0}, left{-1200, -500, -1136, -436}, right{-64, -500, 0, -436};
             if (!Check(tip.Show(left, negative, 120, 1, title, 1) && GetWindowRect(window, &after) &&
                        after.left >= left.right && after.top < 0 && Capture(tip, L"tip-left.png"),
@@ -158,7 +220,8 @@ struct DockNameTipTestAccess {
                        Pixels(tip) == first && gdi() <= warmed + 1, "120 title changes evict old entries without GDI growth"))
                 return false;
             tip.Hide();
-            if (IsWindowVisible(window)) return false;
+            if (!Check(!IsWindowVisible(window) && !tip.MatchesVisible(center, 144, 0, title, 1),
+                       "a hidden tip cannot be reused as visible")) return false;
         }
         return Check(!IsWindow(window) && gdi() < warmed, "destroying a tip releases its window and GDI surface");
     }

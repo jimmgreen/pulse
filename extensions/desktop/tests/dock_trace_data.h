@@ -6,7 +6,7 @@ namespace {
 namespace trace = pulse::desktop::overlays::dock_trace;
 
 struct DockTraceData {
-    trace::Counters counters{}, before{};
+    trace::Counters counters{}, before{}, worker{};
     struct Batch {
         double ms{}, cpu{};
         trace::Counters costs{};
@@ -20,8 +20,8 @@ struct DockTraceData {
         };
         return ticks(user) + ticks(system);
     }
-    DockTraceData() { trace::active = &counters; }
-    ~DockTraceData() { trace::active = nullptr; }
+    DockTraceData() { trace::active = &counters; trace::prepared = &worker; }
+    ~DockTraceData() { trace::active = nullptr; trace::prepared = nullptr; }
     void Start() {
         before = counters;
         first_cpu = Cpu();
@@ -36,10 +36,16 @@ struct DockTraceData {
             worst.costs[i].total = counters[i].total - before[i].total;
         }
     }
+    static constexpr const char* names[]{
+        "hit", "tip", "layout", "draw", "upload", "move", "hide", "preview", "open", "flow",
+        "geometry", "mouse", "animation", "tick", "window", "dc", "factory", "target", "write",
+        "font", "bitmap", "bind", "body", "glyphs", "finish", "store", "layer", "reveal", "monitor", "prepare", "deferred",
+        "pvwindow", "pvstyle", "pvrelease", "pvsource", "pvregister", "pvpresent", "pvupdate", "pvicons", "pvreuse",
+        "pvpanel", "pvfirst", "pvcomplete", "pvstep", "pvcancel"
+    };
+    static_assert(std::size(names) == static_cast<size_t>(trace::Stage::Count));
+
     void Report(int round, const char* phase) {
-        static constexpr const char* names[]{"hit", "tip", "layout", "draw", "upload", "move", "hide",
-                                             "preview", "open", "flow", "geometry", "mouse", "animation", "tick"};
-        static_assert(std::size(names) == static_cast<size_t>(trace::Stage::Count));
         std::printf("[TRACE] round=%d phase=%s", round, phase);
         for (size_t i = 0; i < counters.size(); ++i) {
             const auto& c = counters[i];
@@ -53,6 +59,13 @@ struct DockTraceData {
                 if (c.calls) std::printf(" %s=%u,%.3f", names[i], c.calls, c.total);
             }
             std::putchar('\n');
+        }
+        if (worker[static_cast<size_t>(trace::Stage::Prepare)].calls) {
+            std::printf("[PREPARE] round=%d phase=%s", round, phase);
+            for (size_t i = 0; i < worker.size(); ++i)
+                if (worker[i].calls) std::printf(" %s=%.3f", names[i], worker[i].total);
+            std::putchar('\n');
+            worker = {};
         }
         counters = {};
         worst = {};
