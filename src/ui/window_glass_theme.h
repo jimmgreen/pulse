@@ -143,6 +143,11 @@ inline GlassBackdropZoneMetrics StabilizeEmbeddedGlassMetrics(const GlassBackdro
     return out;
 }
 
+inline D2D1_COLOR_F ClearGlassTextPlate(bool dark, bool hovered) noexcept {
+    return dark ? HexColor(0x0E1117u, hovered ? 0.82f : 0.78f)
+                : HexColor(0xFFFFFFu, hovered ? 0.78f : 0.70f);
+}
+
 inline Theme MakeGlassZoneTheme(const Theme& base, const GlassBackdropZoneMetrics& metrics,
                                 bool glass_active, GlassZoneRole role = GlassZoneRole::Chrome) noexcept {
     if (!glass_active) return base;
@@ -204,6 +209,13 @@ inline Theme MakeGlassZoneTheme(const Theme& base, const GlassBackdropZoneMetric
     if (role == GlassZoneRole::SettingsPage)
         t.surface_card = dk ? D2D1_COLOR_F{0.055f, 0.072f, 0.110f, 0.20f} : D2D1_COLOR_F{1, 1, 1, 0.18f};
     ApplyThemeGlassTint(t, base, dk);
+    // History uses fill_hover for the entire button and fill_pressed for
+    // its hot segment. A split can put it opposite the group's sampled ink.
+    if (role == GlassZoneRole::Chrome && metrics.clear_status_actions) {
+        if (metrics.mixed) t.text = HexColor(dk ? 0xFFFFFFu : 0u);
+        t.hover_bg = t.fill_hover = ClearGlassTextPlate(dk, false);
+        t.fill_pressed = HexColor(dk ? 0xFFFFFFu : 0u, 0.08f);
+    }
     return t;
 }
 
@@ -214,9 +226,9 @@ struct ClearAddressColors {
 inline ClearAddressColors ClearGlassAddressColors(bool dark, bool hovered) noexcept {
     // A single path can cross both black and white. Bound the *whole* field's
     // luminance so one ink stays readable even within a long breadcrumb.
-    if (dark) return {HexColor(0x0E1117u, hovered ? 0.82f : 0.78f),
+    if (dark) return {ClearGlassTextPlate(true, hovered),
                       HexColor(0xFBFCFEu), HexColor(0xEFF3FAu), HexColor(0xFFFFFFu, 0.08f)};
-    return {HexColor(0xFFFFFFu, hovered ? 0.78f : 0.70f),
+    return {ClearGlassTextPlate(false, hovered),
             HexColor(0x090D15u), HexColor(0x1B2028u), HexColor(0x000000u, 0.07f)};
 }
 

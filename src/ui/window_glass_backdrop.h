@@ -23,6 +23,7 @@ enum class GlassZoneId : int {
     Shell = 0, TitleTabBar = 1, Toolbar = 2, FavoritesBar = 3, SidebarCard = 4,
     PaneHeader = 5, FilePane = 6, DetailsPanel = 7, StatusBar = 8, SettingsPage = 9,
     FloatingPill = 10, PaneHeader2 = 11, FilePane2 = 12, CustomBase = 16,
+    StatusActions = CustomBase + 13, // Left group sampled by MainRenderer::DrawStatusBar.
 };
 
 inline D2D1_COLOR_F VeilBlend(float bg, float a, D2D1_COLOR_F v) noexcept {
@@ -31,7 +32,7 @@ inline D2D1_COLOR_F VeilBlend(float bg, float a, D2D1_COLOR_F v) noexcept {
 }
 struct GlassBackdropZoneMetrics {
     float mean_luma = 0.5f, p10_luma = 0.5f, p90_luma = 0.5f, spread = 0.0f, dark_t = 0.0f, recommended_veil_alpha = 0.36f;
-    bool light_ink = false, mixed = false, valid = false;
+    bool light_ink = false, mixed = false, valid = false, clear_status_actions = false;
     D2D1_COLOR_F VeilTintColor() const noexcept {
         return TintGlassBlend({0.985f, 0.992f, 1.f, 1.f}, {0.078f, 0.090f, 0.122f, 1.f}, dark_t, std::clamp(recommended_veil_alpha, 0.f, 1.f));
     }
@@ -595,8 +596,14 @@ public:
         return SampleZoneInternal(r, w, dk, int(z), lo, hi, -1);
     }
     GlassBackdropZoneMetrics SampleZonePx(D2D1_RECT_F r, D2D1_RECT_F w, bool dk, int z = -1, float lo = -1.f, float hi = -1.f) noexcept {
-        return SampleZoneInternal({r.left - w.left, r.top - w.top, r.right - w.left, r.bottom - w.top},
-                                  {std::max(0.f, w.right - w.left), std::max(0.f, w.bottom - w.top)}, dk, z, lo, hi, -1);
+        auto result = SampleZoneInternal({r.left - w.left, r.top - w.top, r.right - w.left, r.bottom - w.top},
+                                         {std::max(0.f, w.right - w.left), std::max(0.f, w.bottom - w.top)}, dk, z, lo, hi, -1);
+        result.clear_status_actions = z == int(GlassZoneId::StatusActions) && !settings_.custom && settings_.preset == 5;
+        // DrawStatusBar scales this by 0.52 and caps the footer at 28%. Keep
+        // the size/unit next to History legible when it crosses the same edge.
+        if (result.clear_status_actions && result.mixed)
+            result.recommended_veil_alpha = std::max(result.recommended_veil_alpha, 0.28f / 0.52f);
+        return result;
     }
     GlassBackdropZoneMetrics SampleZonePx(D2D1_RECT_F r, D2D1_RECT_F w, bool dk, GlassZoneId z, float lo = -1.f, float hi = -1.f) noexcept {
         return SampleZonePx(r, w, dk, int(z), lo, hi);

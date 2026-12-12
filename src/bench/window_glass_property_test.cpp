@@ -3864,6 +3864,49 @@ void ClearAddressProperties() {
            "Clear address text, separators and ghost segments stay legible over both extremes and hover fills");
 }
 
+void ClearStatusProperties() {
+    // DrawStatusBar samples all the left-hand labels together. The history
+    // button can lie entirely on the opposite side of a wallpaper edge.
+    constexpr int actions = int(ui::GlassZoneId::CustomBase) + 13;
+    const D2D1_RECT_F bounds{0, 0, 1280, 780}, group{0, 750, 540, 780};
+    ui::WindowGlassLumaGrid grid;
+    ui::detail::GlassSampleGrid pixels{};
+    SplitMix64 rng(g_cfg.seed);
+    float worst = 21.f;
+    int count = 0;
+    bool scoped = true;
+    for (bool dark : {false, true}) for (int opacity : {0, 60, 100}) {
+        ui::WindowGlassSettings settings{};
+        settings.ApplyPreset(5);
+        settings.opacity = opacity;
+        const auto base = ui::MakeThemeWith(dark, ui::HexColor(0x0078D4), nullptr);
+        grid.Reset();
+        grid.BeginFrame(1000, settings);
+        for (size_t i = 0; i < pixels.size(); ++i)
+            pixels[i] = ((i % 32 < 10) == dark) ? 0xff062350u : 0xfffcfaf3u;
+        grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(pixels.data()), 32 * 4);
+        const auto m = grid.SampleZonePx(group, bounds, dark, actions);
+        const auto theme = ui::MakeGlassZoneTheme(base, m, true);
+        for (int i = 0; i < 256 + g_cfg.trials; ++i) {
+            const auto rgb = i < 256 ? i * 0x010101u : uint32_t(rng.NextU64()) & 0xffffffu;
+            const auto button = ui::BlendOver(theme.fill_hover, ui::HexColor(rgb));
+            for (auto bg : {button, ui::BlendOver(theme.fill_pressed, button)}) {
+                worst = std::min(worst, ui::GlassContrastRatio(ui::BlendOver(theme.text, bg), bg));
+                ++count;
+            }
+        }
+        const auto normal = grid.SampleZonePx(group, bounds, dark, actions + 1);
+        scoped &= ui::MakeGlassZoneTheme(base, normal, true).fill_hover.a < 0.3f;
+        settings.ApplyPreset(2);
+        grid.BeginFrame(1020, settings);
+        const auto other = grid.SampleZonePx(group, bounds, dark, actions);
+        scoped &= ui::MakeGlassZoneTheme(base, other, true).fill_hover.a < 0.3f;
+    }
+    std::printf("Clear status samples=%d min_contrast=%.3f\n", count, worst);
+    Report(worst >= 4.5f, "Clear history button stays readable at the opposite end of a split, including hover");
+    Report(scoped, "Other status hints and glass presets retain their regular hover fills");
+}
+
 void ClearWallpaperGridProperties() {
     ui::detail::GlassSampleGrid samples{};
     const auto uniform = [&](uint32_t value) {
@@ -6264,6 +6307,7 @@ int main(int argc, char** argv) {
     if (SuiteSelected("DesktopVideoIpcAndWin10")) DesktopVideoIpcAndWin10Properties(gpu);
     if (SuiteSelected("MainWindowGlassFluency")) MainWindowGlassFluencyProperties(gpu);
     if (SuiteSelected("ClearAddress")) ClearAddressProperties();
+    if (SuiteSelected("ClearStatus")) ClearStatusProperties();
     if (SuiteSelected("ClearList")) ClearListProperties(gpu);
     if (SuiteSelected("ClearWallpaper")) ClearWallpaperGridProperties();
     if (SuiteSelected("ClearIdle")) ClearIdleProperties();
