@@ -4011,12 +4011,12 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                     if (page == 4 && s->duplicateScan.scanning) dirty = true;
                 }
             }
-            // 150 ms: the icon rail relies on the hint to name each row, and the
-            // old 400 ms delay read as "no tooltip at all".
+            // HoverTooltipDelayMs: 150 ms where the hint is the only name (the icon
+            // rail; the old 400 ms read as "no tooltip at all"), longer for a wide sidebar row.
             // No hover tooltip under an open popup menu (it would sit beneath it).
             if (s->hoverRegion != 0 && s->tooltipText.empty() && s->hoverSince != 0 &&
                 !(s->menu && s->menu->IsOpen()) &&
-                GetTickCount64() - s->hoverSince >= 150) {
+                GetTickCount64() - s->hoverSince >= HoverTooltipDelayMs(*s)) {
                 s->tooltipText = TooltipForHover(*s);
                 dirty = !s->tooltipText.empty() || dirty;
             }

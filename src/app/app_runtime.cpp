@@ -4094,6 +4094,14 @@ bool SidebarRailActive(const AppState& s) {
     return ui::SidebarRailLayout(sb.right - sb.left, s.scale);
 }
 
+ULONGLONG HoverTooltipDelayMs(const AppState& s) {
+    // 150 ms: the icon rail relies on the hint to name each row. A wide row
+    // shows its name, so its path (收藏夹, 快速访问) waits for a deliberate
+    // rest instead of floating up under every pass of the pointer.
+    if (s.hoverRegion == static_cast<int>(ui::HitTestResult::SidebarItem) && !SidebarRailActive(s)) return 600;
+    return 150;
+}
+
 void ApplyHoverTarget(AppState& s, const ui::HitTestResult& hit) {
     s.hoverRegion = static_cast<int>(hit.region);
     s.hoverControlIndex = hit.index;

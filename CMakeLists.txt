@@ -866,7 +866,7 @@ if(PULSE_APP_SOURCES)
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/arrow_square_down_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/recycle_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/drive_24_color.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/document_folder_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/folder_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/globe_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/search_visual_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/apps_24_color.svg"
