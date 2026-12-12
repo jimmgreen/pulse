@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -68,6 +69,7 @@ struct Tree {
             node.name = name;
             const bool empty = r->IsEmptyElement() != FALSE;
             if (name == L"pt") node.value = attr(r, L"idx", nullptr);
+            else if (name == L"numFmt") node.value = attr(r, L"formatCode", nullptr);
             else if (name != L"v" && name != L"t") node.value = attr(r, L"val", nullptr);
             if (!empty) stack.push_back(&node);
         } else if (t == XmlNodeType_EndElement) {
@@ -116,15 +118,18 @@ inline bool Points(const Node& source, std::vector<std::wstring>& out) {
     if (cache[L"ptCount"] && (!Index(cache[L"ptCount"].value, count, kMaxPoints) || !count)) return false;
     out.resize(count);
     std::vector<bool> seen(kMaxPoints);
+    size_t present = 0;
     for (const auto& point : cache.children) {
         if (point.name != L"pt") continue;
         size_t i = 0;
-        if (!Index(point.value, i, kMaxPoints - 1) || seen[i] || (count && i >= count)) return false;
+        if (!Index(point.value, i, kMaxPoints - 1) || seen[i]) return false;
+        ++present;
         seen[i] = true;
         if (out.size() <= i) out.resize(i + 1);
         out[i] = point[L"v"].value;
     }
-    return !out.empty();
+    // Some writers count cached points, others count the full range including gaps.
+    return !out.empty() && (!count || out.size() == count || present == count);
 }
 
 inline std::wstring Caption(const Node& tx) {
@@ -141,20 +146,75 @@ inline std::wstring Caption(const Node& tx) {
 }
 
 enum class Kind { Column, Bar, Line, Pie };
+enum class Grouping { Clustered, Stacked, Percent };
+
+struct Scale {
+    double low = std::numeric_limits<double>::infinity();
+    double high = -std::numeric_limits<double>::infinity();
+    double step = 0;
+    int ticks = 0;
+    bool percent = false;
+    uint32_t color = 0x374151;
+    std::wstring title;
+
+    void Include(double value) {
+        low = (std::min)(low, value);
+        high = (std::max)(high, value);
+    }
+
+    bool Fit(const Node& axis, bool normalize) {
+        if (!std::isfinite(low) || !std::isfinite(high)) return false;
+        title = Caption(axis[L"title"][L"tx"]);
+        percent = normalize || axis[L"numFmt"].value.find(L'%') != std::wstring::npos;
+        const auto& bounds = axis[L"scaling"];
+        const double data_low = low, data_high = high;
+        low = normalize ? (low < 0 ? -1.0 : 0.0) : (std::min)(low, 0.0);
+        high = normalize ? (high > 0 ? 1.0 : 0.0) : (std::max)(high, 0.0);
+        if (bounds[L"min"] && !Number(bounds[L"min"].value, low)) return false;
+        if (bounds[L"max"] && !Number(bounds[L"max"].value, high)) return false;
+        if (high == low && high == 0) {
+            if (!bounds[L"max"]) high = 1;
+            else if (!bounds[L"min"]) low = -1;
+        }
+        const double tolerance = (high - low) * 1e-12;
+        if (low >= high || low > data_low + tolerance || high < data_high - tolerance) return false;
+        if (axis[L"majorUnit"]) {
+            if (!Number(axis[L"majorUnit"].value, step) || step <= 0) return false;
+        } else if (normalize) {
+            step = high - low > 1.0 ? 0.5 : 0.25;
+        } else {
+            const double raw = (high - low) / 4;
+            const double power = std::pow(10.0, std::floor(std::log10(raw)));
+            step = power * (raw <= power ? 1 : raw <= 2 * power ? 2 : raw <= 5 * power ? 5 : 10);
+        }
+        if (!bounds[L"min"]) low = std::floor(low / step) * step;
+        if (!bounds[L"max"]) high = std::ceil(high / step) * step;
+        const double intervals = (high - low) / step;
+        if (!(intervals >= 1.0 - 1e-8 && intervals <= 64.000001)) return false;
+        ticks = static_cast<int>(std::floor(intervals + 1e-8));
+        return true;
+    }
+};
+
 struct Series {
-    size_t order = 0;
+    size_t order = 0, axis = 0;
+    bool line = false;
     std::wstring name;
     uint32_t color = 0;
     std::map<size_t, uint32_t> point_colors;
-    std::vector<double> values;
+    std::vector<double> values, bases;
 };
+
 struct Model {
     Kind kind = Kind::Column;
     std::wstring title, legend;
     std::vector<Series> series;
     std::vector<std::wstring> categories;
-    double low = 0, high = 0, sum = 0;
-    size_t first_angle = 0;
+    Grouping grouping = Grouping::Clustered;
+    Scale scales[2];
+    bool dual = false, span_gaps = false;
+    double sum = 0;
+    size_t first_angle = 0, bars = 0;
 
     uint32_t PointColor(size_t index) const {
         const auto& first = series.front();
@@ -164,91 +224,249 @@ struct Model {
     }
 };
 
+// Resolve both references together. Matching category names alone cannot
+// distinguish a shared value axis from a second, differently scaled one.
+struct Axes {
+    const Node* value[2]{};
+    size_t bar = 0, line = 0;
+    bool dual = false;
+
+    bool Resolve(const Node& area, const Node* columns, const Node* lines) {
+        std::vector<size_t> bar_ids, line_ids;
+        auto ids = [](const Node* plot, std::vector<size_t>& out) {
+            if (!plot) return true;
+            for (const auto& child : plot->children) {
+                if (child.name != L"axId") continue;
+                size_t id = 0;
+                if (out.size() == 2 || !Index(child.value, id, UINT32_MAX)) return false;
+                out.push_back(id);
+            }
+            std::sort(out.begin(), out.end());
+            return out.empty() || (out.size() == 2 && out[0] != out[1]);
+        };
+        if (!ids(columns, bar_ids) || !ids(lines, line_ids)) return false;
+        dual = columns && lines && bar_ids != line_ids;
+        if (dual && (bar_ids.empty() || line_ids.empty())) return false;
+        const auto& shared = columns ? bar_ids : line_ids;
+        bool has_bar_axis = false, has_line_axis = false;
+        size_t category_ids[2]{};
+        for (const auto& axis : area.children) {
+            if (axis.name != L"valAx") continue;
+            if (!dual) {
+                if (value[0]) return false;
+                if (!shared.empty() && axis[L"axId"]) {
+                    size_t id = 0;
+                    if (!Index(axis[L"axId"].value, id, UINT32_MAX) || (id != shared[0] && id != shared[1]))
+                        return false;
+                }
+                value[0] = &axis;
+                continue;
+            }
+            const auto& side = axis[L"axPos"].value;
+            if (side != L"l" && side != L"r") return false;
+            const size_t slot = side == L"r" ? 1 : 0;
+            if (value[slot]) return false;
+            value[slot] = &axis;
+            size_t id = 0;
+            if (!Index(axis[L"axId"].value, id, UINT32_MAX)) return false;
+            const bool is_bar = bar_ids[0] == id || bar_ids[1] == id;
+            const bool is_line = line_ids[0] == id || line_ids[1] == id;
+            if (is_bar == is_line || (is_bar ? has_bar_axis : has_line_axis)) return false;
+            if (is_bar) has_bar_axis = true;
+            else has_line_axis = true;
+            const auto& refs = is_bar ? bar_ids : line_ids;
+            const size_t category = refs[0] == id ? refs[1] : refs[0];
+            category_ids[slot] = category;
+            if (axis[L"crossAx"]) {
+                size_t cross = 0;
+                if (!Index(axis[L"crossAx"].value, cross, UINT32_MAX) || cross != category) return false;
+            }
+            if (is_bar) bar = slot;
+            else line = slot;
+        }
+        if (!dual) return true;
+        if (!value[0] || !value[1] || bar == line) return false;
+        if (category_ids[0] == category_ids[1]) return true;
+        // Distinct category axes must use the same band centres. A second
+        // continuous or between-ticks scale would shift the line horizontally.
+        if ((*value[line])[L"crossBetween"].value == L"midCat") return false;
+        bool found[2]{};
+        for (const auto& axis : area.children) {
+            if (axis.name != L"catAx") continue;
+            size_t id = 0;
+            if (!Index(axis[L"axId"].value, id, UINT32_MAX)) return false;
+            for (size_t i = 0; i < 2; ++i) {
+                if (category_ids[i] != id) continue;
+                if (found[i]) return false;
+                found[i] = true;
+            }
+        }
+        return found[0] && found[1];
+    }
+};
+
+inline bool ReadSeries(const Node& plot, Model& model, size_t axis, size_t& count,
+                       std::wstring_view blanks, auto read_color) {
+    const size_t begin = model.series.size();
+    const bool line = plot.name == L"lineChart";
+    for (const auto& ser : plot.children) {
+        if (ser.name != L"ser") continue;
+        if (model.series.size() >= kMaxSeries || IsCurrentRequestCancelled()) return false;
+        Series series;
+        series.line = line;
+        series.axis = axis;
+        series.order = model.series.size();
+        if (ser[L"order"] && !Index(ser[L"order"].value, series.order, 65535)) return false;
+        series.name = Caption(ser[L"tx"]);
+        if (series.name.empty()) series.name = std::to_wstring(model.series.size() + 1);
+        series.color = kPalette[(begin ? model.series.size() : series.order) % std::size(kPalette)];
+        const auto& shape = ser[L"spPr"];
+        const auto& fill = line && shape[L"ln"] ? shape[L"ln"][L"solidFill"] : shape[L"solidFill"];
+        read_color(fill, series.color);
+        std::vector<std::wstring> data;
+        if (!Points(ser[L"val"], data)) return false;
+        count = (std::max)(count, data.size());
+        if (ser[L"cat"]) {
+            std::vector<std::wstring> labels;
+            if (!Points(ser[L"cat"], labels)) return false;
+            count = (std::max)(count, labels.size());
+            model.categories.resize(count);
+            for (size_t i = 0; i < labels.size(); ++i) {
+                if (labels[i].empty()) continue;
+                if (!model.categories[i].empty() && model.categories[i] != labels[i]) return false;
+                model.categories[i] = std::move(labels[i]);
+            }
+        }
+        if (count * (model.series.size() + 1) > kMaxPoints) return false;
+        for (const auto& item : ser.children) {
+            if (item.name != L"dPt") continue;
+            size_t i = 0;
+            uint32_t color = 0;
+            if (!Index(item[L"idx"].value, i, kMaxPoints - 1)) return false;
+            if (read_color(item[L"spPr"][L"solidFill"], color)) series.point_colors[i] = color;
+        }
+        for (const auto& text : data) {
+            double value = 0;
+            if ((text.empty() && blanks != L"zero") || text == L"#N/A") {
+                series.values.push_back(std::numeric_limits<double>::quiet_NaN());
+                continue;
+            }
+            if (!text.empty() && !Number(text, value)) return false;
+            if (model.kind == Kind::Pie) {
+                if (value < 0) return false;
+                model.sum += value;
+            }
+            series.values.push_back(value);
+        }
+        model.series.push_back(std::move(series));
+    }
+    if (model.series.size() == begin) return false;
+    // The order attribute is local to the chart group. Draw the line group
+    // after all columns even if it restarts its order at zero.
+    std::sort(model.series.begin() + static_cast<std::ptrdiff_t>(begin), model.series.end(),
+              [](const auto& a, const auto& b) { return a.order < b.order; });
+    for (size_t i = begin + 1; i < model.series.size(); ++i)
+        if (model.series[i - 1].order == model.series[i].order) return false;
+    return true;
+}
+
+inline bool Stack(Model& model, size_t count) {
+    const bool percent = model.grouping == Grouping::Percent;
+    std::vector<double> positive(count), negative(count), total(count);
+    if (percent) {
+        for (size_t j = 0; j < model.bars; ++j) {
+            for (size_t i = 0; i < count; ++i) {
+                const double value = model.series[j].values[i];
+                if (std::isfinite(value)) total[i] += std::abs(value);
+            }
+        }
+    }
+    for (size_t j = 0; j < model.series.size(); ++j) {
+        if (IsCurrentRequestCancelled()) return false;
+        auto& series = model.series[j];
+        auto& scale = model.scales[series.axis];
+        if (j == 0 || j == model.bars) scale.color = series.color;
+        const bool stacked = j < model.bars && model.grouping != Grouping::Clustered;
+        if (stacked) series.bases.resize(count);
+        for (size_t i = 0; i < count; ++i) {
+            auto& value = series.values[i];
+            if (!std::isfinite(value)) continue;
+            if (!stacked) {
+                scale.Include(value);
+                continue;
+            }
+            // Each category has two independent stacks. Normalize against
+            // their combined magnitude, without cancelling opposite signs.
+            if (percent && total[i] > 0) value /= total[i];
+            auto& end = value < 0 ? negative[i] : positive[i];
+            series.bases[i] = end;
+            end += value;
+            if (percent) end = (std::clamp)(end, -1.0, 1.0);
+            scale.Include(end);
+        }
+    }
+    return true;
+}
+
 inline bool Parse(const Tree& tree, Model& model, auto read_color) {
-    if (!tree.valid || !tree.stack.empty()) return false;
+    if (!tree.valid || !tree.stack.empty() || IsCurrentRequestCancelled()) return false;
     const Node& chart = tree.root[L"chart"];
     const Node& area = chart[L"plotArea"];
-    const Node* plot = nullptr;
+    const Node *bars = nullptr, *lines = nullptr, *pie = nullptr;
     for (const auto& item : area.children) {
         if (item[L"scaling"][L"logBase"] || item[L"scaling"][L"orientation"].value == L"maxMin")
             return false;
         if (!item.name.ends_with(L"Chart")) continue;
-        if (plot) return false; // Combination charts need separate axes and grouping semantics.
         const auto& grouping = item[L"grouping"].value;
-        if (item.name == L"barChart") {
-            if (!grouping.empty() && grouping != L"clustered") return false;
+        if (item.name == L"barChart" && !bars) {
+            if (grouping == L"stacked") model.grouping = Grouping::Stacked;
+            else if (grouping == L"percentStacked") model.grouping = Grouping::Percent;
+            else if (!grouping.empty() && grouping != L"clustered") return false;
             if (item[L"barDir"].value == L"bar") model.kind = Kind::Bar;
             else if (item[L"barDir"].value != L"col") return false;
-        } else if (item.name == L"lineChart") {
+            bars = &item;
+        } else if (item.name == L"lineChart" && !lines) {
             if (!grouping.empty() && grouping != L"standard") return false;
-            model.kind = Kind::Line;
-        } else if (item.name == L"pieChart") {
-            model.kind = Kind::Pie;
+            lines = &item;
+        } else if (item.name == L"pieChart" && !pie) {
             if (item[L"firstSliceAng"] && !Index(item[L"firstSliceAng"].value, model.first_angle, 360)) return false;
+            pie = &item;
         } else return false;
-        plot = &item;
     }
-    if (!plot) return false;
+    if ((!bars && !lines && !pie) || (pie && (bars || lines)) || (bars && lines && model.kind == Kind::Bar))
+        return false;
+    if (pie) model.kind = Kind::Pie;
+    else if (!bars) model.kind = Kind::Line;
+    Axes axes;
+    if (!axes.Resolve(area, bars, lines)) return false;
+    model.dual = axes.dual;
+    if (lines && !model.dual && model.grouping == Grouping::Percent) return false;
     model.title = Caption(chart[L"title"][L"tx"]);
     if (chart[L"legend"]) {
         model.legend = chart[L"legend"][L"legendPos"].value;
         if (model.legend.empty()) model.legend = L"r";
     }
+    const auto& blanks = chart[L"dispBlanksAs"].value;
+    if (!blanks.empty() && blanks != L"zero" && blanks != L"span" && blanks != L"gap") return false;
+    model.span_gaps = blanks == L"span";
     size_t count = 0;
-    bool has_number = false;
-    for (const auto& ser : plot->children) {
-        if (ser.name != L"ser") continue;
-        if (model.series.size() >= kMaxSeries || IsCurrentRequestCancelled()) return false;
-        Series series;
-        series.order = model.series.size();
-        if (ser[L"order"] && !Index(ser[L"order"].value, series.order, 65535)) return false;
-        series.name = Caption(ser[L"tx"]);
-        if (series.name.empty()) series.name = std::to_wstring(series.order + 1);
-        series.color = kPalette[series.order % std::size(kPalette)];
-        const auto& shape = ser[L"spPr"];
-        const auto& fill = model.kind == Kind::Line && shape[L"ln"] ? shape[L"ln"][L"solidFill"] : shape[L"solidFill"];
-        read_color(fill, series.color);
-        std::vector<std::wstring> data;
-        if (!Points(ser[L"val"], data) || (count && count != data.size())) return false;
-        count = data.size();
-        if (count * (model.series.size() + 1) > kMaxPoints) return false;
-        if (ser[L"cat"]) {
-            std::vector<std::wstring> labels;
-            if (!Points(ser[L"cat"], labels) || labels.size() != count ||
-                (!model.categories.empty() && model.categories != labels)) return false;
-            model.categories = std::move(labels);
-        }
-        for (const auto& item : ser.children) {
-            if (item.name != L"dPt") continue;
-            size_t i = 0;
-            uint32_t color = 0;
-            if (!Index(item[L"idx"].value, i, count - 1)) return false;
-            if (read_color(item[L"spPr"][L"solidFill"], color)) series.point_colors[i] = color;
-        }
-        const auto& blanks = chart[L"dispBlanksAs"].value;
-        for (const auto& text : data) {
-            double value = 0;
-            if (text.empty() && blanks != L"zero") {
-                if (!blanks.empty() && blanks != L"gap") return false;
-                series.values.push_back(std::numeric_limits<double>::quiet_NaN());
-                continue;
-            }
-            if (!text.empty() && !Number(text, value)) return false;
-            if (model.kind == Kind::Pie && value < 0) return false;
-            has_number = true;
-            model.low = (std::min)(model.low, value);
-            model.high = (std::max)(model.high, value);
-            model.sum += value;
-            series.values.push_back(value);
-        }
-        model.series.push_back(std::move(series));
-    }
-    if (!has_number || (model.kind == Kind::Pie && (model.series.size() != 1 || model.sum <= 0))) return false;
-    std::sort(model.series.begin(), model.series.end(), [](const auto& a, const auto& b) { return a.order < b.order; });
-    for (size_t i = 1; i < model.series.size(); ++i)
-        if (model.series[i - 1].order == model.series[i].order) return false;
+    if (bars && !ReadSeries(*bars, model, axes.bar, count, blanks, read_color)) return false;
+    model.bars = model.series.size();
+    if (lines && !ReadSeries(*lines, model, axes.line, count, blanks, read_color)) return false;
+    if (pie && !ReadSeries(*pie, model, 0, count, blanks, read_color)) return false;
     if (model.categories.empty()) {
         for (size_t i = 0; i < count; ++i) model.categories.push_back(std::to_wstring(i + 1));
+    } else model.categories.resize(count);
+    for (auto& series : model.series) {
+        if (!series.point_colors.empty() && series.point_colors.rbegin()->first >= count) return false;
+        series.values.resize(count, blanks == L"zero" ? 0.0 : std::numeric_limits<double>::quiet_NaN());
+    }
+    if (pie) return model.series.size() == 1 && model.sum > 0;
+    if (!Stack(model, count)) return false;
+    const Node empty;
+    for (size_t i = 0; i < (model.dual ? 2u : 1u); ++i) {
+        const bool normalized = model.grouping == Grouping::Percent && i == axes.bar;
+        if (!model.scales[i].Fit(axes.value[i] ? *axes.value[i] : empty, normalized)) return false;
     }
     return true;
 }
@@ -305,7 +523,15 @@ class Painter {
             const float top = y + line * static_cast<float>(side ? i % rows : i / across);
             const auto& name = pie ? m.categories[i] : m.series[i].name;
             const uint32_t color = pie ? m.PointColor(i) : m.series[i].color;
-            rt->FillRectangle(D2D1::RectF(left, top + 0.45f * font, left + 0.8f * font, top + 1.25f * font), Ink(color));
+            if (!pie && m.bars && m.series[i].line) {
+                const float mid = top + 0.85f * font;
+                rt->DrawLine(D2D1::Point2F(left, mid), D2D1::Point2F(left + font, mid), Ink(color), 0.15f * font);
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left + 0.5f * font, mid), 0.2f * font, 0.2f * font),
+                                Ink(color));
+            } else {
+                rt->FillRectangle(D2D1::RectF(left, top + 0.45f * font, left + 0.8f * font, top + 1.25f * font),
+                                  Ink(color));
+            }
             Label(name, D2D1::RectF(left + 1.15f * font, top, left + cell - 0.25f * font, top + line),
                   DWRITE_TEXT_ALIGNMENT_LEADING);
         }
@@ -352,44 +578,65 @@ class Painter {
 
     bool Cartesian(const Model& m, D2D1_RECT_F area) const {
         const bool horizontal = m.kind == Kind::Bar;
-        const float left = area.left;
-        area.left += (std::min)((horizontal ? 8.0f : 5.0f) * font, (area.right - area.left) * 0.25f);
-        area.right -= horizontal ? 2.5f * font : 0.4f * font;
-        area.top += font;
+        const float left = area.left, right = area.right;
+        const float margin = (std::min)(5.0f * font, (right - left) * 0.25f);
+        area.left += horizontal ? (std::min)(8.0f * font, (right - left) * 0.25f) : margin;
+        area.right -= m.dual ? margin : (horizontal ? 2.5f : 0.4f) * font;
+        const bool titles = !m.scales[0].title.empty() || (m.dual && !m.scales[1].title.empty());
+        area.top += titles ? 2.6f * font : font;
         area.bottom -= 1.8f * font;
         const float width = area.right - area.left, height = area.bottom - area.top;
         if (width <= 0 || height <= 0) return false;
-        const double raw = m.high == m.low ? 0.25 : (m.high - m.low) / 4;
-        const double power = std::pow(10.0, std::floor(std::log10(raw)));
-        const double step = power * (raw <= power ? 1 : raw <= 2 * power ? 2 : raw <= 5 * power ? 5 : 10);
-        const int lo = static_cast<int>(std::floor(m.low / step));
-        const int hi = (std::max)(lo + 1, static_cast<int>(std::ceil(m.high / step)));
-        auto position = [&](double value) {
-            const float ratio = static_cast<float>((value / step - lo) / (hi - lo));
-            return horizontal ? area.left + ratio * width : area.bottom - ratio * height;
+        const auto position = [&](const Scale& axis, double value) {
+            const double ratio = (std::clamp)((value - axis.low) / (axis.high - axis.low), 0.0, 1.0);
+            return horizontal ? area.left + static_cast<float>(ratio) * width :
+                                area.bottom - static_cast<float>(ratio) * height;
         };
-        const float spacing = (horizontal ? width : height) / static_cast<float>(hi - lo);
-        const int stride = (std::max)(1, static_cast<int>(std::ceil((horizontal ? 3.0f : 1.4f) * font / spacing)));
-        for (int tick = lo; tick <= hi; ++tick) {
-            const double value = step * tick;
-            const float at = position(value);
-            const auto a = horizontal ? D2D1::Point2F(at, area.top) : D2D1::Point2F(area.left, at);
-            const auto b = horizontal ? D2D1::Point2F(at, area.bottom) : D2D1::Point2F(area.right, at);
-            rt->DrawLine(a, b, Ink(tick ? 0xD8DEE6 : 0x8290A4), font * (tick ? 0.06f : 0.1f));
-            if (tick % stride) continue;
-            if (horizontal) {
-                const float half = (std::min)(2.5f * font, spacing * static_cast<float>(stride) * 0.5f);
-                Label(TickText(value), D2D1::RectF(at - half, area.bottom, at + half, area.bottom + 1.6f * font));
-            } else {
-                Label(TickText(value), D2D1::RectF(left, at - 0.68f * font, area.left - 0.4f * font, at + 0.68f * font),
-                      DWRITE_TEXT_ALIGNMENT_TRAILING);
+        for (size_t index = 0; index < (m.dual ? 2u : 1u); ++index) {
+            const auto& axis = m.scales[index];
+            const bool secondary = index != 0;
+            const uint32_t color = m.dual ? axis.color : 0x374151;
+            const uint32_t ink = m.dual ? color - ((color & 0xFCFCFCu) >> 2) : color;
+            if (titles) {
+                const float mid = (left + right) * 0.5f;
+                Label(axis.title, D2D1::RectF(secondary ? mid : left, area.top - 2.6f * font,
+                                             m.dual && !secondary ? mid : right, area.top - font),
+                      secondary ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING, false, ink);
+            }
+            if (m.dual) {
+                const float x = secondary ? area.right : area.left;
+                rt->DrawLine(D2D1::Point2F(x, area.top), D2D1::Point2F(x, area.bottom), Ink(color), font * 0.1f);
+            }
+            const float spacing = (horizontal ? width : height) * static_cast<float>(axis.step / (axis.high - axis.low));
+            const int stride = (std::max)(1, static_cast<int>(std::ceil((horizontal ? 3.0f : 1.4f) * font / spacing)));
+            const int origin = axis.low <= 0 && axis.high >= 0 ?
+                static_cast<int>(std::round(-axis.low / axis.step)) : 0;
+            for (int tick = 0; tick <= axis.ticks; ++tick) {
+                double value = axis.low + tick * axis.step;
+                if (std::abs(value) < 1e-9 * axis.step) value = 0;
+                const float at = position(axis, value);
+                if (!secondary) {
+                    const auto a = horizontal ? D2D1::Point2F(at, area.top) : D2D1::Point2F(area.left, at);
+                    const auto b = horizontal ? D2D1::Point2F(at, area.bottom) : D2D1::Point2F(area.right, at);
+                    rt->DrawLine(a, b, Ink(value != 0 ? 0xD8DEE6 : 0x8290A4), font * (value != 0 ? 0.06f : 0.1f));
+                }
+                if ((tick - origin) % stride) continue;
+                const auto label = axis.percent ? TickText(value * 100) + L"%" : TickText(value);
+                if (horizontal) {
+                    const float half = (std::min)(2.5f * font, spacing * static_cast<float>(stride) * 0.5f);
+                    Label(label, D2D1::RectF(at - half, area.bottom, at + half, area.bottom + 1.6f * font));
+                } else {
+                    Label(label, D2D1::RectF(secondary ? area.right + 0.4f * font : left, at - 0.68f * font,
+                                             secondary ? right : area.left - 0.4f * font, at + 0.68f * font),
+                          secondary ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_TRAILING, false, ink);
+                }
             }
         }
         const size_t count = m.categories.size();
         const float slot = (horizontal ? height : width) / static_cast<float>(count);
         const float cluster = 0.72f * slot;
-        const float bar = cluster / static_cast<float>(m.series.size());
-        const float zero = position(0);
+        const bool stacked = m.grouping != Grouping::Clustered;
+        const float bar = stacked || !m.bars ? cluster : cluster / static_cast<float>(m.bars);
         const auto category = [&](size_t i) {
             const float offset = slot * (static_cast<float>(i) + 0.5f);
             return horizontal ? area.bottom - offset : area.left + offset;
@@ -408,16 +655,21 @@ class Painter {
         }
         for (size_t j = 0; j < m.series.size(); ++j) {
             const auto& series = m.series[j];
+            const auto& axis = m.scales[series.axis];
             bool connected = false;
             D2D1_POINT_2F prev{};
             for (size_t i = 0; i < count; ++i) {
                 if ((i % 64) == 0 && IsCurrentRequestCancelled()) return false;
                 const double value = series.values[i];
-                if (!std::isfinite(value)) { connected = false; continue; }
-                const float at = category(i), end = position(value);
+                if (!std::isfinite(value)) {
+                    if (!m.span_gaps) connected = false;
+                    continue;
+                }
+                const double base = series.bases.empty() ? 0.0 : series.bases[i];
+                const float at = category(i), end = position(axis, base + value);
                 const auto item = series.point_colors.find(i);
                 const uint32_t rgb = item == series.point_colors.end() ? series.color : item->second;
-                if (m.kind == Kind::Line) {
+                if (series.line) {
                     auto current = D2D1::Point2F(at, end);
                     if (connected) rt->DrawLine(prev, current, Ink(series.color), font * 0.18f);
                     if (slot >= font * 0.5f || !connected)
@@ -425,8 +677,9 @@ class Painter {
                     prev = current;
                     connected = true;
                 } else if (value != 0) {
-                    const float start = at - cluster / 2 + static_cast<float>(j) * bar;
-                    const float a = (std::min)(zero, end), b = (std::max)(zero, end);
+                    const float start = at - cluster / 2 + (stacked ? 0.0f : static_cast<float>(j) * bar);
+                    const float from = position(axis, base);
+                    const float a = (std::min)(from, end), b = (std::max)(from, end);
                     rt->FillRectangle(horizontal ? D2D1::RectF(a, start, b, start + bar) :
                                                    D2D1::RectF(start, a, start + bar, b), Ink(rgb));
                 }

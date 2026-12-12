@@ -111,6 +111,11 @@ private:
     size_t new_canvas_bytes_ = 0, new_canvas_count_ = 0;
 };
 
+// Table-only clients can parse worksheets without linking the document cache.
+// The preview host links doc_payload.cpp, which installs the image writer.
+inline std::wstring (*g_xlsx_image_store)(PreviewImageCache&, const std::vector<unsigned char>&,
+                                         std::wstring_view) = nullptr;
+
 // Small tolerant pull parser for XML and XHTML parts. Names are local (prefix
 // stripped); in html mode they are lower-cased, void elements close
 // themselves and script/style content is skipped.
@@ -127,6 +132,8 @@ public:
     std::wstring QAttr(std::wstring_view qualified) const;
     // After Open: skips to the matching Close (nothing for self-closing).
     void SkipElement();
+    // XML-only, for property collections whose attributes are never consumed.
+    void SkipPropertyTree();
 
 private:
     std::wstring_view s_;

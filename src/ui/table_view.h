@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <span>
 #include <string>
@@ -52,9 +53,11 @@ public:
     std::vector<std::wstring> StatusParts(uint32_t encoding) const;
 
     using Highlight = SearchHighlight;
+    using ImageDrawer = std::function<void(const std::wstring& path, const D2D1_RECT_F& bounds,
+                                           uint64_t size, uint64_t modified)>;
     void Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D1_RECT_F& rect,
               const Theme& theme, bool dark, float scale, const D2D1_COLOR_F& background,
-              SearchHighlights matches);
+              SearchHighlights matches, const ImageDrawer& draw_image = {});
 
     bool Scroll(float wheel_steps, bool horizontal);
     // Arrows move the selected cell (Shift extends); paging keys scroll.
@@ -106,6 +109,17 @@ private:
         std::vector<uint16_t> cells;  // sparse rows, style 0 is the workbook default
         unsigned height = 0;          // tenths of a point
     };
+    struct Drawing {
+        std::wstring kind, value;
+        std::array<size_t, 4> from{}, to{};
+        bool two = false, bold = false;
+        unsigned fill = 0, stroke = 0, ink = 0, point100 = 1100;
+        uint64_t size = 0, modified = 0;
+    };
+    struct DataBar {
+        unsigned color;
+        float start, end;
+    };
     struct Sheet {
         struct Merge {
             size_t r0 = 0, c0 = 0, r1 = 0, c1 = 0;
@@ -116,6 +130,8 @@ private:
         std::map<uint16_t, CellFormat> formats;
         std::map<std::pair<size_t, size_t>, std::vector<TextRun>> runs;
         size_t run_count = 0;
+        std::vector<Drawing> drawings;
+        std::map<std::pair<size_t, size_t>, DataBar> bars;
         std::vector<RowFormat> row_formats;
         std::vector<float> row_y;       // variable-height XLSX rows, including trailing boundary
         std::vector<bool> measure_wrap;
@@ -167,6 +183,9 @@ private:
                                                          float width, float height,
                                                          ID2D1DeviceContext* target = nullptr) const;
     float Estimate(const std::wstring& text) const;
+    D2D1_RECT_F DrawingBounds(const Sheet& sheet, const Drawing& item) const;
+    void DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Geometry& geometry,
+                     const Theme& theme, const ImageDrawer& draw_image) const;
     Geometry Measure() const;
     void Clamp();
     void SwitchSheet(size_t index);

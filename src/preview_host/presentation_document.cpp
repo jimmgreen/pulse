@@ -8,6 +8,7 @@
 #include "preview_file_stamp.h"
 #include "zip_entry.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cwctype>
 #include <d2d1.h>
@@ -37,7 +38,20 @@ ID2D1Factory* SlideD2D() { return codec_utils::SharedD2D1Factory(); }
 
 struct SlideBox {
     double x = -1.0, y = 0.0, w = 0.0, h = 0.0;
-    bool Valid() const noexcept { return x >= 0.0 && w > 0.001 && h > 0.001; }
+    bool Valid() const noexcept {
+        return x >= 0.0 && w > 0.001 && h > 0.001 && x < 1000 && std::abs(y) < 1000 && w < 1000 && h < 1000;
+    }
+};
+
+struct SlideGroup {
+    SlideBox outer{0, 0, 1, 1}, child{0, 0, 0, 0};
+    bool hidden = false;
+    void Apply(SlideBox& box) const {
+        if (child.w <= 0 || child.h <= 0 || outer.w <= 0 || outer.h <= 0) return;
+        const double sx = outer.w / child.w, sy = outer.h / child.h;
+        box = {outer.x + (box.x - child.x) * sx, outer.y + (box.y - child.y) * sy,
+               box.w * sx, box.h * sy};
+    }
 };
 
 enum class SlidePhKind { None, Title, CenterTitle, Subtitle, Body };
@@ -107,7 +121,7 @@ struct SlideChart {
 };
 
 struct SlideLayer {
-    enum Kind { Shape, Picture, Table, Chart } kind;
+    enum Kind { Shape, Picture, Table, Chart, Diagram } kind;
     size_t index;
 };
 
@@ -121,7 +135,10 @@ struct Slide {
     std::vector<SlideShape> shapes;
     std::vector<SlidePicture> pictures;
     std::vector<SlideTable> tables;
-    std::vector<SlideChart> charts;
+    std::vector<SlideChart> charts, diagrams;
+    std::vector<std::wstring> diagram_text;
+    bool show_master = true;
+    bool inherited_canvas = false;
     std::vector<SlideLayer> layers;
     std::wstring part_w;
     bool has_text = false;
@@ -129,12 +146,34 @@ struct Slide {
         return has_text || has_bg || !shapes.empty() || !tables.empty();
     }
     bool CanRenderCanvas() const noexcept {
-        return HasNonPictureContent() || !background.rel_id.empty() || !pictures.empty() || !charts.empty();
+        return HasNonPictureContent() || !background.rel_id.empty() || !pictures.empty() || !charts.empty() || !diagrams.empty() || inherited_canvas;
     }
     std::wstring rendered_image;
     UINT rendered_edge = 0;
+    bool rendered_partial = false;
 };
 
+struct Rel {
+    std::wstring target, type;
+};
+
+using SlideRels = std::map<std::wstring, Rel>;
+
+struct DesignPart {
+    Slide content;
+    SlideRels rels;
+    std::wstring parent;
+    std::map<std::wstring, SlideBox> placeholders;
+};
+struct SlidePalette {
+    std::array<uint32_t, 12> colors{};
+    SlidePalette() { colors.fill(UINT32_MAX); }
+    uint32_t Resolve(uint32_t rgb) const {
+        const uint32_t slot = rgb >> 24;
+        return slot && slot <= colors.size() && colors[slot - 1] != UINT32_MAX ?
+            colors[slot - 1] : rgb & 0xffffffu;
+    }
+};
 struct PptxSession {
     std::wstring path;
     PreviewFileStamp stamp{};
@@ -142,7 +181,11 @@ struct PptxSession {
     double slide_h_pt = 540.0;
     std::vector<Slide> slides;
     PreviewImageCache image_cache;
-    std::map<std::wstring, std::map<std::wstring, SlideBox>> layout_boxes;
+    std::map<std::wstring, DesignPart> designs;
+    std::map<std::wstring, SlidePalette> themes;
+    size_t total = 0;
+    uint32_t read = 0;
+    bool cut = false;
     size_t layout_bytes = 0;
 };
 PptxSession g_pptx_session;
@@ -182,19 +225,27 @@ bool ParseHexRgb(const std::wstring& s, uint32_t& rgb) {
     rgb = v;
     return true;
 }
-bool ParseSchemeRgb(const std::wstring& s, uint32_t& rgb) {
-    if (s == L"lt1" || s == L"bg1") { rgb = 0xFFFFFF; return true; }
-    if (s == L"lt2" || s == L"bg2") { rgb = 0xF3F5F8; return true; }
-    if (s == L"dk1" || s == L"tx1") { rgb = 0x1F2328; return true; }
-    if (s == L"dk2" || s == L"tx2") { rgb = 0x334155; return true; }
-    if (s == L"accent1") { rgb = 0x2563EB; return true; }
-    if (s == L"accent2") { rgb = 0xEA580C; return true; }
-    if (s == L"accent3") { rgb = 0x64748B; return true; }
-    if (s == L"accent4") { rgb = 0xD97706; return true; }
-    if (s == L"accent5") { rgb = 0x0284C7; return true; }
-    if (s == L"accent6") { rgb = 0x16A34A; return true; }
+constexpr std::array<std::wstring_view, 12> kThemeSlots{
+    L"lt1", L"lt2", L"dk1", L"dk2", L"accent1", L"accent2", L"accent3", L"accent4",
+    L"accent5", L"accent6", L"hlink", L"folHlink"};
+
+// Keep the scheme index alongside its RGB fallback until the slide's master is known.
+bool ParseSchemeRgb(std::wstring_view name, uint32_t& rgb) {
+    constexpr uint32_t fallback[] = {0xFFFFFF, 0xF3F5F8, 0x1F2328, 0x334155, 0x2563EB, 0xEA580C,
+                                     0x64748B, 0xD97706, 0x0284C7, 0x16A34A, 0x0563C1, 0x954F72};
+    if (name == L"bg1") name = L"lt1";
+    if (name == L"bg2") name = L"lt2";
+    if (name == L"tx1") name = L"dk1";
+    if (name == L"tx2") name = L"dk2";
+    for (uint32_t i = 0; i < kThemeSlots.size(); ++i) {
+        if (kThemeSlots[i] == name) {
+            rgb = ((i + 1) << 24) | fallback[i];
+            return true;
+        }
+    }
     return false;
 }
+
 double ToDouble(const std::wstring& s) {
     return s.empty() ? 0.0 : std::wcstod(s.c_str(), nullptr);
 }
@@ -251,10 +302,6 @@ double DefaultPhPoints(SlidePhKind kind) {
     }
 }
 
-struct Rel {
-    std::wstring target, type;
-};
-
 // A bitmap belongs to one Direct2D target. Placements may share pixels, but
 // each one is drawn at its original position in the slide's shape tree.
 struct SlideResources {
@@ -266,18 +313,26 @@ struct SlideResources {
     };
     std::vector<std::string> parts;
     std::vector<Source> sources;
-    std::vector<std::string> chart_parts;
+    struct Item { const Slide* source; SlideLayer layer; };
+    std::vector<Item> layers;
+    const SlidePicture* background = nullptr;
+    std::map<const SlideChart*, std::string> chart_parts;
+    std::vector<Slide> diagrams;
+    SlidePalette palette;
+    uint32_t paper = 0xffffff;
+    bool painted = false;
+    void Place(const SlidePicture& pic, const SlideRels& rels, const std::wstring& dir);
     std::map<const SlidePicture*, size_t> placements;
     size_t cache_bytes = 0;
 
-    void Prepare(const std::wstring& path, const Slide& slide, const std::wstring& dir,
-                 const std::map<std::wstring, Rel>& rels);
+    void Prepare(const std::wstring& path);
     bool Draw(const std::wstring& path, const SlidePicture& pic, IWICImagingFactory* wic,
               ID2D1RenderTarget* rt, float w, float h);
 };
 
 void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT_F dst,
-                   SlidePhKind kind, uint32_t surface, float scale, float unit, uint8_t anchor, bool cell) {
+                   SlidePhKind kind, uint32_t surface, float scale, float unit, uint8_t anchor, bool cell,
+                   const SlidePalette& palette) {
     const float width = dst.right - dst.left, height = dst.bottom - dst.top;
     if (frame.paragraphs.empty() || width <= 0.0f || height <= 0.0f) return;
     const bool title = kind == SlidePhKind::Title || kind == SlidePhKind::CenterTitle;
@@ -318,7 +373,7 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
         const float available = height - y;
         if (FAILED(SlideDWrite()->CreateTextLayout(para.text.c_str(), length, fmt.Get(), width,
                                                    available, &line.layout)) ||
-            FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(base.has_color ? base.rgb : fallback), &line.ink)))
+            FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(base.has_color ? palette.Resolve(base.rgb) : fallback), &line.ink)))
             continue;
 
         // DirectWrite ranges count UTF-16 code units. Apply runs after the
@@ -333,7 +388,7 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
             layout->SetStrikethrough(style.strike, range);
             if (style.has_color && (!base.has_color || style.rgb != base.rgb)) {
                 ComPtr<ID2D1SolidColorBrush> ink;
-                if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(style.rgb), &ink)))
+                if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(palette.Resolve(style.rgb)), &ink)))
                     layout->SetDrawingEffect(ink.Get(), range);
             }
             if (!style.latin.empty()) layout->SetFontFamilyName(style.latin.c_str(), range);
@@ -394,9 +449,9 @@ std::vector<float> TableEdges(const std::vector<double>& sizes, size_t count, fl
 }
 
 bool DrawSlideChart(const std::wstring& path, const std::string& part, size_t& budget,
-                    ID2D1RenderTarget* rt, D2D1_RECT_F box, float unit);
+                    ID2D1RenderTarget* rt, D2D1_RECT_F box, float unit, const SlidePalette& palette);
 
-bool RenderSlideToPng(const std::wstring& path, const Slide& slide, double width_pt, double height_pt,
+bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_pt,
                       UINT edge, SlideResources& resources, std::vector<unsigned char>& png_out, bool& missing_content) {
     png_out.clear();
     if (!SlideD2D() || !SlideDWrite()) return false;
@@ -420,7 +475,8 @@ bool RenderSlideToPng(const std::wstring& path, const Slide& slide, double width
     const float W = static_cast<float>(w);
     const float H = static_cast<float>(h);
     const float scale = W / static_cast<float>((std::max)(1.0, width_pt));
-    const uint32_t bg = slide.has_bg ? slide.bg_rgb : 0xFFFFFFu;
+    const auto& palette = resources.palette;
+    const uint32_t bg = resources.paper;
 
     auto make_brush = [&](uint32_t rgb, float alpha = 1.0f) {
         ComPtr<ID2D1SolidColorBrush> b;
@@ -455,13 +511,13 @@ bool RenderSlideToPng(const std::wstring& path, const Slide& slide, double width
                 const size_t right = (std::min)(cols, c + cell.col_span);
                 const size_t next = (std::min)(tbl.rows.size(), r + cell.row_span);
                 const auto rect = D2D1::RectF(x[c], y[r], x[right], y[next]);
-                const uint32_t rgb = cell.has_fill ? cell.fill_rgb : r == 0 ? header : body;
+                const uint32_t rgb = cell.has_fill ? palette.Resolve(cell.fill_rgb) : r == 0 ? header : body;
                 if (auto fill = make_brush(rgb, cell.has_fill || !r ? 1.0f : 0.92f))
                     rt->FillRectangle(rect, fill.Get());
                 if (border) rt->DrawRectangle(rect, border.Get(), unit);
                 const auto inner = D2D1::RectF(rect.left + 4 * unit, rect.top + unit,
                                                 rect.right - 4 * unit, rect.bottom - unit);
-                DrawSlideText(rt.Get(), cell, inner, SlidePhKind::None, rgb, scale, unit, 1, true);
+                DrawSlideText(rt.Get(), cell, inner, SlidePhKind::None, rgb, scale, unit, 1, true, palette);
             }
         }
     };
@@ -475,14 +531,14 @@ bool RenderSlideToPng(const std::wstring& path, const Slide& slide, double width
                                            width / 2, height / 2);
         const auto rounded = D2D1::RoundedRect(dst, 6 * unit, 6 * unit);
         if (shape.has_fill) {
-            if (auto fill = make_brush(shape.fill_rgb)) {
+            if (auto fill = make_brush(palette.Resolve(shape.fill_rgb))) {
                 if (shape.geometry == SlideGeometry::Ellipse) rt->FillEllipse(ellipse, fill.Get());
                 else if (shape.geometry == SlideGeometry::Rounded) rt->FillRoundedRectangle(rounded, fill.Get());
                 else if (shape.geometry != SlideGeometry::Line) rt->FillRectangle(dst, fill.Get());
             }
         }
         if (shape.has_line) {
-            if (auto line = make_brush(shape.line_rgb)) {
+            if (auto line = make_brush(palette.Resolve(shape.line_rgb))) {
                 const float stroke = (std::max)(0.5f, static_cast<float>(shape.line_pt) * scale);
                 if (shape.geometry == SlideGeometry::Ellipse) rt->DrawEllipse(ellipse, line.Get(), stroke);
                 else if (shape.geometry == SlideGeometry::Rounded) rt->DrawRoundedRectangle(rounded, line.Get(), stroke);
@@ -494,28 +550,33 @@ bool RenderSlideToPng(const std::wstring& path, const Slide& slide, double width
         }
         const float pad = (shape.has_fill ? 10.0f : 4.0f) * unit;
         const auto inner = D2D1::RectF(dst.left + pad, dst.top + 4 * unit, dst.right - pad, dst.bottom);
-        DrawSlideText(rt.Get(), shape, inner, shape.kind, shape.has_fill ? shape.fill_rgb : bg,
-                      scale, unit, shape.anchor, false);
+        DrawSlideText(rt.Get(), shape, inner, shape.kind, shape.has_fill ? palette.Resolve(shape.fill_rgb) : bg,
+                      scale, unit, shape.anchor, false, palette);
     };
-    bool painted = slide.HasNonPictureContent();
+    bool painted = resources.painted;
     auto draw_picture = [&](const SlidePicture& pic) {
         if (resources.Draw(path, pic, wic, rt.Get(), W, H)) painted = true;
         else missing_content = true;
     };
-    if (!slide.background.rel_id.empty()) draw_picture(slide.background);
+    if (resources.background) draw_picture(*resources.background);
     size_t chart_budget = presentation_chart::kPageBytes;
-    for (const auto& layer : slide.layers) {
+    for (const auto& [source, layer] : resources.layers) {
+        const auto& slide = *source;
         if (IsCurrentRequestCancelled()) break;
         switch (layer.kind) {
         case SlideLayer::Shape: draw_shape(slide.shapes[layer.index]); break;
         case SlideLayer::Picture: draw_picture(slide.pictures[layer.index]); break;
         case SlideLayer::Table: draw_table(slide.tables[layer.index]); break;
-        case SlideLayer::Chart:
-            if (layer.index < resources.chart_parts.size() &&
-                DrawSlideChart(path, resources.chart_parts[layer.index], chart_budget, rt.Get(),
-                               bounds(slide.charts[layer.index].box), unit)) painted = true;
+        case SlideLayer::Chart: {
+            const auto& chart = slide.charts[layer.index];
+            const auto part = resources.chart_parts.find(&chart);
+            if (part != resources.chart_parts.end() &&
+                DrawSlideChart(path, part->second, chart_budget, rt.Get(), bounds(chart.box), unit, palette))
+                painted = true;
             else missing_content = true;
             break;
+        }
+        case SlideLayer::Diagram: missing_content = true; break; // no usable cached drawing
         }
     }
     if (!painted || IsCurrentRequestCancelled()) {
@@ -541,7 +602,9 @@ bool RenderSlideToPng(const std::wstring& path, const Slide& slide, double width
         FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr)) ||
         FAILED(frame->SetSize(w, h)))
         return false;
-    WICPixelFormatGUID pf = GUID_WICPixelFormat32bppBGRA;
+    // Clear always starts with opaque paper. Every pixel after compositing
+    // therefore has alpha 255, so encode the same RGB values without that plane.
+    WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR;
     if (FAILED(frame->SetPixelFormat(&pf)) || FAILED(frame->WriteSource(bitmap.Get(), nullptr)) ||
         FAILED(frame->Commit()) || FAILED(encoder->Commit()))
         return false;
@@ -586,7 +649,7 @@ bool Xml(const std::vector<uint8_t>& bytes, const XmlVisitor& visit) {
 }
 
 bool DrawSlideChart(const std::wstring& path, const std::string& part, size_t& budget,
-                    ID2D1RenderTarget* rt, D2D1_RECT_F box, float unit) {
+                    ID2D1RenderTarget* rt, D2D1_RECT_F box, float unit, const SlidePalette& palette) {
     if (part.empty() || !budget || IsCurrentRequestCancelled()) return false;
     std::vector<uint8_t> bytes;
     const size_t limit = (std::min)(presentation_chart::kPartBytes, budget);
@@ -597,8 +660,11 @@ bool DrawSlideChart(const std::wstring& path, const std::string& part, size_t& b
             tree.Visit(r, t, name, Attr);
         }) || IsCurrentRequestCancelled()) return false;
     presentation_chart::Model model;
-    auto color = [](const presentation_chart::Node& fill, uint32_t& rgb) {
-        return ParseHexRgb(fill[L"srgbClr"].value, rgb) || ParseSchemeRgb(fill[L"schemeClr"].value, rgb);
+    auto color = [&](const presentation_chart::Node& fill, uint32_t& rgb) {
+        if (ParseHexRgb(fill[L"srgbClr"].value, rgb)) return true;
+        if (!ParseSchemeRgb(fill[L"schemeClr"].value, rgb)) return false;
+        rgb = palette.Resolve(rgb);
+        return true;
     };
     return presentation_chart::Parse(tree, model, color) &&
            presentation_chart::Painter(rt).Draw(SlideDWrite(), model, box, unit);
@@ -608,9 +674,9 @@ bool Rels(const std::vector<uint8_t>& bytes, std::map<std::wstring, Rel>& rels) 
     bool valid = true;
     return Xml(bytes,
                [&](IXmlReader* r, XmlNodeType t, std::wstring_view n) {
-                   if (t != XmlNodeType_Element || n != L"Relationship" ||
-                       Attr(r, L"TargetMode") == L"External")
-                       return;
+                   if (t != XmlNodeType_Element || n != L"Relationship") return;
+                   const auto mode = Attr(r, L"TargetMode");
+                   if (!mode.empty() && mode != L"Internal") return;
                    auto id = Attr(r, L"Id");
                    if (id.empty() || !rels.emplace(id, Rel{Attr(r, L"Target"), Attr(r, L"Type")}).second)
                        valid = false;
@@ -664,22 +730,21 @@ bool DrawSlidePicture(ID2D1RenderTarget* rt, ID2D1Bitmap* bitmap, const SlidePic
     return true;
 }
 
-void SlideResources::Prepare(const std::wstring& path, const Slide& slide, const std::wstring& dir,
-                          const std::map<std::wstring, Rel>& rels) {
-    auto place = [&](const SlidePicture& pic) {
-        const auto it = rels.find(pic.rel_id);
-        if (it == rels.end() || it->second.target.empty()) return;
-        auto part = ToUtf8(ResolvePartName(dir, it->second.target));
-        const size_t i = static_cast<size_t>(std::find(parts.begin(), parts.end(), part) - parts.begin());
-        if (i == parts.size()) {
-            parts.push_back(std::move(part));
-            sources.emplace_back();
-        }
-        ++sources[i].uses;
-        placements.emplace(&pic, i);
-    };
-    if (!slide.background.rel_id.empty()) place(slide.background);
-    for (const auto& pic : slide.pictures) place(pic);
+void SlideResources::Place(const SlidePicture& pic, const SlideRels& rels, const std::wstring& dir) {
+    const auto it = rels.find(pic.rel_id);
+    if (it == rels.end() || it->second.target.empty() || !it->second.type.ends_with(L"/image") ||
+        it->second.target.find(L':') != std::wstring::npos) return;
+    auto part = ToUtf8(ResolvePartName(dir, it->second.target));
+    const size_t i = static_cast<size_t>(std::find(parts.begin(), parts.end(), part) - parts.begin());
+    if (i == parts.size()) {
+        parts.push_back(std::move(part));
+        sources.emplace_back();
+    }
+    ++sources[i].uses;
+    placements.emplace(&pic, i);
+}
+
+void SlideResources::Prepare(const std::wstring& path) {
     // ZIP order can differ from z-order. Recover unread members individually if a
     // damaged or oversized sibling interrupted the batch.
     if (parts.size() > 1) {
@@ -735,82 +800,330 @@ void ReadTransform(IXmlReader* r, bool offset, SlideBox& box, double width_emu, 
     }
 }
 
-// Layout text is a design-time prompt. Only inherit the missing geometry,
-// matched by placeholder index, and never replace an explicit slide transform.
-void ApplySlideLayout(PptxSession& session, Slide& slide, const std::wstring& part) {
-    if (part.empty() || part.size() > 4096) return;
-    auto it = session.layout_boxes.find(part);
-    if (it == session.layout_boxes.end()) {
-        if (session.layout_boxes.size() >= 128 || session.layout_bytes >= kPartLimit) return;
-        std::vector<uint8_t> bytes;
-        if (!ReadZipEntry(session.path, ToUtf8(part), kPartLimit - session.layout_bytes, bytes, nullptr)) return;
-        session.layout_bytes += bytes.size();
-        std::map<std::wstring, SlideBox> boxes;
-        bool in_shape = false, in_transform = false, layout = false;
-        SlideBox box;
-        std::wstring id;
-        if (!Xml(bytes, [&](IXmlReader* r, XmlNodeType t, std::wstring_view n) {
-            if (t == XmlNodeType_Element) {
-                if (n == L"sldLayout") layout = true;
-                if (n == L"sp" || n == L"pic") {
-                    in_shape = !r->IsEmptyElement();
-                    box = {};
-                    id.clear();
-                } else if (in_shape && n == L"ph") {
-                    id = PlaceholderId(r);
-                } else if (in_shape && n == L"xfrm") {
-                    in_transform = !r->IsEmptyElement();
-                } else if (in_shape && in_transform && (n == L"off" || n == L"ext")) {
-                    ReadTransform(r, n == L"off", box, session.slide_w_pt * 12700.0, session.slide_h_pt * 12700.0);
-                }
-            } else if (t == XmlNodeType_EndElement) {
-                if (n == L"xfrm") in_transform = false;
-                if (n == L"sp" || n == L"pic") {
-                    if (!id.empty() && box.Valid() && boxes.size() < 128) boxes.try_emplace(id, box);
-                    in_shape = false;
-                }
-            }
-        }) || !layout) return;
-        it = session.layout_boxes.emplace(part, std::move(boxes)).first;
-    }
-    for (auto& shape : slide.shapes) {
-        if (shape.box.Valid() || shape.placeholder.empty()) continue;
-        const auto found = it->second.find(shape.placeholder);
-        if (found != it->second.end()) shape.box = found->second;
-    }
+bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::wstring_view root_name,
+                   double slide_w_emu, double slide_h_emu, size_t& style_bytes, bool& cut) {
+    bool in_text = false, root = false;
+    std::wstring paragraph;
+    enum class Parent { Other, Transform, SolidFill, BlipFill, CellProperties, BackgroundRef };
+    std::vector<Parent> stack;
+    stack.reserve(24);
+    std::vector<SlideGroup> groups;
+    bool hidden = false;
+    bool in_bg = false, in_sp = false, in_pic = false, in_gframe = false;
+    bool in_sp_pr = false, in_line = false, in_tbl = false;
+    bool in_run = false, in_tr = false, in_tc_pr = false, frame_drawn = false;
+    size_t run_start = 0;
+    SlideTextStyle run_style;
+    SlideTextStyle* active_style = nullptr;
+    SlideShape cur_shape;
+    SlidePara cur_para;
+    bool have_para = false;
+    SlidePicture cur_pic;
+    SlideTable cur_tbl;
+    SlideBox gframe_box;
+    SlideCell cur_cell;
+    bool in_tc = false;
+    bool has_unrendered_artwork = false;
+    if (!Xml(slide_bytes,
+             [&](IXmlReader* r, XmlNodeType t, std::wstring_view n) {
+                 if (t == XmlNodeType_Element) {
+                     const bool empty = r->IsEmptyElement() != FALSE;
+                     if (stack.empty() && n == root_name) {
+                         root = true;
+                         const auto show = Attr(r, L"showMasterSp");
+                         slide.show_master = show.empty() || XmlTrue(show);
+                     }
+                     if (n == L"bg" && !empty) {
+                         in_bg = true;
+                         cur_pic = SlidePicture{};
+                         cur_pic.box = {0.0, 0.0, 1.0, 1.0};
+                     }
+                     if ((n == L"grpSp" || n == L"spTree") && !empty) {
+                         const bool parent_hidden = !groups.empty() && groups.back().hidden;
+                         groups.emplace_back().hidden = parent_hidden;
+                     }
+                     if (n == L"sp" || n == L"cxnSp" || n == L"pic" || n == L"graphicFrame")
+                         hidden = !groups.empty() && groups.back().hidden;
+                     if (n == L"cNvPr" && XmlTrue(Attr(r, L"hidden"))) {
+                         if (in_sp || in_pic || in_gframe) hidden = true;
+                         else if (!groups.empty()) groups.back().hidden = true;
+                     }
+                     if (n == L"sp" || n == L"cxnSp") {
+                         in_sp = !empty;
+                         cur_shape = SlideShape{};
+                         if (n == L"cxnSp") cur_shape.geometry = SlideGeometry::Line;
+                     } else if (n == L"pic") {
+                         in_pic = !empty;
+                         cur_pic = SlidePicture{};
+                     } else if (n == L"graphicFrame") {
+                         in_gframe = !empty;
+                         gframe_box = SlideBox{};
+                         frame_drawn = false;
+                     } else if (n == L"oleObj") {
+                         has_unrendered_artwork = true;
+                     } else if (n == L"spPr" && (in_sp || in_pic)) {
+                         in_sp_pr = !empty;
+                     } else if (n == L"prstGeom" && in_sp && in_sp_pr) {
+                         const auto preset = Attr(r, L"prst");
+                         if (preset == L"ellipse") cur_shape.geometry = SlideGeometry::Ellipse;
+                         else if (preset == L"roundRect") cur_shape.geometry = SlideGeometry::Rounded;
+                         else if (preset == L"line") cur_shape.geometry = SlideGeometry::Line;
+                     } else if (n == L"ln" && in_sp && in_sp_pr) {
+                         in_line = !empty;
+                         const double width = ToDouble(Attr(r, L"w")) / 12700.0;
+                         if (width > 0.0 && width <= 1584.0) cur_shape.line_pt = width;
+                     } else if (n == L"bodyPr" && in_sp) {
+                         const auto anchor = Attr(r, L"anchor");
+                         if (anchor == L"ctr") cur_shape.anchor = 1;
+                         else if (anchor == L"b") cur_shape.anchor = 2;
+                     } else if ((n == L"r" || n == L"fld") && have_para) {
+                         in_run = !empty;
+                         run_start = cur_para.text.size();
+                         run_style = cur_para.style;
+                     } else if ((n == L"rPr" || n == L"defRPr") && have_para) {
+                         active_style = n == L"defRPr" ? &cur_para.style : in_run ? &run_style : nullptr;
+                         if (active_style) ReadStyleAttributes(r, *active_style);
+                         if (empty) active_style = nullptr;
+                     } else if ((n == L"latin" || n == L"ea") && active_style) {
+                         auto face = Attr(r, L"typeface");
+                         if (!face.empty() && face.size() <= 128 && face.front() != L'+') {
+                             if (n == L"latin") active_style->latin = std::move(face);
+                             else active_style->east_asian = std::move(face);
+                         }
+                     } else if (n == L"ph" && in_sp) {
+                         cur_shape.kind = PhKind(Attr(r, L"type"));
+                         cur_shape.placeholder = PlaceholderId(r);
+                     } else if ((n == L"off" || n == L"ext" || n == L"chOff" || n == L"chExt") &&
+                                !stack.empty() && stack.back() == Parent::Transform) {
+                         SlideBox* target = in_sp ? &cur_shape.box
+                                          : in_pic ? &cur_pic.box
+                                          : in_gframe ? &gframe_box
+                                          : nullptr;
+                         if (target && (n == L"off" || n == L"ext")) {
+                             ReadTransform(r, n == L"off", *target, slide_w_emu, slide_h_emu);
+                         } else if (!target && !groups.empty()) {
+                             auto& group = groups.back();
+                             ReadTransform(r, n == L"off" || n == L"chOff",
+                                           n.starts_with(L"ch") ? group.child : group.outer,
+                                           slide_w_emu, slide_h_emu);
+                         }
+                     } else if ((n == L"srgbClr" || n == L"schemeClr") && !stack.empty() &&
+                                (stack.back() == Parent::SolidFill || stack.back() == Parent::BackgroundRef)) {
+                         uint32_t rgb = 0;
+                         const bool got = n == L"srgbClr" ? ParseHexRgb(Attr(r, L"val"), rgb)
+                                                          : ParseSchemeRgb(Attr(r, L"val"), rgb);
+                         if (got) {
+                             if (in_bg && !slide.has_bg) {
+                                 slide.has_bg = true;
+                                 slide.bg_rgb = rgb;
+                             } else if (active_style) {
+                                 active_style->has_color = true;
+                                 active_style->rgb = rgb;
+                             } else if (in_tc_pr && !cur_cell.has_fill && stack.size() > 1 &&
+                                        stack[stack.size() - 2] == Parent::CellProperties) {
+                                 cur_cell.has_fill = true;
+                                 cur_cell.fill_rgb = rgb;
+                             } else if (in_sp && in_line) {
+                                 cur_shape.has_line = true;
+                                 cur_shape.line_rgb = rgb;
+                             } else if (in_sp && in_sp_pr && !cur_shape.has_fill) {
+                                 cur_shape.has_fill = true;
+                                 cur_shape.fill_rgb = rgb;
+                             }
+                         }
+                     } else if (n == L"blip" && (in_pic || (in_bg && !stack.empty() &&
+                                                            stack.back() == Parent::BlipFill))) {
+                         const auto embed = EmbedAttr(r);
+                         if (!embed.empty()) cur_pic.rel_id = embed;
+                         else if (in_bg) has_unrendered_artwork = true;
+                     } else if (n == L"srcRect" && (in_pic || in_bg) && !stack.empty() &&
+                                stack.back() == Parent::BlipFill) {
+                         cur_pic.left = CropFraction(Attr(r, L"l"));
+                         cur_pic.top = CropFraction(Attr(r, L"t"));
+                         cur_pic.right = CropFraction(Attr(r, L"r"));
+                         cur_pic.bottom = CropFraction(Attr(r, L"b"));
+                     } else if (n == L"relIds" && in_gframe && !frame_drawn && !hidden) {
+                         auto id = Attr(r, L"dm", L"http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+                         if (id.empty()) id = Attr(r, L"dm", L"http://purl.oclc.org/ooxml/officeDocument/relationships");
+                         if (!id.empty() && id.size() <= 256 && gframe_box.Valid() && slide.diagrams.size() < 8) {
+                             slide.layers.push_back({SlideLayer::Diagram, slide.diagrams.size()});
+                             slide.diagrams.push_back({gframe_box, std::move(id)});
+                             frame_drawn = true;
+                         }
+                     } else if (n == L"chart" && in_gframe && !frame_drawn && !hidden &&
+                                presentation_chart::ChartNamespace(r)) {
+                         auto id = RelIdAttr(r);
+                         if (!id.empty() && gframe_box.Valid() && slide.charts.size() < 8) {
+                             slide.layers.push_back({SlideLayer::Chart, slide.charts.size()});
+                             slide.charts.push_back({gframe_box, std::move(id)});
+                             frame_drawn = true;
+                         }
+                     } else if (n == L"tbl" && in_gframe && !hidden) {
+                         in_tbl = !empty;
+                         cur_tbl = SlideTable{};
+                         cur_tbl.box = gframe_box;
+                     } else if (n == L"gridCol" && in_tbl) {
+                         if (cur_tbl.widths.size() < 16) cur_tbl.widths.push_back(ToDouble(Attr(r, L"w")));
+                     } else if (n == L"tr" && in_tbl) {
+                         in_tr = !empty && cur_tbl.rows.size() < 24;
+                         if (in_tr) {
+                             cur_tbl.rows.emplace_back();
+                             cur_tbl.heights.push_back(ToDouble(Attr(r, L"h")));
+                         } else if (!empty) {
+                             has_unrendered_artwork = true;
+                         }
+                     } else if (n == L"tc" && in_tr && !cur_tbl.rows.empty()) {
+                         in_tc = !empty && cur_tbl.rows.back().size() < 16;
+                         if (in_tc) {
+                             cur_cell = SlideCell{};
+                             const auto span = [&](const wchar_t* attr) {
+                                 const double value = ToDouble(Attr(r, attr));
+                                 return value > 1 && value <= 24 ? static_cast<size_t>(value) : size_t{1};
+                             };
+                             cur_cell.col_span = span(L"gridSpan");
+                             cur_cell.row_span = span(L"rowSpan");
+                             cur_cell.merged = XmlTrue(Attr(r, L"hMerge")) || XmlTrue(Attr(r, L"vMerge"));
+                         } else if (cur_tbl.rows.back().size() < 16) {
+                             cur_tbl.rows.back().emplace_back();
+                         } else {
+                             has_unrendered_artwork = true;
+                         }
+                     } else if (n == L"tcPr" && in_tc) {
+                         in_tc_pr = !empty;
+                     } else if (n == L"p" && (in_sp || in_tc)) {
+                         cur_para = SlidePara{};
+                         have_para = !empty;
+                     } else if (n == L"pPr" && have_para) {
+                         const auto algn = Attr(r, L"algn");
+                         if (algn == L"ctr") cur_para.align = 1;
+                         else if (algn == L"r") cur_para.align = 2;
+                         else if (algn == L"l") cur_para.align = 3;
+                     } else if (n == L"t") {
+                         in_text = !empty;
+                     } else if (n == L"br") {
+                         paragraph += L'\n';
+                         if (have_para) cur_para.text += L'\n';
+                     }
+                     if (!empty) {
+                         stack.push_back(n == L"xfrm" ? Parent::Transform :
+                                         n == L"bgRef" && in_bg ? Parent::BackgroundRef :
+                                         n == L"solidFill" ? Parent::SolidFill :
+                                         n == L"tcPr" ? Parent::CellProperties :
+                                         n == L"blipFill" ? Parent::BlipFill : Parent::Other);
+                     }
+                 } else if (t == XmlNodeType_EndElement) {
+                     if (!stack.empty()) stack.pop_back();
+                     if ((n == L"grpSp" || n == L"spTree") && !groups.empty()) groups.pop_back();
+                     if (n == L"xfrm" && !groups.empty()) {
+                         auto* box = in_sp ? &cur_shape.box : in_pic ? &cur_pic.box : in_gframe ? &gframe_box : nullptr;
+                         if (box) {
+                             for (auto group = groups.rbegin(); group != groups.rend(); ++group) group->Apply(*box);
+                             if (!std::isfinite(box->x) || !std::isfinite(box->y) ||
+                                 !std::isfinite(box->w) || !std::isfinite(box->h)) *box = {};
+                         }
+                     }
+                     if (n == L"t") in_text = false;
+                     if (n == L"rPr" || n == L"defRPr") active_style = nullptr;
+                     if ((n == L"r" || n == L"fld") && in_run) {
+                         in_run = false;
+                         const size_t end = cur_para.text.size();
+                         if (have_para && end > run_start && run_style != cur_para.style) {
+                             const size_t cost = sizeof(SlideTextRun) + sizeof(wchar_t) *
+                                 (run_style.latin.size() + run_style.east_asian.size());
+                             if (cost <= kTotalLimit - style_bytes && cur_para.runs.size() < 4096) {
+                                 style_bytes += cost;
+                                 const DWRITE_TEXT_RANGE range{static_cast<UINT32>(run_start),
+                                                               static_cast<UINT32>(end - run_start)};
+                                 cur_para.runs.push_back({range, std::move(run_style)});
+                             } else {
+                                 has_unrendered_artwork = true;
+                             }
+                         }
+                     }
+                     if (n == L"ln") in_line = false;
+                     if (n == L"tcPr") in_tc_pr = false;
+                     if (n == L"tr") in_tr = false;
+                     if (n == L"spPr") in_sp_pr = false;
+                     if (n == L"bg" && in_bg) {
+                         in_bg = false;
+                         if (!cur_pic.rel_id.empty()) slide.background = std::move(cur_pic);
+                     }
+                     if (n == L"tc" && in_tc) {
+                         in_tc = false;
+                         if (!cur_tbl.rows.empty() && cur_tbl.rows.back().size() < 16)
+                             cur_tbl.rows.back().push_back(std::move(cur_cell));
+                     }
+                     if (n == L"tbl" && in_tbl) {
+                         in_tbl = false;
+                         if (!cur_tbl.rows.empty() && cur_tbl.box.Valid() && slide.tables.size() < 8) {
+                             slide.layers.push_back({SlideLayer::Table, slide.tables.size()});
+                             slide.tables.push_back(std::move(cur_tbl));
+                             frame_drawn = true;
+                         }
+                     }
+                     if (n == L"p") {
+                         if (!hidden && !paragraph.empty()) slide.text.push_back(std::move(paragraph));
+                         paragraph.clear();
+                         if (have_para) {
+                             auto& paras = in_tc ? cur_cell.paragraphs : cur_shape.paragraphs;
+                             if (paras.size() < 32) paras.push_back(std::move(cur_para));
+                             else has_unrendered_artwork = true;
+                             active_style = nullptr;
+                             in_run = false;
+                             cur_para = SlidePara{};
+                             have_para = false;
+                         }
+                     }
+                     if ((n == L"sp" || n == L"cxnSp") && in_sp) {
+                         in_sp = false;
+                         in_sp_pr = false;
+                         bool any_text = false;
+                         for (const auto& p : cur_shape.paragraphs)
+                             if (HasVisibleText(p.text)) { any_text = true; break; }
+                         if (!hidden && (any_text || cur_shape.has_fill || cur_shape.has_line ||
+                             (root_name != L"sld" && !cur_shape.placeholder.empty()))) {
+                             if (slide.shapes.size() < 256) {
+                                 slide.layers.push_back({SlideLayer::Shape, slide.shapes.size()});
+                                 slide.shapes.push_back(std::move(cur_shape));
+                             } else {
+                                 has_unrendered_artwork = true;
+                             }
+                         }
+                     }
+                     if (n == L"pic" && in_pic) {
+                         in_pic = false;
+                         in_sp_pr = false;
+                         if (hidden) return;
+                         if (!cur_pic.rel_id.empty() && cur_pic.box.Valid() && slide.pictures.size() < 64) {
+                             slide.layers.push_back({SlideLayer::Picture, slide.pictures.size()});
+                             slide.pictures.push_back(std::move(cur_pic));
+                         } else {
+                             has_unrendered_artwork = true;
+                         }
+                     }
+                     if (n == L"graphicFrame") {
+                         in_gframe = false;
+                         if (!hidden && !frame_drawn) has_unrendered_artwork = true;
+                     }
+                 } else if (in_text && (t == XmlNodeType_Text || t == XmlNodeType_CDATA ||
+                                        t == XmlNodeType_Whitespace)) {
+                     const wchar_t* p = nullptr;
+                     UINT len = 0;
+                     if (SUCCEEDED(r->GetValue(&p, &len)) && p) {
+                         paragraph.append(p, len);
+                         if (have_para) cur_para.text.append(p, len);
+                     }
+                 }
+             }) ||
+        !root)
+        return false;
+    if (!paragraph.empty()) slide.text.push_back(std::move(paragraph));
+    if (has_unrendered_artwork) cut = true;
+    slide.has_text = std::any_of(slide.text.begin(), slide.text.end(), HasVisibleText);
+    return true;
 }
 
-void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources) {
-    const bool needs_layout = std::any_of(slide.shapes.begin(), slide.shapes.end(), [](const SlideShape& shape) {
-        return !shape.box.Valid() && !shape.placeholder.empty();
-    });
-    if (!needs_layout && slide.background.rel_id.empty() && slide.pictures.empty() && slide.charts.empty()) return;
-    const size_t slash = slide.part_w.find_last_of(L'/');
-    const std::wstring dir = slide.part_w.substr(0, slash + 1);
-    const std::wstring filename = slide.part_w.substr(slash + 1);
-    std::vector<uint8_t> bytes;
-    std::map<std::wstring, Rel> rels;
-    if (!ReadZipEntry(session.path, ToUtf8(dir + L"_rels/" + filename + L".rels"), kPartLimit, bytes, nullptr) ||
-        !Rels(bytes, rels)) return;
-    if (needs_layout) {
-        for (const auto& entry : rels) {
-            if (entry.second.type.ends_with(L"/slideLayout")) {
-                ApplySlideLayout(session, slide, ResolvePartName(dir, entry.second.target));
-                break;
-            }
-        }
-    }
-    resources.chart_parts.resize(slide.charts.size());
-    for (size_t i = 0; i < slide.charts.size(); ++i) {
-        const auto it = rels.find(slide.charts[i].rel_id);
-        if (it == rels.end() || !it->second.type.ends_with(L"/chart")) continue;
-        const auto& target = it->second.target;
-        if (target.empty() || target.size() > 4096 || target.find(L':') != std::wstring::npos ||
-            target.starts_with(L"//") || target.starts_with(L"\\")) continue;
-        resources.chart_parts[i] = ToUtf8(ResolvePartName(dir, target));
-    }
-    resources.Prepare(session.path, slide, dir, rels);
-}
+#include "presentation_layers.h"
 
 bool RenderSinglePptxSlide(PptxSession& session, Slide& slide, UINT edge, bool* missing_content_out = nullptr) {
     if (IsCurrentRequestCancelled()) return false;
@@ -831,6 +1144,7 @@ bool RenderSinglePptxSlide(PptxSession& session, Slide& slide, UINT edge, bool* 
                     CloseHandle(file);
                 }
             }
+            if (missing_content_out) *missing_content_out = slide.rendered_partial;
             return true;
         }
     }
@@ -838,14 +1152,16 @@ bool RenderSinglePptxSlide(PptxSession& session, Slide& slide, UINT edge, bool* 
     std::vector<unsigned char> png;
     SlideResources resources;
     PrepareSlide(session, slide, resources);
-    const bool rendered = RenderSlideToPng(session.path, slide, session.slide_w_pt, session.slide_h_pt,
+    if (IsCurrentRequestCancelled()) return false;
+    const bool rendered = RenderSlideToPng(session.path, session.slide_w_pt, session.slide_h_pt,
                                             edge, resources, png, missing_content);
     if (missing_content_out) *missing_content_out = missing_content;
-    if (!rendered || IsCurrentRequestCancelled()) return false;
+    if (!rendered || IsCurrentRequestCancelled() || ReadPreviewFileStamp(session.path) != session.stamp) return false;
     auto file = session.image_cache.Store(png, L".png", true);
     if (file.empty()) return false;
     slide.rendered_image = std::move(file);
     slide.rendered_edge = edge;
+    slide.rendered_partial = missing_content;
     return true;
 }
 
@@ -919,293 +1235,51 @@ bool LoadPptxSession(const std::wstring& path, PptxSession& session, size_t& tot
         read += static_cast<uint32_t>(slide_bytes.size());
         Slide slide;
         slide.part_w = part_w[index];
-        bool in_text = false, root = false;
-        std::wstring paragraph;
-        enum class Parent { Other, Transform, SolidFill, BlipFill, CellProperties };
-        std::vector<Parent> stack;
-        stack.reserve(24);
-        bool in_bg = false, in_sp = false, in_pic = false, in_gframe = false;
-        bool in_sp_pr = false, in_line = false, in_tbl = false;
-        bool in_run = false, in_tr = false, in_tc_pr = false, frame_drawn = false;
-        size_t run_start = 0;
-        SlideTextStyle run_style;
-        SlideTextStyle* active_style = nullptr;
-        SlideShape cur_shape;
-        SlidePara cur_para;
-        bool have_para = false;
-        SlidePicture cur_pic;
-        SlideTable cur_tbl;
-        SlideBox gframe_box;
-        SlideCell cur_cell;
-        bool in_tc = false;
-        bool has_unrendered_artwork = false;
-        if (!Xml(slide_bytes,
-                 [&](IXmlReader* r, XmlNodeType t, std::wstring_view n) {
-                     if (t == XmlNodeType_Element) {
-                         const bool empty = r->IsEmptyElement() != FALSE;
-                         if (n == L"sld") root = true;
-                         if (n == L"bg" && !empty) {
-                             in_bg = true;
-                             cur_pic = SlidePicture{};
-                             cur_pic.box = {0.0, 0.0, 1.0, 1.0};
-                         }
-                         if (n == L"sp" || n == L"cxnSp") {
-                             in_sp = !empty;
-                             cur_shape = SlideShape{};
-                             if (n == L"cxnSp") cur_shape.geometry = SlideGeometry::Line;
-                         } else if (n == L"pic") {
-                             in_pic = !empty;
-                             cur_pic = SlidePicture{};
-                         } else if (n == L"graphicFrame") {
-                             in_gframe = !empty;
-                             gframe_box = SlideBox{};
-                             frame_drawn = false;
-                         } else if (n == L"oleObj") {
-                             has_unrendered_artwork = true;
-                         } else if (n == L"spPr" && (in_sp || in_pic)) {
-                             in_sp_pr = !empty;
-                         } else if (n == L"prstGeom" && in_sp && in_sp_pr) {
-                             const auto preset = Attr(r, L"prst");
-                             if (preset == L"ellipse") cur_shape.geometry = SlideGeometry::Ellipse;
-                             else if (preset == L"roundRect") cur_shape.geometry = SlideGeometry::Rounded;
-                             else if (preset == L"line") cur_shape.geometry = SlideGeometry::Line;
-                         } else if (n == L"ln" && in_sp && in_sp_pr) {
-                             in_line = !empty;
-                             const double width = ToDouble(Attr(r, L"w")) / 12700.0;
-                             if (width > 0.0 && width <= 1584.0) cur_shape.line_pt = width;
-                         } else if (n == L"bodyPr" && in_sp) {
-                             const auto anchor = Attr(r, L"anchor");
-                             if (anchor == L"ctr") cur_shape.anchor = 1;
-                             else if (anchor == L"b") cur_shape.anchor = 2;
-                         } else if ((n == L"r" || n == L"fld") && have_para) {
-                             in_run = !empty;
-                             run_start = cur_para.text.size();
-                             run_style = cur_para.style;
-                         } else if ((n == L"rPr" || n == L"defRPr") && have_para) {
-                             active_style = n == L"defRPr" ? &cur_para.style : in_run ? &run_style : nullptr;
-                             if (active_style) ReadStyleAttributes(r, *active_style);
-                             if (empty) active_style = nullptr;
-                         } else if ((n == L"latin" || n == L"ea") && active_style) {
-                             auto face = Attr(r, L"typeface");
-                             if (!face.empty() && face.size() <= 128 && face.front() != L'+') {
-                                 if (n == L"latin") active_style->latin = std::move(face);
-                                 else active_style->east_asian = std::move(face);
-                             }
-                         } else if (n == L"ph" && in_sp) {
-                             cur_shape.kind = PhKind(Attr(r, L"type"));
-                             cur_shape.placeholder = PlaceholderId(r);
-                         } else if ((n == L"off" || n == L"ext") && !stack.empty() &&
-                                    stack.back() == Parent::Transform) {
-                             SlideBox* target = in_sp ? &cur_shape.box
-                                              : in_pic ? &cur_pic.box
-                                              : in_gframe ? &gframe_box
-                                              : nullptr;
-                             if (target) ReadTransform(r, n == L"off", *target, slide_w_emu, slide_h_emu);
-                         } else if ((n == L"srgbClr" || n == L"schemeClr") && !stack.empty() &&
-                                    stack.back() == Parent::SolidFill) {
-                             uint32_t rgb = 0;
-                             const bool got = n == L"srgbClr" ? ParseHexRgb(Attr(r, L"val"), rgb)
-                                                              : ParseSchemeRgb(Attr(r, L"val"), rgb);
-                             if (got) {
-                                 if (in_bg && !slide.has_bg) {
-                                     slide.has_bg = true;
-                                     slide.bg_rgb = rgb;
-                                 } else if (active_style) {
-                                     active_style->has_color = true;
-                                     active_style->rgb = rgb;
-                                 } else if (in_tc_pr && !cur_cell.has_fill && stack.size() > 1 &&
-                                            stack[stack.size() - 2] == Parent::CellProperties) {
-                                     cur_cell.has_fill = true;
-                                     cur_cell.fill_rgb = rgb;
-                                 } else if (in_sp && in_line) {
-                                     cur_shape.has_line = true;
-                                     cur_shape.line_rgb = rgb;
-                                 } else if (in_sp && in_sp_pr && !cur_shape.has_fill) {
-                                     cur_shape.has_fill = true;
-                                     cur_shape.fill_rgb = rgb;
-                                 }
-                             }
-                         } else if (n == L"blip" && (in_pic || (in_bg && !stack.empty() &&
-                                                                stack.back() == Parent::BlipFill))) {
-                             const auto embed = EmbedAttr(r);
-                             if (!embed.empty()) cur_pic.rel_id = embed;
-                             else if (in_bg) has_unrendered_artwork = true;
-                         } else if (n == L"srcRect" && (in_pic || in_bg) && !stack.empty() &&
-                                    stack.back() == Parent::BlipFill) {
-                             cur_pic.left = CropFraction(Attr(r, L"l"));
-                             cur_pic.top = CropFraction(Attr(r, L"t"));
-                             cur_pic.right = CropFraction(Attr(r, L"r"));
-                             cur_pic.bottom = CropFraction(Attr(r, L"b"));
-                         } else if (n == L"chart" && in_gframe && !frame_drawn &&
-                                    presentation_chart::ChartNamespace(r)) {
-                             auto id = RelIdAttr(r);
-                             if (!id.empty() && gframe_box.Valid() && slide.charts.size() < 8) {
-                                 slide.layers.push_back({SlideLayer::Chart, slide.charts.size()});
-                                 slide.charts.push_back({gframe_box, std::move(id)});
-                                 frame_drawn = true;
-                             }
-                         } else if (n == L"tbl" && in_gframe) {
-                             in_tbl = !empty;
-                             cur_tbl = SlideTable{};
-                             cur_tbl.box = gframe_box;
-                         } else if (n == L"gridCol" && in_tbl) {
-                             if (cur_tbl.widths.size() < 16) cur_tbl.widths.push_back(ToDouble(Attr(r, L"w")));
-                         } else if (n == L"tr" && in_tbl) {
-                             in_tr = !empty && cur_tbl.rows.size() < 24;
-                             if (in_tr) {
-                                 cur_tbl.rows.emplace_back();
-                                 cur_tbl.heights.push_back(ToDouble(Attr(r, L"h")));
-                             } else if (!empty) {
-                                 has_unrendered_artwork = true;
-                             }
-                         } else if (n == L"tc" && in_tr && !cur_tbl.rows.empty()) {
-                             in_tc = !empty && cur_tbl.rows.back().size() < 16;
-                             if (in_tc) {
-                                 cur_cell = SlideCell{};
-                                 const auto span = [&](const wchar_t* attr) {
-                                     const double value = ToDouble(Attr(r, attr));
-                                     return value > 1 && value <= 24 ? static_cast<size_t>(value) : size_t{1};
-                                 };
-                                 cur_cell.col_span = span(L"gridSpan");
-                                 cur_cell.row_span = span(L"rowSpan");
-                                 cur_cell.merged = XmlTrue(Attr(r, L"hMerge")) || XmlTrue(Attr(r, L"vMerge"));
-                             } else if (cur_tbl.rows.back().size() < 16) {
-                                 cur_tbl.rows.back().emplace_back();
-                             } else {
-                                 has_unrendered_artwork = true;
-                             }
-                         } else if (n == L"tcPr" && in_tc) {
-                             in_tc_pr = !empty;
-                         } else if (n == L"p" && (in_sp || in_tc)) {
-                             cur_para = SlidePara{};
-                             have_para = !empty;
-                         } else if (n == L"pPr" && have_para) {
-                             const auto algn = Attr(r, L"algn");
-                             if (algn == L"ctr") cur_para.align = 1;
-                             else if (algn == L"r") cur_para.align = 2;
-                             else if (algn == L"l") cur_para.align = 3;
-                         } else if (n == L"t") {
-                             in_text = !empty;
-                         } else if (n == L"br") {
-                             paragraph += L'\n';
-                             if (have_para) cur_para.text += L'\n';
-                         }
-                         if (!empty) {
-                             stack.push_back(n == L"xfrm" ? Parent::Transform :
-                                             n == L"solidFill" ? Parent::SolidFill :
-                                             n == L"tcPr" ? Parent::CellProperties :
-                                             n == L"blipFill" ? Parent::BlipFill : Parent::Other);
-                         }
-                     } else if (t == XmlNodeType_EndElement) {
-                         if (!stack.empty()) stack.pop_back();
-                         if (n == L"t") in_text = false;
-                         if (n == L"rPr" || n == L"defRPr") active_style = nullptr;
-                         if ((n == L"r" || n == L"fld") && in_run) {
-                             in_run = false;
-                             const size_t end = cur_para.text.size();
-                             if (have_para && end > run_start && run_style != cur_para.style) {
-                                 const size_t cost = sizeof(SlideTextRun) + sizeof(wchar_t) *
-                                     (run_style.latin.size() + run_style.east_asian.size());
-                                 if (cost <= kTotalLimit - style_bytes && cur_para.runs.size() < 4096) {
-                                     style_bytes += cost;
-                                     const DWRITE_TEXT_RANGE range{static_cast<UINT32>(run_start),
-                                                                   static_cast<UINT32>(end - run_start)};
-                                     cur_para.runs.push_back({range, std::move(run_style)});
-                                 } else {
-                                     has_unrendered_artwork = true;
-                                 }
-                             }
-                         }
-                         if (n == L"ln") in_line = false;
-                         if (n == L"tcPr") in_tc_pr = false;
-                         if (n == L"tr") in_tr = false;
-                         if (n == L"spPr") in_sp_pr = false;
-                         if (n == L"bg" && in_bg) {
-                             in_bg = false;
-                             if (!cur_pic.rel_id.empty()) slide.background = std::move(cur_pic);
-                         }
-                         if (n == L"tc" && in_tc) {
-                             in_tc = false;
-                             if (!cur_tbl.rows.empty() && cur_tbl.rows.back().size() < 16)
-                                 cur_tbl.rows.back().push_back(std::move(cur_cell));
-                         }
-                         if (n == L"tbl" && in_tbl) {
-                             in_tbl = false;
-                             if (!cur_tbl.rows.empty() && cur_tbl.box.Valid() && slide.tables.size() < 8) {
-                                 slide.layers.push_back({SlideLayer::Table, slide.tables.size()});
-                                 slide.tables.push_back(std::move(cur_tbl));
-                                 frame_drawn = true;
-                             }
-                         }
-                         if (n == L"p") {
-                             if (!paragraph.empty()) slide.text.push_back(std::move(paragraph));
-                             paragraph.clear();
-                             if (have_para) {
-                                 auto& paras = in_tc ? cur_cell.paragraphs : cur_shape.paragraphs;
-                                 if (paras.size() < 32) paras.push_back(std::move(cur_para));
-                                 else has_unrendered_artwork = true;
-                                 active_style = nullptr;
-                                 in_run = false;
-                                 cur_para = SlidePara{};
-                                 have_para = false;
-                             }
-                         }
-                         if ((n == L"sp" || n == L"cxnSp") && in_sp) {
-                             in_sp = false;
-                             in_sp_pr = false;
-                             bool any_text = false;
-                             for (const auto& p : cur_shape.paragraphs)
-                                 if (HasVisibleText(p.text)) { any_text = true; break; }
-                             if (any_text || cur_shape.has_fill || cur_shape.has_line) {
-                                 if (slide.shapes.size() < 48) {
-                                     slide.layers.push_back({SlideLayer::Shape, slide.shapes.size()});
-                                     slide.shapes.push_back(std::move(cur_shape));
-                                 } else {
-                                     has_unrendered_artwork = true;
-                                 }
-                             }
-                         }
-                         if (n == L"pic" && in_pic) {
-                             in_pic = false;
-                             in_sp_pr = false;
-                             if (!cur_pic.rel_id.empty() && cur_pic.box.Valid() && slide.pictures.size() < 16) {
-                                 slide.layers.push_back({SlideLayer::Picture, slide.pictures.size()});
-                                 slide.pictures.push_back(std::move(cur_pic));
-                             } else {
-                                 has_unrendered_artwork = true;
-                             }
-                         }
-                         if (n == L"graphicFrame") {
-                             in_gframe = false;
-                             if (!frame_drawn) has_unrendered_artwork = true;
-                         }
-                     } else if (in_text && (t == XmlNodeType_Text || t == XmlNodeType_CDATA ||
-                                            t == XmlNodeType_Whitespace)) {
-                         const wchar_t* p = nullptr;
-                         UINT len = 0;
-                         if (SUCCEEDED(r->GetValue(&p, &len)) && p) {
-                             paragraph.append(p, len);
-                             if (have_para) cur_para.text.append(p, len);
-                         }
-                     }
-                 }) ||
-            !root)
+        if (!ReadSlideTree(slide_bytes, slide, L"sld", slide_w_emu, slide_h_emu, style_bytes, cut))
             return false;
-        if (!paragraph.empty()) slide.text.push_back(std::move(paragraph));
-        if (has_unrendered_artwork) cut = true;
-        slide.has_text = std::any_of(slide.text.begin(), slide.text.end(), HasVisibleText);
         session.slides[index] = std::move(slide);
         return true;
     });
-    if (!ok) {
+    // Optional relationships for otherwise empty slides can be read in one
+    // archive traversal. Missing relations must not prevent opening the deck.
+    std::vector<std::string> optional;
+    std::vector<size_t> blanks;
+    for (size_t i = 0; ok && i < session.slides.size(); ++i) {
+        const auto& page = session.slides[i];
+        if (page.part_w.empty()) { ok = false; break; }
+        if (!page.CanRenderCanvas()) {
+            optional.push_back(ToUtf8(RelsName(page.part_w)));
+            blanks.push_back(i);
+        }
+    }
+    if (ok && !optional.empty()) {
+        VisitZipEntries(path, optional, 1 << 20, [&](size_t i, const auto& xml) {
+            auto& page = session.slides[blanks[i]];
+            SlideRels links;
+            page.inherited_canvas = Rels(xml, links) && !LinkedPart(links, page.part_w, L"/slideLayout").empty();
+            return !IsCurrentRequestCancelled();
+        });
+    }
+    if (!ok || IsCurrentRequestCancelled() || !session.stamp.valid || ReadPreviewFileStamp(path) != session.stamp) {
         session = PptxSession{};
         return false;
     }
+    session.total = total;
+    session.read = read;
+    session.cut = cut;
     return true;
 }
 
 bool Pptx(const std::wstring& path, size_t& total, uint32_t& read, bool& cut) {
-    if (!LoadPptxSession(path, g_pptx_session, total, read, cut)) return false;
+    const auto& cached = g_pptx_session;
+    if (cached.path == path && cached.stamp.valid && cached.stamp == ReadPreviewFileStamp(path) &&
+        !cached.slides.empty()) {
+        total = cached.total;
+        read = cached.read;
+        cut = cached.cut;
+    } else if (!LoadPptxSession(path, g_pptx_session, total, read, cut)) {
+        return false;
+    }
     // Only rasterize the first page. Other pages are drawn by MakePresentationSlideCanvas.
     if (!g_pptx_session.slides.empty() && g_pptx_session.slides[0].CanRenderCanvas()) {
         bool missing_content = false;
@@ -1399,17 +1473,19 @@ bool MakePresentationDocument(const std::wstring& path, std::wstring& payload, u
         const std::wstring title = std::to_wstring(i + 1);
         out.Record(L"P\t" + title);
         out.Record(L"C\t1\t" + std::to_wstring(i) + L"\t0\t" + title);
-        if (!slides[i].rendered_image.empty()) {
+        if ((!zip || i == 0) && !slides[i].rendered_image.empty()) {
             out.Image(slides[i].rendered_image, L"Slide " + title);
         } else if (zip && slides[i].CanRenderCanvas()) {
             // Advertise on-demand visual canvas availability for deferred slides.
             out.Record(L"D\t" + std::to_wstring(i));
         }
-        for (const auto& text : slides[i].text) {
-            out.Begin(L'p');
-            out.Text(text);
-            out.End();
-            if (out.full()) break;
+        for (const auto* lines : {&slides[i].text, &slides[i].diagram_text}) {
+            for (const auto& text : *lines) {
+                if (out.full()) break;
+                out.Begin(L'p');
+                out.Text(text);
+                out.End();
+            }
         }
         if (!out.full()) ++loaded;
     }

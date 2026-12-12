@@ -698,6 +698,7 @@ private:
                             TextReading };
     ToggleKind toggle_kind_ = ToggleKind::Markdown;
     TableView table_;
+    std::shared_ptr<DocumentImageSession> table_images_;
     uint32_t sheet_request_ = 0;
     bool table_source_ = false;   // session-wide: CSV shown as source
     // Progressive unbounded text continuation state for large logs/text files.

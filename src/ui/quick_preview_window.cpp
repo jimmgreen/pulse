@@ -10,6 +10,7 @@
 #include "command_icons.h"
 #include "../common/windows_compat.h"
 #include "quick_preview_window.h"
+#include "table_image_drawer.h"
 #include "text_contrast_scope.h"
 #include "../app/drop_staging.h"
 #include "../app/folder_alias.h"
@@ -458,6 +459,7 @@ void QuickPreviewWindow::SetHandlerCovered(bool covered) {
 }
 
 QuickPreviewWindow::~QuickPreviewWindow() {
+    if (table_images_) table_images_->active = false;
     if (hwnd_) DestroyWindow(hwnd_);
 }
 
@@ -557,6 +559,8 @@ void QuickPreviewWindow::ResetView() {
     native_kind_ = NativeKind::None;
     archive_.Clear();
     markdown_.Clear();
+    if (table_images_) table_images_->active = false;
+    table_images_.reset();
     table_.Clear();
     tree_.Clear();
     panning_ = false;
@@ -3521,7 +3525,8 @@ void QuickPreviewWindow::Render() {
                 plain_highlight_lines_.Reset();
                 ResetTextDrawingCache();
                 text_layout_.reset();
-                sel_anchor_ = sel_focus_ = 0;
+                if (!markdown_.HasAppendedChunks() || markdown_.DocFormat() != L"docx")
+                    sel_anchor_ = sel_focus_ = 0;
                 if (find_open_ || !search_query_.empty()) UpdateFindMatches();
             }
             const SearchHighlights marks(find_matches_, static_cast<uint32_t>(find_query_.size()), find_index_);
@@ -3566,9 +3571,14 @@ void QuickPreviewWindow::Render() {
                     const auto chunk = thumbnails_.FetchStreamChunk(
                         item_.path, item_.attrs, generation_, item_.modified, item_.size, need_md_chunk);
                     if (chunk.status == ThumbnailCache::StreamChunkStatus::Ready && chunk.text) {
-                        if (markdown_.AppendChunkPayload(*chunk.text))
+                        uint32_t prefix = 0;
+                        if (markdown_.AppendChunkPayload(*chunk.text, &prefix)) {
+                            if (prefix && sel_anchor_ != sel_focus_) {
+                                sel_anchor_ += prefix;
+                                sel_focus_ += prefix;
+                            }
                             InvalidateRect(hwnd_, nullptr, FALSE);
-                        else
+                        } else
                             markdown_.FailStreamChunk();
                     } else if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
                         markdown_.FailStreamChunk();
@@ -3712,7 +3722,8 @@ void QuickPreviewWindow::Render() {
                 const SearchHighlights marks(find_matches_, static_cast<uint32_t>(find_query_.size()), find_index_);
                 table_.SetFooterTabs(true);
                 table_.Draw(dc, compositor_.DwriteFactory(), content, CurrentTheme(), dark_, scale_,
-                            background, marks);
+                            background, marks, !plugin_preview && table_.IsSpreadsheet() ?
+                                SheetImageDrawer(thumbnails_, dc, generation_, table_images_) : TableView::ImageDrawer{});
                 // Seamless scroll-triggered continuation for large XLSX / CSV / SQLite tables.
                 uint32_t stream_sheet = 0, stream_chunk = 0;
                 if (!plugin_preview && table_.NeedsStreamChunk(stream_sheet, stream_chunk)) {

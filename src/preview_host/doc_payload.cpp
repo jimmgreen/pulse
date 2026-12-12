@@ -279,6 +279,15 @@ void DocPayload::TableEnd() {
 
 // ---- Image cache ------------------------------------------------------------
 
+namespace {
+struct RegisterSheetImageWriter {
+    RegisterSheetImageWriter() {
+        g_xlsx_image_store = [](PreviewImageCache& cache, const std::vector<unsigned char>& bytes,
+                                std::wstring_view extension) { return cache.Store(bytes, extension); };
+    }
+} register_sheet_image_writer;
+}
+
 bool PreviewImageCache::Ready() {
     if (tried_) return !dir_.empty();
     tried_ = true;
@@ -582,6 +591,37 @@ std::wstring XmlPull::Attr(std::wstring_view local) const {
 std::wstring XmlPull::QAttr(std::wstring_view qualified) const {
     for (const auto& a : attrs_) if (a.qualified == qualified) return a.value;
     return {};
+}
+
+void XmlPull::SkipPropertyTree() {
+    if (self_closing_) return;
+    // XML forbids literal '<' inside attribute values. Until a comment,
+    // CDATA section, PI or nested namesake occurs, scanning tag names is
+    // enough. Leave pos_ untouched so the full parser can always replay.
+    if (!html_) {
+        size_t cursor = pos_;
+        while ((cursor = s_.find(L'<', cursor)) != s_.npos) {
+            ++cursor;
+            if (cursor >= s_.size() || s_[cursor] == L'!' || s_[cursor] == L'?') break;
+            const bool closing = s_[cursor] == L'/';
+            if (closing) ++cursor;
+            const auto start = cursor;
+            size_t local = start;
+            while (cursor < s_.size()) {
+                const auto c = s_[cursor];
+                if (c == L'>' || c == L'/' || c <= L' ') break;
+                if (c == L':') local = cursor + 1;
+                ++cursor;
+            }
+            if (cursor == start || cursor >= s_.size()) break;
+            if (s_.substr(local, cursor - local) != name_) continue;
+            if (!closing || s_[cursor] != L'>') break;
+            pos_ = cursor + 1;
+            attrs_.clear();
+            return;
+        }
+    }
+    SkipElement();
 }
 
 void XmlPull::SkipElement() {

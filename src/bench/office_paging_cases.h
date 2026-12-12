@@ -103,10 +103,35 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
     Check(request(doc, first) && std::count(first.text.begin(), first.text.end(), L'j') == 220000 &&
           first.text.find(L"TailCell🔍") < first.text.find(L"NextCell") &&
           first.text.find(L"NextCell") != std::wstring::npos, "DOCX split table cell retains reading order");
+    Write(doc, word("<w:p><w:r><w:t>BeforePage</w:t><w:br w:type=\"page\"/>"
+        "<w:t>AfterPage</w:t></w:r></w:p>"
+        "<w:p><w:pPr><w:pageBreakBefore w:val=\"0\"/></w:pPr><w:r><w:t>SamePage</w:t></w:r></w:p>"
+        "<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>AnotherPage</w:t></w:r></w:p>"
+        "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"));
+    const bool pages = request(doc, first);
+    const auto page1 = first.text.find(L"B\tr\tpage\t");
+    const auto page2 = first.text.find(L"B\tr\tpage\t", page1 + 1);
+    Check(pages && first.text.find(L"BeforePage") < page1 && page1 < first.text.find(L"AfterPage") &&
+          first.text.find(L"SamePage") < page2 && page2 < first.text.find(L"AnotherPage") &&
+          first.text.find(L"AnotherPage") != std::wstring::npos &&
+          first.text.find(L"B\tr\tpage\t", page2 + 1) == std::wstring::npos,
+          "DOCX explicit and paragraph page breaks separate content without trailing blank pages");
     Write(doc, ZipEntries({
+        {"word/document.xml", "<w:document><w:body>" + para("Start") +
+            "<w:p><w:pPr><w:pStyle w:val=\"Chapter\"/></w:pPr><w:r><w:t>ChapterTitle</w:t></w:r></w:p>"
+            "</w:body></w:document>"},
+        {"word/styles.xml", "<w:styles><w:latentStyles><w:lsdException w:name=\"Ignore\"/></w:latentStyles>"
+            "<w:style w:styleId=\"Base\"><w:tblStylePr><w:tcPr><w:shd w:fill=\"FF0000\"/></w:tcPr></w:tblStylePr>"
+            "<w:tblStylePr><!-- </w:tblStylePr> --><w:rPr><w:i/></w:rPr></w:tblStylePr>"
+            "<w:pPr><w:pageBreakBefore/></w:pPr><w:rPr><w:b/><w:color w:val=\"008855\"/></w:rPr></w:style>"
+            "<w:style w:styleId=\"Chapter\"><w:basedOn w:val=\"Base\"/></w:style></w:styles>"}}));
+    Check(request(doc, first) && first.text.find(L"B\tr\tpage\t") < first.text.find(L"ChapterTitle") &&
+          first.text.find(L"0,12,1,,008855,") != std::wstring::npos && first.text.find(L"FF0000") == std::wstring::npos,
+          "DOCX inherited page and run styles survive ignored table properties and a misleading XML comment");
+    const auto with_margins = [&](const std::string& content) { return ZipEntries({
         {"word/document.xml", "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" "
              "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>" +
-             para("VisibleBody") + "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"h\"/>"
+             content + "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"h\"/>"
              "<w:headerReference w:type=\"first\" r:id=\"unused\"/><w:footerReference w:type=\"default\" r:id=\"f\"/>"
              "</w:sectPr></w:body></w:document>"},
         {"word/_rels/document.xml.rels", "<Relationships>"
@@ -116,11 +141,29 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
              "</Relationships>"},
         {"word/top.xml", "<w:hdr>" + para("HeaderOnly") + "</w:hdr>"},
         {"word/omit.xml", "<w:hdr>" + para("InactiveHeader") + "</w:hdr>"},
-        {"word/end.xml", "<w:ftr>" + para("FooterOnly") + "</w:ftr>"}}));
+        {"word/end.xml", "<w:ftr>" + para("FooterOnly") + "</w:ftr>"}}); };
+    Write(doc, with_margins(para("VisibleBody")));
     Check(request(doc, first) && first.text.find(L"HeaderOnly") < first.text.find(L"VisibleBody") &&
           first.text.find(L"VisibleBody") < first.text.find(L"FooterOnly") &&
           first.text.find(L"FooterOnly") != std::wstring::npos && first.text.find(L"InactiveHeader") == std::wstring::npos,
           "DOCX referenced default header and footer surround text, inactive first-page header stays hidden");
+    body.clear();
+    for (int n = 0; n < 355; ++n) body += para("Part" + std::to_string(n));
+    Write(doc, with_margins(body));
+    Check(request(doc, first) && first.text.find(L"HeaderOnly") == std::wstring::npos &&
+          request(doc, last, 1, true) && last.text.find(L"\nA\theader\tbegin\n") < last.text.find(L"HeaderOnly") &&
+          last.text.find(L"HeaderOnly") < last.text.find(L"\nA\theader\tend\n") &&
+          last.text.find(L"\nA\theader\tend\n") < last.text.find(L"Part354") &&
+          last.text.find(L"Part354") < last.text.find(L"FooterOnly") && last.text.find(L"FooterOnly") != std::wstring::npos &&
+          last.text.find(L"InactiveHeader") == std::wstring::npos,
+          "DOCX final section supplies the active header as a prefix and keeps the footer after the body");
+    Check(request(doc, next) && first.text == next.text && request(doc, next, 1, true) && next.text == last.text,
+          "DOCX cached first response replays the exact continuation and late header");
+    auto revised = body;
+    revised.replace(revised.find("Part0"), 5, "Edit0");
+    Check(replace(doc, with_margins(revised)) && request(doc, next) &&
+          next.text.find(L"Edit0") != std::wstring::npos && next.text.find(L"Part0") == std::wstring::npos,
+          "DOCX same-size replacement invalidates first response even with an unchanged mtime");
     const auto xlsx = dir / L"shared.xlsx";
     std::string sheet = "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData>";
     std::string strings = "<sst><si/><si><r><t>R&amp;</t></r><r><t>D</t></r><rPh sb=\"0\" eb=\"1\"><t>phonetic</t></rPh></si>";
@@ -174,6 +217,17 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
     Check(request(xlsx, first) && has_runs(first) &&
           request(xlsx, next, ipc::PackStreamSheetChunk(0, 1), true) && has_runs(next),
           "XLSX inline and continued shared runs retain UTF-16 ranges, size, weight, color and underline");
+    sheet = "<worksheet><sheetData>";
+    for (int i = 1; i <= 1001; ++i) {
+        const auto row = std::to_string(i);
+        sheet += "<row r=\"" + row + "\"><c r=\"A" + row + "\" t=\"s\"><v>1</v></c></row>";
+    }
+    sheet += "</sheetData></worksheet>";
+    Write(xlsx, book("<sst><si/><si><t>开发 &amp; Design&#x1F50D;</t></si></sst>"));
+    Check(request(xlsx, first) && first.text.find(L"开发 & Design🔍") != std::wstring::npos &&
+          request(xlsx, next, ipc::PackStreamSheetChunk(0, 1), true) &&
+          next.text.find(L"开发 & Design🔍") != std::wstring::npos,
+          "XLSX shared label retains Unicode, entities and supplementary characters across requests");
 
     // Five wide columns exceed the response size well before the row limit.
     // The first row that does not fit must be returned by the next request.
@@ -212,7 +266,11 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
         styled += "<row r=\"" + n + "\" ht=\"36\" customHeight=\"1\"><c r=\"A" + n +
                   "\" s=\"1\"><v>" + n + "</v></c></row>";
     }
-    styled += "</sheetData></worksheet>";
+    styled += "</sheetData><conditionalFormatting sqref=\"A1:A1001\">"
+        "<cfRule type=\"cellIs\" dxfId=\"0\" priority=\"1\" operator=\"greaterThan\"><formula>999</formula></cfRule>"
+        "<cfRule type=\"colorScale\" priority=\"2\"><colorScale><cfvo type=\"min\"/><cfvo type=\"max\"/>"
+        "<color rgb=\"FF993300\"/><color rgb=\"FF003399\"/></colorScale></cfRule>"
+        "</conditionalFormatting></worksheet>";
     Write(xlsx, ZipEntries({
         {"xl/workbook.xml", "<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
             "<sheets><sheet name=\"Font\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"},
@@ -222,7 +280,8 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
         {"xl/styles.xml", "<styleSheet><fonts><font/><font><name val=\"Arial\"/><sz val=\"18\"/>"
             "<i/><u/><strike/></font></fonts><borders><border/><border><bottom style=\"double\">"
             "<color rgb=\"FF2277AA\"/></bottom></border></borders><cellXfs><xf/><xf fontId=\"1\" borderId=\"1\">"
-            "<alignment wrapText=\"1\" vertical=\"top\" horizontal=\"center\"/></xf></cellXfs></styleSheet>"},
+            "<alignment wrapText=\"1\" vertical=\"top\" horizontal=\"center\"/></xf></cellXfs>"
+            "<dxfs count=\"1\"><dxf><font><b/><color rgb=\"FF007766\"/></font></dxf></dxfs></styleSheet>"},
         {"xl/worksheets/sheet1.xml", styled}}));
     const auto has_format = [](const Result& r) {
         return r.text.find(L"Y\t1\t180\t31\t16384\t") != std::wstring::npos &&
@@ -232,13 +291,19 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
     Check(request(xlsx, first) && has_format(first) &&
           request(xlsx, next, ipc::PackStreamSheetChunk(0, 1), true) && has_format(next),
           "XLSX first and continued pages preserve typeface, wrap, decoration, double border and height");
+    Check(next.text.find(L"J\t0\t0\tFF993300\t") != std::wstring::npos &&
+          next.text.find(L"J\t1000\t0\tFF003399\tFF007766\t1\t") != std::wstring::npos,
+          "XLSX conditional colors cover earlier rows and the new page on the same numeric scale");
+    Check(request(xlsx, last) && first.text == last.text &&
+          request(xlsx, last, ipc::PackStreamSheetChunk(0, 1), true) && last.text == next.text,
+          "XLSX cached first page resumes the correct worksheet with full conditional styles");
 
     const auto deck = dir / L"background.pptx";
     std::string bmp(70, '\0');
     bmp[0] = 'B'; bmp[1] = 'M'; bmp[2] = 70; bmp[10] = 54; bmp[14] = 40;
     bmp[18] = 2; bmp[22] = 2; bmp[26] = 1; bmp[28] = 24;
     for (int i : {54, 57, 62, 65}) bmp[i] = static_cast<char>(0xff);
-    Write(deck, ZipEntries({
+    const auto background = [&] { return ZipEntries({
         {"_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
             "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" "
             "Target=\"ppt/presentation.xml\"/></Relationships>"},
@@ -256,7 +321,8 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
             "</a:stretch></a:blipFill></p:bgPr></p:bg><p:spTree/></p:cSld></p:sld>"},
         {"ppt/slides/_rels/slide1.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"art\" "
             "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" "
-            "Target=\"../media/art.bmp\"/></Relationships>"}, {"ppt/media/art.bmp", bmp}}));
+            "Target=\"../media/art.bmp\"/></Relationships>"}, {"ppt/media/art.bmp", bmp}}); };
+    Write(deck, background());
     Check(request(deck, first) && first.text.find(L",32,") != std::wstring::npos,
           "PPTX background-only slide includes initial image");
     Check(request(deck, next, pulse::preview::SlideCanvasToken(0, 2048), true) && !next.text.empty(),
@@ -270,5 +336,13 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           last.pixels.size() == 4 * 2048 * 1152 && last.pixels[4 * 2048 * 576 + 4096] > 240 &&
           last.pixels[4 * 2048 * 576 + 4098] < 20,
           "PPTX background-only slide has a readable full-color high-resolution canvas");
+    Check(request(deck, first) && first.text.find(next.text.substr(next.text.find_last_of(L'\\') + 1)) != std::wstring::npos,
+          "PPTX repeated open reuses the latest sharp canvas");
+    for (int i : {54, 57, 62, 65}) { bmp[i] = 0; bmp[i + 2] = static_cast<char>(0xff); }
+    Check(replace(deck, background()) && request(deck, first) &&
+          request(deck, next, pulse::preview::SlideCanvasToken(0, 2048), true) &&
+          request(next.text, last) && last.pixels.size() == 4 * 2048 * 1152 &&
+          last.pixels[4 * 2048 * 576 + 4096] < 20 && last.pixels[4 * 2048 * 576 + 4098] > 240,
+          "PPTX replacement preserving file size and mtime invalidates cached layout and pixels");
 }
 } // namespace

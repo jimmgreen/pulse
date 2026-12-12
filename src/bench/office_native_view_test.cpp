@@ -3,6 +3,7 @@
 #include "../common/office_preview_policy.h"
 #include "../ui/markdown_view.h"
 #include "../ui/thumbnail_cache.h"
+#include "../ui/table_image_drawer.h"
 #include "../common/presentation_canvas.h"
 #include "../ui/ui_compositor.h"
 #include <wincodec.h>
@@ -84,6 +85,18 @@ static bool FirstDraw(pulse_test::Host& host, pulse::ui::Compositor& comp, ID2D1
 
 namespace pulse::ui {
 struct ThumbnailCacheTestAccess {
+    static bool HasSheetImage(ThumbnailCache& cache) {
+        std::lock_guard lock(cache.mutex_);
+        for (auto& [key, item] : cache.items_)
+            if (item.bitmap.get() && item.w > 0 && item.h > 0) return true;
+        return false;
+    }
+    static std::pair<std::wstring, float> Anchor(const MarkdownView& view) {
+        for (const auto& b : view.blocks_)
+            if (!b.text.empty() && b.box_top >= view.scroll_ && b.box_top < view.scroll_ + 300)
+                return {b.text, b.box_top - view.scroll_};
+        return {};
+    }
     static void TraceSlide(const MarkdownView& view, ThumbnailCache& cache) {
         if (view.blocks_.empty()) { printf("no blocks\n"); return; }
         const auto& b = view.blocks_.front();
@@ -132,8 +145,10 @@ int wmain(int argc, wchar_t** argv) {
     const bool formatted = argc == 5 && std::wstring_view(argv[2]) == L"--format";
     const bool slides = argc == 4 && std::wstring_view(argv[2]) == L"--slide-view";
     const bool letterhead = argc == 4 && std::wstring_view(argv[2]) == L"--letterhead";
-    const bool read_tail = argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream";
-    if (argc != 2 && !timed && !read_tail && !formatted && !slides && !letterhead) return 2;
+    const bool sheet = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-pictures";
+    const bool header = argc == 6 && std::wstring_view(argv[2]) == L"--header-stream";
+    const bool read_tail = header || (argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream");
+    if (argc != 2 && !timed && !read_tail && !formatted && !slides && !letterhead && !sheet) return 2;
     OleInitialize(nullptr);
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
     const std::filesystem::path root(argv[1]);
@@ -162,7 +177,38 @@ int wmain(int argc, wchar_t** argv) {
         if (FAILED(dc->CreateBitmap(D2D1::SizeU(1100, 800), nullptr, 0, props, &bitmap))) return 2;
         dc->SetTarget(bitmap.Get()); dc->SetDpi(96, 96);
         ui::MarkdownView view;
-        if (letterhead) {
+        if (sheet) {
+            ui::TableView table;
+            pulse_test::Result first;
+            const bool ready = host.Request(std::filesystem::absolute(argv[3]).wstring(), first,
+                MAXDWORD, 1024, ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagRichText) &&
+                !first.response.status && table.SetPayload(first.text) && table.IsSpreadsheet();
+            check(ready && first.text.find(L"\nG\t") != std::wstring::npos &&
+                  first.text.find(L"\nJ\t") != std::wstring::npos, "worksheet contains drawings and conditional styles");
+            ui::ThumbnailCache images(64ull * 1024 * 1024, 48);
+            images.SetQuickLookContent(true);
+            images.SetDeviceContext(dc);
+            images.SetNotifyWindow(window);
+            std::shared_ptr<ui::DocumentImageSession> session;
+            for (const bool dark : {false, true}) {
+                const auto deadline = GetTickCount64() + 8000;
+                bool shown = false;
+                const auto bg = ui::HexColor(dark ? 0x202020 : 0xffffff);
+                while (ready && GetTickCount64() < deadline) {
+                    images.BeginFrame();
+                    dc->BeginDraw();
+                    dc->Clear(bg);
+                    table.Draw(dc, comp.DwriteFactory(), D2D1::RectF(0, 0, 1100, 800),
+                        ui::MakeTheme(dark, ui::HexColor(0x0078d4)), dark, dark ? 1.5f : 1.f, bg, {},
+                        ui::SheetImageDrawer(images, dc, 1, session));
+                    if (FAILED(dc->EndDraw())) break;
+                    if (ui::ThumbnailCacheTestAccess::HasSheetImage(images)) { shown = true; break; }
+                    Sleep(12);
+                }
+                check(shown && SavePng(dc, bitmap.Get(), root / (dark ? L"sheet-dark.png" : L"sheet.png")),
+                      "worksheet image loaded via the Quick Look thumbnail queue and drawn to the device");
+            }
+        } else if (letterhead) {
             const auto path = std::filesystem::absolute(argv[3]).wstring();
             pulse_test::Result first;
             ui::ThumbnailCache images(64ull * 1024 * 1024, 48);
@@ -288,6 +334,11 @@ int wmain(int argc, wchar_t** argv) {
             view.Key(VK_END);
             uint32_t token = 0;
             check(draw() && view.NeedsStreamChunk(token) && token == 1, "end of first viewport range triggers continuation");
+            if (header) {
+                view.Key(VK_PRIOR);
+                check(draw(), "position inside first chunk before late header");
+            }
+            const auto anchor = ui::ThumbnailCacheTestAccess::Anchor(view);
             bool ok = ready;
             for (uint32_t n = 1; ok && view.IsStreamTruncated() && n <= 512; ++n) {
                 pulse_test::Result page;
@@ -298,6 +349,19 @@ int wmain(int argc, wchar_t** argv) {
             }
             check(ok && !view.IsStreamTruncated() && view.WordCount() &&
                   view.PlainText().find(argv[4]) != std::wstring::npos, "final chunk supplies total and selectable tail");
+            if (header) {
+                const auto& text = view.PlainText();
+                const auto pos = text.find(argv[5]);
+                check(pos < 16 && text.find(argv[5], pos + 1) == std::wstring::npos,
+                      "late section header appears once at the start of the document");
+                const bool drawn = draw();
+                const auto updated = ui::ThumbnailCacheTestAccess::Anchor(view);
+                check(drawn && !anchor.first.empty() && updated.first == anchor.first &&
+                      std::abs(updated.second - anchor.second) <= 1.f, "header insertion preserves the reading position");
+                view.Key(VK_HOME);
+                check(draw(argv[5]) && SavePng(dc, bitmap.Get(), root / L"header.png"),
+                      "late header can be reached and drawn at the top");
+            }
             check(!view.AppendChunkPayload(L"PULSEMDCHUNK\t1\nH\t1\t0\nM\tdocx\t0\n") && view.WordCount(),
                   "stale continuation cannot replace the word count");
             const auto tail = view.PlainText().find(argv[4]);

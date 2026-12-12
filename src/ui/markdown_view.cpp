@@ -204,6 +204,8 @@ void MarkdownView::Clear() {
     stream_truncated_ = false;
     stream_exhausted_ = false;
     stream_chunks_applied_ = false;
+    received_header_ = false;
+    pending_body_anchor_ = 0;
     next_stream_chunk_ = 1;
 }
 
@@ -519,7 +521,8 @@ bool MarkdownView::NeedsStreamChunk(uint32_t& chunk_index) const noexcept {
     return true;
 }
 
-bool MarkdownView::AppendChunkPayload(const std::wstring& payload) {
+bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* prepended_chars) {
+    if (prepended_chars) *prepended_chars = 0;
     if (!parsed_ || !sections_.empty() || payload.rfind(L"PULSEMDCHUNK\t1\n", 0) != 0) return false;
     size_t pos = payload.find(L'\n') + 1;
     uint32_t chunk_index = 0;
@@ -527,6 +530,8 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload) {
     bool got_header = false;
     int table = -1, row = -1, col = 0;
     const size_t old_block_count = blocks_.size();
+    const size_t old_table_count = tables_.size();
+    size_t header_end = 0, prefix_blocks = 0;
     while (pos < payload.size()) {
         size_t end = payload.find(L'\n', pos);
         if (end == std::wstring::npos) end = payload.size();
@@ -538,9 +543,22 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload) {
             chunk_index = ToU32(f[1]);
             has_more = f[2] == L"1";
             if (chunk_index != next_stream_chunk_) return false;
+            // The first section may end many requests after its body started.
+            // Parse the late header with the same block and table decoder.
+            constexpr std::wstring_view begin = L"A\theader\tbegin\n";
+            if (format_ == L"docx" && pos <= payload.size() && std::wstring_view(payload).substr(pos).starts_with(begin)) {
+                if (received_header_) return false;
+                pos += begin.size();
+                header_end = payload.find(L"\nA\theader\tend\n", pos);
+                if (header_end == std::wstring::npos) return false;
+                ++header_end;
+            }
             got_header = true;
         } else if (!got_header) {
             continue;
+        } else if (header_end && static_cast<size_t>(line.data() - payload.data()) == header_end) {
+            prefix_blocks = blocks_.size() - old_block_count;
+            table = -1;
         } else if (!has_more && format_ == L"docx" && f.size() >= 3 &&
                    f[0] == L"M" && f[1] == L"docx") {
             // The host only knows the total after reading the final block.
@@ -575,7 +593,40 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload) {
         }
     }
     if (!got_header) return false;
-    for (size_t i = old_block_count; i < blocks_.size(); ++i) {
+    if (prefix_blocks) {
+        received_header_ = true;
+        if (old_block_count && scroll_ > 0.f) {
+            pending_body_anchor_ = prefix_blocks;
+            previous_body_top_ = blocks_.front().box_top;
+        }
+        // Only one rotation per document. Keep existing layouts and rebase
+        // table references and text offsets instead of parsing old pages again.
+        std::rotate(blocks_.begin(), blocks_.begin() + old_block_count,
+                    blocks_.begin() + old_block_count + prefix_blocks);
+        for (size_t i = 0; i < tables_.size(); ++i) {
+            for (int& cell : tables_[i].cells) {
+                if (i < old_table_count) cell += static_cast<int>(prefix_blocks);
+                else if (cell < static_cast<int>(old_block_count + prefix_blocks))
+                    cell -= static_cast<int>(old_block_count);
+            }
+        }
+        std::wstring prefix;
+        for (size_t i = 0; i < prefix_blocks; ++i) {
+            auto& b = blocks_[i];
+            if (i) prefix += b.table >= 0 && b.col > 0 ? L'\t' : L'\n';
+            b.plain_start = static_cast<uint32_t>(prefix.size());
+            prefix += b.text;
+            if (b.kind == L'h') ++headings_;
+        }
+        if (old_block_count) prefix += L'\n';
+        const auto shift = static_cast<uint32_t>(prefix.size());
+        for (size_t i = prefix_blocks; i < old_block_count + prefix_blocks; ++i)
+            blocks_[i].plain_start += shift;
+        if (pending_reveal_) pending_offset_ += shift;
+        if (prepended_chars) *prepended_chars = shift;
+        plain_.insert(0, prefix);
+    }
+    for (size_t i = old_block_count + prefix_blocks; i < blocks_.size(); ++i) {
         Block& b = blocks_[i];
         if (i) plain_ += b.table >= 0 && b.col > 0 ? L'\t' : L'\n';
         b.plain_start = static_cast<uint32_t>(plain_.size());
@@ -922,8 +973,9 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             b.h = 0;
         }
         if (b.kind == L'r') {
-            b.y = y + 8.0f * s;
-            b.h = 2.0f * s;
+            const bool page = format_ == L"docx" && b.arg == L"page";
+            b.y = y + (page ? 12.0f : 8.0f) * s;
+            b.h = (page ? 14.0f : 2.0f) * s;
             b.box_top = b.y; b.box_bottom = b.y + b.h;
             y = b.y + b.h + 18.0f * s;
         } else if (b.image) {
@@ -1092,6 +1144,10 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         layout_scale_ = scale;
         layout_dark_ = dark;
     }
+    if (pending_body_anchor_ && pending_body_anchor_ < blocks_.size()) {
+        scroll_ += blocks_[pending_body_anchor_].box_top - previous_body_top_;
+        pending_body_anchor_ = 0;
+    }
     if (pending_block_ >= 0 || pending_end_ || pending_reveal_) {
         if (pending_end_) scroll_ = doc_height_;
         else if (pending_block_ > 0 && pending_block_ < static_cast<int>(blocks_.size()))
@@ -1194,6 +1250,14 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             dc->FillRoundedRectangle(D2D1::RoundedRect(R(left, oy + b.box_top, left + b.w + 24.0f * s,
                                                          oy + b.box_bottom), 6.0f * s, 6.0f * s), brush_.Get());
         } else if (b.kind == L'r') {
+            if (format_ == L"docx" && b.arg == L"page") {
+                brush_->SetColor(subtle);
+                dc->FillRectangle(R(rect.left, by, rect.right, by + b.h), brush_.Get());
+                brush_->SetColor(line);
+                dc->FillRectangle(R(rect.left, by, rect.right, by + 1.f), brush_.Get());
+                dc->FillRectangle(R(rect.left, by + b.h - 1.f, rect.right, by + b.h), brush_.Get());
+                continue;
+            }
             brush_->SetColor(line);
             dc->FillRectangle(R(bx, by, bx + b.w, by + b.h), brush_.Get());
             continue;
