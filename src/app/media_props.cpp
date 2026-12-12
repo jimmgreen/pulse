@@ -117,8 +117,14 @@ void Run() {
     Shared& s = State();
     // COM stays initialised for the life of the process (the thread never ends).
     (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    // Low CPU and I/O priority: the list must stay smooth while this reads.
-    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    // Background mode also throttles file I/O. Avoid starving the first
+    // screen of video properties under load, without competing with input.
+    const HANDLE thread = GetCurrentThread();
+    SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+    bool background = false;
+    constexpr unsigned kInitialVideos = 16;
+    std::weak_ptr<std::atomic<bool>> video_request;
+    unsigned video_count = 0;
     for (;;) {
         struct Result { Job job; std::shared_ptr<const Props> props; };
         std::vector<Result> results;
@@ -140,9 +146,20 @@ void Run() {
                 })) continue;
                 ++s.busy;
             }
+            const bool video = job.kind == Kind::Video;
+            const bool first_video = video && job.cancelled != video_request.lock();
+            if (first_video) {
+                video_request = job.cancelled;
+                video_count = 0;
+            }
+            const bool bulk = !video || video_count++ >= kInitialVideos;
+            if (background != bulk && SetThreadPriority(thread,
+                    bulk ? THREAD_MODE_BACKGROUND_BEGIN : THREAD_MODE_BACKGROUND_END)) background = bulk;
             if (results.empty()) started = std::chrono::steady_clock::now();
             auto props = std::make_shared<Props>(ReadProps(job));
             results.push_back({std::move(job), std::move(props)});
+            // A slow second handler must not hold back the first usable row.
+            if (first_video) break;
         } while (results.size() < kPublishBatch &&
                  std::chrono::steady_clock::now() - started < kPublishInterval);
         {
