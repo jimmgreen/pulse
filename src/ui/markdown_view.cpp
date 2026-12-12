@@ -349,9 +349,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
             kernel_ = Unescape(f[1]);
             cells_ = ToU32(f[2]);
         } else if (f[0] == L"T" && f.size() >= 4) {
-            tables_.push_back(DecodeTable(f));
-            table = static_cast<int>(tables_.size()) - 1;
-            row = -1;
+            BeginTable(f, table, row);
         } else if (f[0] == L"R") {
             if (table >= 0) { ++row; col = 0; tables_[table].rows = row + 1; }
         } else if (f[0] == L"E") {
@@ -444,7 +442,7 @@ bool MarkdownView::ShowSection(int index, int block, bool at_end) {
     return true;
 }
 
-MarkdownView::Table MarkdownView::DecodeTable(const std::vector<std::wstring_view>& f) const {
+void MarkdownView::BeginTable(const std::vector<std::wstring_view>& f, int& table, int& row) {
     Table t;
     t.columns = static_cast<int>((std::min)(ToU32(f[1]), 64u));
     t.quote = static_cast<int>(ToU32(f[2]));
@@ -457,7 +455,18 @@ MarkdownView::Table MarkdownView::DecodeTable(const std::vector<std::wstring_vie
         }
         if (static_cast<int>(t.grid.size()) != t.columns) t.grid.clear();
     }
-    return t;
+    if (format_ == L"docx" && f.size() > 5 && f[5] == L"v" && !blocks_.empty() && blocks_.back().table >= 0) {
+        auto& previous = tables_[blocks_.back().table];
+        if (previous.columns == t.columns && previous.grid == t.grid && !previous.merge_roots.empty()) {
+            table = blocks_.back().table;
+            row = previous.rows - 1;
+            previous.h = 0;  // The old last row may now be part of a taller cell.
+            return;
+        }
+    }
+    tables_.push_back(std::move(t));
+    table = static_cast<int>(tables_.size()) - 1;
+    row = -1;
 }
 
 bool MarkdownView::AddTableCell(Block& b, int table, int row, int& col) {
@@ -479,6 +488,21 @@ bool MarkdownView::AddTableCell(Block& b, int table, int row, int& col) {
         }
     }
     t.merged |= b.span > 1;
+    if (format_ == L"docx" && b.vertical_merge == 1) {
+        if (t.merge_roots.empty()) t.merge_roots.assign(t.columns, -1);
+        t.merge_roots[b.col] = static_cast<int>(t.cells.size());
+    } else if (!t.merge_roots.empty()) {
+        auto& root = t.merge_roots[b.col];
+        if (b.vertical_merge == 2 && b.text.empty() && root >= 0) {
+            auto& start = blocks_[t.cells[root]];
+            if (start.span == b.span && start.row + start.row_span == b.row) {
+                ++start.row_span;
+                b.row_span = 0;
+                t.vertical = true;
+            }
+        }
+        if (b.row_span) root = -1;
+    }
     t.cells.push_back(static_cast<int>(blocks_.size()));
     return true;
 }
@@ -494,6 +518,7 @@ MarkdownView::Block MarkdownView::DecodeBlock(const std::vector<std::wstring_vie
     if (f.size() > 8) b.alignment = ToU32(f[8]);
     if (f.size() > 9) b.fill = DocumentRgb(f[9]);
     if (b.kind == L't' && f.size() > 10) b.span = static_cast<int>(std::clamp(ToU32(f[10]), 1u, 64u));
+    if (b.kind == L't' && f.size() > 11) b.vertical_merge = ToU32(f[11]);
     for (const auto run_text : Split(f[7], L';')) {
         if (run_text.empty()) continue;
         const auto parts = Split(run_text, L',');
@@ -666,9 +691,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
             // The host only knows the total after reading the final block.
             words_ = ToU32(f[2]);
         } else if (f[0] == L"T" && f.size() >= 4) {
-            tables_.push_back(DecodeTable(f));
-            table = static_cast<int>(tables_.size()) - 1;
-            row = -1;
+            BeginTable(f, table, row);
         } else if (f[0] == L"R") {
             if (table >= 0) { ++row; col = 0; tables_[table].rows = row + 1; }
         } else if (f[0] == L"E") {
@@ -985,14 +1008,14 @@ void MarkdownView::PrepareWordViewport(size_t target) {
     const float height = (std::max)(80.0f * scale_, view_.bottom - view_.top);
     const bool at_end = target == SIZE_MAX && scroll_ > 0 && scroll_ + height >= doc_height_ - 0.5f;
     const auto first = std::lower_bound(blocks_.begin(), blocks_.end(), scroll_,
-        [](const Block& b, float y) { return b.box_bottom < y; });
+        [this](const Block& b, float y) { return RowBottom(b) < y; });
     const size_t anchor = target != SIZE_MAX ? target : at_end ? blocks_.size() - 1 :
         (std::min)(static_cast<size_t>(first - blocks_.begin()), blocks_.size() - 1);
     const float offset = target == SIZE_MAX ? scroll_ - blocks_[anchor].box_top : 0;
     bool measured = false, height_changed = false;
     const auto measure = [&](Block& b) {
         if (b.table >= 0)
-            return b.col == 0 ? b.box_bottom - b.box_top : 0.f;
+            return b.col == 0 ? RowBottom(b) - b.box_top : 0.f;
         if (!b.layout && !b.image && (b.kind == L'p' || b.kind == L'h')) {
             b.layout = MakeLayout(factory_, b, b.w);
             DWRITE_TEXT_METRICS metrics{};
@@ -1013,7 +1036,7 @@ void MarkdownView::PrepareWordViewport(size_t target) {
     // The previous pass already knows the exact gaps between paragraphs.
     // Count those as well as text height, keeping the same prefetch distance.
     const auto gap = [&](size_t i) {
-        return (std::max)(0.f, blocks_[i].box_top - blocks_[i - 1].box_bottom);
+        return (std::max)(0.f, blocks_[i].box_top - RowBottom(blocks_[i - 1]));
     };
     while (start && above > 0) {
         above -= gap(start);
@@ -1050,7 +1073,11 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
     for (size_t i = 0; i < blocks_.size(); ++i) {
         Block& b = blocks_[i];
         const float x0 = b.indent * 26.0f * s + b.quote * 18.0f * s;
-        const float avail = (std::max)(40.0f * s, W - x0);
+        float avail = (std::max)(40.0f * s, W - x0);
+        if (format_ == L"docx" && b.kind == L'p' && b.quote && !b.image && !b.arg.empty()) {
+            const auto cx = ToU32(b.arg);
+            if (cx) avail = (std::min)(avail, (std::max)(40.f * s, cx / 9525.f * s));
+        }
         if (b.table >= 0) {
             Table& t = tables_[b.table];
             if (t.cells.empty() || t.cells[0] != static_cast<int>(i)) continue;
@@ -1073,6 +1100,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             std::vector<float> natural(t.columns, 24.0f * s);
             if (t.grid.empty()) for (int cell : t.cells) {
                 Block& c = blocks_[cell];
+                if (!c.row_span) continue;
                 c.layout = MakeLayout(factory, c, 1.0e5f, false);
                 DWRITE_TEXT_METRICS m{};
                 if (c.layout && SUCCEEDED(c.layout->GetMetrics(&m))) {
@@ -1152,6 +1180,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             t.row_h.assign(t.rows, 0.0f);
             for (int cell : t.cells) {
                 Block& c = blocks_[cell];
+                if (!c.row_span) continue;
                 const float cell_width = (std::max)(1.f, t.CellWidth(c) - padx * 2.0f);
                 // Reuse the styled measurement. At natural width, fractional
                 // rounding in a second wrap pass can strand a final letter
@@ -1167,25 +1196,42 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                     c.layout = MakeLayout(factory, c, cell_width);
                 }
                 DWRITE_TEXT_METRICS m{};
-                if (c.layout && SUCCEEDED(c.layout->GetMetrics(&m)))
-                    t.row_h[c.row] = (std::max)(t.row_h[c.row], m.height + pady * 2.0f);
+                c.h = 0;
+                if (c.layout && SUCCEEDED(c.layout->GetMetrics(&m))) {
+                    c.h = m.height + pady * 2.0f;
+                    if (c.row_span == 1) t.row_h[c.row] = (std::max)(t.row_h[c.row], c.h);
+                }
                 if (c.layout && !c.alignment) {
                     const DWRITE_TEXT_ALIGNMENT align = c.arg == L"c" ? DWRITE_TEXT_ALIGNMENT_CENTER
                         : c.arg == L"r" ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
                     c.layout->SetTextAlignment(align);
                 }
             }
+            for (auto& h : t.row_h) if (h <= 0) h = 28.f * s;
+            // The other cells determine normal row heights. Only distribute
+            // the missing height of a tall merged cell over the rows it spans.
+            if (t.vertical) for (int cell : t.cells) {
+                const auto& c = blocks_[cell];
+                if (c.row_span <= 1) continue;
+                float missing = c.h;
+                for (int j = 0; j < c.row_span; ++j) missing -= t.row_h[c.row + j];
+                if (missing > 0) {
+                    const float extra = missing / c.row_span;
+                    for (int j = 0; j < c.row_span; ++j) t.row_h[c.row + j] += extra;
+                }
+            }
             float ry = 0.0f;
-            for (int r = 0; r < t.rows; ++r) { t.row_y[r] = ry; if (t.row_h[r] <= 0) t.row_h[r] = 28.0f * s; ry += t.row_h[r]; }
+            for (int r = 0; r < t.rows; ++r) { t.row_y[r] = ry; ry += t.row_h[r]; }
             t.h = ry;
             for (int cell : t.cells) {
                 Block& c = blocks_[cell];
                 c.x = t.x + t.col_x[c.col] + padx;
                 c.y = t.y + t.row_y[c.row] + pady;
                 c.w = t.CellWidth(c) - padx * 2.0f;
-                c.h = t.row_h[c.row] - pady * 2.0f;
                 c.box_top = t.y + t.row_y[c.row];
-                c.box_bottom = c.box_top + t.row_h[c.row];
+                const int end = c.row + (std::max)(1, c.row_span);
+                c.box_bottom = t.y + (end == t.rows ? t.h : t.row_y[end]);
+                c.h = (c.row_span > 1 ? c.box_bottom - c.box_top : t.row_h[c.row]) - pady * 2.0f;
             }
             y += t.h + 16.0f * s;
             prev = &b;
@@ -1409,9 +1455,14 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
     auto first_visible = blocks_.begin(), last_visible = blocks_.end();
     if (WindowWordLayout()) {
         first_visible = std::lower_bound(blocks_.begin(), blocks_.end(), top_doc,
-            [](const Block& b, float y) { return b.box_bottom < y; });
+            [this](const Block& b, float y) { return RowBottom(b) < y; });
         last_visible = std::upper_bound(first_visible, blocks_.end(), bottom_doc,
             [](float y, const Block& b) { return y < b.box_top; });
+        // A preceding anchor may still paint text in a visible continuation.
+        if (first_visible != last_visible && first_visible->table >= 0) {
+            const auto& t = tables_[first_visible->table];
+            if (t.vertical && !t.cells.empty()) first_visible = blocks_.begin() + t.cells.front();
+        }
     }
     auto first_quote = first_visible;
     if (first_quote != last_visible && first_quote->table >= 0) {
@@ -1456,13 +1507,15 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         }
         for (int index : t.cells) {
             const auto& cell = blocks_[index];
-            if (cell.fill == UINT32_MAX || cell.box_bottom < top_doc || cell.box_top > bottom_doc) continue;
+            if (!cell.row_span || cell.fill == UINT32_MAX || cell.box_bottom < top_doc || cell.box_top > bottom_doc)
+                continue;
             const float x = tx + t.col_x[cell.col], y = ty + t.row_y[cell.row];
             brush_->SetColor(HexColor(cell.fill));
-            dc->FillRectangle(R(x, y, x + t.CellWidth(cell), y + t.row_h[cell.row]), brush_.Get());
+            dc->FillRectangle(R(x, y, x + t.CellWidth(cell), oy + cell.box_bottom), brush_.Get());
         }
         brush_->SetColor(line);
         for (int r = 0; r <= t.rows; ++r) {
+            if (t.vertical && r && r < t.rows) continue;
             const float yy = ty + (r < t.rows ? t.row_y[r] : t.h);
             dc->FillRectangle(R(tx, yy, tx + t.w, yy + 1.0f), brush_.Get());
         }
@@ -1471,19 +1524,23 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
             const float xx = tx + (c < t.columns ? t.col_x[c] : t.w);
             dc->FillRectangle(R(xx, ty, xx + 1.0f, ty + t.h), brush_.Get());
         }
-        if (t.merged) {
+        if (t.merged || t.vertical) {
             for (int index : t.cells) {
                 const auto& cell = blocks_[index];
-                if (!cell.col || cell.box_bottom < top_doc || cell.box_top > bottom_doc) continue;
+                if (!cell.row_span || cell.box_bottom < top_doc || cell.box_top > bottom_doc) continue;
                 const float xx = tx + t.col_x[cell.col];
-                dc->FillRectangle(R(xx, oy + cell.box_top, xx + 1.0f, oy + cell.box_bottom), brush_.Get());
+                const float yy = oy + cell.box_top;
+                if (t.merged && cell.col)
+                    dc->FillRectangle(R(xx, yy, xx + 1.0f, oy + cell.box_bottom), brush_.Get());
+                if (t.vertical && cell.row)
+                    dc->FillRectangle(R(xx, yy, xx + t.CellWidth(cell), yy + 1.0f), brush_.Get());
             }
         }
     }
 
     for (auto it = first_visible; it != last_visible; ++it) {
         Block& b = *it;
-        if (b.box_bottom < top_doc || b.box_top > bottom_doc) continue;
+        if (!b.row_span || b.box_bottom < top_doc || b.box_top > bottom_doc) continue;
         const float bx = origin_x_ + b.x, by = oy + b.y;
         // Notebook In [n]: / Out[n]: label, right-aligned in the gutter.
         if (NotebookMarker(b.marker) && b.marker.size() > 1 && label_ && (b.kind == L'c' || b.image)) {
@@ -1846,7 +1903,7 @@ int MarkdownView::BlockAt(float x, float doc_y) const {
     float best_distance = 1.0e9f;
     for (size_t i = 0; i < blocks_.size(); ++i) {
         const Block& b = blocks_[i];
-        if (b.table >= 0 && b.box_bottom <= b.box_top) continue;
+        if (!b.row_span || (b.table >= 0 && b.box_bottom <= b.box_top)) continue;
         const float top = b.table >= 0 ? b.box_top : b.y;
         const float bottom = b.table >= 0 ? b.box_bottom : b.y + b.h;
         float dy = doc_y < top ? top - doc_y : doc_y > bottom ? doc_y - bottom : 0.0f;

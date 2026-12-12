@@ -59,9 +59,12 @@ const DesignPart* LoadDesign(PptxSession& session, const std::wstring& part, boo
         return nullptr;
     }
     tree.part_w = part;
-    for (const auto& shape : tree.shapes)
-        if (!shape.placeholder.empty() && shape.box.Valid())
-            design.placeholders.emplace(shape.placeholder, shape.box);
+    auto remember = [&](const auto& shape) {
+        if (!shape.placeholder.empty() && (shape.box.Valid() || shape.explicit_geometry))
+            design.placeholders.try_emplace(shape.placeholder, static_cast<const SlideFrame&>(shape));
+    };
+    for (const auto& shape : tree.shapes) remember(shape);
+    for (const auto& picture : tree.pictures) remember(picture);
     design.rels = ReadPartRels(session.path, part);
     if (IsCurrentRequestCancelled()) {
         session.designs.erase(part);
@@ -178,19 +181,27 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources)
     const auto* layout = LoadDesign(session, LinkedPart(rels, slide.part_w, L"/slideLayout"), false);
     const auto* master = layout ? LoadDesign(session, layout->parent, true) : nullptr;
     if (master) resources.palette = LoadPalette(session, master->parent);
-    auto inherit_box = [&](auto& shape) {
-        if (shape.box.Valid() || shape.placeholder.empty()) return;
+    auto inherit_frame = [&](auto& shape) {
+        if (shape.placeholder.empty()) return;
         for (const auto* part : {layout, master}) {
             if (!part) continue;
             const auto it = part->placeholders.find(shape.placeholder);
-            if (it != part->placeholders.end()) {
-                shape.box = it->second;
-                break;
+            if (it == part->placeholders.end()) continue;
+            // A placeholder can supply only the transform or only the outline.
+            // An explicit rect on the slide also overrides a shaped template.
+            const auto& frame = it->second;
+            if (!shape.explicit_geometry && frame.explicit_geometry) {
+                shape.geometry = frame.geometry;
+                shape.paths = frame.paths;
+                shape.explicit_geometry = true;
             }
+            const bool allow_flat = shape.paths != nullptr;
+            if (!shape.box.Valid(allow_flat) && frame.box.Valid(allow_flat)) shape.box = frame.box;
+            if (shape.box.Valid(allow_flat) && shape.explicit_geometry) break;
         }
     };
-    for (auto& shape : slide.shapes) inherit_box(shape);
-    for (auto& picture : slide.pictures) inherit_box(picture);
+    for (auto& shape : slide.shapes) inherit_frame(shape);
+    for (auto& picture : slide.pictures) inherit_frame(picture);
     auto background = [&](const Slide& source, const SlideRels& links) {
         if (source.has_bg) {
             resources.paper = resources.palette.Resolve(source.bg_rgb);

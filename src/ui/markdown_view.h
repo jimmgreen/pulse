@@ -126,6 +126,8 @@ private:
         int quote = 0, indent = 0;
         uint32_t alignment = 0, fill = UINT32_MAX;
         int table = -1, row = -1, col = -1, span = 1;
+        int row_span = 1;  // Zero for a slot covered by an earlier row.
+        unsigned vertical_merge = 0;
         bool header = false;
         uint32_t plain_start = 0;
         // Image paragraph: resolved local path, or empty for a placeholder.
@@ -146,6 +148,8 @@ private:
         std::vector<int> cells;  // block indices, row-major
         int rows = 0;
         bool merged = false;
+        bool vertical = false;
+        std::vector<int> merge_roots;  // Column -> local index in cells.
         std::vector<float> grid;  // DOCX twips
         std::vector<float> col_x, col_w, row_y, row_h;
         float x = 0, y = 0, w = 0, h = 0;
@@ -155,8 +159,13 @@ private:
             return (end == columns ? w : col_x[end]) - col_x[b.col];
         }
     };
-    Table DecodeTable(const std::vector<std::wstring_view>& fields) const;
+    void BeginTable(const std::vector<std::wstring_view>& fields, int& table, int& row);
     bool AddTableCell(Block& b, int table, int row, int& col);
+    float RowBottom(const Block& b) const {
+        if (b.row_span <= 1) return b.box_bottom;
+        const auto& t = tables_[b.table];
+        return t.y + t.row_y[b.row + 1];
+    }
     struct Section {
         std::wstring name;
         size_t begin = 0, end = 0;

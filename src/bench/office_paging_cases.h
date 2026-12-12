@@ -103,6 +103,33 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
     Check(request(doc, first) && std::count(first.text.begin(), first.text.end(), L'j') == 220000 &&
           first.text.find(L"TailCell🔍") < first.text.find(L"NextCell") &&
           first.text.find(L"NextCell") != std::wstring::npos, "DOCX split table cell retains reading order");
+    const auto boxes = dir / L"choices.docx";
+    Write(boxes, word(R"(<w:p xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:v="urn:schemas-microsoft-com:vml" xmlns:future="urn:future"><w:r>
+        <mc:AlternateContent><mc:Choice Requires="future"><w:drawing/></mc:Choice>
+        <mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>)" + para("FallbackOnly") +
+        R"(</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>
+        <mc:AlternateContent><mc:Choice Requires="v"><w:pict><v:shape><v:textbox><w:txbxContent>)" +
+        para("PrimaryBox") + R"(</w:txbxContent></v:textbox></v:shape></w:pict></mc:Choice>
+        <mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>)" + para("IgnoredBox") +
+        "</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"));
+    Check(request(boxes, first) && first.text.find(L"FallbackOnly") < first.text.find(L"PrimaryBox") &&
+          first.text.find(L"PrimaryBox") != std::wstring::npos && first.text.find(L"IgnoredBox") == std::wstring::npos,
+          "DOCX falls back from unsupported drawing content and reads just one renderable branch");
+    const auto merge_doc = dir / L"merge.docx";
+    std::string merge_rows;
+    for (unsigned i = 0; i < 249; ++i)
+        merge_rows += "<w:tr><w:tc>" + para("Left") + "</w:tc><w:tc>" + para("Right") + "</w:tc></w:tr>";
+    Write(merge_doc, word("<w:tbl>" + merge_rows +
+        R"(<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>)" + para("MergeAnchor") +
+        "</w:tc><w:tc>" + para("Row250") + "</w:tc></w:tr>"
+        "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc>" + para("Row251") + "</w:tc></w:tr>"
+        "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr>" + para("KeepThisValue") + "</w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"));
+    Check(request(merge_doc, first) && first.text.find(L"MergeAnchor") != std::wstring::npos &&
+          first.text.find(L"\t1\t1\n") != std::wstring::npos && first.text.find(L"\t1\t2\n") != std::wstring::npos &&
+          first.text.find(L"\t\tv\n") != std::wstring::npos && first.text.find(L"Row251") != std::wstring::npos &&
+          first.text.find(L"KeepThisValue") != std::wstring::npos,
+          "DOCX vertical merge crosses the 250-row table batch without hiding a populated continuation");
     Write(doc, word("<w:p><w:r><w:t>BeforePage</w:t><w:br w:type=\"page\"/>"
         "<w:t>AfterPage</w:t></w:r></w:p>"
         "<w:p><w:pPr><w:pageBreakBefore w:val=\"0\"/></w:pPr><w:r><w:t>SamePage</w:t></w:r></w:p>"
@@ -476,13 +503,37 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           "XLSX text conditions preserve priority, case-insensitive duplicates and escaped literal quotes");
 
     const auto sales = dir / L"sales.xlsx";
-    const auto sales_chart = [](const std::string& range) {
-        return ZipEntries({
+    const auto sales_chart = [](const std::string& range, unsigned copies = 1) {
+        std::string anchors, relationships;
+        std::vector<std::pair<std::string, std::string>> charts;
+        for (unsigned i = 0; i < copies; ++i) {
+            const auto id = std::to_string(i + 1);
+            anchors += "<xdr:oneCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:row>" + std::to_string(i * 12) +
+                R"(</xdr:row></xdr:from><xdr:ext cx="4572000" cy="2286000"/><xdr:graphicFrame><a:graphic>
+                <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">
+                <c:chart r:id="plot)" + id + R"("/></a:graphicData></a:graphic></xdr:graphicFrame>
+                <xdr:clientData/></xdr:oneCellAnchor>)";
+            relationships += R"(<Relationship Id="plot)" + id + R"("
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+                Target="../charts/chart)" + id + R"(.xml"/>)";
+            charts.emplace_back("xl/charts/chart" + id + ".xml",
+                R"(<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+                <c:chart><c:plotArea><c:pieChart><c:ser><c:idx val="0"/><c:order val="0"/>
+                <c:val><c:numRef><c:f>)" + range + R"(</c:f></c:numRef></c:val></c:ser></c:pieChart>
+                </c:plotArea></c:chart></c:chartSpace>)");
+        }
+        charts.insert(charts.end(), {
             {"xl/workbook.xml", R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-                <sheets><sheet name="Sales" sheetId="1" r:id="s"/></sheets></workbook>)"},
+                <sheets><sheet name="Sales" sheetId="1" r:id="s"/>
+                <sheet name="West &amp; East" sheetId="2" state="hidden" r:id="h"/></sheets></workbook>)"},
             {"xl/_rels/workbook.xml.rels", R"(<Relationships><Relationship Id="s"
                 Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
-                Target="worksheets/sheet1.xml"/></Relationships>)"},
+                Target="worksheets/sheet1.xml"/><Relationship Id="h"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+                Target="worksheets/sheet2.xml"/></Relationships>)"},
+            {"xl/worksheets/sheet2.xml", R"(<worksheet><sheetData>
+                <row r="1200"><c r="B1200"><v>31</v></c></row><row r="1201"><c r="B1201"><v>77</v></c></row>
+                <row r="1202"><c r="B1202"><f>SUM(B1200:B1201)</f></c></row></sheetData></worksheet>)"},
             {"xl/worksheets/sheet1.xml", R"(<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
                 <sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="A2"><v>5</v></c></row></sheetData>
                 <drawing r:id="d"/></worksheet>)"},
@@ -493,23 +544,31 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
                 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
                 xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
                 xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-                <xdr:oneCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:row>0</xdr:row></xdr:from>
-                <xdr:ext cx="4572000" cy="2286000"/><xdr:graphicFrame><a:graphic>
-                <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">
-                <c:chart r:id="plot"/></a:graphicData></a:graphic></xdr:graphicFrame>
-                <xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>)"},
-            {"xl/drawings/_rels/drawing1.xml.rels", R"(<Relationships><Relationship Id="plot"
-                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
-                Target="../charts/chart1.xml"/></Relationships>)"},
-            {"xl/charts/chart1.xml", R"(<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
-                <c:chart><c:plotArea><c:pieChart><c:ser><c:idx val="0"/><c:order val="0"/>
-                <c:val><c:numRef><c:f>)" + range + R"(</c:f></c:numRef></c:val></c:ser></c:pieChart>
-                </c:plotArea></c:chart></c:chartSpace>)"}});
+                )" + anchors + "</xdr:wsDr>"},
+            {"xl/drawings/_rels/drawing1.xml.rels", "<Relationships>" + relationships + "</Relationships>"}});
+        return ZipEntries(charts);
     };
     Write(sales, sales_chart("'Sales'!$A$1:$A$2"));
     Check(request(sales, first) && first.text.find(L"G\tpic\t2\t0\t") != std::wstring::npos &&
           request(sales, next) && next.text == first.text,
           "XLSX chart without cached points reads the local range and preserves its anchor on reopen");
+    const auto cross_chart = dir / L"hidden-source.xlsx";
+    Write(cross_chart, sales_chart("'West &amp; East'!$B$1200:$B$1201", 11));
+    bool ordered_charts = request(cross_chart, first);
+    size_t chart_pos = 0;
+    for (unsigned i = 0; ordered_charts && i < 11; ++i) {
+        const auto anchor_pos = first.text.find(L"\nG\tpic\t", chart_pos);
+        ordered_charts = anchor_pos != std::wstring::npos &&
+            first.text.find(L"\nG\tpic\t2\t" + std::to_wstring(i * 12) + L"\t", chart_pos) == anchor_pos;
+        if (ordered_charts) chart_pos = anchor_pos + 1;
+    }
+    Check(ordered_charts && first.text.find(L"\nG\tpic\t", chart_pos) == std::wstring::npos &&
+          first.text.find(L"R\t77\n") == std::wstring::npos && request(cross_chart, next) && next.text == first.text,
+          "XLSX 11 charts keep their order across batches and read a hidden range without replacing active rows");
+    const auto formula_chart = dir / L"missing-value.xlsx";
+    Write(formula_chart, sales_chart("'West &amp; East'!$B$1201:$B$1202"));
+    Check(request(formula_chart, first) && first.text.find(L"G\tpic\t") == std::wstring::npos,
+          "XLSX chart does not invent missing formula results on another sheet");
     const auto external = dir / L"external.xlsx";
     Write(external, sales_chart("'[other.xlsx]Sales'!$A$1:$A$2"));
     Check(request(external, first) && first.text.find(L"G\tpic\t") == std::wstring::npos &&
@@ -587,6 +646,17 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           request(turned, last) && last.text.find(next.text.substr(next.text.find_last_of(L'\\') + 1)) != std::wstring::npos,
           "PPTX switching between files restores only the matching deck's sharp canvas");
 
+    const auto freeform = dir / L"freeform.pptx";
+    Write(freeform, background(R"(<p:spTree><p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/>
+        <a:ext cx="12192000" cy="6858000"/></a:xfrm><a:custGeom><a:pathLst>
+        <a:path w="100" h="100" stroke="0"><a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+        <a:lnTo><a:pt x="100" y="0"/></a:lnTo><a:quadBezTo><a:pt x="100" y="100"/>
+        <a:pt x="0" y="100"/></a:quadBezTo><a:close/></a:path></a:pathLst></a:custGeom>
+        <a:solidFill><a:srgbClr val="008769"/></a:solidFill></p:spPr></p:sp></p:spTree>)"));
+    Check(request(freeform, first) && request(freeform, next, pulse::preview::SlideCanvasToken(0, 2048), true) &&
+          request(next.text, last) && last.response.width == 2048 && last.response.height == 1152 &&
+          last.pixels.size() == 4 * 2048 * 1152 && pixel(1280, 690, 0x008769) && !pixel(1900, 1050, 0x008769),
+          "PPTX quadratic freeform paints beyond the diagonal and leaves the outer corner unfilled");
     const auto ring = dir / L"ring.pptx";
     Write(ring, ZipEntries({
         {"_rels/.rels", R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">

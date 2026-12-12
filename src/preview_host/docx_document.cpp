@@ -739,10 +739,11 @@ struct Line {
     int alignment = 0;
     uint32_t background = kDocNoColor;
 };
+struct Callout : Line { std::wstring width_emu; };
 struct ParagraphPart {
     std::vector<Piece> pieces;
     std::vector<Picture> pictures;
-    std::vector<Line> callouts;  // paragraphs inside embedded text boxes (w:txbxContent)
+    std::vector<Callout> callouts;
 };
 struct Para : ParagraphPart {
     Style style;
@@ -764,6 +765,7 @@ struct FragmentCursor { size_t piece = 0, offset = 0; };
 struct Cell : Line {
     FragmentCursor cursor;
     size_t span = 1;
+    unsigned vertical_merge = 0;
 };
 
 size_t CountRunWords(std::wstring_view text, bool& in_word);
@@ -787,7 +789,47 @@ public:
     std::wstring Attr(std::wstring_view key) const { return xml_.Attr(key); }
     std::wstring QAttr(std::wstring_view key) const { return xml_.QAttr(key); }
 
+    // Select the first AlternateContent branch we can actually render. An
+    // unsupported drawing can still have a useful VML fallback. Nested choices
+    // share the output counter, so a successful inner choice also commits its parent.
+    void SelectAlternative(std::wstring_view text = {}) {
+        if (!alternatives_.empty() && (text.empty() || text.find_first_not_of(L" \t\r\n") != text.npos)) ++output_;
+    }
+
     XmlPull::Kind Next() {
+        for (;;) {
+            const auto kind = NextRaw();
+            if (kind == XmlPull::Open && name() == L"AlternateContent" && !self_closing()) {
+                alternatives_.push_back({depth_, output_});
+                continue;
+            }
+            if (alternatives_.empty()) return kind;
+            const auto& group = alternatives_.back();
+            if (kind == XmlPull::Close && depth_ < group.depth) {
+                alternatives_.pop_back();
+                continue;
+            }
+            if (kind == XmlPull::Open && depth_ == group.depth + (self_closing() ? 0u : 1u) &&
+                (name() == L"Choice" || name() == L"Fallback")) {
+                if (group.output != output_) SkipElement();
+                continue;
+            }
+            return kind;
+        }
+    }
+
+    void SkipElement() {
+        if (self_closing()) return;
+        const size_t level = depth_;
+        while (NextRaw() != XmlPull::Eof && depth_ >= level) {}
+    }
+
+private:
+    struct Alternative { size_t depth, output; };
+    std::vector<Alternative> alternatives_;
+    size_t output_ = 0;
+
+    XmlPull::Kind NextRaw() {
         while (!failed_) {
             if (IsCurrentRequestCancelled()) { failed_ = true; break; }
             const auto kind = xml_.Next();
@@ -799,17 +841,6 @@ public:
         return XmlPull::Eof;
     }
 
-    void SkipElement() {
-        if (self_closing()) return;
-        const auto target = name();
-        int depth = 1;
-        for (XmlPull::Kind k; (k = Next()) != XmlPull::Eof;) {
-            if (k == XmlPull::Open && !self_closing() && name() == target) ++depth;
-            else if (k == XmlPull::Close && name() == target && --depth == 0) break;
-        }
-    }
-
-private:
     bool ReadMore() {
         constexpr size_t kReadBytes = 32u * 1024;
         const size_t start = bytes_.size();
@@ -1139,6 +1170,7 @@ private:
 
     void AddText(Para& p, std::wstring_view text, const RunFormat& run) {
         if (text.empty()) return;
+        x_.SelectAlternative(text);
         const unsigned flags = run.flags | (link_.empty() ? 0u : kDocLink);
         const unsigned mask = p.deferred_style ? run.mask : 0;
         if (!p.pieces.empty() && p.pieces.back().flags == flags && p.pieces.back().target == link_ &&
@@ -1170,7 +1202,10 @@ private:
         const size_t dot = it->second.target.find_last_of(L'.');
         const std::wstring ext = dot == std::wstring::npos ? L".png" : it->second.target.substr(dot);
         const auto file = (owner_ ? owner_->images_ : images_).Store(bytes, ext);
-        if (!file.empty()) p.pictures.push_back({file, alt, width_emu});
+        if (!file.empty()) {
+            x_.SelectAlternative();
+            p.pictures.push_back({file, alt, width_emu});
+        }
     }
 
     void AddNote(Para& p, std::wstring_view reference) {
@@ -1218,7 +1253,9 @@ private:
                     run.Apply(style.run);
                 }
                 run.Apply(direct);
-            } else if (owner_ && (run.hidden || n == L"moveFrom" || n == L"del")) {
+            } else if ((run.hidden && (owner_ || text_box_depth_ || n == L"drawing" || n == L"pict")) ||
+                       n == L"moveFrom" || n == L"del") {
+                if (run.hidden) x_.SelectAlternative();
                 x_.SkipElement();
             } else if (n == L"t") {
                 if (x_.self_closing()) continue;
@@ -1255,37 +1292,80 @@ private:
 
     // Text boxes inside shapes/drawings: capture their paragraphs as callout
     // quotes so callouts, cover boxes and diagrams do not silently disappear.
-    void ParseTextBox(Para& owner) {
+    void ParseTextBox(Para& owner, uint32_t fill = kDocNoColor, const std::wstring& width = {}) {
         if (x_.self_closing()) return;
+        if (text_box_depth_ >= 16) { x_.SkipElement(); return; }
+        ++text_box_depth_;
+        const auto level = x_.depth();
+        auto outer_link = std::exchange(link_, {});
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
-            if (k == XmlPull::Close && n == L"txbxContent") return;
+            if (k == XmlPull::Close && x_.depth() < level) break;
             if (k != XmlPull::Open) continue;
             if (n == L"p") {
                 Para inner;
                 ParseParagraph(inner);
-                if (inner.size()) owner.callouts.push_back({std::move(inner.pieces), inner.style.alignment,
-                                                            inner.style.background});
+                const auto background = inner.style.background == kDocNoColor ? fill : inner.style.background;
+                if (inner.size()) owner.callouts.push_back({{std::move(inner.pieces), inner.style.alignment,
+                                                             background}, width});
                 for (auto& pic : inner.pictures) owner.pictures.push_back(std::move(pic));
                 for (auto& sub : inner.callouts) owner.callouts.push_back(std::move(sub));
             } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom") {
                 x_.SkipElement();
             }
         }
+        link_ = std::move(outer_link);
+        --text_box_depth_;
     }
 
     // Pictures (a:blip / v:imagedata) and embedded shape text boxes (w:txbxContent).
     void ParseDrawing(Para& p, const std::wstring& element) {
         if (x_.self_closing()) return;
         std::wstring alt, width;
+        bool hidden = false;
+        uint32_t fill = kDocNoColor;
+        size_t shape = 0, solid = 0;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
-            if (k == XmlPull::Close && n == element) return;
+            if (k == XmlPull::Close) {
+                if (n == element) return;
+                if (x_.depth() < shape) shape = 0;
+                if (x_.depth() < solid) solid = 0;
+            }
             if (k != XmlPull::Open) continue;
-            if (n == L"Fallback" || n == L"del" || n == L"moveFrom") x_.SkipElement();
-            else if (n == L"txbxContent") ParseTextBox(p);
-            else if (n == L"docPr") alt = x_.Attr(L"descr");
-            else if (n == L"extent") {
+            if (hidden || n == L"Fallback" || n == L"del" || n == L"moveFrom") x_.SkipElement();
+            else if (n == L"txbxContent" || n == L"txBody") ParseTextBox(p, fill, width);
+            else if (n == L"docPr") {
+                alt = x_.Attr(L"descr");
+                const auto value = x_.Attr(L"hidden");
+                hidden = value == L"1" || value == L"true" || value == L"on";
+                if (hidden) x_.SelectAlternative();
+            } else if (n == L"spPr") {
+                shape = x_.self_closing() ? 0 : x_.depth();
+                fill = kDocNoColor;
+            } else if (n == L"solidFill" && shape && x_.depth() == shape + 1 && !x_.self_closing()) {
+                solid = x_.depth();  // Exclude nested line/outline fills.
+            } else if (n == L"srgbClr" && solid) {
+                fill = WordRgb(x_.Attr(L"val"));
+            } else if (n == L"shape") {
+                auto style = Lower(x_.Attr(L"style"));
+                std::erase(style, L' ');
+                if (style.find(L"visibility:hidden") != std::wstring::npos || style.find(L"display:none") != std::wstring::npos) {
+                    x_.SelectAlternative();
+                    x_.SkipElement();
+                    continue;
+                }
+                const auto color = x_.Attr(L"fillcolor");
+                const auto filled = Lower(x_.Attr(L"filled"));
+                fill = color.starts_with(L'#') && filled != L"f" && filled != L"false" && filled != L"0"
+                     ? WordRgb(std::wstring_view(color).substr(1, 6)) : kDocNoColor;
+            } else if (n == L"textpath") {
+                const auto label = x_.Attr(L"string");
+                if (!label.empty()) {
+                    x_.SelectAlternative();
+                    p.callouts.emplace_back().pieces.push_back({label, 0, {}, {}, {}});
+                }
+            } else if (n == L"extent") {
                 const auto cx = x_.Attr(L"cx");
                 if (cx.size() <= 14 && cx.find_first_not_of(L"0123456789") == std::wstring::npos &&
                     cx.find_first_not_of(L'0') != std::wstring::npos) width = cx;
@@ -1332,7 +1412,7 @@ private:
                 if (!x_.self_closing()) ParseRun(p);
             } else if (n == L"oMath" || n == L"oMathPara") {
                 ParseMath(p);
-            } else if (n == L"txbxContent") {
+            } else if (n == L"txbxContent" || n == L"txBody") {
                 ParseTextBox(p);
             } else if (n == L"hyperlink") {
                 const std::wstring id = x_.QAttr(L"r:id").empty() ? x_.Attr(L"id") : x_.QAttr(L"r:id");
@@ -1450,7 +1530,7 @@ private:
             for (auto& callout : part.callouts) {
                 Count(callout.pieces);
                 leaves_.push_back({std::move(callout.pieces), 0, (std::max)(1, quote), indent, {},
-                                   callout.alignment, callout.background, {}});
+                                   callout.alignment, callout.background, std::move(callout.width_emu)});
             }
         };
         if (p.pageable && style.page_before.value_or(false)) QueuePageBreak();
@@ -1584,7 +1664,6 @@ private:
         std::vector<Cell>* row = nullptr;
         Cell* cell = nullptr;
         int span = 1;
-        bool continued = false;
         if (table_rows_seen_) row = &rows.emplace_back();  // Opening tr consumed by the previous batch.
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
@@ -1593,7 +1672,9 @@ private:
                     if (nested == 0) break;
                     --nested;
                 } else if (nested == 0 && n == L"tc" && row && cell) {
-                    if (continued) cell->pieces.clear();
+                    // Never discard text from a malformed continuation. It
+                    // remains an independent cell rather than a hidden slot.
+                    if (cell->vertical_merge == 2 && !cell->pieces.empty()) cell->vertical_merge = 0;
                     const auto background = cell->background;
                     const auto extra = (std::min)(static_cast<size_t>(span - 1), kMaxColumns - row->size());
                     cell->span = 1 + extra;
@@ -1645,13 +1726,14 @@ private:
                 cell = &row->back();
                 if (table_rules_.regions.empty()) cell->background = table_style_.cell_background;
                 span = 1;
-                continued = false;
             } else if (nested == 0 && n == L"gridSpan") {
                 span = (std::clamp)(ToInt(x_.Attr(L"val"), 1), 1, 64);
                 if (span > 1) preserve_grid_ = true;
-            } else if (nested == 0 && n == L"vMerge") {
+            } else if (nested == 0 && cell && n == L"vMerge") {
                 const std::wstring v = x_.Attr(L"val");
-                continued = v.empty() || v == L"continue";
+                if (v == L"restart") cell->vertical_merge = 1;
+                else if (v.empty() || v == L"continue") cell->vertical_merge = 2;
+                preserve_grid_ = true;
             } else if (n == L"p") {
                 Para p;
                 ParseParagraph(p, &table_style_);
@@ -1702,9 +1784,12 @@ private:
         constexpr size_t kRowReserve = 64 * kMaxColumns + 32;
         // Exporters seed auto-fit tables with equal placeholder grid widths.
         // Leave those columns to the reader's content-based measurement.
+        const bool continue_merge = (next_row_ || table_rows_seen_ > rows_.size()) && next_row_ < rows_.size() &&
+            std::any_of(rows_[next_row_].begin(), rows_[next_row_].end(),
+                        [](const Cell& cell) { return cell.vertical_merge == 2; });
         if (preserve_grid_ || std::any_of(table_grid_.begin(), table_grid_.end(),
                 [this](int width) { return width != table_grid_.front(); }))
-            out.TableBegin(table_columns_, 0, 0, table_grid_);
+            out.TableBegin(table_columns_, 0, 0, table_grid_, continue_merge);
         else
             out.TableBegin(table_columns_);
         while (next_row_ < rows_.size() && out.str().size() < kDocxPayloadChars / 2) {
@@ -1715,7 +1800,8 @@ private:
             for (size_t c = 0; c < table_columns_; ++c) {
                 auto* current = c < row.size() ? &row[c] : nullptr;
                 out.Begin(L't', L"", 0, 0, table_header_ && !next_row_ ? L"h" : L"", current ? current->alignment : 0,
-                          current ? current->background : table_style_.cell_background, current ? current->span : 1);
+                          current ? current->background : table_style_.cell_background, current ? current->span : 1,
+                          current ? current->vertical_merge : 0);
                 if (complete && current) {
                     const size_t used = out.str().size() + kRowReserve;
                     if (used < kDocxPayloadChars)
@@ -1766,6 +1852,7 @@ private:
     std::map<int, std::vector<int>> counters_;
     PreviewImageCache images_;
     std::wstring link_;
+    unsigned text_box_depth_ = 0;
     bool in_text_ = false;
     size_t words_ = 0;
 };

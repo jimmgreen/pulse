@@ -11,8 +11,10 @@
 //                             table of contents entry: section index and the
 //                             block (within that section) it points at
 //   B optional suffix: \t alignment (0 default, 1 center, 2 right, 3 justify,
-//                        4 left) \t background (RRGGBB) [\t column span]
+//                        4 left) \t background (RRGGBB) [\t column span
+//                        [\t vertical merge: 1 restart, 2 continue]]
 //   DOCX tables: T may append \t comma-separated column widths in twips.
+//   A final \t v continues a vertical merge from the preceding table batch.
 //   A spanning B t cell is followed by span - 1 empty physical cells.
 //   Runs: start,length,flags[,target[,color,highlight,half_points,font]].
 //   Colors are RRGGBB or empty. Font uses target escaping. Preserve empty
@@ -62,7 +64,8 @@ public:
     // Leaf block: Begin, any number of Text runs, End. End drops blocks with
     // no text unless keep_empty (table cells).
     void Begin(wchar_t kind, std::wstring arg = {}, int quote = 0, int indent = 0,
-               std::wstring marker = {}, int alignment = 0, uint32_t background = kDocNoColor, size_t span = 1);
+               std::wstring marker = {}, int alignment = 0, uint32_t background = kDocNoColor,
+               size_t span = 1, unsigned vertical_merge = 0);
     void Text(std::wstring_view text, unsigned flags = 0, const std::wstring& target = {},
               const DocTextStyle& style = {});
     bool open() const noexcept { return open_; }
@@ -72,7 +75,8 @@ public:
     void Image(const std::wstring& path, const std::wstring& alt, int quote = 0, int indent = 0);
     void Rule();
     // Tables: every row must get exactly `columns` cells (Begin('t') ... End(true)).
-    void TableBegin(size_t columns, int quote = 0, int indent = 0, const std::vector<int>& grid = {});
+    void TableBegin(size_t columns, int quote = 0, int indent = 0, const std::vector<int>& grid = {},
+                    bool continue_merge = false);
     void TableRow();
     void TableEnd();
 
@@ -89,6 +93,7 @@ private:
     int quote_ = 0, indent_ = 0, alignment_ = 0;
     uint32_t background_ = kDocNoColor;
     size_t span_ = 1;
+    unsigned vertical_merge_ = 0;
     std::vector<Run> runs_;
 };
 

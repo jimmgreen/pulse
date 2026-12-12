@@ -7,6 +7,7 @@
 #include "doc_payload.h"
 #include "presentation_chart.h"
 #include "presentation_geometry.h"
+#include "presentation_paths.h"
 #include "request_cancel.h"
 #include "preview_file_stamp.h"
 #include "zip_entry.h"
@@ -29,6 +30,7 @@
 #if PULSE_HAS_RUST_ARCHIVE
 #include "slide_png.h"
 #endif
+#include "xlsx_chart_workers.h"
 
 namespace pulse::preview {
 namespace {
@@ -41,16 +43,28 @@ using Microsoft::WRL::ComPtr;
 
 IDWriteFactory* SlideDWrite() { return codec_utils::SharedDWriteFactory<IDWriteFactory>(); }
 
-ID2D1Factory* SlideD2D() { return codec_utils::SharedD2D1Factory(); }
+ID2D1Factory* SlideD2D() {
+    // Worksheet charts can render concurrently. Keep each software target
+    // and all geometry created for it on the same single-threaded factory.
+    static const auto create = codec_utils::ResolveSystemDll<codec_utils::D2D1CreateFactoryFn>(
+        L"d2d1.dll", "D2D1CreateFactory");
+    static thread_local ComPtr<ID2D1Factory> factory = [] {
+        ComPtr<ID2D1Factory> local;
+        if (create) create(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr,
+                           reinterpret_cast<void**>(local.GetAddressOf()));
+        return local;
+    }();
+    return factory.Get();
+}
 
 struct SlideBox {
     double x = -1.0, y = 0.0, w = 0.0, h = 0.0;
     double degrees = 0;
     bool flip_h = false, flip_v = false;
     D2D1::Matrix3x2F transform = D2D1::Matrix3x2F::Identity();
-    bool Valid() const noexcept {
-        return std::abs(x) < 1000 && std::abs(y) < 1000 && w > 0.001 && h > 0.001 &&
-               w < 1000 && h < 1000 && x + w > 0;
+    bool Valid(bool allow_flat = false) const noexcept {
+        const bool extent = allow_flat ? w >= 0 && h >= 0 && (w > 0 || h > 0) : w > 0.001 && h > 0.001;
+        return extent && std::abs(x) < 1000 && std::abs(y) < 1000 && w < 1000 && h < 1000 && x + w > 0;
     }
 
     // Coordinates are normalized per axis. Rotate in physical slide space
@@ -136,11 +150,16 @@ struct SlideTextFrame {
 using SlideGeometry = presentation_geometry::Shape;
 using SlideGradient = presentation_geometry::Gradient;
 
-struct SlideShape : SlideTextFrame {
-    SlidePhKind kind = SlidePhKind::None;
-    std::wstring placeholder;
+struct SlideFrame {
     SlideBox box;
     SlideGeometry geometry = SlideGeometry::Rectangle;
+    presentation_paths::ShapePaths paths;
+    bool explicit_geometry = false;
+};
+
+struct SlideShape : SlideTextFrame, SlideFrame {
+    SlidePhKind kind = SlidePhKind::None;
+    std::wstring placeholder;
     SlideGradient gradient;
     float opacity = 1.0f;
     bool has_line = false;
@@ -149,10 +168,8 @@ struct SlideShape : SlideTextFrame {
     uint8_t anchor = 0;
 };
 
-struct SlidePicture {
-    SlideBox box;
+struct SlidePicture : SlideFrame {
     std::wstring rel_id, placeholder;
-    SlideGeometry geometry = SlideGeometry::Rectangle;
     double inset_l = 0.0, inset_t = 0.0, inset_r = 0.0, inset_b = 0.0;
     // DrawingML srcRect in fractions of the original image, before stretching.
     double left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
@@ -218,7 +235,7 @@ struct DesignPart {
     Slide content;
     SlideRels rels;
     std::wstring parent;
-    std::map<std::wstring, SlideBox> placeholders;
+    std::map<std::wstring, SlideFrame> placeholders;
 };
 struct SlidePalette {
     std::array<uint32_t, 12> colors{};
@@ -376,6 +393,7 @@ struct SlideResources {
     SlidePalette palette;
     uint32_t paper = 0xffffff;
     const SlideGradient* paper_gradient = nullptr;
+    presentation_paths::PageBudget path_budget;
     bool painted = false;
     void Place(const SlidePicture& pic, const SlideRels& rels, const std::wstring& dir);
     std::map<const SlidePicture*, size_t> placements;
@@ -632,25 +650,42 @@ bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_p
     auto draw_shape = [&](const SlideShape& shape) {
         const bool is_line = shape.geometry == SlideGeometry::Line;
         if (is_line && shape.box.x < 0) return;
-        const auto dst = bounds(shape.box.Valid() || is_line ? shape.box : DefaultPhBox(shape.kind));
+        const bool placed = shape.box.Valid(shape.paths != nullptr) || is_line;
+        const auto dst = bounds(placed ? shape.box : DefaultPhBox(shape.kind));
         const float width = dst.right - dst.left, height = dst.bottom - dst.top;
-        if (!is_line && (width <= 0 || height <= 0)) return;
-        auto outline = presentation_geometry::Outline(SlideD2D(), shape.geometry, dst);
-        if (!outline && shape.geometry != SlideGeometry::Rectangle && !is_line) missing_content = true;
+        if (!is_line && !shape.paths && (width <= 0 || height <= 0)) return;
+        ComPtr<ID2D1Brush> fill;
         if (shape.has_fill && !is_line) {
-            auto fill = shape.gradient.Brush(rt.Get(), dst, resolve);
+            fill = shape.gradient.Brush(rt.Get(), dst, resolve);
             if (!fill) {
                 if (!shape.gradient.stops.empty()) missing_content = true;
                 fill = make_brush(palette.Resolve(shape.fill_rgb), shape.opacity);
             }
+        }
+        ComPtr<ID2D1SolidColorBrush> line;
+        if (shape.has_line) line = make_brush(palette.Resolve(shape.line_rgb));
+        const float stroke = (std::max)(0.5f, static_cast<float>(shape.line_pt) * scale);
+        if (shape.paths && (!placed || shape.paths->empty())) {
+            missing_content = true;
+        } else if (shape.paths) {
+            // A path may provide only the fill or only the stroke. Paint them
+            // in document order so later paths can overlap earlier strokes.
+            for (const auto& part : *shape.paths) {
+                if (IsCurrentRequestCancelled()) return;
+                if (!(part.fill && fill) && !(part.stroke && line)) continue;
+                auto outline = part.Outline(SlideD2D(), dst, resources.path_budget);
+                if (!outline) { missing_content = true; continue; }
+                if (part.fill && fill) rt->FillGeometry(outline.Get(), fill.Get());
+                if (part.stroke && line) rt->DrawGeometry(outline.Get(), line.Get(), stroke);
+            }
+        } else {
+            auto outline = presentation_geometry::Outline(SlideD2D(), shape.geometry, dst);
+            if (!outline && shape.geometry != SlideGeometry::Rectangle && !is_line) missing_content = true;
             if (fill) {
                 if (outline) rt->FillGeometry(outline.Get(), fill.Get());
                 else rt->FillRectangle(dst, fill.Get());
             }
-        }
-        if (shape.has_line) {
-            if (auto line = make_brush(palette.Resolve(shape.line_rgb))) {
-                const float stroke = (std::max)(0.5f, static_cast<float>(shape.line_pt) * scale);
+            if (line) {
                 if (outline) rt->DrawGeometry(outline.Get(), line.Get(), stroke);
                 else if (is_line)
                     rt->DrawLine(D2D1::Point2F(dst.left, dst.top), D2D1::Point2F(dst.right, dst.bottom),
@@ -809,7 +844,10 @@ bool RenderWorksheetChart(const std::vector<unsigned char>& bytes, unsigned w, u
 
 // Table-only readers do not link the Direct2D presentation renderer.
 struct RegisterWorksheetCharts {
-    RegisterWorksheetCharts() { xlsx::g_chart_renderer = RenderWorksheetChart; }
+    RegisterWorksheetCharts() {
+        xlsx::g_chart_renderer = RenderWorksheetChart;
+        xlsx::g_chart_render_batch = xlsx::RenderChartBatch;
+    }
 } g_register_worksheet_charts;
 
 bool Rels(const std::vector<uint8_t>& bytes, std::map<std::wstring, Rel>& rels) {
@@ -845,14 +883,15 @@ ComPtr<ID2D1Bitmap> DecodeSlidePicture(IWICImagingFactory* wic, ID2D1RenderTarge
     return bitmap;
 }
 
-bool DrawSlidePicture(ID2D1RenderTarget* rt, ID2D1Bitmap* bitmap, const SlidePicture& pic, float w, float h) {
+bool DrawSlidePicture(ID2D1RenderTarget* rt, ID2D1Bitmap* bitmap, const SlidePicture& pic, float w, float h,
+                      presentation_paths::PageBudget& path_budget) {
     if (!pic.box.Valid()) return false;
     const auto frame = D2D1::RectF(
         static_cast<float>(pic.box.x) * w, static_cast<float>(pic.box.y) * h,
         static_cast<float>(pic.box.x + pic.box.w) * w, static_cast<float>(pic.box.y + pic.box.h) * h);
     D2D1_RECT_F dst = frame;
     const bool insets = pic.inset_l != 0 || pic.inset_t != 0 || pic.inset_r != 0 || pic.inset_b != 0;
-    if (!insets && pic.geometry == SlideGeometry::Rectangle &&
+    if (!insets && !pic.paths && pic.geometry == SlideGeometry::Rectangle &&
         pic.left == 0 && pic.top == 0 && pic.right == 0 && pic.bottom == 0) {
         rt->DrawBitmap(bitmap, dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         return true;
@@ -894,8 +933,9 @@ bool DrawSlidePicture(ID2D1RenderTarget* rt, ID2D1Bitmap* bitmap, const SlidePic
     }
     ComPtr<ID2D1Layer> layer;
     ComPtr<ID2D1Geometry> mask;
-    if (pic.geometry != SlideGeometry::Rectangle) {
-        mask = presentation_geometry::Outline(SlideD2D(), pic.geometry, frame);
+    if (pic.paths || pic.geometry != SlideGeometry::Rectangle) {
+        mask = pic.paths ? presentation_paths::Mask(SlideD2D(), *pic.paths, frame, path_budget)
+                         : presentation_geometry::Outline(SlideD2D(), pic.geometry, frame);
         if (!mask || FAILED(rt->CreateLayer(nullptr, &layer))) return false;
         rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), mask.Get()), layer.Get());
     }
@@ -955,7 +995,7 @@ bool SlideResources::Draw(const std::wstring& path, const SlidePicture& pic, IWI
             source.bitmap = bitmap;
         }
     }
-    return DrawSlidePicture(rt, bitmap.Get(), pic, w, h);
+    return DrawSlidePicture(rt, bitmap.Get(), pic, w, h, path_budget);
 }
 
 std::wstring PlaceholderId(IXmlReader* r) {
@@ -1005,8 +1045,17 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
     SlideCell cur_cell;
     bool in_tc = false;
     bool has_unrendered_artwork = false;
+    presentation_paths::Reader paths(style_bytes, kTotalLimit, has_unrendered_artwork);
+    double local_w = 0, local_h = 0;
     if (!Xml(slide_bytes,
              [&](IXmlReader* r, XmlNodeType t, std::wstring_view n) {
+                 if (paths.Active()) {
+                     if (t == XmlNodeType_Element) {
+                         paths.Start(n, [r](const wchar_t* key) { return Attr(r, key); });
+                         if (r->IsEmptyElement()) paths.End();
+                     } else if (t == XmlNodeType_EndElement) paths.End();
+                     return;
+                 }
                  if (t == XmlNodeType_Element) {
                      const bool empty = r->IsEmptyElement() != FALSE;
                      if (stack.empty() && n == root_name) {
@@ -1023,8 +1072,10 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                          const bool parent_hidden = !groups.empty() && groups.back().hidden;
                          groups.emplace_back().hidden = parent_hidden;
                      }
-                     if (n == L"sp" || n == L"cxnSp" || n == L"pic" || n == L"graphicFrame")
+                     if (n == L"sp" || n == L"cxnSp" || n == L"pic" || n == L"graphicFrame") {
                          hidden = !groups.empty() && groups.back().hidden;
+                         local_w = local_h = 0;
+                     }
                      if (n == L"cNvPr" && XmlTrue(Attr(r, L"hidden"))) {
                          if (in_sp || in_pic || in_gframe) hidden = true;
                          else if (!groups.empty()) groups.back().hidden = true;
@@ -1046,9 +1097,18 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                          has_unrendered_artwork = true;
                      } else if (n == L"spPr" && (in_sp || in_pic)) {
                          in_sp_pr = !empty;
-                     } else if (n == L"prstGeom" && in_sp_pr) {
-                         auto& geometry = in_pic ? cur_pic.geometry : cur_shape.geometry;
-                         geometry = presentation_geometry::Preset(Attr(r, L"prst"), geometry);
+                     } else if ((n == L"prstGeom" || n == L"custGeom") && in_sp_pr &&
+                                !stack.empty() && stack.back() == Parent::ShapeProperties) {
+                         auto& frame = in_pic ? static_cast<SlideFrame&>(cur_pic) : static_cast<SlideFrame&>(cur_shape);
+                         frame.explicit_geometry = true;
+                         if (n == L"custGeom") {
+                             frame.geometry = SlideGeometry::Rectangle;
+                             frame.paths = paths.Begin(local_w, local_h);
+                             if (empty) paths.End();
+                             return;
+                         }
+                         frame.paths.reset();
+                         frame.geometry = presentation_geometry::Preset(Attr(r, L"prst"), frame.geometry);
                      } else if (n == L"noFill" && in_sp && in_sp_pr) {
                          if (in_line) no_line = true;
                          else if (!stack.empty() && stack.back() == Parent::ShapeProperties) no_fill = true;
@@ -1287,6 +1347,8 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                      if (n == L"xfrm") {
                          auto* box = in_sp ? &cur_shape.box : in_pic ? &cur_pic.box : in_gframe ? &gframe_box : nullptr;
                          if (box) {
+                             local_w = box->w * slide_w_emu;
+                             local_h = box->h * slide_h_emu;
                              box->Orient(slide_w_emu / slide_h_emu);
                              for (auto group = groups.rbegin(); group != groups.rend(); ++group) group->Apply(*box);
                              if (!std::isfinite(box->x) || !std::isfinite(box->y) ||
@@ -1357,8 +1419,7 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                          // ordinary picture decoder, per-page budget and transform.
                          if (!hidden && !cur_pic.rel_id.empty()) {
                              if ((cur_shape.box.Valid() || !cur_shape.placeholder.empty()) && slide.pictures.size() < 64) {
-                                 cur_pic.geometry = cur_shape.geometry;
-                                 cur_pic.box = cur_shape.box;
+                                 static_cast<SlideFrame&>(cur_pic) = cur_shape;
                                  cur_pic.placeholder = cur_shape.placeholder;
                                  slide.layers.push_back({SlideLayer::Picture, slide.pictures.size()});
                                  slide.pictures.push_back(std::move(cur_pic));

@@ -1117,18 +1117,19 @@ struct XlsxXmlStream {
     std::string buf;
     bool eof = false, failed = false, cut = false;
 
-    XmlReader::Kind Next(XmlReader& x, ULONGLONG started, uint64_t& total) {
+    XmlReader::Kind Next(XmlReader& x, ULONGLONG started, uint64_t& total,
+                         size_t entry_limit = kMaxXlsxEntryBytes) {
         const size_t pos = x.position();
         for (;;) {
             const auto k = x.Next();
             if (eof || x.position() < buf.size()) return k;
-            if (buf.size() >= kMaxXlsxEntryBytes) {
+            if (buf.size() >= entry_limit) {
                 cut = true;
                 return XmlReader::Kind::End;
             }
             // Grow geometrically for a single unusually large token.
             const size_t old = buf.size();
-            const size_t want = (std::min)(kMaxXlsxEntryBytes - old,
+            const size_t want = (std::min)(entry_limit - old,
                                             (std::max)(size_t{65536}, old - pos));
             buf.resize(old + want);
             size_t got = 0;
@@ -1308,7 +1309,8 @@ struct XlsxRequestScope {
 
 bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULONGLONG started,
                     std::vector<Row>& rows, SheetExtras& extras, bool& has_more, bool& truncated,
-                    size_t payload_space = ipc::kPreviewMaxTableChars, std::wstring_view sheet_name = {}) {
+                    size_t payload_space = ipc::kPreviewMaxTableChars,
+                    const std::vector<xlsx::SheetRef>& sheets = {}) {
     rows.clear();
     extras = {};
     has_more = false;
@@ -1646,9 +1648,38 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
     const size_t used = required(rows.size(), s.columns, content_chars) + extras.merges.size() * 32;
     size_t remaining = payload_space > used ? payload_space - used : 0;
     if (first_batch && remaining) {
+        xlsx::ChartCellIndex<XmlReader, XlsxXmlStream> chart_index;
+        const auto lookup = [&](const std::string& part, unsigned y, unsigned column, bool numeric, std::wstring& raw) {
+            return chart_index.Read(s.path, part, y, column, started, s.total_read, raw,
+                [&](std::string_view kind, unsigned xf, std::wstring& data) {
+                    if (numeric) return kind.empty() || kind == "n" || (kind == "e" && data == L"#N/A");
+                    if (kind == "s") {
+                        unsigned idx = 0;
+                        for (const auto c : data) {
+                            if (c < L'0' || c > L'9' || idx > 100000000u) return false;
+                            idx = idx * 10 + static_cast<unsigned>(c - L'0');
+                        }
+                        bool cut = false;
+                        const std::vector<XlsxTextRun>* runs = nullptr;
+                        if (!s.GetShared(idx, started, data, cut, runs)) {
+                            // A timed-out chart lookup must not poison later table pages.
+                            s.shared.reset();
+                            return false;
+                        }
+                        return !cut;
+                    }
+                    if (kind == "b") data = data == L"1" ? L"TRUE" : L"FALSE";
+                    else if (kind.empty() || kind == "n") {
+                        static const std::wstring general;
+                        const auto& fmt = xf < s.styles.format.size() ? s.styles.format[xf] : general;
+                        data = FormatNumber(data, fmt, s.date1904);
+                    }
+                    return true;
+                });
+        };
         xlsx::AppendDrawings<XmlReader>(s.path, s.sheet_part, drawing_id, has_more, s.styles.theme,
-                                        {sheet_name, rows, s.numbers.cells, kMaxColumns, {}},
-                                        remaining, s.total_read, started, kXlsxBudgetMs,
+                                        {sheets, s.sheet_index, rows, s.numbers.cells, kMaxColumns, {}},
+                                        lookup, remaining, s.total_read, started, kXlsxBudgetMs,
                                         AppendEscaped, extras.xlsx_overlay, extras.assets);
         remaining -= extras.xlsx_overlay.size();
     }
@@ -1842,7 +1873,8 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
             XmlReader x(package_rels);
             for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
                 if (k == XmlReader::Kind::Open && x.name() == "Relationship" &&
-                    RelationshipTypeIs(x.Attr("Type"), "officeDocument") && !x.Attr("Target").empty()) {
+                    RelationshipTypeIs(x.Attr("Type"), "officeDocument") &&
+                    InternalPartTarget(x.Attr("TargetMode"), x.Attr("Target"))) {
                     workbook_part = ResolvePartTarget("", x.Attr("Target"));
                     break;
                 }
@@ -1864,16 +1896,21 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
         XmlReader x(rels);
         for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
             if (IsCurrentRequestCancelled()) { g_xlsx_stream.Reset(); return false; }
-            if (k != XmlReader::Kind::Open || x.name() != "Relationship") continue;
+            if (k != XmlReader::Kind::Open || x.name() != "Relationship" ||
+                !InternalPartTarget(x.Attr("TargetMode"), x.Attr("Target"))) continue;
             const std::string target = ResolvePartTarget(workbook_part, x.Attr("Target"));
             const auto type = x.Attr("Type");
             if (RelationshipTypeIs(type, "sharedStrings")) shared_part = target;
             else if (RelationshipTypeIs(type, "styles")) styles_part = target;
             else if (RelationshipTypeIs(type, "theme")) theme_part = target;
-            targets[std::string(x.Attr("Id"))] = target;
+            else if (!x.Attr("Id").empty() && (type.empty() || RelationshipTypeIs(type, "worksheet") ||
+                                              RelationshipTypeIs(type, "chartsheet"))) {
+                auto [it, inserted] = targets.emplace(std::string(x.Attr("Id")), target);
+                if (!inserted) it->second.clear();
+            }
         }
     }
-    struct SheetRef { std::wstring name; std::string part; bool hidden; bool name_cut; };
+    using xlsx::SheetRef;
     std::vector<SheetRef> sheets;
     size_t total_sheets = 0, metadata_chars = 0;
     bool metadata_full = false;
@@ -1946,7 +1983,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
                 bool has_more = false;
                 if (ParseXlsxBatch(g_xlsx_stream, true, kXlsxStreamBatchRows, started,
                                    rows, extras, has_more, truncated,
-                                   ipc::kPreviewMaxTableChars - payload.size() - metadata_chars - 128, sheet.name)) {
+                                   ipc::kPreviewMaxTableChars - payload.size() - metadata_chars - 128, sheets)) {
                     read = true;
                     cacheable = !truncated;
                     assets = std::move(extras.assets);

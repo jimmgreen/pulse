@@ -868,7 +868,7 @@ class Painter {
         return true;
     }
 
-    bool Cartesian(const Model& m, D2D1_RECT_F area) const {
+    bool Cartesian(IDWriteFactory* dw, const Model& m, D2D1_RECT_F area) const {
         const bool horizontal = m.kind == Kind::Bar;
         const float left = area.left, right = area.right;
         const float margin = (std::min)(5.0f * font, (right - left) * 0.25f);
@@ -941,7 +941,22 @@ class Painter {
             const float offset = slot * (static_cast<float>(band) + 0.5f);
             return horizontal ? area.bottom - offset : area.left + offset;
         };
-        const size_t skip = (std::max)(size_t{1}, static_cast<size_t>(std::ceil((horizontal ? 1.4f : 3.5f) * font / slot)));
+        size_t skip = (std::max)(size_t{1}, static_cast<size_t>(std::ceil((horizontal ? 1.4f : 3.5f) * font / slot)));
+        // Short labels such as Q1..Q4 can fit even when the default tick stride
+        // would omit half of them. Measure the actual font before thinning.
+        if (!horizontal && skip > 1 && count <= 64 && slot >= font * .75f) {
+            const auto fits = [&](const std::wstring& text) {
+                if (text.empty()) return true;
+                if (text.size() > 32 || IsCurrentRequestCancelled()) return false;
+                ComPtr<IDWriteTextLayout> layout;
+                DWRITE_TEXT_METRICS metrics{};
+                return SUCCEEDED(dw->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                                 normal.Get(), 1024.f * font, 2.f * font, &layout)) &&
+                       SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.lineCount == 1 &&
+                       metrics.widthIncludingTrailingWhitespace + font * .3f <= slot * .98f;
+            };
+            if (std::all_of(m.categories.begin(), m.categories.end(), fits)) skip = 1;
+        }
         for (size_t i = 0; i < count; i += skip) {
             const float at = category(i);
             if (horizontal) {
@@ -1113,7 +1128,7 @@ public:
             box.top += 2.2f * font;
         }
         if (!model.legend.empty()) Legend(model, box);
-        const bool ok = model.kind == Kind::Pie ? Pie(dw, model, box) : Cartesian(model, box);
+        const bool ok = model.kind == Kind::Pie ? Pie(dw, model, box) : Cartesian(dw, model, box);
         rt->PopAxisAlignedClip();
         return ok;
     }

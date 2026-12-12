@@ -158,7 +158,7 @@ void DocPayload::Record(const std::wstring& line) {
 }
 
 void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, std::wstring marker,
-                       int alignment, uint32_t background, size_t span) {
+                       int alignment, uint32_t background, size_t span, unsigned vertical_merge) {
     if (open_) End();
     open_ = true;
     kind_ = kind;
@@ -169,6 +169,7 @@ void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, st
     alignment_ = alignment;
     background_ = background;
     span_ = span;
+    vertical_merge_ = vertical_merge;
     text_.clear();
     runs_.clear();
 }
@@ -240,10 +241,11 @@ void DocPayload::End(bool keep_empty) {
         }
         line += L';';
     }
-    if (alignment_ || background_ <= 0xffffff || span_ > 1) {
+    if (alignment_ || background_ <= 0xffffff || span_ > 1 || vertical_merge_) {
         line += L'\t' + std::to_wstring(alignment_) + L'\t';
         AppendRgb(line, background_);
-        if (span_ > 1) line += L'\t' + std::to_wstring(span_);
+        if (span_ > 1 || vertical_merge_) line += L'\t' + std::to_wstring(span_);
+        if (vertical_merge_) line += L'\t' + std::to_wstring(vertical_merge_);
     }
     const bool was_full = full_;
     Record(line);
@@ -264,12 +266,13 @@ void DocPayload::Rule() {
     End(true);
 }
 
-void DocPayload::TableBegin(size_t columns, int quote, int indent, const std::vector<int>& grid) {
+void DocPayload::TableBegin(size_t columns, int quote, int indent, const std::vector<int>& grid, bool continue_merge) {
     if (open_) End();
     auto line = L"T\t" + std::to_wstring(columns) + L'\t' + std::to_wstring(quote) + L'\t' + std::to_wstring(indent);
     if (grid.size() == columns && std::all_of(grid.begin(), grid.end(), [](int width) { return width > 0; })) {
         for (size_t i = 0; i < grid.size(); ++i) line += (i ? L',' : L'\t') + std::to_wstring(grid[i]);
-    }
+    } else if (continue_merge) line += L'\t';
+    if (continue_merge) line += L"\tv";
     Record(line);
 }
 
@@ -336,7 +339,9 @@ std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, s
     const std::wstring prefix = rendered_canvas ? L"canvas-" : L"";
     const std::filesystem::path file = std::filesystem::path(dir_) / (prefix + name + ext);
     std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) {
+    const auto modified = std::filesystem::last_write_time(file, ec);
+    if (ec) {
+        ec.clear();
         // Each writer owns its temporary file; another host can publish the
         // same content without truncating or removing this writer's bytes.
         std::filesystem::path partial;
@@ -360,8 +365,12 @@ std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, s
             ++new_canvas_count_;
         }
     } else {
-        // Touch, so pruning keeps pictures still in use.
-        std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now(), ec);
+        // Duplicate drawings share a content-hashed file. Touching a fresh
+        // image invalidates earlier anchors and every page using its stamp.
+        // Refresh well before the daily prune. Canvases have separate eviction.
+        const auto now = std::filesystem::file_time_type::clock::now();
+        if (rendered_canvas || modified < now - std::chrono::hours(1))
+            std::filesystem::last_write_time(file, now, ec);
     }
     if (rendered_canvas) {
         if (first_canvas_.empty() || new_canvas_bytes_ >= 128u * 1024u * 1024u || new_canvas_count_ >= 128) {
