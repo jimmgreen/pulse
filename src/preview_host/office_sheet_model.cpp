@@ -2,6 +2,8 @@
 // [MS-XLS] (the reading order of Apache POI HSSF's record stream).
 #include "office_sheet_model.h"
 #include "compound_file.h"
+#include "request_cancel.h"
+#include "xls_format.h"
 #include "../ipc/preview_protocol.h"
 #include <algorithm>
 #include <cmath>
@@ -18,6 +20,12 @@ constexpr size_t kWorkbookBytes = 64u << 20;
 constexpr size_t kMaxSharedStrings = 1u << 17;
 constexpr size_t kMaxStringChars = 2001; // one extra character detects the table cell limit
 constexpr size_t kMaxCells = 20000;
+constexpr size_t kMaxTableCells = 200000;
+struct XlsValue {
+    std::wstring text;
+    unsigned format;
+};
+using XlsCells = std::map<std::pair<int, int>, XlsValue>;
 constexpr int kMaxRow = 5000, kMaxCol = 256;
 
 constexpr uint16_t kFormula = 0x0006;
@@ -227,8 +235,9 @@ bool Blank(const std::wstring& text) {
 
 } // namespace
 
-bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& model,
-                  std::wstring* error, uint32_t sheet_index, XlsWorkbookInfo& workbook) {
+static bool ReadXlsSheetImpl(const std::wstring& path, int rows, int cols, SheetModel& model,
+                             std::wstring* error, uint32_t sheet_index, XlsWorkbookInfo& workbook,
+                             xls::SheetStyles* styles, XlsCells* table = nullptr) {
     workbook = {};
     rows = (std::clamp)(rows, 1, kMaxRow);
     cols = (std::clamp)(cols, 1, kMaxCol);
@@ -253,6 +262,7 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
         return false;
     }
     if (r.size >= 2 && CfbU16(s, r.body) < 0x0600) biff8 = false;
+    if (!biff8) styles = nullptr;
 
     // Workbook globals: codepage, encryption, shared strings and worksheet order.
     UINT codepage = 1252;
@@ -264,6 +274,11 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
         if (r.type == kFilePass) {
             SetError(error, L"xls-encrypted");
             return false;
+        }
+        if (styles) {
+            styles->Global(s, r.type, r.body, r.size);
+            if (r.type == 0x041e && r.size >= 5 && styles->custom.size() < 4096)
+                styles->custom[CfbU16(s, r.body)] = RecordString(s, r.body + 2, r.body + r.size, true, codepage);
         }
         if (r.type == kCodePage && r.size >= 2) {
             const UINT cp = CfbU16(s, r.body);
@@ -301,24 +316,36 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
         return false;
     }
 
-    std::map<std::pair<int, int>, std::wstring> cells;
+    XlsCells cells;
+    size_t remaining_chars = ipc::kPreviewMaxTableChars;
+    unsigned xf = 0, pending_xf = 0;
+    const auto number = [&](double v) {
+        const auto raw = FormatDouble(v);
+        return styles ? styles->Number(raw, xf) : raw;
+    };
     const auto put = [&](size_t row, size_t col, std::wstring text) {
         if (Blank(text)) return;
-        if (row >= kMaxRow || col >= kMaxCol || cells.size() >= kMaxCells) {
+        if (col >= kMaxCol || (!table && row >= kMaxRow) ||
+            cells.size() >= (table ? kMaxTableCells : kMaxCells) || (table && text.size() > remaining_chars)) {
             workbook.truncated = true;
             return;
         }
         if (text.size() > 2000) { text.resize(2000); workbook.truncated = true; }
-        cells[{static_cast<int>(row) + 1, static_cast<int>(col) + 1}] = std::move(text);
+        if (table) remaining_chars -= text.size();
+        cells[{static_cast<int>(row) + 1, static_cast<int>(col) + 1}] = {std::move(text), xf};
     };
     bool pending_string = false;       // FORMULA with a string result: STRING follows
     size_t pending_row = 0, pending_col = 0;
     bool sheet_complete = false;
+    unsigned records = 0;
     for (size_t at = r.body + r.size; RecordAt(s, at, r); at = r.body + r.size) {
+        if ((++records & 1023u) == 0 && IsCurrentRequestCancelled()) return false;
         if (r.type == kEof) { sheet_complete = true; break; }
         if (r.type == kBof) break;
         const size_t b = r.body, end = r.body + r.size;
         const size_t row = r.size >= 4 ? CfbU16(s, b) : 0, col = r.size >= 4 ? CfbU16(s, b + 2) : 0;
+        if (styles) styles->Geometry(s, r.type, b, r.size);
+        xf = r.size >= 6 ? CfbU16(s, b + 4) : 0;
         switch (r.type) {
         case kLabelSst:
             if (r.size >= 10) {
@@ -334,17 +361,19 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
             if (r.size >= 14) {
                 double v = 0;
                 std::memcpy(&v, s.data() + b + 6, sizeof(v));
-                put(row, col, FormatDouble(v));
+                put(row, col, number(v));
             }
             break;
         case kRk:
-            if (r.size >= 10) put(row, col, FormatDouble(DecodeRk(CfbU32(s, b + 6))));
+            if (r.size >= 10) put(row, col, number(DecodeRk(CfbU32(s, b + 6))));
             break;
         case kMulRk:
             if (r.size >= 6) {
                 const size_t last = CfbU16(s, end - 2);
-                for (size_t c = col, p = b + 4; c <= last && p + 6 <= end - 2; ++c, p += 6)
-                    put(row, c, FormatDouble(DecodeRk(CfbU32(s, p + 2))));
+                for (size_t c = col, p = b + 4; c <= last && p + 6 <= end - 2; ++c, p += 6) {
+                    xf = CfbU16(s, p);
+                    put(row, c, number(DecodeRk(CfbU32(s, p + 2))));
+                }
             }
             break;
         case kBoolErr:
@@ -356,9 +385,10 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
                 if (CfbU16(s, b + 12) != 0xFFFF) {
                     double v = 0;
                     std::memcpy(&v, s.data() + b + 6, sizeof(v));
-                    put(row, col, FormatDouble(v));
+                    put(row, col, number(v));
                 } else if (s[b + 6] == 0) {
                     pending_string = true;
+                    pending_xf = xf;
                     pending_row = row;
                     pending_col = col;
                     continue;
@@ -375,6 +405,7 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
             // waiting, or whole columns of text formulas read empty.
             continue;
         case kString:
+            xf = pending_xf;
             if (pending_string) put(pending_row, pending_col, RecordString(s, b, end, biff8, codepage));
             break;
         default:
@@ -386,6 +417,13 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
     if (!sheet_complete) {
         SetError(error, L"xls-sheet-incomplete");
         return false;
+    }
+
+    // The full table keeps absolute BIFF coordinates. Only thumbnails and
+    // callers requesting a specific rectangular window need a dense grid.
+    if (table) {
+        *table = std::move(cells);
+        return true;
     }
 
     // Same window as the .xlsx reader: from the first non-empty row, the
@@ -403,11 +441,16 @@ bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& mode
     model.first_row = first_row;
     model.first_col = min_col;
     empty_grid();
-    for (const auto& [key, text] : cells) {
+    for (auto& [key, value] : cells) {
         const int rr = key.first - first_row, cc = key.second - min_col;
-        if (rr >= 0 && rr < rows && cc >= 0 && cc < cols) model.grid[rr][cc] = text;
+        if (rr >= 0 && rr < rows && cc >= 0 && cc < cols) model.grid[rr][cc] = std::move(value.text);
     }
     return true;
+}
+
+bool ReadXlsSheet(const std::wstring& path, int rows, int cols, SheetModel& model,
+                  std::wstring* error, uint32_t sheet_index, XlsWorkbookInfo& workbook) {
+    return ReadXlsSheetImpl(path, rows, cols, model, error, sheet_index, workbook, nullptr);
 }
 
 bool ReadXlsModel(const std::wstring& path, int rows, int cols, SheetModel& model, std::wstring* error) {
@@ -421,7 +464,10 @@ bool MakeXlsTable(const std::wstring& path, std::wstring& payload, uint32_t& byt
     bytes_read = 0;
     SheetModel model;
     XlsWorkbookInfo workbook;
-    if (!ReadXlsSheet(path, kMaxRow, kMaxCol, model, nullptr, sheet_index, workbook)) return false;
+    xls::SheetStyles styles;
+    XlsCells cells;
+    if (!ReadXlsSheetImpl(path, kMaxRow, kMaxCol, model, nullptr, sheet_index, workbook, &styles, &cells))
+        return false;
     bytes_read = workbook.bytes_read;
     const auto escape = [](const std::wstring& text) {
         std::wstring out;
@@ -433,31 +479,59 @@ bool MakeXlsTable(const std::wstring& path, std::wstring& payload, uint32_t& byt
         }
         return out;
     };
-    size_t rows = 0, cols = 0;
-    for (size_t r = 0; r < model.grid.size(); ++r)
-        for (size_t c = 0; c < model.grid[r].size(); ++c)
-            if (!model.grid[r][c].empty()) {
-                rows = (std::max)(rows, r + static_cast<size_t>(model.first_row));
-                cols = (std::max)(cols, c + static_cast<size_t>(model.first_col));
-            }
-    rows = (std::min)(rows, size_t{kMaxRow});
-    cols = (std::min)(cols, size_t{kMaxCol});
+    size_t rows = cells.empty() ? 0 : static_cast<size_t>(cells.rbegin()->first.first);
+    size_t cols = 0;
+    for (const auto& cell : cells) cols = (std::max)(cols, static_cast<size_t>(cell.first.second));
+    for (const auto& m : styles.merges) {
+        if (!cells.contains({static_cast<int>(m[0]) + 1, static_cast<int>(m[1]) + 1})) continue;
+        rows = (std::max<size_t>)(rows, m[2] + 1);
+        cols = (std::max<size_t>)(cols, m[3] + 1);
+    }
     std::wstring data;
+    std::set<unsigned> defined;
+    if (styles.frozen && (styles.frozen_cols || styles.frozen_rows))
+        data += L"Z\t" + std::to_wstring(styles.frozen_rows) + L'\t' + std::to_wstring(styles.frozen_cols) + L'\n';
+    for (size_t c = 0; c < cols; ++c)
+        if (styles.widths[c]) data += L"C\t" + std::to_wstring(c) + L'\t' + std::to_wstring(styles.widths[c]) + L'\n';
     size_t loaded_rows = 0;
     // Reserve enough for all sheet names and protocol metadata.
     constexpr size_t data_limit = ipc::kPreviewMaxTableChars - 65536;
+    auto cell = cells.begin();
     for (size_t r = 0; r < rows; ++r) {
-        std::wstring row = L"R";
-        for (size_t c = 0; c < cols; ++c) {
-            row += L'\t';
-            const int rr = static_cast<int>(r) + 1 - model.first_row;
-            const int cc = static_cast<int>(c) + 1 - model.first_col;
-            if (rr >= 0 && cc >= 0) row += escape(model.grid[rr][cc]);
+        if ((r & 255u) == 0 && IsCurrentRequestCancelled()) return false;
+        std::wstring row = L"R", decoration;
+        if (const auto h = styles.heights.find(r); h != styles.heights.end())
+            decoration = L"D\t" + std::to_wstring(r) + L'\t' + std::to_wstring(h->second) + L'\n';
+        size_t previous = 0;
+        while (cell != cells.end() && static_cast<size_t>(cell->first.first) == r + 1) {
+            const size_t first = static_cast<size_t>(cell->first.second);
+            const auto format = cell->second.format;
+            auto end = cell;
+            auto last = first;
+            while (++end != cells.end() && end->first.first == cell->first.first &&
+                   static_cast<size_t>(end->first.second) == last + 1 && end->second.format == format)
+                ++last;
+            const bool bold = styles.Run(decoration, defined, r, first - 1, last - 1, format);
+            row.append(first - previous, L'\t');
+            for (; cell != end; ++cell) {
+                if (static_cast<size_t>(cell->first.second) != first) row += L'\t';
+                if (bold) row += L"\\B";
+                row += escape(cell->second.text);
+            }
+            previous = last;
         }
+        row.append(cols - previous, L'\t');
         row += L'\n';
+        row += decoration;
         if (data.size() + row.size() > data_limit) { workbook.truncated = true; break; }
         data += row;
         ++loaded_rows;
+    }
+    for (const auto& m : styles.merges) {
+        if (m[2] >= loaded_rows || m[3] >= cols) continue;
+        if (data.size() + 36 > data_limit) { workbook.truncated = true; break; }
+        data += L"M\t" + std::to_wstring(m[0]) + L'\t' + std::to_wstring(m[1]) + L'\t' +
+            std::to_wstring(m[2]) + L'\t' + std::to_wstring(m[3]) + L'\n';
     }
     payload = L"PULSETBL\t1\n";
     for (size_t i = 0; i < workbook.sheet_names.size(); ++i) {

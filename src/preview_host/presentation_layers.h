@@ -84,10 +84,26 @@ SlidePalette LoadPalette(PptxSession& session, const std::wstring& part) {
     std::vector<uint8_t> bytes;
     if (session.themes.size() >= 128 || !ReadDesignXml(session, part, bytes)) return {};
     SlidePalette palette;
-    bool scheme = false;
+    bool scheme = false, font_scheme = false;
+    SlideThemeFonts* fonts = nullptr;
     size_t index = kThemeSlots.size();
     if (!Xml(bytes, [&](IXmlReader* r, XmlNodeType type, std::wstring_view n) {
-            if (n == L"clrScheme") {
+            if (n == L"fontScheme") {
+                font_scheme = type == XmlNodeType_Element && !r->IsEmptyElement();
+                fonts = nullptr;
+            } else if (font_scheme && (n == L"majorFont" || n == L"minorFont")) {
+                fonts = type == XmlNodeType_Element && !r->IsEmptyElement()
+                    ? (n == L"majorFont" ? &palette.major : &palette.minor) : nullptr;
+            } else if (fonts && type == XmlNodeType_Element && (n == L"latin" || n == L"ea" || n == L"font")) {
+                auto face = Attr(r, L"typeface");
+                if (face.empty() || face.size() > 128 || face.front() == L'+') return;
+                if (n == L"latin") fonts->latin = std::move(face);
+                else if (n == L"ea") fonts->east_asian = std::move(face);
+                else {
+                    const auto script = EastAsianScript(Attr(r, L"script"));
+                    if (script != SlideScript::Unspecified) fonts->scripts[script] = std::move(face);
+                }
+            } else if (n == L"clrScheme") {
                 scheme = type == XmlNodeType_Element && !r->IsEmptyElement();
             } else if (scheme && type == XmlNodeType_Element) {
                 if (n == L"srgbClr" || n == L"sysClr") {

@@ -40,9 +40,20 @@ bool MakeLegacyWordDocument(const std::wstring& path, std::wstring& payload,
     for (const auto& block : model.blocks) {
         if (out.full()) { cut = true; break; }
         if (!block.table) {
-            out.Begin(L'p');
-            out.Text(block.text, block.bold ? kDocBold : 0u);
+            out.Begin(L'p', {}, 0, 0, {}, static_cast<int>(block.align));
+            if (block.spans.empty()) {
+                DocTextStyle style;
+                style.half_points = static_cast<int>(block.points * 2 + .5f);
+                out.Text(block.text, block.bold ? kDocBold : 0u, {}, style);
+            }
+            for (size_t i = 0; i < block.spans.size(); ++i) {
+                const auto& span = block.spans[i];
+                const auto end = i + 1 < block.spans.size() ? block.spans[i + 1].start : block.text.size();
+                const DocTextStyle style{span.color, span.highlight, span.half_points, {}};
+                out.Text(std::wstring_view(block.text).substr(span.start, end - span.start), span.flags, {}, style);
+            }
             out.End();
+            if (block.break_after) out.Record(L"B\tr\tpage\t0\t0\t\t\t");
             words += CountWords(block.text);
         } else {
             size_t columns = 0;

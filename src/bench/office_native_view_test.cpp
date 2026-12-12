@@ -87,6 +87,62 @@ static bool FirstDraw(pulse_test::Host& host, pulse::ui::Compositor& comp, ID2D1
 
 namespace pulse::ui {
 struct TableViewTestAccess {
+    static bool DrawingGroup(const TableView& table) {
+        const auto* s = table.Current();
+        if (!s || s->drawings.size() != 13) return false;
+        const auto& diamond = s->drawings[0];
+        const auto& line = s->drawings[2];
+        const auto bounds = table.DrawingBounds(*s, diamond);
+        const auto close = [&](float pixels, float dip) { return std::abs(pixels - dip * table.scale_) < .1f; };
+        return diamond.kind == L"diamond" && diamond.value == L"Review" && diamond.bold &&
+               line.kind == L"bentConnector3" && line.line_width == 28575 && line.shape_flags == 9 &&
+               close(bounds.left, 50) && close(bounds.top, 60) &&
+               close(bounds.right, 250) && close(bounds.bottom, 140);
+    }
+    static bool LegacySheet(const TableView& table) {
+        const auto* s = table.Current();
+        if (!s || !s->xlsx || s->cells.size() < 3 || s->cells[2].size() != 4 || s->merges.size() != 1 ||
+            s->fills.empty() || s->fills[0].empty() || s->text_colors.size() < 3 || s->text_colors[2].size() < 2)
+            return false;
+        const auto& m = s->merges[0];
+        return m.r0 == 0 && m.c0 == 0 && m.c1 == 3 && m.r1 == 0 && s->frozen_rows == 2 && s->frozen_cols == 1 &&
+               s->cells[2][1] == L"12,345.25" && s->cells[2][2] == L"25.00%" && s->cells[2][3] == L"2026-01-01" &&
+               (s->fills[0][0] & 0xffffff) == 0x154365 && (s->text_colors[2][1] & 0xffffff) == 0xff0000;
+    }
+    static bool LastBiffRow(TableView& table, bool sparse) {
+        const auto* sheet = table.Current();
+        const int row = sparse ? 65535 : 6000;
+        const int col = sparse ? 2 : 4;
+        if (!sheet || sheet->truncated || sheet->cells.size() != static_cast<size_t>(row) + 1 ||
+            sheet->cells.back().size() <= static_cast<size_t>(col) || sheet->col_x.size() <= static_cast<size_t>(col) + 1 ||
+            sheet->cells.back()[col] != (sparse ? L"LastRecord" : L"LastDense")) return false;
+        if (sparse && (sheet->merges.size() != 1 || sheet->merges[0].r0 != 65533 || sheet->merges[0].c1 != 2))
+            return false;
+        const float width = sheet->col_x[col + 1] - sheet->col_x[col] - 20.f * table.scale_;
+        const auto layout = table.BodyLayout(*sheet, row, col, width, 48.f * table.scale_);
+        DWRITE_LINE_METRICS line{};
+        UINT32 lines = 0;
+        if (!layout || FAILED(layout->GetLineMetrics(&line, 1, &lines)) || lines != 1 || line.isTrimmed) return false;
+        table.EnsureVisible(row, col);
+        const auto g = table.Measure();
+        const float x = g.body.left + sheet->col_x[col] - sheet->sx + 2.f;
+        const float y = g.body.top + table.RowTop(*sheet, row) - sheet->sy + 2.f;
+        int r = -1, c = -1;
+        return x < g.body.right && y < g.body.bottom && table.CellAt(x, y, r, c, false) && r == row && c == col;
+    }
+    static bool RangeRules(const TableView& table) {
+        const auto* s = table.Current();
+        if (!s || s->cells.size() < 7) return false;
+        constexpr unsigned columns[]{0, 0xe8, 0xc0, 0x3f8, 0x338, 0x200, 0};
+        for (size_t row = 1; row < std::size(columns); ++row) {
+            for (size_t col = 3; col < 10; ++col) {
+                const bool on = row < s->fills.size() && col < s->fills[row].size() &&
+                                (s->fills[row][col] & 0xffffff) == 0xBCDDF3;
+                if (on != ((columns[row] & (1u << col)) != 0)) return false;
+            }
+        }
+        return true;
+    }
     static bool ExtendedIcons(const TableView& table) {
         const auto* s = table.Current();
         if (!s || s->icons.size() != 72 || s->cells.size() != 13) return false;
@@ -144,6 +200,26 @@ struct TableViewTestAccess {
     }
 };
 struct ThumbnailCacheTestAccess {
+    static bool FloatingWord(const MarkdownView& view) {
+        const auto& blocks = view.blocks_;
+        if (blocks.size() < 4) return false;
+        const auto& box = blocks[1];
+        const auto& text = blocks[2];
+        if (!box.word || !box.word->drawing.frame || !box.word->drawing.floating ||
+            !box.layout || !text.layout || box.text != L"FirstBox\nNextBox" || box.runs.size() != 2 ||
+            !(box.runs[1].flags & 1) || text.text != L"Behind the scenes") return false;
+        const auto& frame = *box.word->drawing.frame;
+        const bool right = frame.wrap == word::Frame::Wrap::Right;
+        if (box.fill != 0xAACCEE || frame.kind != L"roundRect" || box.box_top >= box.y ||
+            box.y + box.h > box.box_bottom || text.y >= box.box_bottom ||
+            (right ? text.x < frame.x + frame.width : text.x + text.w > frame.x)) return false;
+        float y = text.y + text.h * .5f;
+        if (view.BlockAt(view.origin_x_ + text.x + 5.f, y) != 2) return false;
+        y = box.y + box.h * .5f;
+        return view.BlockAt(view.origin_x_ + box.x + box.w * .5f, y) == 1 &&
+               blocks.back().y >= box.box_bottom && blocks.back().w > text.w;
+    }
+
     static bool HasSheetImage(ThumbnailCache& cache, unsigned needed = 1, std::wstring_view leaf = {}) {
         std::lock_guard lock(cache.mutex_);
         // One image can have multiple DPI buckets. Each chart must have its own bitmap.
@@ -377,10 +453,14 @@ int wmain(int argc, wchar_t** argv) {
     const bool auto_pages = argc == 5 && std::wstring_view(argv[2]) == L"--word-auto";
     const bool ledger = argc == 5 && std::wstring_view(argv[2]) == L"--word-ledger";
     const bool markers = argc == 5 && std::wstring_view(argv[2]) == L"--word-markers";
-    const bool formatted = auto_pages || ledger || markers || repeated || formulas || word_grid || word_table || word_merge ||
+    const bool floating = argc == 5 && std::wstring_view(argv[2]) == L"--word-float";
+    const bool formatted = floating || auto_pages || ledger || markers || repeated || formulas || word_grid || word_table || word_merge ||
                            (argc == 5 && std::wstring_view(argv[2]) == L"--format");
     const bool tail_slide = argc == 4 && std::wstring_view(argv[2]) == L"--slide-tail";
-    const bool slides = tail_slide || (argc == 4 && std::wstring_view(argv[2]) == L"--slide-view");
+    const bool ppt97 = argc == 4 && (std::wstring_view(argv[2]) == L"--ppt97" ||
+                                      std::wstring_view(argv[2]) == L"--ppt97-next");
+    const bool ppt97_next = ppt97 && std::wstring_view(argv[2]) == L"--ppt97-next";
+    const bool slides = ppt97 || tail_slide || (argc == 4 && std::wstring_view(argv[2]) == L"--slide-view");
     const bool letterhead = argc == 4 && std::wstring_view(argv[2]) == L"--letterhead";
     const bool many = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-many";
     const bool deferred = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-range";
@@ -391,7 +471,13 @@ int wmain(int argc, wchar_t** argv) {
     const bool icons = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-icons";
     const bool freeze = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-freeze";
     const bool extended = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-extended";
-    const bool rules = extended || freeze || icons || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules");
+    const bool objects = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-objects";
+    const bool legacy = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-legacy";
+    const bool aggregate = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-aggregates";
+    const bool sparse = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-sparse";
+    const bool long_biff = sparse || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-dense");
+    const bool rules = long_biff || objects || legacy || aggregate || extended || freeze || icons ||
+                       (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-rules");
     const bool margins = argc == 5 && std::wstring_view(argv[2]) == L"--word-margin-pages";
     const bool read_tail = sections || header || margins || (argc == 5 && std::wstring_view(argv[2]) == L"--docx-stream");
     if (argc != 2 && !timed && !read_tail && !formatted && !slides && !letterhead && !sheet && !rules) return 2;
@@ -430,7 +516,8 @@ int wmain(int argc, wchar_t** argv) {
             const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                 ipc::kPreviewRequestFlagRichText) && !first.response.status &&
                 table.SetPayload(first.text) && table.IsSpreadsheet();
-            if (extended) check(ready && ui::TableViewTestAccess::ExtendedIcons(table) &&
+            if (long_biff || objects || legacy || aggregate) check(ready, "formatted workbook loads via the preview process");
+            else if (extended) check(ready && ui::TableViewTestAccess::ExtendedIcons(table) &&
                                 first.text.find(L"J\t3\t7\tFFACE3CA") != std::wstring::npos &&
                                 first.text.find(L"J\t4\t7\t") == std::wstring::npos,
                                 "extended icons replace legacy fallback and preserve arithmetic thresholds");
@@ -452,7 +539,22 @@ int wmain(int argc, wchar_t** argv) {
                 return SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / name);
             };
             check(ready && draw_rules(false, L"rules-first.png"), "first viewport paints before any continuation");
-            if (extended) {
+            if (long_biff) {
+                for (bool dark : {false, true}) {
+                    check(draw_rules(dark, dark ? L"rules-dark.png" : L"rules-light.png") &&
+                          ui::TableViewTestAccess::LastBiffRow(table, sparse) &&
+                          draw_rules(dark, dark ? L"end-dark.png" : L"end-light.png"),
+                          "BIFF sheet reveals and hit-tests its actual last row at both scales");
+                }
+            } else if (objects || legacy || aggregate) {
+                const auto intact = [&] {
+                    if (objects) return ui::TableViewTestAccess::DrawingGroup(table);
+                    if (legacy) return ui::TableViewTestAccess::LegacySheet(table);
+                    return ui::TableViewTestAccess::RangeRules(table);
+                };
+                check(intact(), "sheet geometry, number formats or range-dependent fills match fixture");
+                check(draw_rules(true, L"rules-dark.png") && intact(), "workbook survives DPI and theme switch");
+            } else if (extended) {
                 check(draw_rules(true, L"rules-dark.png"), "custom icons draw on a high-DPI dark sheet");
             } else if (freeze) {
                 for (bool dark : {false, true}) {
@@ -611,8 +713,26 @@ int wmain(int argc, wchar_t** argv) {
             const bool ready = host.Request(path, first, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                 ipc::kPreviewRequestFlagRichText) && !first.response.status && view.SetPayload(first.text, path);
             const double payload_ms = elapsed();
-            check(ready && view.DocFormat() == L"pptx", "presentation opens with first canvas");
-            const int page = tail_slide ? 619 : 0;
+            check(ready && view.DocFormat() == (ppt97 ? L"ppt" : L"pptx"), "presentation opens with first canvas");
+            const int page = tail_slide ? 619 : ppt97_next ? 1 : 0;
+            if (ppt97) {
+                const auto text = view.PlainText();
+                check(view.SectionCount() == 2 && text.find(L"Next") != std::wstring::npos &&
+                      (text.find(L"PulseArt2026") != std::wstring::npos ||
+                       text.find(L"Budget overview 2026") != std::wstring::npos),
+                      "binary presentation keeps the searchable text for both pages");
+                if (ppt97_next) {
+                    pulse_test::Result next;
+                    int index = -1;
+                    check(view.ShowSection(page) && view.NeedsSectionCanvas(index) && index == page &&
+                          host.Request(path, next, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                              ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk,
+                              preview::SlideCanvasToken(page, preview::kSlideBaseEdge)) &&
+                          !next.response.status && view.ApplySectionCanvas(page, next.text) &&
+                          view.ShowSection(0) && view.ShowSection(page) && view.PlainText() == text,
+                          "binary slide canvas supports lazy navigation and return");
+                }
+            }
             if (tail_slide) {
                 pulse_test::Result base;
                 int requested = -1;
@@ -688,6 +808,9 @@ int wmain(int argc, wchar_t** argv) {
                                                   (scale > 1 ? L"-150.png" : L"-100.png");
                     check(SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / filename),
                           "formatted DOCX draws in light/dark and narrow high-DPI layouts");
+                    if (floating)
+                        check(ui::ThumbnailCacheTestAccess::FloatingWord(view),
+                              "text box keeps paragraphs, wraps on specified side and has independent selection");
                     if (auto_pages || ledger || markers)
                         check(ui::ThumbnailCacheTestAccess::WordPaper(view, ledger, markers),
                               "Word pages keep titles, repeat margins and map glyphs to original text");

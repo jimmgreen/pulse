@@ -70,9 +70,16 @@ inline wchar_t Fold(wchar_t ch) {
 struct NumberHistory {
     std::vector<Number> cells;
     bool complete = true;
+    std::vector<Number> unknown;
+    bool unknown_complete = true;
     std::vector<TextCell> labels;
     std::wstring strings;
     bool labels_complete = true;
+
+    void RecordUnknown(size_t row, size_t col) {
+        if (unknown.size() >= 65536) { unknown_complete = false; return; }
+        unknown.push_back({0, static_cast<uint32_t>(row), static_cast<uint32_t>(col)});
+    }
 
     void RecordText(size_t row, size_t col, std::wstring_view value) {
         if (value.empty()) return;
@@ -165,12 +172,18 @@ struct Reference {
         return true;
     }
 
-    template<class Cell>
-    const Cell* Lookup(const std::vector<Cell>& cells, const Region& anchor, unsigned r, unsigned c) const {
+    std::optional<std::pair<unsigned, unsigned>> Position(const Region& anchor, unsigned r, unsigned c) const {
         const int y = static_cast<int>(row) + (fixed_row ? 0 : static_cast<int>(r) - static_cast<int>(anchor.top));
         const int x = static_cast<int>(col) + (fixed_col ? 0 : static_cast<int>(c) - static_cast<int>(anchor.left));
-        if (y < 0 || x < 0 || y >= 1048576 || x >= 16384) return nullptr;
-        const auto key = std::pair{static_cast<uint32_t>(y), static_cast<uint32_t>(x)};
+        if (y < 0 || x < 0 || y >= 1048576 || x >= 16384) return {};
+        return std::pair{static_cast<unsigned>(y), static_cast<unsigned>(x)};
+    }
+
+    template<class Cell>
+    const Cell* Lookup(const std::vector<Cell>& cells, const Region& anchor, unsigned r, unsigned c) const {
+        const auto position = Position(anchor, r, c);
+        if (!position) return nullptr;
+        const auto key = *position;
         const auto it = std::lower_bound(cells.begin(), cells.end(), key,
             [](const Cell& n, auto k) { return std::pair{n.row, n.col} < k; });
         if (it == cells.end() || it->row != key.first || it->col != key.second) return nullptr;
@@ -196,6 +209,75 @@ struct Reference {
     }
 };
 
+// One evaluation owns the cache. Absolute ranges shared by thousands of
+// cells are scanned once, while moving ranges pay for the visited cells.
+struct FormulaContext {
+    struct Stats {
+        double sum = 0, low = 0, high = 0;
+        size_t count = 0;
+
+        void Add(double v) {
+            low = count ? (std::min)(low, v) : v;
+            high = count ? (std::max)(high, v) : v;
+            sum += v;
+            ++count;
+        }
+    };
+    const NumberHistory& history;
+    size_t& work;
+    std::map<std::array<unsigned, 4>, Stats> cache;
+
+    std::optional<Stats> Summarize(const Region& area) {
+        const auto key = std::array{area.top, area.left, area.bottom, area.right};
+        if (const auto it = cache.find(key); it != cache.end()) return it->second;
+        if (area.right >= 256 || (area.bottom - area.top + 1u) * (area.right - area.left + 1u) > 262144u) return {};
+        Stats result;
+        const auto scan = [&](const std::vector<Number>& cells, bool unknown) {
+            if (cells.empty()) return true;
+            const auto before = [](const Number& cell, unsigned row) { return cell.row < row; };
+            const auto begin = std::lower_bound(cells.begin(), cells.end(), area.top, before);
+            const auto end = std::lower_bound(begin, cells.end(), area.bottom + 1u, before);
+            const size_t cost = 1 + static_cast<size_t>(end - begin);
+            if (cost > work) { work = 0; return false; }
+            work -= cost;
+            for (auto it = begin; it != end; ++it) {
+                if (IsCurrentRequestCancelled()) return false;
+                if (it->col < area.left || it->col > area.right) continue;
+                if (unknown) return false;
+                result.Add(it->value);
+            }
+            return true;
+        };
+        if (!scan(history.unknown, true) || !scan(history.cells, false)) return {};
+        if (cache.size() < 1024) cache.emplace(key, result);
+        return result;
+    }
+
+    std::optional<double> Aggregate(char op, auto ranges, const Region& anchor, unsigned r, unsigned c) {
+        if (!history.complete || !history.unknown_complete || !work) return {};
+        Stats result;
+        for (const auto& range : ranges) {
+            const auto from = range.first.Position(anchor, r, c);
+            const auto to = range.last.Position(anchor, r, c);
+            if (!from || !to) return {};
+            const auto part = Summarize({(std::min)(from->second, to->second), (std::min)(from->first, to->first),
+                                         (std::max)(from->second, to->second), (std::max)(from->first, to->first)});
+            if (!part) return {};
+            if (!part->count) continue;
+            result.low = result.count ? (std::min)(result.low, part->low) : part->low;
+            result.high = result.count ? (std::max)(result.high, part->high) : part->high;
+            result.sum += part->sum;
+            result.count += part->count;
+        }
+        if (op == 'S') return result.sum;
+        if (op == 'C') return static_cast<double>(result.count);
+        if (op == 'N') return result.low;
+        if (op == 'X') return result.high;
+        if (op == 'A' && result.count) return result.sum / static_cast<double>(result.count);
+        return {};
+    }
+};
+
 struct Operand : Reference {
     ConditionalFormula<Reference> math;
 
@@ -204,13 +286,19 @@ struct Operand : Reference {
         if (ref) visit(*this);
         for (const auto& step : math.code)
             if (step.op == 'v' && step.atom.ref) visit(step.atom);
+        for (const auto& area : math.ranges) {
+            visit(area.first);
+            visit(area.last);
+        }
     }
 
-    std::optional<double> Resolve(const NumberHistory& history, const Region& anchor,
+    std::optional<double> Resolve(FormulaContext& context, const Region& anchor,
                                   unsigned r, unsigned c) const {
-        if (math.code.empty()) return Reference::Resolve(history, anchor, r, c);
+        if (math.code.empty()) return Reference::Resolve(context.history, anchor, r, c);
         return math.Evaluate(r, c, [&](const Reference& atom) {
-            return atom.Resolve(history, anchor, r, c);
+            return atom.Resolve(context.history, anchor, r, c);
+        }, [&](char op, auto ranges) {
+            return context.Aggregate(op, ranges, anchor, r, c);
         });
     }
 };
@@ -308,20 +396,21 @@ struct Predicate {
         return false;
     }
 
-    std::optional<bool> Test(const NumberHistory& history, const Region& origin,
+    std::optional<bool> Test(FormulaContext& context, const Region& origin,
                              unsigned row, unsigned col) const {
+        const auto& history = context.history;
         if (!terms.empty()) {
             bool answer = op == "AND";
             for (const auto& term : terms) {
-                const auto v = term.Test(history, origin, row, col);
+                const auto v = term.Test(context, origin, row, col);
                 if (!v) return {};
                 if (op == "NOT") return !*v;
                 answer = op == "AND" ? answer && *v : answer || *v;
             }
             return answer;
         }
-        const auto a = left.Resolve(history, origin, row, col);
-        const auto b = right.Resolve(history, origin, row, col);
+        const auto a = left.Resolve(context, origin, row, col);
+        const auto b = right.Resolve(context, origin, row, col);
         if (!a || !b) {
             if (a || b || (op != "=" && op != "<>")) return {};
             const auto lhs = left.ResolveText(history, origin, row, col);
@@ -462,8 +551,8 @@ struct Rule {
         return text.empty();
     }
 
-    bool Matches(const Number& cell, const NumberHistory& history) const {
-        const auto first = operands[0].Resolve(history, regions.front(), cell.row, cell.col);
+    bool Matches(const Number& cell, FormulaContext& context) const {
+        const auto first = operands[0].Resolve(context, regions.front(), cell.row, cell.col);
         if (!first) return false;
         const double a = *first, value = cell.value;
         if (op == "greaterThan") return value > a;
@@ -473,7 +562,7 @@ struct Rule {
         if (op == "greaterThanOrEqual") return value >= a;
         if (op == "lessThanOrEqual") return value <= a;
         if (operands.size() != 2) return false;
-        const auto last = operands[1].Resolve(history, regions.front(), cell.row, cell.col);
+        const auto last = operands[1].Resolve(context, regions.front(), cell.row, cell.col);
         if (!last) return false;
         const bool between = value >= (std::min)(a, *last) && value <= (std::max)(a, *last);
         return op == "between" ? between : op == "notBetween" && !between;
@@ -629,6 +718,8 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
     };
     if (!std::is_sorted(history.cells.begin(), history.cells.end(), by_position))
         std::sort(history.cells.begin(), history.cells.end(), by_position);
+    if (!std::is_sorted(history.unknown.begin(), history.unknown.end(), by_position))
+        std::sort(history.unknown.begin(), history.unknown.end(), by_position);
     if (!std::is_sorted(history.labels.begin(), history.labels.end(), by_position))
         std::sort(history.labels.begin(), history.labels.end(), by_position);
     const auto decorate = [](Effect& effect, const Rule& rule) {
@@ -647,6 +738,7 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
                (row >= pending.size() || col >= pending[row].size() || pending[row][col]);
     };
     size_t work = 8u * 1024u * 1024u;
+    FormulaContext context{history, work, {}};
     for (const auto& rule : rules) {
         if (IsCurrentRequestCancelled() || !max_cells) break;
         if (partial) {
@@ -686,7 +778,7 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
                     if (IsCurrentRequestCancelled()) return {};
                     for (unsigned c = area.left; c < width; ++c) {
                         if (deferred(r, c) ||
-                            !rule.predicate.Test(history, rule.regions.front(), r, c).value_or(false)) continue;
+                            !rule.predicate.Test(context, rule.regions.front(), r, c).value_or(false)) continue;
                         const auto key = std::pair{r, c};
                         if (applied.size() >= max_cells && !applied.contains(key)) continue;
                         auto& effect = applied[key];
@@ -735,7 +827,7 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
         for (const auto& cell : history.cells) {
             if (!std::any_of(rule.regions.begin(), rule.regions.end(),
                              [&](const auto& area) { return area.Contains(cell); })) continue;
-            if (rule.type == "cellIs" && !rule.Matches(cell, history)) continue;
+            if (rule.type == "cellIs" && !rule.Matches(cell, context)) continue;
             hits.push_back(&cell);
             if (relative || ranked) samples.push_back(cell.value);
         }
@@ -760,7 +852,7 @@ inline std::wstring Evaluate(const std::vector<Rule>& rules, NumberHistory& hist
                 const double t = std::clamp(point.value / 100.0, 0.0, 1.0);
                 if (point.formula) {
                     const auto& anchor = rule.regions.front();
-                    const auto value = point.formula->Resolve(history, anchor, anchor.top, anchor.left);
+                    const auto value = point.formula->Resolve(context, anchor, anchor.top, anchor.left);
                     if (!value) { resolved = false; break; }
                     stops[i] = *value;
                 } else if (point.type == "min") stops[i] = lo;

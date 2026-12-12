@@ -78,21 +78,26 @@ bool ReadDrawingList(const std::wstring& path, const std::string& sheet, const s
         auto [it, inserted] = targets.emplace(std::string(id), Target{chart, ResolvePartTarget(part, links.Attr("Target"))});
         if (!inserted) it->second.part.clear();
     }
-    Reader x(drawing);
-    for (auto k = x.Next(); k != K::End && list.objects.size() < kSheetDrawingLimit; k = x.Next()) {
-        if (done()) return false;
-        if (k != K::Open || (x.name() != "oneCellAnchor" && x.name() != "twoCellAnchor")) continue;
-        auto g = ReadGraphic(x, theme);
-        if (g.kind.empty() || g.from[0] >= 16384 || g.from[1] >= 1048576 || g.to[0] >= 16384 || g.to[1] >= 1048576 ||
-            g.from[2] > 128000000 || g.from[3] > 128000000 || g.to[2] > 128000000 || g.to[3] > 128000000 ||
-            (!g.two && (!g.to[2] || !g.to[3]))) continue;
+    const auto finished = [&] { return list.objects.size() >= kSheetDrawingLimit || done(); };
+    const auto emit = [&](Graphic&& g) {
+        if (finished() || g.kind.empty() || g.from[0] >= 16384 || g.from[1] >= 1048576 ||
+            g.to[0] >= 16384 || g.to[1] >= 1048576 ||
+            g.from[2] > 128000000 || g.from[3] > 128000000 || g.to[2] > 128000000 || g.to[3] > 128000000)
+            return;
+        if (!g.two && (!g.to[2] || !g.to[3]) && (!IsConnector(g.kind) || (!g.to[2] && !g.to[3]))) return;
         if (g.kind == L"chart" || g.kind == L"pic") {
             const auto found = targets.find(g.image);
             if (found == targets.end() || found->second.part.empty() || found->second.chart != (g.kind == L"chart"))
-                continue;
+                return;
             g.image = found->second.part;
         }
         list.objects.push_back(std::move(g));
+    };
+    Reader x(drawing);
+    for (auto k = x.Next(); k != K::End && !finished(); k = x.Next()) {
+        if (k != K::Open) continue;
+        if (x.name() == "oneCellAnchor" || x.name() == "twoCellAnchor" || x.name() == "absoluteAnchor")
+            ReadDrawingAnchor(x, theme, emit, finished);
     }
     return !done();
 }

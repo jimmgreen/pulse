@@ -142,6 +142,7 @@ private:
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
         std::shared_ptr<word::Properties> word;
         float x = 0, y = 0, w = 0, h = 0;      // text box
+        float flow_bottom = 0;  // end of the float beside this paragraph
         float box_top = 0, box_bottom = 0;     // decoration extent (code, quote)
     };
     struct MathBudget {
@@ -174,7 +175,7 @@ private:
     void BeginTable(const std::vector<std::wstring_view>& fields, int& table, int& row);
     bool AddTableCell(Block& b, int table, int row, int& col);
     float RowBottom(const Block& b) const {
-        if (b.row_span <= 1) return b.box_bottom;
+        if (b.row_span <= 1) return (std::max)(b.box_bottom, b.flow_bottom);
         const auto& t = tables_[b.table];
         return t.y + t.row_y[b.row] + t.row_h[b.row];
     }
@@ -184,10 +185,12 @@ private:
         bool deferred_canvas = false;
         bool canvas_loaded = false;
         uint32_t refinement_edge = 0;
+        uint32_t loaded_edge = 0;  // cache key of the currently drawable bitmap
         std::wstring pending_canvas;
     };  // all_blocks_ range
     struct TocEntry { int level = 0, section = 0, block = 0; std::wstring title; };
 
+    bool Presentation() const noexcept { return format_ == L"ppt" || format_ == L"pptx"; }
     bool PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool dark, ThumbnailCache* images,
                      uint64_t generation, uint32_t sel_start, uint32_t sel_end, SearchHighlights matches,
                      size_t first, size_t end, float oy, float top_doc, float bottom_doc);

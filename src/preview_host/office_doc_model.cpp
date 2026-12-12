@@ -14,6 +14,7 @@
 // Every offset read from the file is range checked; anything inconsistent
 // fails the read instead of guessing.
 #include "office_doc_model.h"
+#include "doc_payload.h"
 #include "compound_file.h"
 #include "preview_codec_utils.h"
 #include <filter.h>
@@ -246,6 +247,8 @@ struct DocStyle {
     uint16_t base = 0x0FFF;
     int half_points = -1;
     int bold = -1;
+    int italic = -1, strike = -1, underline = -1, script = -1;
+    int color = -1, highlight = -1;
     int align = -1;
 };
 
@@ -263,10 +266,38 @@ struct StyleSheet {
     }
 };
 
-void ApplyChpx(const uint8_t* data, size_t size, DocStyle& style) {
+// MS-DOC Ico values are 1-based, unlike COLORREF in sprmCCv.
+int WordColor(unsigned value) {
+    static constexpr int colors[] = {0x1000000, 0, 0x0000ff, 0x00ffff, 0x00ff00, 0xff00ff,
+        0xff0000, 0xffff00, 0xffffff, 0x000080, 0x008080, 0x008000, 0x800080, 0x800000,
+        0x808000, 0x808080, 0xc0c0c0};
+    return value < std::size(colors) ? colors[value] : -1;
+}
+
+void ApplyChpx(const uint8_t* data, size_t size, DocStyle& style, bool direct = false) {
     ForEachSprm(data, size, [&](const Sprm& sprm) {
-        if (sprm.code == kSprmCHps) style.half_points = sprm.Word();
-        else if (sprm.code == kSprmCFBold) style.bold = (sprm.Byte() == 1 || sprm.Byte() == 0x81) ? 1 : 0;
+        const auto toggle = [&](int& flag) {
+            const auto v = sprm.Byte();
+            if (v <= 1 || (v == 0x81 && !direct)) flag = v & 1;
+            else if (v == 0x81) flag = !flag;
+        };
+        switch (sprm.code) {
+        case kSprmCHps: style.half_points = sprm.Word(); break;
+        case kSprmCFBold: toggle(style.bold); break;
+        case 0x0836: toggle(style.italic); break;
+        case 0x0837: toggle(style.strike); break;
+        case 0x2a3e: style.underline = sprm.Byte() != 0; break;
+        case 0x2a48: style.script = sprm.Byte(); break;
+        case 0x2a42: style.color = WordColor(sprm.Byte()); break;
+        case 0x2a0c: style.highlight = WordColor(sprm.Byte()); break;
+        case 0x6870:
+            if (sprm.size == 4) {
+                const auto* c = sprm.operand;
+                style.color = c[3] ? 0x1000000 : (c[0] << 16) | (c[1] << 8) | c[2];
+            }
+            break;
+        default: break;
+        }
     });
 }
 
@@ -1172,8 +1203,7 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
     BlockBuilder out(model, truncated ? kDocumentBlocks : kMaxBlocks, truncated ? kDocumentRows : kMaxTableRows);
     if (truncated) *truncated = text.size() < ccp_text;
     std::wstring paragraph;
-    uint32_t first_fc = 0;
-    bool have_first = false;
+    std::vector<std::pair<size_t, const Run*>> char_runs;
     std::vector<bool> field_code;       // per open field: still in its code part
     auto in_field_code = [&] {
         return std::any_of(field_code.begin(), field_code.end(), [](bool code) { return code; });
@@ -1191,7 +1221,12 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
             if (ch == 0x0B || ch == 0x09 || ch == 0x0E) shown = L' ';
             else if (ch == 0x1E) shown = L'-';
             else if (ch < 0x20) continue;              // pictures, objects, notes, optional hyphens
-            if (!have_first && !std::iswspace(shown) && shown != 0x3000) { first_fc = c.fc; have_first = true; }
+            const Run* run = char_runs.empty() ? nullptr : char_runs.back().second;
+            if (!run || c.fc < run->fc_begin || c.fc >= run->fc_end) {
+                run = chpx.Find(c.fc);
+                if (char_runs.empty() || run != char_runs.back().second)
+                    char_runs.emplace_back(paragraph.size(), run);
+            }
             paragraph += shown;
             continue;
         }
@@ -1226,25 +1261,47 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
                 out.CellText(paragraph);
             }
         } else {
-            int half = -1, bold = -1;
-            if (have_first) {
-                if (const Run* run = chpx.Find(first_fc)) {
-                    ForEachSprm(chpx.Data(*run), run->size, [&](const Sprm& sprm) {
-                        if (sprm.code == kSprmCHps) half = sprm.Word();
-                        else if (sprm.code == kSprmCFBold) bold = sprm.Byte();
-                    });
+            if (align < 0) align = styles.Resolve(istd, [](const DocStyle& s) { return s.align; }, 0);
+            const auto before = model.blocks.size();
+            out.Paragraph(paragraph, 10.0f, false, align);
+            if (model.blocks.size() > before && !model.blocks.back().table) {
+                auto& block = model.blocks.back();
+                block.break_after = ch == 0x0c;
+                const auto first = paragraph.find(block.text);
+                const auto inherited = [&](int DocStyle::*member, int fallback = 0) {
+                    return styles.Resolve(istd, [member](const DocStyle& s) { return s.*member; }, fallback);
+                };
+                DocStyle base;
+                base.half_points = inherited(&DocStyle::half_points, 20);
+                base.bold = inherited(&DocStyle::bold);
+                base.italic = inherited(&DocStyle::italic);
+                base.strike = inherited(&DocStyle::strike);
+                base.underline = inherited(&DocStyle::underline);
+                base.script = inherited(&DocStyle::script);
+                base.color = inherited(&DocStyle::color, -1);
+                base.highlight = inherited(&DocStyle::highlight, -1);
+                for (size_t i = 0; i < char_runs.size() && first != paragraph.npos; ++i) {
+                    const auto [pos, run] = char_runs[i];
+                    if (i + 1 < char_runs.size() && char_runs[i + 1].first <= first) continue;
+                    if (pos >= first + block.text.size()) break;
+                    DocStyle style = base;
+                    if (run) ApplyChpx(chpx.Data(*run), run->size, style, true);
+                    const int half = (std::clamp)(style.half_points, 8, 400);
+                    if (block.spans.empty()) {
+                        block.points = static_cast<float>(half) * .5f;
+                        block.bold = style.bold != 0;
+                    }
+                    if (!truncated) break;
+                    const unsigned span_flags = (style.bold ? kDocBold : 0u) | (style.italic ? kDocItalic : 0u) |
+                        (style.strike ? kDocStrike : 0u) | (style.underline ? kDocUnderline : 0u) |
+                        (style.script == 1 ? kDocSuperscript : style.script == 2 ? kDocSubscript : 0u);
+                    block.spans.push_back({pos > first ? pos - first : 0, span_flags,
+                        static_cast<unsigned>(style.color), static_cast<unsigned>(style.highlight), half});
                 }
             }
-            const int style_half = styles.Resolve(istd, [](const DocStyle& s) { return s.half_points; }, 20);
-            const bool style_bold = styles.Resolve(istd, [](const DocStyle& s) { return s.bold; }, 0) == 1;
-            bool is_bold = style_bold;
-            if (bold == 0 || bold == 1) is_bold = bold == 1;
-            else if (bold == 0x81) is_bold = !style_bold;
-            if (align < 0) align = styles.Resolve(istd, [](const DocStyle& s) { return s.align; }, 0);
-            out.Paragraph(paragraph, static_cast<float>(half > 0 ? half : style_half) / 2.0f, is_bold, align);
         }
         paragraph.clear();
-        have_first = false;
+        char_runs.clear();
         if (!truncated && ch == 0x0C && !model.blocks.empty()) break;   // first page only
     }
     if (!paragraph.empty()) out.Paragraph(paragraph, 10.5f, false, 0);

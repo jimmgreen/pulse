@@ -117,6 +117,21 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
     Check(request(boxes, first) && first.text.find(L"FallbackOnly") < first.text.find(L"PrimaryBox") &&
           first.text.find(L"PrimaryBox") != std::wstring::npos && first.text.find(L"IgnoredBox") == std::wstring::npos,
           "DOCX falls back from unsupported drawing content and reads just one renderable branch");
+    const auto group_box = dir / L"vml-group.docx";
+    Write(group_box, word(R"(<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml">
+        <v:group style="position:absolute;left:10pt;top:20pt;width:200pt;height:100pt"
+                 coordorigin="100,200" coordsize="1000,500">
+        <v:shape style="left:200;top:250;width:50%;height:100" fillcolor="#113355"
+                 strokecolor="#ABCDEF" strokeweight="1.5pt"><v:textbox inset="2pt,1pt,2pt,1pt">
+        <w:txbxContent>)" + para("FirstBox") + para("NextBox") +
+        "</w:txbxContent></v:textbox></v:shape></v:group></w:pict></w:r></w:p>" + para("Outside")));
+    Check(request(group_box, first) &&
+          first.text.find(L"L\tfloat\t1270000\t254000\t381000\t381000\t") != std::wstring::npos &&
+          first.text.find(L"\t113355\tABCDEF\t19050\t\t25400\t12700\t25400\t12700") != std::wstring::npos &&
+          first.text.find(L"FirstBox\\nNextBox") < first.text.find(L"Outside") &&
+          first.text.find(L"Outside") != std::wstring::npos &&
+          first.text.find(L"L\tfloat") == first.text.rfind(L"L\tfloat"),
+          "DOCX grouped textbox applies the group origin, percentage extent and inset to both paragraphs");
     const auto merge_doc = dir / L"merge.docx";
     std::string merge_rows;
     for (unsigned i = 0; i < 249; ++i)
@@ -566,6 +581,33 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"J\t3\t1\tFFAA5511\t") != std::wstring::npos,
           "XLSX text conditions preserve priority, case-insensitive duplicates and escaped literal quotes");
 
+    const auto aggregate = dir / L"range-functions.xlsx";
+    Write(aggregate, ZipEntries({
+        {"xl/workbook.xml", R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Numbers" sheetId="1" r:id="rId1"/></sheets></workbook>)"},
+        {"xl/_rels/workbook.xml.rels", R"(<Relationships><Relationship Id="rId1"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+            Target="worksheets/sheet1.xml"/></Relationships>)"},
+        {"xl/styles.xml", R"(<styleSheet><dxfs count="1"><dxf><fill><patternFill>
+            <bgColor rgb="FF338877"/></patternFill></fill></dxf></dxfs></styleSheet>)"},
+        {"xl/worksheets/sheet1.xml", R"(<worksheet><sheetData>
+            <row r="1"><c r="A1"><v>3</v></c><c r="B1"><v>1</v></c></row>
+            <row r="2"><c r="A2"><v>5</v></c><c r="B2"><v>2</v></c></row>
+            <row r="3"><c r="A3"><f>NA()</f></c><c r="B3"><v>3</v></c></row>
+            <row r="4"><c r="A4" t="e"><v>#DIV/0!</v></c><c r="B4"><v>4</v></c></row>
+            </sheetData><conditionalFormatting sqref="B1:B4">
+            <cfRule type="expression" dxfId="0" priority="1">
+            <formula>SUM($A$1:$A1)&gt;=3</formula></cfRule></conditionalFormatting>
+            <conditionalFormatting sqref="A1:A2"><cfRule type="expression" dxfId="0" priority="2">
+            <formula>AND(COUNT($A$1:$A$2)=2,AVERAGE($A$1:$A$2)=4,MIN($A$1:$A$2)=3,MAX($A$1:$A$2)=5)</formula>
+            </cfRule></conditionalFormatting></worksheet>)"}}));
+    Check(request(aggregate, first) &&
+          first.text.find(L"J\t0\t0\tFF338877\t") != std::wstring::npos &&
+          first.text.find(L"J\t1\t0\tFF338877\t") != std::wstring::npos &&
+          first.text.find(L"J\t0\t1\tFF338877\t") != std::wstring::npos &&
+          first.text.find(L"J\t1\t1\tFF338877\t") != std::wstring::npos &&
+          first.text.find(L"J\t2\t1\t") == std::wstring::npos && first.text.find(L"J\t3\t1\t") == std::wstring::npos,
+          "XLSX range rules preserve mixed references and never infer values for uncalculated or error cells");
     const auto sales = dir / L"sales.xlsx";
     const auto sales_chart = [](const std::string& range, unsigned copies = 1) {
         std::string anchors, relationships;

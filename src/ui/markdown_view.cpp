@@ -1,5 +1,6 @@
 // markdown_view.cpp — see markdown_view.h.
 #include "markdown_view.h"
+#include "office_shapes.h"
 #include "word_pagination.h"
 #include "math_formula.h"
 #include "syntax_highlight.h"
@@ -612,7 +613,7 @@ MarkdownView::Block MarkdownView::DecodeBlock(const std::vector<std::wstring_vie
 }
 
 uint32_t MarkdownView::VisibleSlideRefinement() const noexcept {
-    if (format_ != L"pptx" || section_ < 0 || section_ >= SectionCount() || blocks_.empty()) return 0;
+    if (!Presentation() || section_ < 0 || section_ >= SectionCount() || blocks_.empty()) return 0;
     const auto& slide = blocks_.front();
     if (!slide.image || slide.image_aspect <= 0 || slide.y + slide.h <= scroll_ ||
         slide.y >= scroll_ + view_.bottom - view_.top) return 0;
@@ -1007,7 +1008,7 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
             layout->SetDrawingEffect(dim_brush_.Get(), range);
             layout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
         }
-        if (format_ == L"docx" && (run.flags & (kSuperscript | kSubscript)) && run.length) {
+        if ((format_ == L"docx" || format_ == L"doc") && (run.flags & (kSuperscript | kSubscript)) && run.length) {
             float size = base;
             layout->GetFontSize(run.start, &size);
             layout->SetFontSize(size * 0.68f, range);
@@ -1084,7 +1085,7 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
 }
 
 float MarkdownView::ContentWidth(float view_width) const noexcept {
-    if (format_ == L"pptx") return (std::max)(40.0f * scale_, view_width - 56.0f * scale_);
+    if (Presentation()) return (std::max)(40.0f * scale_, view_width - 56.0f * scale_);
     return (std::max)(40.0f * scale_, (std::min)(view_width - 56.0f * scale_, 880.0f * scale_));
 }
 
@@ -1169,17 +1170,29 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
     const bool reuse = windowed && layout_scale_ == scale && std::abs(layout_width_ - width) <= 0.5f;
     float y = 22.0f * s;
     word::Paper paper;
+    word::Flow flow;
     const Block* prev = nullptr;
     for (size_t i = 0; i < blocks_.size(); ++i) {
         Block& b = blocks_[i];
         if (b.word && b.word->paper.defined) paper = b.word->paper;
         const float body_width = paper.BodyWidth(W, s);
-        const float indent = b.indent * 26.0f * s + b.quote * 18.0f * s;
+        const bool floating = b.word && b.word->drawing.floating;
+        auto* frame = b.word ? b.word->drawing.frame.get() : nullptr;
+        const bool textbox = frame && !b.image && b.table < 0;
+        const float indent = b.indent * 26.0f * s + (floating ? 0.f : b.quote * 18.0f * s);
         const float side = (W - body_width) * .5f;
         const float margin = side + std::clamp((paper.left - paper.right) * s / 30.f, -side, side);
-        const float x0 = indent + margin;
-        float avail = (std::max)(40.0f * s, body_width - indent);
-        if (format_ == L"docx" && b.kind == L'p' && b.quote && !b.image && !b.arg.empty()) {
+        b.flow_bottom = 0;
+        if (flow.bottom > 0 && (y >= flow.bottom || floating || frame || b.table >= 0 ||
+            b.image || (b.kind != L'p' && b.kind != L'h') || indent > flow.width * .5f ||
+            (b.word && (b.word->paper.defined || b.word->margin != word::Margin::Body)))) {
+            y = (std::max)(y, flow.bottom);
+            flow = {};
+        }
+        b.flow_bottom = flow.bottom;
+        const float x0 = indent + (flow.bottom > 0 ? flow.x : margin);
+        float avail = (std::max)(40.0f * s, (flow.bottom > 0 ? flow.width : body_width) - indent);
+        if (!frame && format_ == L"docx" && b.kind == L'p' && b.quote && !b.image && !b.arg.empty()) {
             const auto cx = ToU32(b.arg);
             if (cx) avail = (std::min)(avail, (std::max)(40.f * s, cx / 9525.f * s));
         }
@@ -1353,8 +1366,16 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                      !NotebookMarker(b.marker))
                 y -= 6.0f * s;  // list items sit closer than paragraphs
         }
-        if (b.word && b.word->drawing.width > 0)
+        if (frame) {
+            avail = frame->Width(avail, s, paper.width, b.word->drawing.width);
+            if (textbox) {
+                if (!frame->fill.empty()) b.fill = DocumentRgb(frame->fill);
+                avail = frame->ContentWidth(avail, s);
+            }
+            if (floating && frame->wrap != word::Frame::Wrap::Behind) y += frame->top * s / 9525.f;
+        } else if (b.word && b.word->drawing.width > 0) {
             avail = (std::min)(avail, (std::max)(1.f, b.word->drawing.width * s / 9525.f));
+        }
         const bool reset_measurement = !reuse || b.w != avail;
         b.x = x0;
         b.w = avail;
@@ -1364,7 +1385,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             if (b.word) b.word->line_ends.clear();
         }
         if (b.kind == L'r') {
-            const bool page = format_ == L"docx" && b.arg == L"page";
+            const bool page = (format_ == L"docx" || format_ == L"doc") && b.arg == L"page";
             b.y = y + (page ? 12.0f : 8.0f) * s;
             b.h = (page ? 14.0f : 2.0f) * s;
             b.box_top = b.y; b.box_bottom = b.y + b.h;
@@ -1374,6 +1395,9 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             if (b.word && b.word->drawing.width > 0 && b.word->drawing.height > 0) {
                 const auto& shape = b.word->drawing;
                 b.image_aspect = static_cast<float>(shape.height) / shape.width;
+                if (frame && (frame->pct_width || frame->pct_height)) {
+                    b.image_aspect = frame->Height(paper.BodyHeight(s), s, paper.height, shape.height) / b.w;
+                }
                 b.h = (std::min)(b.w * b.image_aspect, paper.BodyHeight(s));
                 b.w = b.h / b.image_aspect;
                 const float free = (std::max)(0.f, body_width - indent - b.w);
@@ -1384,7 +1408,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                 b.h = 44.0f * s;
             } else if (b.image_aspect > 0.0f) {
                 b.w = avail;
-                const bool slide = format_ == L"pptx" && i == 0;
+                const bool slide = Presentation() && i == 0;
                 float max_height = 520.0f * s;
                 if (slide) max_height = (std::max)(160.0f * s, view_.bottom - view_.top - 44.0f * s);
                 else if (format_ == L"docx") {
@@ -1445,19 +1469,41 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             else if (b.kind == L'h') y += (ToU32(b.arg) <= 2 ? 16.0f : 8.0f) * s;  // room for the rule under h1/h2
             else y += 12.0f * s;
         }
-        if (b.word && b.word->drawing.floating) {
+        if (textbox) {
+            const float top = frame->pad_top * s / 9525.f, bottom = frame->pad_bottom * s / 9525.f;
+            const float height = frame->Height(paper.BodyHeight(s), s, paper.height, b.word->drawing.height);
+            const float free = (std::max)(0.f, height - top - bottom - b.h);
+            b.y += top + frame->vertical * free;
+            b.box_bottom += top + free + bottom;
+            y += top + free + bottom;
+            frame->x = b.x;
+            b.x += frame->inset;
+        }
+        if (floating) {
             const auto& drawing = b.word->drawing;
             using Align = word::Drawing::Align;
-            const float room = (std::max)(0.f, body_width - b.w);
+            const float room = (std::max)(0.f, body_width - (textbox ? frame->width : b.w));
             float x = drawing.x * s / 9525.f;
             if (drawing.page_x) x -= (std::max)(0, paper.left) * s / 15.f;
             if (drawing.horizontal == Align::Start) x = 0;
             else if (drawing.horizontal == Align::Center) x = room * .5f;
             else if (drawing.horizontal == Align::End) x = room;
             b.x = margin + std::clamp(x, 0.f, room);
+            if (frame) {
+                frame->x = b.x;
+                if (textbox) b.x += frame->inset;
+                else frame->width = b.w;
+                if (b.word->margin == word::Margin::Body &&
+                    flow.Begin(*frame, margin, body_width, s, b.box_bottom)) {
+                    y = b.box_top;
+                } else {
+                    y = (std::max)(y, b.box_bottom + frame->bottom * s / 9525.f);
+                }
+            }
         }
         prev = &b;
     }
+    y = (std::max)(y, flow.bottom);
     if (format_ == L"docx") PaginateWord(y, s);
     footer_y_ = -1.0f;
     if (!sections_.empty() && section_ + 1 < SectionCount()) {
@@ -1624,11 +1670,11 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
                 if (next.table >= 0 || keep > capacity) break;
             }
             if (body && top + keep > limit() + .5f && keep <= capacity && top > page_top + pad &&
-                (keep > height || b.image || (b.word && b.word->keep_lines))) {
+                (keep > height || b.image || (b.word && (b.word->keep_lines || b.word->drawing.frame)))) {
                 shift += turn(top);
                 top = b.box_top + shift;
             }
-            if (body && top + height > limit() + .5f && !b.image) {
+            if (body && top + height > limit() + .5f && !b.image && !(b.word && b.word->drawing.frame)) {
                 // Cache natural line ends for viewport eviction. Do not shape
                 // the rest of a long document just to estimate page positions.
                 if (b.layout && (!b.word || b.word->line_ends.empty())) {
@@ -1669,6 +1715,7 @@ void MarkdownView::PaginateWord(float& bottom, float s) {
             }
             b.y += shift;
             b.box_top += shift;
+            if (b.flow_bottom > 0) b.flow_bottom += shift;
             if (b.word && !b.word->splits.empty()) shift += b.word->splits.back().shift;
             b.box_bottom += shift;
         }
@@ -1883,7 +1930,15 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
     }
 
     const auto paint_text = [&](const Block& b, float bx, float by, bool first_slice, bool last_slice) {
-        if (b.fill != UINT32_MAX && b.table < 0) {
+        if (b.word && b.word->drawing.frame && b.table < 0) {
+            const auto& f = *b.word->drawing.frame;
+            const auto stroke = DocumentRgb(f.stroke);
+            const auto frame_box = R(bx - f.inset, by - b.y + b.box_top, bx - f.inset + f.width, by - b.y + b.box_bottom);
+            office::DrawShape(dc, brush_.Get(), office::Shape(f.kind) ? std::wstring_view(f.kind) : L"rect",
+                              frame_box, 0, std::clamp(f.stroke_width / 9525.f, .25f, 64.f) * s,
+                              b.fill == UINT32_MAX ? D2D1_COLOR_F{} : HexColor(b.fill),
+                              stroke == UINT32_MAX || !f.stroke_width ? D2D1_COLOR_F{} : HexColor(stroke));
+        } else if (b.fill != UINT32_MAX && b.table < 0) {
             brush_->SetColor(HexColor(b.fill));
             dc->FillRectangle(R(bx, by, bx + b.w, by + b.h), brush_.Get());
         }
@@ -1983,7 +2038,7 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
             dc->FillRoundedRectangle(D2D1::RoundedRect(R(left, oy + b.box_top, left + b.w + 24.0f * s,
                                                          oy + b.box_bottom), 6.0f * s, 6.0f * s), brush_.Get());
         } else if (b.kind == L'r') {
-            if (format_ == L"docx" && b.arg == L"page") {
+            if ((format_ == L"docx" || format_ == L"doc") && b.arg == L"page") {
                 brush_->SetColor(subtle);
                 dc->FillRectangle(R(rect.left, by, rect.right, by + b.h), brush_.Get());
                 brush_->SetColor(line);
@@ -2010,26 +2065,33 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
             bool drawn = false;
             if (!b.image_path.empty() && images) {
                 const float extent = (std::max)(b.w, b.h);
-                const uint32_t pixels = format_ == L"pptx"
-                    ? preview::SlideCanvasTier(extent * 1.25f)
+                const bool slide = Presentation() && &b == &blocks_.front() &&
+                                   section_ >= 0 && section_ < SectionCount();
+                // Hold the previous bitmap at its own tier across a resize or
+                // refinement. A different bucket would enqueue the same PNG again.
+                const uint32_t pixels = slide
+                    ? (std::max)(preview::kSlideBaseEdge, sections_[section_].loaded_edge)
                     : ipc::BucketPreviewPixelSize(static_cast<uint32_t>(extent));
                 uint32_t src_w = 0, src_h = 0, dec_w = 0, dec_h = 0;
-                const D2D1_RECT_F dest = b.image_aspect > 0.0f ? box : R(bx, by, bx + 1.0f, by + 1.0f);
-                auto draw_image = [&](const std::wstring& path, DWORD attrs, uint64_t modified, uint64_t bytes) {
-                    return images->Draw(dc, dest, path, attrs, pixels,
+                D2D1_RECT_F dest = b.image_aspect > 0.0f ? box : R(bx, by, bx + 1.0f, by + 1.0f);
+                auto draw_image = [&](const std::wstring& path, DWORD attrs, uint64_t modified, uint64_t bytes,
+                                      uint32_t edge) {
+                    return images->Draw(dc, dest, path, attrs, edge,
                     generation, modified, bytes, b.image_aspect > 0.0f ? 1.0f : 0.0f,
                     nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, 0,
                     nullptr, nullptr, nullptr, &dec_w, &dec_h, &src_w, &src_h,
                     nullptr, nullptr, false, nullptr, nullptr, nullptr, image_session_);
                 };
                 PreviewDrawResult r = PreviewDrawResult::Pending;
-                if (section_ >= 0 && section_ < SectionCount() && &b == &blocks_.front()) {
+                if (slide) {
                     auto& sec = sections_[section_];
                     if (!sec.pending_canvas.empty()) {
                         const auto info = image_metadata_.Lookup(sec.pending_canvas, base_dir_, notify_);
                         if (info.ready) {
-                            if (!info.path.empty()) r = draw_image(info.path, info.attrs, info.modified, info.size);
+                            if (!info.path.empty())
+                                r = draw_image(info.path, info.attrs, info.modified, info.size, sec.refinement_edge);
                             if (r == PreviewDrawResult::Bitmap) {
+                                sec.loaded_edge = sec.refinement_edge;
                                 auto& saved = all_blocks_[sec.begin];
                                 b.runs[0].target = saved.runs[0].target = sec.pending_canvas;
                                 b.image_path = info.path; b.image_attrs = info.attrs;
@@ -2042,13 +2104,27 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
                     }
                 }
                 if (r != PreviewDrawResult::Bitmap)
-                    r = draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size);
+                    r = draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size, pixels);
                 if (!src_w || !src_h) { src_w = dec_w; src_h = dec_h; }
                 if (r == PreviewDrawResult::Bitmap && src_w && src_h) {
                     if (b.image_aspect <= 0.0f) {
                         b.image_aspect = static_cast<float>(src_h) / static_cast<float>(src_w);
                         relayout_ = true;
                         repaint = true;
+                        if (slide) {
+                            // The first, transparent probe just uploaded this bitmap.
+                            // Paint it now. Subsequent text needs the new slide height.
+                            const float available = ContentWidth(rect.right - rect.left);
+                            const float limit = (std::max)(160.f * s, rect.bottom - rect.top - 44.f * s);
+                            b.h = (std::min)(available * b.image_aspect, limit);
+                            b.w = b.h / b.image_aspect;
+                            b.x = (available - b.w) * .5f;
+                            b.box_bottom = b.y + b.h;
+                            dest = R(origin_x_ + b.x, by, origin_x_ + b.x + b.w, by + b.h);
+                            draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size,
+                                       (std::max)(pixels, sections_[section_].loaded_edge));
+                            break;
+                        }
                     }
                     drawn = b.image_aspect > 0.0f;
                 }
@@ -2109,7 +2185,7 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
                                 SearchHighlights matches) {
     if (rect.left != view_.left || rect.top != view_.top || rect.right != view_.right ||
         rect.bottom != view_.bottom || scale != layout_scale_) EndScrollbarDrag();
-    if (format_ == L"pptx" && rect.bottom - rect.top != view_.bottom - view_.top) relayout_ = true;
+    if (Presentation() && rect.bottom - rect.top != view_.bottom - view_.top) relayout_ = true;
     view_ = rect;
     footer_rect_ = {};
     scale_ = scale;
@@ -2186,11 +2262,12 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
     }
 
     // Next chapter: a rule and a centred link under the last block.
-    if (footer_y_ >= 0.0f && section_ + 1 < SectionCount() && factory && link_brush_) {
+    if (footer_y_ >= 0.0f && section_ + 1 < SectionCount() && factory && link_brush_ &&
+        !(relayout_ && Presentation())) {
         const float fy = oy + footer_y_;
         brush_->SetColor(line);
         dc->FillRectangle(R(origin_x_, fy, origin_x_ + W, fy + 1.0f * s), brush_.Get());
-        std::wstring label = pulse::l10n::Get(format_ == L"ppt" || format_ == L"pptx"
+        std::wstring label = pulse::l10n::Get(Presentation()
             ? pulse::l10n::StringId::PreviewNextSlide : pulse::l10n::StringId::NextChapter).c_str();
         const std::wstring& name = sections_[section_ + 1].name;
         if (!name.empty()) label += L"  ·  " + name.substr(0, 60);
@@ -2377,7 +2454,11 @@ int MarkdownView::BlockAt(float x, float& doc_y) const {
         const float top = b.table >= 0 ? b.box_top : b.y;
         const float bottom = b.table >= 0 || (b.word && !b.word->splits.empty()) ? b.box_bottom : b.y + b.h;
         float dy = doc_y < top ? top - doc_y : doc_y > bottom ? doc_y - bottom : 0.0f;
-        if (b.table >= 0) {
+        if (b.word && b.word->drawing.floating && b.word->drawing.frame) {
+            const auto& f = *b.word->drawing.frame;
+            const float left = origin_x_ + f.x, right = left + f.width;
+            dy += x < left ? left - x : x > right ? x - right : 0.0f;
+        } else if (b.table >= 0) {
             const auto& t = tables_[b.table];
             const float left = origin_x_ + t.x + t.col_x[b.col], right = left + t.CellWidth(b);
             dy += x < left ? left - x : x > right ? x - right : 0.0f;

@@ -4,6 +4,7 @@
 
 #include "doc_payload.h"
 #include <algorithm>
+#include <iterator>
 #include <optional>
 
 namespace pulse::preview::docx_layout {
@@ -171,6 +172,9 @@ inline std::wstring VmlLength(std::wstring_view value, bool offset = false) {
 
 struct Drawing {
     std::wstring cx, cy, x, y, rel_h, rel_v, align_h, align_v, wrap;
+    std::wstring side, dist_l, dist_t, dist_r, dist_b, fill, stroke, weight;
+    std::wstring vertical, inset_l, inset_t, inset_r, inset_b, behind;
+    std::wstring percent_w, percent_h, relative_w, relative_h, geometry;
     bool simple = false;
 
     void VmlWrap(std::wstring_view value) {
@@ -181,30 +185,41 @@ struct Drawing {
         else if (value == L"none") wrap = L"wrapNone";
     }
 
-    void Vml(std::wstring_view style) {
-        *this = {};
-        if (style.size() > 8192) return;
-        bool anchored = false;
-        while (!style.empty()) {
-            const auto item = style.substr(0, style.find(L';'));
-            style.remove_prefix(item.size() + (item.size() < style.size() ? 1 : 0));
-            const auto colon = item.find(L':');
-            if (colon == item.npos) continue;
-            const auto name = item.substr(0, colon), value = item.substr(colon + 1);
-            if (name == L"position") anchored = value == L"absolute" || value == L"relative";
-            else if (name == L"width") cx = VmlLength(value);
-            else if (name == L"height") cy = VmlLength(value);
-            else if (name == L"margin-left" || (name == L"left" && x.empty())) x = VmlLength(value, true);
-            else if (name == L"margin-top" || (name == L"top" && y.empty())) y = VmlLength(value, true);
-            else if (name == L"mso-position-horizontal-relative")
-                rel_h = value == L"text" ? L"column" : Keyword(value);
-            else if (name == L"mso-position-vertical-relative")
-                rel_v = value == L"text" ? L"paragraph" : Keyword(value);
-            else if (name == L"mso-position-horizontal" && value != L"absolute") align_h = Keyword(value);
-            else if (name == L"mso-position-vertical" && value != L"absolute") align_v = Keyword(value);
-            else if (name == L"mso-wrap-style") VmlWrap(value);
+    void Distances(const auto& xml) {
+        const auto read = [&](std::wstring& target, std::wstring_view key) {
+            const auto value = xml.Attr(key);
+            if (!value.empty() && value.front() != L'-') target = Coordinate(value, true);
+        };
+        read(dist_l, L"distL");
+        read(dist_t, L"distT");
+        read(dist_r, L"distR");
+        read(dist_b, L"distB");
+    }
+
+    void BodyProperties(const auto& xml) {
+        vertical = Keyword(xml.Attr(L"anchor"));
+        inset_l = Coordinate(xml.Attr(L"lIns"), true);
+        inset_t = Coordinate(xml.Attr(L"tIns"), true);
+        inset_r = Coordinate(xml.Attr(L"rIns"), true);
+        inset_b = Coordinate(xml.Attr(L"bIns"), true);
+    }
+
+    void RelativeSize(auto& xml, bool horizontal) {
+        if (xml.self_closing()) return;
+        auto relative = Keyword(xml.Attr(L"relativeFrom"));
+        const auto level = xml.depth();
+        for (XmlPull::Kind k; (k = xml.Next()) != XmlPull::Eof && xml.depth() >= level;) {
+            if (k != XmlPull::Open || xml.self_closing()) continue;
+            if (xml.name() != (horizontal ? L"pctWidth" : L"pctHeight")) { xml.SkipElement(); continue; }
+            const auto depth = xml.depth();
+            while ((k = xml.Next()) != XmlPull::Eof && xml.depth() >= depth) {
+                if (k != XmlPull::Text) continue;
+                auto value = Coordinate(xml.text());
+                if (value.empty() || value.size() > 7 || relative.empty()) continue;
+                (horizontal ? percent_w : percent_h) = std::move(value);
+                (horizontal ? relative_w : relative_h) = relative;
+            }
         }
-        if (!anchored && wrap.empty()) wrap = L"inline";
     }
 
     void Position(auto& xml, bool horizontal) {
@@ -226,11 +241,22 @@ struct Drawing {
     }
 
     std::wstring Record() const {
-        if (cx.empty() && cy.empty() && x.empty() && y.empty() && align_h.empty() && align_v.empty()) return {};
+        const std::wstring_view extra[] = {
+            side, dist_l, dist_t, dist_r, dist_b, fill, stroke, weight, vertical,
+            inset_l, inset_t, inset_r, inset_b, behind, percent_w, percent_h, relative_w, relative_h, geometry
+        };
+        size_t count = std::size(extra);
+        while (count && extra[count - 1].empty()) --count;
+        if (!count && cx.empty() && cy.empty() && x.empty() && y.empty() && align_h.empty() && align_v.empty())
+            return {};
         std::wstring out = L"L\tfloat";
         for (const auto* part : {&cx, &cy, &x, &y, &rel_h, &rel_v, &align_h, &align_v, &wrap}) {
             out += L'\t';
             out += *part;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            out += L'\t';
+            out += extra[i];
         }
         out += L'\n';
         return out;

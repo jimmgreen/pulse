@@ -1,5 +1,6 @@
 // table_view.cpp — see table_view.h.
 #include "table_view.h"
+#include "office_shapes.h"
 #include "typography.h"
 #include "../common/localization.h"
 #include "../common/worksheet_drawings.h"
@@ -41,6 +42,13 @@ D2D1_COLOR_F ReadableCellInk(unsigned explicit_argb, unsigned fill_argb,
         const D2D1_COLOR_F ink = HexColor(explicit_argb & 0xFFFFFFu);
         const float ink_luma = RelativeLuma(ink);
         if (std::fabs(ink_luma - bg_luma) >= 0.25f) return ink;
+        // Preserve a warning or accounting hue on dark paper. Black/gray
+        // automatic text should still use the user's normal theme color.
+        if (!has_fill && dark && (std::max)({ink.r, ink.g, ink.b}) - (std::min)({ink.r, ink.g, ink.b}) > .08f) {
+            const float tint = (.59f - ink_luma) / (1.f - ink_luma);
+            return D2D1::ColorF(ink.r + (1.f - ink.r) * tint, ink.g + (1.f - ink.g) * tint,
+                               ink.b + (1.f - ink.b) * tint);
+        }
     }
     if (has_fill) return bg_luma > 0.55f ? HexColor(0x202020) : HexColor(0xFFFFFF);
     return theme_text;
@@ -240,9 +248,24 @@ void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
         const size_t start = ToSize(fields[6]), end = ToSize(fields[7]);
         if (bar && start <= 1000 && end <= 1000 && sheet.bars.size() < 32768)
             sheet.bars[{r, c}] = {bar, static_cast<float>(start) / 1000.0f, static_cast<float>(end) / 1000.0f};
-    } else if (line[0] == L'G' && fields.size() == 17 && sheet.drawings.size() < preview::kSheetDrawingLimit) {
+    } else if (line[0] == L'G' && (fields.size() == 17 || fields.size() == 23) &&
+               sheet.drawings.size() < preview::kSheetDrawingLimit) {
         Drawing item;
         item.kind = fields[0];
+        if (fields.size() == 23) {
+            for (size_t i = 17; i < 23; ++i) {
+                const auto v = fields[i];
+                if (v.empty() || v.size() > 9 || v.find_first_not_of(L"0123456789") != v.npos) return;
+                const auto value = static_cast<unsigned>(ToSize(v));
+                if (i < 21) {
+                    if (value > 1000000) return;
+                    item.relative[i - 17] = value;
+                } else if (i == 21) item.shape_flags = value;
+                else item.line_width = value;
+            }
+            if (item.relative[0] > item.relative[2] || item.relative[1] > item.relative[3] ||
+                item.shape_flags > 15 || item.line_width > 20116800) return;
+        }
         if (item.kind == L"defer") {
             const auto token = fields[16];
             if (token.size() != 5 || token.find_first_not_of(L"0123456789") != token.npos) return;
@@ -250,8 +273,7 @@ void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
             if (item.deferred < preview::kDrawingChunkBase ||
                 item.deferred - preview::kDrawingChunkBase >= preview::kSheetDrawingLimit / preview::kDrawingBatch)
                 return;
-        } else if (item.kind != L"pic" && item.kind != L"rect" && item.kind != L"roundRect" &&
-                   item.kind != L"ellipse" && item.kind != L"line") return;
+        } else if (item.kind != L"pic" && !office::Shape(item.kind)) return;
         item.two = fields[5] != L"-";
         for (size_t i = 0; i < 4; ++i) {
             item.from[i] = ToSize(fields[i + 1]);
@@ -378,7 +400,7 @@ bool TableView::SetPayloadImpl(const std::wstring& payload,
             sheet.truncated = f[4] == L"1";
             sheet.detail = Unescape(f[5], nullptr);
             sheet.header = f[6] == L"1";
-            sheet.xlsx = f[0] == L"xlsx" && !sheet.header;
+            sheet.xlsx = (f[0] == L"xlsx" || f[0] == L"xls") && !sheet.header;
             const size_t rows = (std::min)(ToSize(f[3]), size_t{200000});
             sheet.cells.reserve(rows);
             sheet.flags.reserve(rows);
@@ -697,7 +719,9 @@ void TableView::EnsureWidths(Sheet& s) {
     std::vector<float> widths(s.cols, 0.0f);
     const bool letters = !s.header;
     for (size_t c = 0; c < s.cols && letters; ++c) widths[c] = Estimate(ColumnName(c));
-    const size_t rows = (std::min)(s.cells.size(), kMeasureRows);
+    // Fully loaded spreadsheets can have isolated values far below the first
+    // screen. Streamed sheets retain their stable sample while rows arrive.
+    const size_t rows = s.xlsx && !s.truncated ? s.cells.size() : (std::min)(s.cells.size(), kMeasureRows);
     auto is_wide_merge = [&](size_t r, size_t c) {
         for (const auto& m : s.merges)
             if (m.c1 > m.c0 && r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1) return true;
@@ -706,7 +730,7 @@ void TableView::EnsureWidths(Sheet& s) {
     for (size_t r = 0; r < rows; ++r) {
         const auto& row = s.cells[r];
         for (size_t c = 0; c < s.cols && c < row.size(); ++c) {
-            if (row[c].empty() || is_wide_merge(r, c)) continue;
+            if (row[c].empty()) continue;
             float w = Estimate(row[c]);
             const auto* format = FormatAt(s, r, c);
             const auto runs = RunsAt(s, r, c);
@@ -721,7 +745,7 @@ void TableView::EnsureWidths(Sheet& s) {
             if ((s.flags[r][c] & kBold) || (s.header && r == 0)) w *= 1.08f;
             if (const auto* icon = s.IconAt(r, c))
                 w = icon->show_value ? w + icon->Inset(scale_) : 16.f * scale_;
-            widths[c] = (std::max)(widths[c], w);
+            if (w > widths[c] && !is_wide_merge(r, c)) widths[c] = w;
         }
     }
     s.col_x.assign(s.cols + 1, 0.0f);
@@ -877,7 +901,9 @@ D2D1_RECT_F TableView::DrawingBounds(const Sheet& sheet, const Drawing& item) co
     const float top = RowTop(sheet, item.from[1]) + pixels(item.from[3]);
     const float right = (item.two ? x(item.to[0]) : left) + pixels(item.to[2]);
     const float bottom = (item.two ? RowTop(sheet, item.to[1]) : top) + pixels(item.to[3]);
-    return R(left, top, right, bottom);
+    const auto& part = item.relative;
+    return R(left + (right - left) * part[0] / 1000000.f, top + (bottom - top) * part[1] / 1000000.f,
+             left + (right - left) * part[2] / 1000000.f, top + (bottom - top) * part[3] / 1000000.f);
 }
 
 void TableView::DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Geometry& geometry,
@@ -909,26 +935,16 @@ void TableView::DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Ge
                 draw_image(item.value, box, item.size, item.modified);
             continue;
         }
-        if (item.kind == L"line") {
-            ink->SetColor(item.stroke ? HexColor(item.stroke & 0xFFFFFFu) : theme.text);
-            dc->DrawLine(D2D1::Point2F(box.left, box.top), D2D1::Point2F(box.right, box.bottom), ink, 1.5f * scale_);
-            continue;
-        }
+        const bool connector = office::Connector(item.kind);
+        const auto weight = item.line_width ? std::clamp(item.line_width / 9525.f, .4f, 80.f) :
+                            connector ? 1.5f : 1.f;
+        const auto stroke = item.stroke ? HexColor(item.stroke & 0xffffffu) :
+            connector || (!item.fill && item.value.empty()) ? theme.text : D2D1_COLOR_F{};
+        office::DrawShape(dc, ink, item.kind, box, item.shape_flags, weight * scale_,
+                          item.fill ? HexColor(item.fill & 0xffffffu) : D2D1_COLOR_F{}, stroke);
+        if (connector) continue;
         const float w = box.right - box.left, h = box.bottom - box.top;
         if (w < 1 || h < 1) continue;
-        const auto ellipse = D2D1::Ellipse(D2D1::Point2F(box.left + w / 2, box.top + h / 2), w / 2, h / 2);
-        const float radius = item.kind == L"roundRect" ? (std::min)(w, h) / 6.0f : 0.0f;
-        const auto round = D2D1::RoundedRect(box, radius, radius);
-        if (item.fill) {
-            ink->SetColor(HexColor(item.fill & 0xFFFFFFu));
-            if (item.kind == L"ellipse") dc->FillEllipse(ellipse, ink);
-            else dc->FillRoundedRectangle(round, ink);
-        }
-        if (item.stroke || (!item.fill && item.value.empty())) {
-            ink->SetColor(item.stroke ? HexColor(item.stroke & 0xFFFFFFu) : theme.text);
-            if (item.kind == L"ellipse") dc->DrawEllipse(ellipse, ink, scale_);
-            else dc->DrawRoundedRectangle(round, ink, scale_);
-        }
         if (item.value.empty()) continue;
         WrlPtr<IDWriteTextLayout> layout;
         const auto length = static_cast<UINT32>(item.value.size());
@@ -1804,7 +1820,9 @@ bool TableView::AppendDrawingChunk(std::wstring_view payload) {
         if (before == batch.drawings.size()) return false;
         const auto& item = batch.drawings.back();
         if (item.deferred) return false;
-        while (anchor != last && (item.from != anchor->from || item.to != anchor->to || item.two != anchor->two))
+        while (anchor != last && (item.from != anchor->from || item.to != anchor->to || item.two != anchor->two ||
+                                  item.relative != anchor->relative || item.shape_flags != anchor->shape_flags ||
+                                  item.line_width != anchor->line_width))
             ++anchor;
         if (anchor == last) return false;
         ++anchor;

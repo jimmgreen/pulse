@@ -1,5 +1,7 @@
 #pragma once
 
+#include "word_floating.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -34,6 +36,7 @@ struct Drawing {
     int width = 0, height = 0, x = 0, y = 0;
     enum class Align { Offset, Start, Center, End };
     Align horizontal = Align::Offset, vertical = Align::Offset;
+    std::shared_ptr<Frame> frame;
     bool floating = false, page_x = false, page_y = false, column_y = false;
 };
 
@@ -105,6 +108,32 @@ public:
             d.horizontal = Alignment(f[8]);
             d.vertical = Alignment(f[9]);
             d.floating = f[10] != L"inline";
+            if (f.size() > 11) {
+                const auto at = [&](size_t i) { return i < f.size() ? f[i] : std::wstring_view{}; };
+                const auto emu = [&](size_t i, int fallback = 0) { return Number(at(i), fallback, 100000000); };
+                auto& frame = *(d.frame = std::make_shared<Frame>());
+                if (f[10] == L"wrapSquare" || f[10] == L"wrapTight" || f[10] == L"wrapThrough") {
+                    frame.wrap = f[11] == L"left" ? Frame::Wrap::Left :
+                                 f[11] == L"right" ? Frame::Wrap::Right : Frame::Wrap::Either;
+                } else if (f[10] == L"wrapNone" && at(24) == L"1") frame.wrap = Frame::Wrap::Behind;
+                frame.left = emu(12);
+                frame.top = emu(13);
+                frame.right = emu(14);
+                frame.bottom = emu(15);
+                frame.fill = at(16).substr(0, 8);
+                frame.stroke = at(17).substr(0, 8);
+                frame.stroke_width = emu(18, 9525);
+                frame.vertical = at(19) == L"ctr" ? .5f : at(19) == L"b" ? 1.f : 0.f;
+                frame.pad_left = emu(20, 91440);
+                frame.pad_top = emu(21, 45720);
+                frame.pad_right = emu(22, 91440);
+                frame.pad_bottom = emu(23, 45720);
+                frame.pct_width = Number(at(25), 0, 1000000);
+                frame.pct_height = Number(at(26), 0, 1000000);
+                frame.page_width = at(27) == L"page";
+                frame.page_height = at(28) == L"page";
+                frame.kind = at(29).substr(0, 24);
+            }
         }
     }
     std::shared_ptr<Properties> Take() {

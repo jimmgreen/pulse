@@ -171,6 +171,27 @@ struct Scale {
         return reversed ? 1.0 - fraction : fraction;
     }
 
+    bool Contains(double value) const {
+        // FitLog requires its data to be inside the logarithmic domain.
+        const double tolerance = (high - low) * 1e-12;
+        return log_base || (value >= low - tolerance && value <= high + tolerance);
+    }
+
+    // Intersect the segment with explicit linear bounds. Clamping just its
+    // height would change the slope and move the crossing to a category centre.
+    bool ClipLine(double a, double b, float& x0, float& x1) const {
+        if (Contains(a) && Contains(b)) return true;
+        if (a == b || (std::max)(a, b) < low || (std::min)(a, b) > high) return false;
+        const float left = x0, dx = x1 - left;
+        const auto x = [&](double value) {
+            const auto t = ((std::clamp)(value, low, high) - a) / (b - a);
+            return left + static_cast<float>(t) * dx;
+        };
+        x0 = x(a);
+        x1 = x(b);
+        return true;
+    }
+
     bool FitLog(const Node& axis) {
         const auto& bounds = axis[L"scaling"];
         if (low <= 0 || !Number(bounds[L"logBase"].value, log_base) || log_base < 2 || log_base > 1000)
@@ -199,14 +220,20 @@ struct Scale {
         return true;
     }
 
-    bool Fit(const Node& axis, bool normalize, bool allow_log) {
+    bool Fit(const Node& axis, bool normalize, bool allow_log, bool stacked_line = false) {
         if (!std::isfinite(low) || !std::isfinite(high)) return false;
         title = Caption(axis[L"title"][L"tx"]);
         percent = normalize || axis[L"numFmt"].value.find(L'%') != std::wstring::npos;
         const auto& bounds = axis[L"scaling"];
         reversed = bounds[L"orientation"].value == L"maxMin";
         if (bounds[L"logBase"]) return allow_log && FitLog(axis);
-        const double data_low = low, data_high = high;
+        const bool mixed = stacked_line && low < 0 && high > 0 &&
+                           !bounds[L"min"] && !bounds[L"max"] && !axis[L"majorUnit"];
+        if (mixed && !normalize) {
+            const double padding = (high - low) * .05;
+            low -= padding;
+            high += padding;
+        }
         low = normalize ? (low < 0 ? -1.0 : 0.0) : (std::min)(low, 0.0);
         high = normalize ? (high > 0 ? 1.0 : 0.0) : (std::max)(high, 0.0);
         if (bounds[L"min"] && !Number(bounds[L"min"].value, low)) return false;
@@ -215,14 +242,13 @@ struct Scale {
             if (!bounds[L"max"]) high = 1;
             else if (!bounds[L"min"]) low = -1;
         }
-        const double tolerance = (high - low) * 1e-12;
-        if (low >= high || low > data_low + tolerance || high < data_high - tolerance) return false;
+        if (low >= high) return false;
         if (axis[L"majorUnit"]) {
             if (!Number(axis[L"majorUnit"].value, step) || step <= 0) return false;
-        } else if (normalize) {
-            step = high - low > 1.0 ? 0.5 : 0.25;
+        } else if (normalize && high - low >= 0.25) {
+            step = mixed ? 0.2 : high - low > 1.0 ? 0.5 : 0.25;
         } else {
-            const double raw = (high - low) / 4;
+            const double raw = (high - low) / (mixed ? 10 : 4);
             const double power = std::pow(10.0, std::floor(std::log10(raw)));
             step = power * (raw <= power ? 1 : raw <= 2 * power ? 2 : raw <= 5 * power ? 5 : 10);
         }
@@ -266,11 +292,12 @@ struct DataLabel {
 
 struct Series {
     size_t order = 0, axis = 0;
-    bool line = false;
+    bool line = false, markers = true;
     std::wstring name;
     uint32_t color = 0;
     std::map<size_t, uint32_t> point_colors;
     std::vector<double> values, bases, raw_values;
+    std::vector<bool> baseline_only;
     double sum = 0;
     DataLabel label;
     std::map<size_t, DataLabel> point_labels;
@@ -395,6 +422,11 @@ inline bool ReadSeries(const Node& plot, Model& model, size_t axis, size_t& coun
         if (model.series.size() >= kMaxSeries || IsCurrentRequestCancelled()) return false;
         Series series;
         series.line = line;
+        if (line) {
+            const auto& symbol = ser[L"marker"][L"symbol"].value;
+            const auto& enabled = plot[L"marker"].value;
+            series.markers = symbol.empty() ? enabled != L"0" && enabled != L"false" : symbol != L"none";
+        }
         series.axis = axis;
         series.order = model.series.size();
         if (ser[L"order"] && !Index(ser[L"order"].value, series.order, 65535)) return false;
@@ -440,7 +472,14 @@ inline bool ReadSeries(const Node& plot, Model& model, size_t axis, size_t& coun
         }
         for (const auto& text : data) {
             double value = 0;
-            if ((text.empty() && blanks != L"zero") || text == L"#N/A") {
+            // PowerPoint carries a stacked path along the previous total at
+            // an empty cell. It does not supply a data point for that series.
+            const bool carry = text.empty() && line && model.line_grouping != Grouping::Clustered;
+            if (carry) {
+                if (series.baseline_only.empty()) series.baseline_only.resize(data.size());
+                series.baseline_only[series.values.size()] = true;
+            }
+            if (carry || (text.empty() && blanks != L"zero") || text == L"#N/A") {
                 series.values.push_back(std::numeric_limits<double>::quiet_NaN());
                 continue;
             }
@@ -451,6 +490,8 @@ inline bool ReadSeries(const Node& plot, Model& model, size_t axis, size_t& coun
             }
             series.values.push_back(value);
         }
+        if (!series.baseline_only.empty() && std::none_of(series.values.begin(), series.values.end(),
+                [](double v) { return std::isfinite(v); })) series.baseline_only.clear();
         model.series.push_back(std::move(series));
     }
     if (model.series.size() == begin) return false;
@@ -468,7 +509,7 @@ inline bool Stack(Model& model, size_t count) {
         if (begin == end) return true;
         const bool stacked = grouping != Grouping::Clustered;
         const bool percent = grouping == Grouping::Percent;
-        std::vector<double> positive(count), negative(count), total(count);
+        std::vector<double> running(count), negative(count), total(count);
         if (percent) {
             for (size_t j = begin; j < end; ++j) {
                 for (size_t i = 0; i < count; ++i) {
@@ -486,17 +527,22 @@ inline bool Stack(Model& model, size_t count) {
             if (percent && (series.label.value || !series.point_labels.empty())) series.raw_values = series.values;
             for (size_t i = 0; i < count; ++i) {
                 auto& value = series.values[i];
-                // Mixed-sign and missing line points do not follow column
-                // stacking rules. Only plot unambiguous cumulative lines.
-                if (stacked && series.line && (!std::isfinite(value) || value < 0 || (percent && total[i] == 0)))
-                    return false;
-                if (!std::isfinite(value)) continue;
+                if (!std::isfinite(value)) {
+                    if (i < series.baseline_only.size() && series.baseline_only[i]) {
+                        series.bases[i] = running[i];
+                        scale.Include(running[i]);
+                    }
+                    continue;
+                }
                 if (!stacked) {
                     scale.Include(value);
                     continue;
                 }
+                // Lines accumulate signed values in series order. Only columns
+                // use independent stacks above and below zero. At an all-zero
+                // category the explicit zeros remain on the zero baseline.
                 if (percent && total[i] > 0) value /= total[i];
-                auto& top = value < 0 ? negative[i] : positive[i];
+                auto& top = !series.line && value < 0 ? negative[i] : running[i];
                 series.bases[i] = top;
                 top += value;
                 if (percent) top = (std::clamp)(top, -1.0, 1.0);
@@ -580,7 +626,8 @@ inline bool Parse(const Tree& tree, Model& model, auto read_color) {
     } else model.categories.resize(count);
     for (auto& series : model.series) {
         if (!series.point_colors.empty() && series.point_colors.rbegin()->first >= count) return false;
-        series.values.resize(count, blanks == L"zero" ? 0.0 : std::numeric_limits<double>::quiet_NaN());
+        // A shorter source range ends here, even if blank cells within it are treated as zero.
+        series.values.resize(count, std::numeric_limits<double>::quiet_NaN());
     }
     if (pie) {
         if (!model.hole_size && model.series.size() != 1) return false;
@@ -591,11 +638,15 @@ inline bool Parse(const Tree& tree, Model& model, auto read_color) {
     if (!Stack(model, count)) return false;
     const Node empty;
     for (size_t i = 0; i < (model.dual ? 2u : 1u); ++i) {
-        const bool normalized = (model.grouping == Grouping::Percent && i == axes.bar) ||
-                                (model.line_grouping == Grouping::Percent && i == axes.line);
+        // A shared axis may carry raw values and percentages. Keep both
+        // groups in their own units and apply the axis's explicit number format.
+        const bool normalized = (!bars || i != axes.bar || model.grouping == Grouping::Percent) &&
+                                (!lines || i != axes.line || model.line_grouping == Grouping::Percent);
         const bool line_only = model.line_grouping == Grouping::Clustered &&
                                (model.kind == Kind::Line || (model.dual && i == axes.line));
-        if (!model.scales[i].Fit(axes.value[i] ? *axes.value[i] : empty, normalized, line_only)) return false;
+        const bool stacked_line = lines && i == axes.line && model.line_grouping != Grouping::Clustered;
+        if (!model.scales[i].Fit(axes.value[i] ? *axes.value[i] : empty, normalized, line_only, stacked_line))
+            return false;
     }
     return true;
 }
@@ -671,9 +722,11 @@ class Painter {
         const float y = side ? area.top + (height - line * static_cast<float>(down)) * 0.5f :
                         m.legend == L"t" ? area.top : area.bottom - extent;
         if (cell <= 1.6f * font) return;
-        for (size_t i = 0; i < count; ++i) {
-            const float left = x + cell * static_cast<float>(side ? i / rows : i % across);
-            const float top = y + line * static_cast<float>(side ? i % rows : i / across);
+        const bool stacked_line = m.kind == Kind::Line && m.line_grouping != Grouping::Clustered;
+        for (size_t pos = 0; pos < count; ++pos) {
+            const size_t i = side && stacked_line ? count - 1 - pos : pos;
+            const float left = x + cell * static_cast<float>(side ? pos / rows : pos % across);
+            const float top = y + line * static_cast<float>(side ? pos % rows : pos / across);
             const auto& name = pie ? m.categories[i] : m.series[i].name;
             const uint32_t color = pie ? m.PointColor(i) : m.series[i].color;
             if (pie && m.series.size() > 1) {
@@ -684,11 +737,12 @@ class Painter {
                     rt->FillRectangle(D2D1::RectF(x0, top + .45f * font, x0 + step, top + 1.25f * font),
                                       Ink(m.RingColor(i, ring)));
                 }
-            } else if (!pie && m.bars && m.series[i].line) {
+            } else if (!pie && m.series[i].line) {
                 const float mid = top + 0.85f * font;
                 rt->DrawLine(D2D1::Point2F(left, mid), D2D1::Point2F(left + font, mid), Ink(color), 0.15f * font);
-                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left + 0.5f * font, mid), 0.2f * font, 0.2f * font),
-                                Ink(color));
+                if (m.series[i].markers)
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left + 0.5f * font, mid), 0.2f * font, 0.2f * font),
+                                    Ink(color));
             } else {
                 rt->FillRectangle(D2D1::RectF(left, top + 0.45f * font, left + 0.8f * font, top + 1.25f * font),
                                   Ink(color));
@@ -1061,24 +1115,32 @@ class Painter {
             const auto& series = m.series[j];
             const auto& axis = m.scales[series.axis];
             bool connected = false;
+            double previous = 0;
             D2D1_POINT_2F prev{};
             for (size_t i = 0; i < count; ++i) {
                 if ((i % 64) == 0 && IsCurrentRequestCancelled()) return false;
-                const double value = series.values[i];
+                const bool carry = i < series.baseline_only.size() && series.baseline_only[i];
+                const double value = carry ? 0.0 : series.values[i];
                 if (!std::isfinite(value)) {
                     if (!m.span_gaps) connected = false;
                     continue;
                 }
                 const double base = series.bases.empty() ? 0.0 : series.bases[i];
-                const float at = category(i), end = position(axis, base + value);
+                const double top = base + value;
+                const float at = category(i), end = position(axis, top);
                 const auto item = series.point_colors.find(i);
                 const uint32_t rgb = item == series.point_colors.end() ? series.color : item->second;
                 if (series.line) {
-                    auto current = D2D1::Point2F(at, end);
-                    if (connected) rt->DrawLine(prev, current, Ink(series.color), font * 0.18f);
-                    if (slot >= font * 0.5f || !connected)
+                    const auto current = D2D1::Point2F(at, end);
+                    const bool point = !carry && axis.Contains(top);
+                    auto a = prev, b = current;
+                    const bool segment = connected && axis.ClipLine(previous, top, a.x, b.x);
+                    if (segment) rt->DrawLine(a, b, Ink(series.color), font * 0.18f);
+                    if (point && series.markers && (slot >= font * 0.5f || !connected))
                         rt->FillEllipse(D2D1::Ellipse(current, font * 0.23f, font * 0.23f), Ink(rgb));
-                    if (label_lines) strokes.push_back({connected ? prev : current, current, j, i});
+                    if (label_lines && (segment || point))
+                        strokes.push_back({segment ? a : current, segment ? b : current, j, point ? i : count});
+                    previous = top;
                     prev = current;
                     connected = true;
                 } else {
@@ -1088,7 +1150,8 @@ class Painter {
                     if (value != 0)
                         rt->FillRectangle(horizontal ? D2D1::RectF(a, start, b, start + bar) :
                                                        D2D1::RectF(start, a, start + bar, b), Ink(rgb));
-                    annotate(series, i, start + bar * 0.5f, end, from, rgb);
+                    if (axis.Contains(top) && (a < b || value == 0))
+                        annotate(series, i, start + bar * 0.5f, end, from, rgb);
                 }
             }
         }
@@ -1096,6 +1159,7 @@ class Painter {
         for (const auto& stroke : strokes) {
             if (IsCurrentRequestCancelled()) return false;
             if (!checks_left || labels.size() >= 256) break;
+            if (stroke.point == count) continue;
             const auto& series = m.series[stroke.series];
             annotate(series, stroke.point, stroke.b.x, stroke.b.y, stroke.b.y, series.color);
         }

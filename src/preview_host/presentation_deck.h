@@ -86,8 +86,11 @@ bool LoadSlideDrawing(PptxSession& session, const SlidePage& page) {
     return true;
 }
 
-bool RenderSinglePptxSlide(PptxSession& session, SlidePage& slide, UINT edge, bool* missing_content_out = nullptr) {
-    if (IsCurrentRequestCancelled()) return false;
+bool RenderPresentationSlide(PptxSession& session, size_t index, UINT edge, bool* missing_content_out = nullptr) {
+    if (IsCurrentRequestCancelled() || index >= session.PageCount()) return false;
+    auto& slide = session.Page(index);
+    const bool legacy = !session.legacy.empty();
+    if (legacy && !slide.legacy_canvas) return false;
     if (!slide.rendered_image.empty() && slide.rendered_edge >= edge) {
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (GetFileAttributesExW(slide.rendered_image.c_str(), GetFileExInfoStandard, &data) &&
@@ -109,13 +112,22 @@ bool RenderSinglePptxSlide(PptxSession& session, SlidePage& slide, UINT edge, bo
             return !IsCurrentRequestCancelled() && ReadPreviewFileStamp(session.path) == session.stamp;
         }
     }
-    if (!LoadSlideDrawing(session, slide)) return false;
-    bool missing_content = session.drawing_partial;
+    bool missing_content = false;
     std::vector<unsigned char> png;
     SlideResources resources;
-    PrepareSlide(session, session.drawing, resources, missing_content);
-    if (&slide == &session.slides.front() && !session.indexed)
-        slide.diagram_text = std::move(session.drawing.diagram_text);
+    if (legacy) {
+        const auto& page = session.legacy[index];
+        if (page.layers.empty()) return false;
+        missing_content = session.cut;
+        resources.paper = page.bg_rgb;
+        resources.painted = true;
+        for (auto layer : page.layers) resources.layers.push_back({&page, layer});
+    } else {
+        if (!LoadSlideDrawing(session, slide)) return false;
+        missing_content = session.drawing_partial;
+        PrepareSlide(session, session.drawing, resources, missing_content);
+        if (!index && !session.indexed) slide.diagram_text = std::move(session.drawing.diagram_text);
+    }
     if (IsCurrentRequestCancelled()) return false;
     const bool rendered = RenderSlideToPng(session.path, session.slide_w_pt, session.slide_h_pt,
                                             edge, resources, png, missing_content);
@@ -129,12 +141,14 @@ bool RenderSinglePptxSlide(PptxSession& session, SlidePage& slide, UINT edge, bo
     return true;
 }
 
+bool LoadPresentation(const std::wstring& path, const PreviewFileStamp& stamp, PptxSession& session);
+
 // Keep a few recent lightweight presentations when the user moves back and
 // forth. Sessions own layout data and validated image paths, never source handles.
 bool SelectPresentation(const std::wstring& path, const PreviewFileStamp& stamp) {
     auto& active = g_pptx_session;
     if (!stamp.valid || IsCurrentRequestCancelled()) return false;
-    if (active.path == path && active.stamp == stamp && !active.slides.empty()) return true;
+    if (active.path == path && active.stamp == stamp && active.PageCount()) return true;
     static std::deque<PptxSession> recent;
     PptxSession found;
     for (auto it = recent.begin(); it != recent.end(); ++it) {
@@ -143,15 +157,15 @@ bool SelectPresentation(const std::wstring& path, const PreviewFileStamp& stamp)
         recent.erase(it);
         break;
     }
-    if (active.path != path && active.stamp.valid && !active.slides.empty() && active.slides.size() <= 2048 &&
+    if (active.path != path && active.stamp.valid && active.PageCount() && active.PageCount() <= 2048 &&
         active.read <= (8u << 20) && active.layout_bytes <= (4u << 20)) {
         if (recent.size() >= 3) recent.pop_back();
         active.drawing = {};
         recent.push_front(std::move(active));
     }
     active = std::move(found);
-    if (!active.slides.empty()) return true;
-    if (!LoadPptxSession(path, stamp, active)) {
+    if (active.PageCount()) return true;
+    if (!LoadPresentation(path, stamp, active)) {
         active = {};
         return false;
     }
@@ -420,19 +434,17 @@ bool IndexPptx(PptxSession& session) {
     return true;
 }
 
-bool Pptx(const std::wstring& path, size_t& total, uint32_t& read, bool& cut) {
-    if (!SelectPresentation(path, ReadPreviewFileStamp(path))) return false;
-    auto& session = g_pptx_session;
+bool Pptx(PptxSession& session, size_t& total, uint32_t& read, bool& cut) {
     auto& first = session.slides.front();
     if (!session.indexed && !LoadSlideDrawing(session, first) && session.slides.size() == 1) return false;
     bool partial = false;
-    const bool rendered = RenderSinglePptxSlide(session, first, kSlideBaseEdge, &partial);
+    const bool rendered = RenderPresentationSlide(session, 0, kSlideBaseEdge, &partial);
     if (!rendered && !IsCurrentRequestCancelled()) first.rendered_image.clear();
     if (!session.indexed && !IndexPptx(session)) return false;
     total = session.total;
     read = session.read;
     cut = session.cut || partial || !rendered;
-    return !IsCurrentRequestCancelled() && ReadPreviewFileStamp(path) == session.stamp;
+    return !IsCurrentRequestCancelled() && ReadPreviewFileStamp(session.path) == session.stamp;
 }
 
 size_t FieldCost(wchar_t c) {
@@ -498,7 +510,7 @@ bool WritePresentation(const auto& slides, bool zip, size_t total, std::wstring&
         out.Record(L"P\t" + title);
         out.Record(L"C\t1\t" + std::to_wstring(i) + L"\t0\t" + title);
         if (!i && !slides[i].rendered_image.empty()) out.Image(slides[i].rendered_image, L"Slide " + title);
-        else if (zip) out.Record(L"D\t" + std::to_wstring(i));
+        else if (zip || (i && slides[i].legacy_canvas)) out.Record(L"D\t" + std::to_wstring(i));
         if (out.full()) break;
         if (!i) {
             // Each later P/C/D triplet fits in 40 characters at five-digit indices.

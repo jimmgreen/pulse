@@ -16,6 +16,7 @@
 
 #include "../ipc/preview_protocol.h"
 #include "doc_payload.h"
+#include "docx_floating.h"
 #include "docx_layout.h"
 #include "docx_math.h"
 #include "legacy_word_document.h"
@@ -151,6 +152,16 @@ uint32_t AdjustThemeColor(uint32_t rgb, uint32_t cached, bool tint, uint32_t fac
 class WordTheme {
 public:
     WordTheme(const std::wstring& path, const WordPackageParts& parts) : path_(path), parts_(parts) {}
+
+    uint32_t DrawingColor(std::wstring name) {
+        Load();
+        if (name == L"tx1") name = L"dk1";
+        else if (name == L"tx2") name = L"dk2";
+        else if (name == L"bg1") name = L"lt1";
+        else if (name == L"bg2") name = L"lt2";
+        const auto it = colors_.find(name);
+        return it == colors_.end() ? kDocNoColor : it->second;
+    }
 
     uint32_t Color(const auto& x, bool fill = false) {
         const auto cached = WordRgb(x.Attr(fill ? L"fill" : L"val"));
@@ -1343,8 +1354,7 @@ private:
         return *rels_;
     }
 
-    void AddPicture(Para& p, const std::wstring& id, const std::wstring& alt,
-                    const docx_layout::Drawing& drawing) {
+    void AddPicture(Para& p, const std::wstring& id, const std::wstring& alt) {
         if (id.empty() || IsCurrentRequestCancelled()) return;
         const auto& rels = Relationships();
         const auto it = rels.find(id);
@@ -1361,7 +1371,7 @@ private:
         const auto file = (owner_ ? owner_->images_ : images_).Store(bytes, ext);
         if (!file.empty()) {
             x_.SelectAlternative();
-            p.pictures.push_back({file, alt, drawing.cx, drawing.Record()});
+            p.pictures.push_back({file, alt, {}, {}});
         }
     }
 
@@ -1460,15 +1470,16 @@ private:
         }
     }
 
-    // Text boxes inside shapes/drawings: capture their paragraphs as callout
-    // quotes so callouts, cover boxes and diagrams do not silently disappear.
-    void ParseTextBox(Para& owner, uint32_t fill = kDocNoColor, const docx_layout::Drawing& drawing = {}) {
-        if (x_.self_closing()) return;
-        if (text_box_depth_ >= 16) { x_.SkipElement(); return; }
+    // One frame per textbox. Keep explicit paragraph boundaries and individual
+    // rich runs, so a position or border never applies to just the first line.
+    std::optional<size_t> ParseTextBox(Para& owner, docx_layout::Drawing* frame = nullptr) {
+        if (x_.self_closing()) return {};
+        if (text_box_depth_ >= 16) { x_.SkipElement(); return {}; }
         ++text_box_depth_;
         const auto level = x_.depth();
         auto outer_link = std::exchange(link_, {});
-        auto placement = drawing.Record();
+        std::optional<size_t> index;
+        size_t breaks = 0;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close && x_.depth() < level) break;
@@ -1476,17 +1487,52 @@ private:
             if (n == L"p") {
                 Para inner;
                 ParseParagraph(inner);
-                const auto background = inner.style.background == kDocNoColor ? fill : inner.style.background;
-                if (inner.size()) owner.callouts.push_back({{std::move(inner.pieces), inner.style.alignment,
-                                                             background}, drawing.cx, std::exchange(placement, {})});
+                if (index) ++breaks;
+                if (inner.size()) {
+                    if (!index) {
+                        index = owner.callouts.size();
+                        auto& box = owner.callouts.emplace_back();
+                        box.alignment = inner.style.alignment;
+                        box.background = inner.style.background;
+                        box.pieces = std::move(inner.pieces);
+                    } else {
+                        auto& pieces = owner.callouts[*index].pieces;
+                        pieces.push_back({std::wstring(breaks, L'\n'), 0, {}, {}, {}});
+                        breaks = 0;
+                        for (auto& piece : inner.pieces) pieces.push_back(std::move(piece));
+                    }
+                }
                 for (auto& pic : inner.pictures) owner.pictures.push_back(std::move(pic));
                 for (auto& sub : inner.callouts) owner.callouts.push_back(std::move(sub));
+            } else if (frame && n == L"bodyPr") {
+                frame->BodyProperties(x_);
             } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom") {
                 x_.SkipElement();
             }
         }
         link_ = std::move(outer_link);
         --text_box_depth_;
+        return index;
+    }
+
+    void VmlPaint(docx_layout::Drawing& drawing, bool line, bool child) {
+        auto& paint = line ? drawing.stroke : drawing.fill;
+        const auto enabled = Lower(x_.Attr(child ? L"on" : line ? L"stroked" : L"filled"));
+        if (enabled == L"f" || enabled == L"false" || enabled == L"off" || enabled == L"0") {
+            paint = L"none";
+            return;
+        }
+        if (child && paint == L"none") return;
+        const auto value = x_.Attr(child ? L"color" : line ? L"strokecolor" : L"fillcolor");
+        if (!value.empty()) {
+            const auto rgb = value.front() == L'#' ? WordRgb(std::wstring_view(value).substr(1, 6)) : Highlight(value);
+            if (rgb <= 0xffffff) paint = docx_layout::DrawingRgb(rgb);
+            else if (value == L"none") paint = L"none";
+        }
+        if (line) {
+            auto weight = docx_layout::VmlLength(x_.Attr(child ? L"weight" : L"strokeweight"), true);
+            if (!weight.empty()) drawing.weight = std::move(weight);
+        }
     }
 
     // Pictures (a:blip / v:imagedata) and embedded shape text boxes (w:txbxContent).
@@ -1494,27 +1540,55 @@ private:
         if (x_.self_closing()) return;
         std::wstring alt;
         docx_layout::Drawing drawing;
+        std::vector<docx_layout::VmlGroup> groups;
+        size_t shape = 0, solid = 0, line = 0, vml = 0, deep_group = 0;
         bool hidden = false;
-        uint32_t fill = kDocNoColor;
-        size_t shape = 0, solid = 0;
-        size_t vml = 0, vml_picture = 0, vml_text = 0;
+        // Body properties, picture strokes, relative sizes and VML wrapping
+        // can all follow their content. Only retain indices into this paragraph.
+        std::optional<size_t> picture, text;
+        const auto finish = [&] {
+            if (picture) {
+                auto& image = p.pictures[*picture];
+                image.width_emu = drawing.cx;
+                image.placement = drawing.Record();
+                picture.reset();
+            }
+            if (text) {
+                auto& box = p.callouts[*text];
+                box.width_emu = drawing.cx;
+                box.placement = drawing.Record();
+                if (box.background == kDocNoColor && drawing.fill.size() == 6) box.background = WordRgb(drawing.fill);
+                text.reset();
+            }
+        };
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close) {
-                if (n == element) return;
+                if (n == element) break;
                 if (x_.depth() < shape) shape = 0;
                 if (x_.depth() < solid) solid = 0;
-                if (x_.depth() < vml) { vml = 0; drawing = {}; }
+                if (x_.depth() < line) line = 0;
+                if (x_.depth() < vml) { finish(); vml = 0; drawing = {}; }
+                if (x_.depth() < deep_group) deep_group = 0;
+                if (!groups.empty() && x_.depth() < groups.back().depth) groups.pop_back();
             }
             if (k != XmlPull::Open) continue;
+            const auto parent = x_.depth() - (!x_.self_closing() && x_.depth() ? 1u : 0u);
             if (hidden || n == L"Fallback" || n == L"del" || n == L"moveFrom") x_.SkipElement();
-            else if (n == L"txbxContent" || n == L"txBody") ParseTextBox(p, fill, drawing);
-            else if (n == L"anchor" || n == L"inline") {
+            else if (n == L"txbxContent" || n == L"txBody") {
+                if (text) finish();
+                text = ParseTextBox(p, &drawing);
+            } else if (n == L"anchor" || n == L"inline") {
+                finish();
                 drawing = {};
+                drawing.Distances(x_);
                 if (n == L"inline") drawing.wrap = L"inline";
                 else {
                     const auto value = x_.Attr(L"simplePos");
                     drawing.simple = value == L"1" || value == L"true" || value == L"on";
+                    const auto behind = x_.Attr(L"behindDoc");
+                    if (behind == L"1" || behind == L"true" || behind == L"on") drawing.behind = L"1";
+                    else if (behind == L"0" || behind == L"false" || behind == L"off") drawing.behind = L"0";
                 }
             } else if (n == L"simplePos" && drawing.simple) {
                 drawing.rel_h = drawing.rel_v = L"page";
@@ -1522,67 +1596,108 @@ private:
                 drawing.y = docx_layout::Coordinate(x_.Attr(L"y"), true);
             } else if (n == L"positionH" || n == L"positionV") {
                 drawing.Position(x_, n == L"positionH");
+            } else if (n == L"sizeRelH" || n == L"sizeRelV") {
+                drawing.RelativeSize(x_, n == L"sizeRelH");
             } else if (n == L"wrapSquare" || n == L"wrapNone" || n == L"wrapTopAndBottom" ||
                        n == L"wrapTight" || n == L"wrapThrough") {
                 drawing.wrap = n;
+                drawing.side = docx_layout::Keyword(x_.Attr(L"wrapText"));
+                drawing.Distances(x_);
             } else if (n == L"docPr") {
                 alt = x_.Attr(L"descr");
                 const auto value = x_.Attr(L"hidden");
                 hidden = value == L"1" || value == L"true" || value == L"on";
                 if (hidden) x_.SelectAlternative();
+            } else if (n == L"wsp" || n == L"pic" || n == L"sp") {
+                finish();
+                drawing.fill.clear();
+                drawing.stroke.clear();
+                drawing.weight.clear();
+                drawing.geometry.clear();
+                drawing.vertical.clear();
+                drawing.inset_l.clear();
+                drawing.inset_t.clear();
+                drawing.inset_r.clear();
+                drawing.inset_b.clear();
+            } else if (n == L"bodyPr") {
+                drawing.BodyProperties(x_);
             } else if (n == L"spPr") {
                 shape = x_.self_closing() ? 0 : x_.depth();
-                fill = kDocNoColor;
-            } else if (n == L"solidFill" && shape && x_.depth() == shape + 1 && !x_.self_closing()) {
-                solid = x_.depth();  // Exclude nested line/outline fills.
-            } else if (n == L"srgbClr" && solid) {
-                fill = WordRgb(x_.Attr(L"val"));
+            } else if (shape && parent == shape && n == L"prstGeom") {
+                drawing.geometry = docx_layout::Keyword(x_.Attr(L"prst"));
+            } else if (shape && parent == shape && n == L"ln") {
+                line = x_.self_closing() ? 0 : x_.depth();
+                drawing.weight = docx_layout::Coordinate(x_.Attr(L"w"), true);
+            } else if (shape && (parent == shape || parent == line) && n == L"solidFill") {
+                solid = x_.self_closing() ? 0 : x_.depth();
+            } else if (shape && (parent == shape || parent == line) && n == L"noFill") {
+                (line ? drawing.stroke : drawing.fill) = L"none";
+            } else if (solid && (n == L"srgbClr" || n == L"schemeClr" || n == L"sysClr")) {
+                const auto color = n == L"schemeClr" ? theme_.DrawingColor(x_.Attr(L"val"))
+                                                     : WordRgb(x_.Attr(n == L"sysClr" ? L"lastClr" : L"val"));
+                (line ? drawing.stroke : drawing.fill) = docx_layout::DrawingRgb(color);
+            } else if (solid && n == L"alpha" && x_.Attr(L"val") == L"0") {
+                (line ? drawing.stroke : drawing.fill) = L"none";
             } else if (n == L"shape" || (element != L"drawing" &&
-                       (n == L"rect" || n == L"roundrect" || n == L"oval"))) {
+                       (n == L"group" || n == L"rect" || n == L"roundrect" || n == L"oval"))) {
                 if (x_.self_closing()) continue;
                 auto style = Lower(x_.Attr(L"style"));
-                std::erase(style, L' ');
+                std::erase_if(style, [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\n' || c == L'\r'; });
                 if (style.find(L"visibility:hidden") != std::wstring::npos || style.find(L"display:none") != std::wstring::npos) {
                     x_.SelectAlternative();
                     x_.SkipElement();
                     continue;
                 }
-                drawing.Vml(style);
+                const auto* group = groups.empty() || deep_group ? nullptr : &groups.back();
+                if (n == L"group") {
+                    if (deep_group) continue;
+                    if (groups.size() >= 16) { deep_group = x_.depth(); continue; }
+                    docx_layout::VmlGroup child;
+                    child.depth = x_.depth();
+                    child.Coordinates(x_.Attr(L"coordorigin"), x_.Attr(L"coordsize"));
+                    docx_layout::VmlStyle(child.frame, style, group);
+                    groups.push_back(std::move(child));
+                    continue;
+                }
+                finish();
+                docx_layout::VmlStyle(drawing, style, group);
                 vml = x_.depth();
-                vml_picture = p.pictures.size();
-                vml_text = p.callouts.size();
-                const auto color = x_.Attr(L"fillcolor");
-                const auto filled = Lower(x_.Attr(L"filled"));
-                fill = color.starts_with(L'#') && filled != L"f" && filled != L"false" && filled != L"0"
-                     ? WordRgb(std::wstring_view(color).substr(1, 6)) : kDocNoColor;
-            } else if (n == L"wrap" && vml) {
-                // w10:wrap can follow the textbox/image rather than precede it.
-                const auto prior = drawing.Record();
-                drawing.VmlWrap(x_.Attr(L"type"));
-                if (vml_picture < p.pictures.size() && p.pictures[vml_picture].placement == prior)
-                    p.pictures[vml_picture].placement = drawing.Record();
-                if (vml_text < p.callouts.size() && p.callouts[vml_text].placement == prior)
-                    p.callouts[vml_text].placement = drawing.Record();
+                if (n == L"rect") drawing.geometry = L"rect";
+                else if (n == L"roundrect") drawing.geometry = L"roundRect";
+                else if (n == L"oval") drawing.geometry = L"ellipse";
+                VmlPaint(drawing, false, false);
+                VmlPaint(drawing, true, false);
+            } else if (vml && (n == L"fill" || n == L"stroke")) {
+                VmlPaint(drawing, n == L"stroke", true);
+            } else if (vml && n == L"textbox") {
+                docx_layout::VmlInset(drawing, x_.Attr(L"inset"));
+            } else if (n == L"wrap" && (vml || !groups.empty())) {
+                auto& target = vml ? drawing : groups.back().frame;
+                target.VmlWrap(x_.Attr(L"type"));
+                target.side = docx_layout::Keyword(x_.Attr(L"side"));
+                if (target.side == L"both") target.side = L"bothSides";
             } else if (n == L"textpath") {
                 const auto label = x_.Attr(L"string");
                 if (!label.empty()) {
                     x_.SelectAlternative();
-                    auto& text = p.callouts.emplace_back();
-                    text.width_emu = drawing.cx;
-                    text.placement = drawing.Record();
-                    text.pieces.push_back({label, 0, {}, {}, {}});
+                    if (text) finish();
+                    text = p.callouts.size();
+                    p.callouts.emplace_back().pieces.push_back({label, 0, {}, {}, {}});
                 }
             } else if (n == L"extent") {
                 drawing.cx = docx_layout::Coordinate(x_.Attr(L"cx"));
                 drawing.cy = docx_layout::Coordinate(x_.Attr(L"cy"));
-            } else if (n == L"blip") {
-                const auto id = x_.QAttr(L"r:embed");
-                AddPicture(p, id.empty() ? x_.Attr(L"embed") : id, alt, drawing);
-            } else if (n == L"imagedata") {
-                const auto id = x_.QAttr(L"r:id");
-                AddPicture(p, id.empty() ? x_.Attr(L"id") : id, alt, drawing);
+            } else if (n == L"blip" || n == L"imagedata") {
+                const auto id = x_.QAttr(n == L"blip" ? L"r:embed" : L"r:id");
+                const auto index = p.pictures.size();
+                AddPicture(p, id.empty() ? x_.Attr(n == L"blip" ? L"embed" : L"id") : id, alt);
+                if (p.pictures.size() > index) {
+                    if (picture) finish();
+                    picture = index;
+                }
             }
         }
+        finish();
     }
 
     void ParseMath(Para& p) {
@@ -1855,7 +1970,7 @@ private:
     void EmitLeaf(DocPayload& out) {
         auto& leaf = leaves_.front();
         const bool first = !leaf_cursor_.piece && !leaf_cursor_.offset;
-        const size_t reserve = leaf.layout.specified() || !leaf.placement.empty() ? 256 : 0;
+        const size_t reserve = (leaf.layout.specified() ? 64 : 0) + (first ? leaf.placement.size() : 0);
         out.Begin(leaf.heading ? L'h' : L'p', leaf.heading ? std::to_wstring(leaf.heading) : std::move(leaf.width_emu),
                   leaf.quote, leaf.indent, std::move(leaf.marker), leaf.alignment, leaf.background);
         EmitFragment(out, leaf.pieces, leaf_cursor_, kDocxPayloadChars - 128 - reserve);

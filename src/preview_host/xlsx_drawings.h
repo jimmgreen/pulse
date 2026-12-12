@@ -10,6 +10,7 @@
 #include "xlsx_charts.h"
 #include "xlsx_conditional.h"
 #include "xlsx_parts.h"
+#include "xlsx_shapes.h"
 #include "zip_entry.h"
 
 #include <algorithm>
@@ -27,116 +28,6 @@
 #include <vector>
 
 namespace pulse::preview::xlsx {
-
-struct Graphic {
-    std::array<unsigned, 4> from{}, to{}; // col, row, colOff, rowOff
-    bool two = false, bold = false;
-    std::wstring kind, text;
-    std::string image;
-    unsigned fill = 0, stroke = 0, ink = 0, size = 1100;
-};
-
-inline unsigned DrawingNumber(std::string_view text) {
-    if (text.empty()) return 0;
-    unsigned value = 0;
-    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
-    return result.ec == std::errc{} ? value : 0;
-}
-
-inline unsigned DrawingColor(std::string_view name, std::string_view value, const std::vector<unsigned>& theme) {
-    if (name == "srgbClr" && value.size() == 6) {
-        unsigned c = 0;
-        if (std::from_chars(value.data(), value.data() + value.size(), c, 16).ec == std::errc{})
-            return c | 0xFF000000u;
-    }
-    if (name == "schemeClr") {
-        constexpr std::string_view keys[]{"lt1","dk1","lt2","dk2","accent1","accent2","accent3",
-                                           "accent4","accent5","accent6","hlink","folHlink"};
-        if (value == "tx1") value = "dk1";
-        if (value == "bg1") value = "lt1";
-        for (size_t i = 0; i < theme.size() && i < 12; ++i)
-            if (value == keys[i]) return theme[i] | 0xFF000000u;
-    }
-    return 0;
-}
-
-template<class Reader>
-Graphic ReadGraphic(Reader& x, const std::vector<unsigned>& theme) {
-    using K = typename Reader::Kind;
-    Graphic g;
-    g.two = x.name() == "twoCellAnchor";
-    if (x.self_closing()) return g;
-    std::array<unsigned, 4>* marker = nullptr;
-    unsigned field = 4;
-    bool frame = false, chart = false;
-    bool shape = false, line = false, text = false, inside_t = false, solid = false;
-    for (auto k = x.Next(); k != K::End && !IsCurrentRequestCancelled(); k = x.Next()) {
-        const auto n = x.name();
-        if (k == K::Close) {
-            if (n == "oneCellAnchor" || n == "twoCellAnchor") break;
-            if (n == "graphicFrame") frame = false;
-            if (n == "graphicData") chart = false;
-            if (n == "from" || n == "to") marker = nullptr;
-            if (n == "ln") line = false;
-            if (n == "solidFill") solid = false;
-            if (n == "txBody") text = false;
-            if (n == "t") inside_t = false;
-            field = 4;
-        } else if (k == K::Text && marker && field < 4) {
-            const auto value = x.Text();
-            if (!value.empty() && value.size() <= 10 && value.front() != L'-')
-                (*marker)[field] = std::wcstoul(value.c_str(), nullptr, 10);
-        } else if (k == K::Text && inside_t && g.text.size() < 2048) {
-            g.text.append(x.Text(), 0, 2048 - g.text.size());
-        } else if (k == K::Open) {
-            if (frame) {
-                if (n == "graphicData" && !x.self_closing()) {
-                    const auto uri = x.Attr("uri");
-                    chart = uri == "http://schemas.openxmlformats.org/drawingml/2006/chart" ||
-                            uri == "http://purl.oclc.org/ooxml/drawingml/chart";
-                } else if (chart && n == "chart" && !x.Attr("id").empty() && x.Attr("id").size() <= 256) {
-                    g.kind = L"chart";
-                    g.image = x.Attr("id");
-                }
-            } else if (n == "from") marker = &g.from;
-            else if (n == "to") marker = &g.to;
-            else if (marker) field = n == "col" ? 0 : n == "row" ? 1 : n == "colOff" ? 2 : n == "rowOff" ? 3 : 4;
-            else if (n == "ext" && !shape && !g.two) {
-                g.to[2] = DrawingNumber(x.Attr("cx"));
-                g.to[3] = DrawingNumber(x.Attr("cy"));
-            } else if (n == "graphicFrame") {
-                shape = true;
-                frame = !x.self_closing();
-            } else if (n == "grpSp") x.SkipElement();
-            else if (n == "pic" || n == "sp" || n == "cxnSp") {
-                shape = true;
-                g.kind = n == "pic" ? L"pic" : n == "cxnSp" ? L"line" : L"rect";
-            } else if (n == "blip" && !x.Attr("embed").empty() && x.Attr("embed").size() <= 256) {
-                g.image = x.Attr("embed");
-            } else if (n == "prstGeom" && g.kind != L"pic") {
-                const auto kind = x.Attr("prst");
-                if (kind == "rect" || kind == "ellipse" || kind == "roundRect" || kind == "line")
-                    g.kind = Reader::Utf8(kind);
-                else if (kind != "straightConnector1") g.kind.clear();
-            } else if (n == "ln") line = !x.self_closing();
-            else if (n == "solidFill") solid = !x.self_closing();
-            else if (n == "txBody") text = !x.self_closing();
-            else if (text && n == "p" && !g.text.empty() && g.text.size() < 2048) g.text += L'\n';
-            else if (text && n == "t") inside_t = !x.self_closing();
-            else if (text && (n == "rPr" || n == "defRPr")) {
-                if (const auto sz = DrawingNumber(x.Attr("sz")); sz && sz <= 40900) g.size = sz;
-                g.bold |= x.Attr("b") == "1" || x.Attr("b") == "true";
-            } else if (solid && (n == "srgbClr" || n == "schemeClr")) {
-                const auto c = DrawingColor(n, x.Attr("val"), theme);
-                if (text) g.ink = c;
-                else if (line) g.stroke = c;
-                else g.fill = c;
-            }
-        }
-    }
-    if (!g.text.empty() && g.text.back() >= 0xD800 && g.text.back() <= 0xDBFF) g.text.pop_back();
-    return g;
-}
 
 inline std::wstring_view RasterExtension(const std::vector<unsigned char>& bytes) {
     const std::string_view s(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -321,6 +212,8 @@ inline bool ChartSize(const Graphic& g, unsigned& width, unsigned& height) {
         w += (static_cast<double>(g.to[0]) - g.from[0]) * 72.0 - g.from[2] / 9525.0;
         h += (static_cast<double>(g.to[1]) - g.from[1]) * 26.0 - g.from[3] / 9525.0;
     }
+    w *= static_cast<double>(g.box[2] - g.box[0]) / 1000000.0;
+    h *= static_cast<double>(g.box[3] - g.box[1]) / 1000000.0;
     if (w <= 0 || h <= 0) return false;
     const double scale = (std::min)(3.0, 2400.0 / (std::max)(w, h));
     width = static_cast<unsigned>(std::lround(w * scale));
@@ -341,6 +234,10 @@ inline void AppendGraphicRecord(std::wstring& record, const Graphic& g, std::wst
                static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(modified));
     record += tail;
     escape(record, text);
+    if (g.box != Graphic::full || g.flags || g.line_width) {
+        for (const auto v : g.box) record += L'\t' + std::to_wstring(v);
+        record += L'\t' + std::to_wstring(g.flags) + L'\t' + std::to_wstring(g.line_width);
+    }
     record += L'\n';
 }
 

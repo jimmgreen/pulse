@@ -113,6 +113,8 @@ private:
     struct Drawing {
         std::wstring kind, value;
         std::array<size_t, 4> from{}, to{};
+        std::array<unsigned, 4> relative{0, 0, 1000000, 1000000};
+        unsigned shape_flags = 0, line_width = 0;
         bool two = false, bold = false;
         unsigned fill = 0, stroke = 0, ink = 0, point100 = 1100;
         uint64_t size = 0, modified = 0;

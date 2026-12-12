@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,8 +18,11 @@ struct ConditionalFormula {
     struct Token {
         char op;
         Atom atom;
+        size_t first = 0, count = 0;
     };
+    struct Range { Atom first, last; };
     std::vector<Token> code;
+    std::vector<Range> ranges;
 
     bool Emit(char op) {
         if (code.size() >= kLimit) return false;
@@ -36,6 +40,36 @@ struct ConditionalFormula {
         if (!text.starts_with(ch)) return false;
         text.remove_prefix(1);
         return true;
+    }
+
+    static bool Address(std::wstring_view& text, Atom& out) {
+        Space(text);
+        std::string ref;
+        while (!text.empty()) {
+            const auto c = text.front();
+            if (c != L'$' && !(c >= L'A' && c <= L'Z') && !(c >= L'a' && c <= L'z') &&
+                !(c >= L'0' && c <= L'9')) break;
+            if (ref.size() >= 12) return false;
+            ref += static_cast<char>(c >= L'a' && c <= L'z' ? c - L'a' + L'A' : c);
+            text.remove_prefix(1);
+        }
+        return out.Parse(ref) && out.ref;
+    }
+
+    bool Aggregate(std::wstring_view& text, char op) {
+        if (!Emit(op)) return false;
+        auto& token = code.back();
+        token.first = ranges.size();
+        do {
+            if (ranges.size() >= kLimit || token.count >= 8) return false;
+            auto& range = ranges.emplace_back();
+            if (!Address(text, range.first)) return false;
+            if (Take(text, L':')) {
+                if (!Address(text, range.last)) return false;
+            } else range.last = range.first;
+            ++token.count;
+        } while (Take(text, L','));
+        return Take(text, L')');
     }
 
     bool Primary(std::wstring_view& text, unsigned depth) {
@@ -57,6 +91,11 @@ struct ConditionalFormula {
         }
         if (word.empty()) return false;
         if (Take(text, L'(')) {
+            if (word == "SUM") return Aggregate(text, 'S');
+            if (word == "AVERAGE") return Aggregate(text, 'A');
+            if (word == "MIN") return Aggregate(text, 'N');
+            if (word == "MAX") return Aggregate(text, 'X');
+            if (word == "COUNT") return Aggregate(text, 'C');
             if (word == "ROW" || word == "COLUMN")
                 return Take(text, L')') && Emit(word == "ROW" ? 'r' : 'c');
             if (word != "MOD" || !Parse(text, depth + 1) || !Take(text, L',') ||
@@ -88,12 +127,16 @@ struct ConditionalFormula {
         }
     }
 
-    std::optional<double> Evaluate(unsigned row, unsigned col, auto resolve) const {
+    std::optional<double> Evaluate(unsigned row, unsigned col, auto resolve, auto aggregate) const {
         std::array<double, kLimit> stack;
         size_t count = 0;
         for (const auto& token : code) {
             const char op = token.op;
-            if (op == 'v') {
+            if (token.count) {
+                const auto value = aggregate(op, std::span<const Range>(ranges).subspan(token.first, token.count));
+                if (!value) return {};
+                stack[count++] = *value;
+            } else if (op == 'v') {
                 const auto value = resolve(token.atom);
                 if (!value) return {};
                 stack[count++] = *value;

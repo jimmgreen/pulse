@@ -19,6 +19,7 @@
 #include <dwrite.h>
 #include <functional>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <objidl.h>
 #include <set>
@@ -119,6 +120,8 @@ struct SlideGroup {
 
 enum class SlidePhKind { None, Title, CenterTitle, Subtitle, Body };
 
+enum class SlideScript : uint8_t { Unspecified, Hans, Hant, Jpan, Hang };
+
 struct SlideTextStyle {
     double points = 0.0;
     int bold = -1; // inherit from the placeholder
@@ -126,6 +129,7 @@ struct SlideTextStyle {
     bool italic_set = false, underline_set = false, strike_set = false;
     bool has_color = false;
     uint32_t rgb = 0;
+    SlideScript script = SlideScript::Unspecified;
     std::wstring latin, east_asian;
     bool operator==(const SlideTextStyle&) const = default;
 };
@@ -150,6 +154,8 @@ struct SlideDefault {
 using SlideLevels = std::map<uint8_t, SlideDefault>;
 
 struct SlideTextFrame {
+    double text_outline_pt = 0;
+    uint32_t text_outline_rgb = 0;
     bool has_fill = false;
     uint32_t fill_rgb = 0;
     std::vector<SlidePara> paragraphs;
@@ -177,6 +183,7 @@ struct SlideShape : SlideTextFrame, SlideFrame {
     uint8_t anchor = 0;
     bool diagram_label = false;
     bool no_fill = false, no_line = false, has_width = false, has_anchor = false;
+    bool legacy_frame = false;
     SlideLevels levels;
 };
 
@@ -218,7 +225,7 @@ struct SlidePage {
     std::vector<std::wstring> diagram_text;
     std::wstring part_w, rendered_image;
     UINT rendered_edge = 0;
-    bool rendered_partial = false;
+    bool rendered_partial = false, legacy_canvas = false;
 };
 
 struct SlideColorMap {
@@ -260,10 +267,24 @@ struct DesignPart {
 };
 constexpr uint32_t kThemeFallback[] = {0xFFFFFF, 0xF3F5F8, 0x1F2328, 0x334155, 0x2563EB, 0xEA580C,
                                        0x64748B, 0xD97706, 0x0284C7, 0x16A34A, 0x0563C1, 0x954F72};
+struct SlideThemeFonts {
+    std::wstring latin, east_asian;
+    std::map<SlideScript, std::wstring> scripts;
+};
+
 struct SlidePalette {
+    SlideThemeFonts major, minor;
     std::array<uint32_t, 12> colors{};
     std::array<uint8_t, 12> mapping{};
     SlidePalette() { colors.fill(UINT32_MAX); }
+    const wchar_t* Family(const std::wstring& name, SlideScript script) const {
+        if (name.empty() || name.front() != L'+') return name.c_str();
+        const auto& fonts = name.starts_with(L"+mj-") ? major : minor;
+        if (name.ends_with(L"-lt")) return fonts.latin.c_str();
+        if (!fonts.east_asian.empty()) return fonts.east_asian.c_str();
+        auto face = fonts.scripts.find(script);
+        return face == fonts.scripts.end() ? L"" : face->second.c_str();
+    }
     void Map(const SlideColorMap& map) {
         for (size_t i = 0; i < mapping.size(); ++i)
             if (map.slots[i]) mapping[i] = map.slots[i];
@@ -286,6 +307,9 @@ struct PptxSession {
     double slide_w_pt = 720.0;
     double slide_h_pt = 540.0;
     std::vector<SlidePage> slides;
+    std::vector<Slide> legacy;
+    size_t PageCount() const { return legacy.empty() ? slides.size() : legacy.size(); }
+    SlidePage& Page(size_t i) { return legacy.empty() ? slides[i] : static_cast<SlidePage&>(legacy[i]); }
     Slide drawing;
     uint32_t drawing_bytes = 0;
     bool drawing_partial = false, indexed = false;
@@ -367,7 +391,25 @@ double ToDouble(const std::wstring& s) {
 }
 bool XmlTrue(const std::wstring& s) { return s == L"1" || s == L"true" || s == L"on"; }
 
+bool ValidTypeface(const std::wstring& name) {
+    return !name.empty() && name.size() <= 128 &&
+           (name.front() != L'+' || name == L"+mj-lt" || name == L"+mn-lt" ||
+            name == L"+mj-ea" || name == L"+mn-ea");
+}
+
+SlideScript EastAsianScript(std::wstring_view lang) {
+    if (lang == L"Hant" || lang.starts_with(L"zh-Hant") || lang == L"zh-TW" ||
+        lang == L"zh-HK" || lang == L"zh-MO") return SlideScript::Hant;
+    if (lang == L"Hans" || lang.starts_with(L"zh-")) return SlideScript::Hans;
+    if (lang == L"Jpan" || lang.starts_with(L"ja-")) return SlideScript::Jpan;
+    if (lang == L"Hang" || lang.starts_with(L"ko-")) return SlideScript::Hang;
+    return SlideScript::Unspecified;
+}
+
 void ReadStyleAttributes(IXmlReader* r, SlideTextStyle& style) {
+    auto script = EastAsianScript(Attr(r, L"lang"));
+    if (script == SlideScript::Unspecified) script = EastAsianScript(Attr(r, L"altLang"));
+    if (script != SlideScript::Unspecified) style.script = script;
     const double sz = ToDouble(Attr(r, L"sz")) / 100.0;
     if (sz > 0.0 && sz <= 4000.0) style.points = sz;
     if (const auto b = Attr(r, L"b"); !b.empty()) style.bold = XmlTrue(b) ? 1 : 0;
@@ -510,8 +552,12 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
                 if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(palette.Resolve(style.rgb)), &ink)))
                     layout->SetDrawingEffect(ink.Get(), range);
             }
-            if (!style.latin.empty()) layout->SetFontFamilyName(style.latin.c_str(), range);
-            if (style.east_asian.empty()) return;
+            const auto script = style.script == SlideScript::Unspecified ? base.script : style.script;
+            const auto* latin = palette.Family(style.latin, script);
+            if (*latin) layout->SetFontFamilyName(latin, range);
+            // Reapply inherited East Asian fonts after a Latin override on a mixed run.
+            const auto* family = palette.Family(style.east_asian.empty() ? base.east_asian : style.east_asian, script);
+            if (!*family) return;
             const auto east_asian = [](wchar_t c) {
                 return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) ||
                        (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF);
@@ -521,7 +567,7 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
                 if (!east_asian(para.text[i])) { ++i; continue; }
                 const UINT32 start = i++;
                 while (i < end && east_asian(para.text[i])) ++i;
-                layout->SetFontFamilyName(style.east_asian.c_str(), {start, i - start});
+                layout->SetFontFamilyName(family, {start, i - start});
             }
         };
         if (base.underline || base.strike || !base.latin.empty() || !base.east_asian.empty())
@@ -551,9 +597,22 @@ void DrawSlideText(ID2D1RenderTarget* rt, const SlideTextFrame& frame, D2D1_RECT
     const float gap = (std::max)(0.0f, height - bottom);
     const float top = dst.top + (anchor == 1 ? gap * 0.5f : anchor == 2 ? gap : 0.0f);
     rt->PushAxisAlignedClip(dst, D2D1_ANTIALIAS_MODE_ALIASED);
-    for (const auto& line : lines)
+    ComPtr<ID2D1SolidColorBrush> outline;
+    if (frame.text_outline_pt > 0)
+        rt->CreateSolidColorBrush(D2D1::ColorF(palette.Resolve(frame.text_outline_rgb)), &outline);
+    for (const auto& line : lines) {
+        if (outline) {
+            const float radius = static_cast<float>(frame.text_outline_pt) * scale;
+            for (int j = 0; j < 8; ++j) {
+                const float angle = static_cast<float>(j) * std::numbers::pi_v<float> / 4;
+                rt->DrawTextLayout(D2D1::Point2F(dst.left + radius * std::cos(angle),
+                                   top + line.offset + radius * std::sin(angle)), line.layout.Get(),
+                                   outline.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
         rt->DrawTextLayout(D2D1::Point2F(dst.left, top + line.offset), line.layout.Get(), line.ink.Get(),
                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
     rt->PopAxisAlignedClip();
 }
 
@@ -746,9 +805,11 @@ bool RenderSlideToPng(const std::wstring& path, double width_pt, double height_p
                 else rt->DrawRectangle(dst, line.Get(), stroke);
             }
         }
-        const float pad = shape.diagram_label ? width * .07f : (shape.has_fill ? 10.0f : 4.0f) * unit;
+        const float pad = shape.legacy_frame ? 7.2f * scale :
+                          shape.diagram_label ? width * .07f : (shape.has_fill ? 10.0f : 4.0f) * unit;
         const float inset = shape.diagram_label ? height * .06f : 0;
-        const auto inner = D2D1::RectF(dst.left + pad, dst.top + (shape.diagram_label ? inset : 4 * unit),
+        const float top_pad = shape.legacy_frame ? 3.6f * scale : shape.diagram_label ? inset : 4 * unit;
+        const auto inner = D2D1::RectF(dst.left + pad, dst.top + top_pad,
                                        dst.right - pad, dst.bottom - inset);
         if ((shape.box.flip_h || shape.box.flip_v) && !shape.paragraphs.empty()) {
             // Flipping the shape must not mirror its text.
@@ -1083,6 +1144,7 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
     bool hidden = false;
     bool in_bg = false, in_sp = false, in_pic = false, in_gframe = false;
     bool in_sp_pr = false, in_line = false, in_tbl = false;
+    double text_stroke = 0;
     bool no_fill = false, no_line = false, have_stop = false;
     SlideGradient* gradient = nullptr;
     presentation_geometry::GradientStop stop;
@@ -1211,6 +1273,8 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                                 stack.size() >= 3 && stack[stack.size() - 2] == Parent::SolidFill &&
                                 stack[stack.size() - 3] == Parent::ShapeProperties) {
                          cur_shape.opacity = fraction(Attr(r, L"val"));
+                     } else if (n == L"ln" && active_style && root_name == L"sp" && !empty) {
+                         text_stroke = ToDouble(Attr(r, L"w")) / 12700.0;
                      } else if (n == L"ln" && in_sp && in_sp_pr) {
                          in_line = !empty;
                          const double width = ToDouble(Attr(r, L"w")) / 12700.0;
@@ -1233,7 +1297,7 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                          if (empty) active_style = nullptr;
                      } else if ((n == L"latin" || n == L"ea") && active_style) {
                          auto face = Attr(r, L"typeface");
-                         if (!face.empty() && face.size() <= 128 && face.front() != L'+') {
+                         if (ValidTypeface(face)) {
                              if (n == L"latin") active_style->latin = std::move(face);
                              else active_style->east_asian = std::move(face);
                          }
@@ -1288,6 +1352,9 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                              } else if (in_bg && !slide.has_bg) {
                                  slide.has_bg = true;
                                  slide.bg_rgb = rgb;
+                             } else if (active_style && text_stroke > 0 && text_stroke <= 6) {
+                                 cur_shape.text_outline_rgb = rgb;
+                                 cur_shape.text_outline_pt = text_stroke;
                              } else if (active_style) {
                                  active_style->has_color = true;
                                  active_style->rgb = rgb;
@@ -1454,7 +1521,7 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
                              }
                          }
                      }
-                     if (n == L"ln") in_line = false;
+                     if (n == L"ln") { in_line = false; text_stroke = 0; }
                      if (n == L"tcPr") in_tc_pr = false;
                      if (n == L"tr") in_tr = false;
                      if (n == L"spPr") in_sp_pr = false;
@@ -1587,10 +1654,14 @@ std::wstring AtomText(const std::vector<uint8_t>& s, const Rec& r, size_t& budge
     }
     return out;
 }
+
+#include "presentation_legacy.h"
+
 bool WalkText(const std::vector<uint8_t>& s, size_t at, size_t end, Slide& slide, bool& cut, size_t& budget,
-              size_t& nodes, unsigned depth = 0) {
+              size_t& nodes, LegacyShapeText& shapes, unsigned depth = 0, LegacyShapeText::Frame* frame = nullptr) {
     if (depth > 32) return false;
     while (at < end) {
+        if ((nodes % 256) == 0 && IsCurrentRequestCancelled()) return false;
         if (!budget || ++nodes > 1000000) {
             cut = true;
             return true;
@@ -1598,6 +1669,7 @@ bool WalkText(const std::vector<uint8_t>& s, size_t at, size_t end, Slide& slide
         Rec r;
         if (!Record(s, at, end, r)) return false;
         at = r.end;
+        if (frame) frame->Observe(s, r);
         if (r.type == 3998) {
             if (r.end - r.body < 4) return false;
             slide.outline_refs.emplace_back(slide.text.size(), CfbU32(s, r.body));
@@ -1606,22 +1678,29 @@ bool WalkText(const std::vector<uint8_t>& s, size_t at, size_t end, Slide& slide
             if (r.type == 4000 && (r.end - r.body) % 2) return false;
             auto text = AtomText(s, r, budget, cut);
             if (!text.empty()) slide.text.push_back(std::move(text));
-        } else if (r.container && !WalkText(s, r.body, r.end, slide, cut, budget, nodes, depth + 1))
-            return false;
-        // Drawing records can include artwork that the text reader does not render.
-        if (r.type == 0xF00B) cut = true;
+        } else if (r.container) {
+            LegacyShapeText::Frame child;
+            child.first = slide.text.size();
+            const bool shape = r.type == 0xF004;
+            if (!WalkText(s, r.body, r.end, slide, cut, budget, nodes, shapes, depth + 1,
+                          shape ? &child : frame)) return false;
+            if (shape) shapes.Add(s, child, slide, budget, cut);
+        }
+        if (r.type == 0xF00B || r.type == 0xF122) cut = true;
     }
     return true;
 }
-bool Ppt(const std::wstring& path, std::vector<Slide>& slides, size_t& total, uint32_t& read, bool& cut) {
+bool Ppt(PptxSession& session) {
+    auto& slides = session.legacy;
+    auto& cut = session.cut;
     CompoundFile cfb;
-    if (!cfb.Open(path)) return false;
+    if (!cfb.Open(session.path)) return false;
     std::vector<uint8_t> s, current;
     if (!cfb.ReadStream(L"Current User", 4096, current) || current.size() < 28 ||
         CfbU16(current, 2) != 4086 || CfbU32(current, 12) != 0xE391C05F ||
         !cfb.ReadStream(L"PowerPoint Document", kTotalLimit, s))
         return false;
-    read = static_cast<uint32_t>(s.size() + current.size());
+    session.read = static_cast<uint32_t>(s.size() + current.size());
     std::map<uint32_t, uint32_t> persist;
     std::set<uint32_t> edits;
     uint32_t edit = CfbU32(current, 16), doc_id = 0;
@@ -1652,6 +1731,7 @@ bool Ppt(const std::wstring& path, std::vector<Slide>& slides, size_t& total, ui
     auto doc = persist.find(doc_id);
     Rec d;
     if (doc == persist.end() || !Record(s, doc->second, s.size(), d) || d.type != 1000) return false;
+    LegacyShapeText shapes;
     bool found_list = false;
     size_t budget = ipc::kPreviewMaxTableChars, nodes = 0;
     size_t resolved_budget = ipc::kPreviewMaxTableChars;
@@ -1659,6 +1739,14 @@ bool Ppt(const std::wstring& path, std::vector<Slide>& slides, size_t& total, ui
         Rec list;
         if (!Record(s, pos, d.end, list)) return false;
         pos = list.end;
+        if (list.type == 1001 && list.end - list.body >= 8 && !found_list) {
+            const double w = CfbU32(s, list.body) / 8., h = CfbU32(s, list.body + 4) / 8.;
+            if (w >= 10 && h >= 10 && w <= 10000 && h <= 10000 && w / h >= .5 && w / h <= 3) {
+                session.slide_w_pt = shapes.width = w;
+                session.slide_h_pt = shapes.height = h;
+            }
+        }
+        if (list.type == 1010 && !found_list) shapes.Environment(s, list);
         if (list.type != 4080 || list.instance != 0) continue;
         if (found_list) return false;
         found_list = true;
@@ -1676,18 +1764,22 @@ bool Ppt(const std::wstring& path, std::vector<Slide>& slides, size_t& total, ui
                 if (length < list_texts[index].size()) cut = true;
             }
             if (active->text.empty()) active->text = std::move(list_texts);
+            else if (active->text.size() == shapes.added) {
+                for (auto& text : list_texts) active->text.push_back(std::move(text));
+            }
+            shapes.Finish(s, *active);
             list_texts.clear();
-            return true;
+            return !IsCurrentRequestCancelled();
         };
         for (size_t p = list.body; p < list.end;) {
-            if (++nodes > 1000000) return false;
+            if (++nodes > 1000000 || ((nodes % 256) == 0 && IsCurrentRequestCancelled())) return false;
             Rec r;
             if (!Record(s, p, list.end, r)) return false;
             p = r.end;
             if (r.type == 1011) {
                 if (r.end - r.body < 16) return false;
                 if (!finish_slide()) return false;
-                ++total;
+                ++session.total;
                 active = nullptr;
                 if (slides.size() >= kMaxLegacySlides) {
                     cut = true;
@@ -1700,7 +1792,7 @@ bool Ppt(const std::wstring& path, std::vector<Slide>& slides, size_t& total, ui
                     return false;
                 slides.emplace_back();
                 active = &slides.back();
-                if (!WalkText(s, slide.body, slide.end, *active, cut, budget, nodes)) return false;
+                if (!WalkText(s, slide.body, slide.end, *active, cut, budget, nodes, shapes)) return false;
             } else if (active && r.type == 3999) {
                 if (r.end - r.body < 4) return false;
                 list_texts.emplace_back();
@@ -1713,7 +1805,22 @@ bool Ppt(const std::wstring& path, std::vector<Slide>& slides, size_t& total, ui
         }
         if (!finish_slide()) return false;
     }
+    session.layout_bytes = (8192 - shapes.shapes_left) * sizeof(SlideShape) +
+                           (16384 - shapes.paragraphs_left) * sizeof(SlidePara) +
+                           (shapes.style_bytes - (kTotalLimit - (4u << 20)));
     return found_list && !slides.empty();
+}
+bool LoadPresentation(const std::wstring& path, const PreviewFileStamp& stamp, PptxSession& session) {
+    File file;
+    uint8_t magic[8]{};
+    if (!file.Open(path) || !file.ReadAt(0, magic, sizeof(magic))) return false;
+    if (magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4)
+        return LoadPptxSession(path, stamp, session);
+    static constexpr uint8_t cfb[] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+    if (memcmp(magic, cfb, sizeof(cfb)) != 0) return false;
+    session.path = path;
+    session.stamp = stamp;
+    return Ppt(session) && !IsCurrentRequestCancelled() && ReadPreviewFileStamp(path) == stamp;
 }
 } // namespace
 bool MakePresentationDocument(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
@@ -1721,19 +1828,21 @@ bool MakePresentationDocument(const std::wstring& path, std::wstring& payload, u
     payload.clear();
     bytes_read = 0;
     truncated = false;
-    File file;
-    uint8_t magic[8]{};
-    if (!file.Open(path) || !file.ReadAt(0, magic, sizeof(magic))) return false;
-    bool zip = magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
-    static constexpr uint8_t cfb[] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
-    if (!zip && memcmp(magic, cfb, 8) != 0) return false;
-    std::vector<Slide> legacy_slides;
+    if (!SelectPresentation(path, ReadPreviewFileStamp(path))) return false;
+    auto& session = g_pptx_session;
+    if (!session.legacy.empty()) {
+        auto& first = session.legacy.front();
+        truncated = session.cut;
+        if (first.legacy_canvas && !RenderPresentationSlide(session, 0, kSlideBaseEdge)) {
+            first.rendered_image.clear();
+            truncated = true;
+        }
+        bytes_read = session.read;
+        return WritePresentation(session.legacy, false, session.total, payload, truncated);
+    }
     size_t total = 0;
-    if (!(zip ? Pptx(path, total, bytes_read, truncated)
-              : Ppt(path, legacy_slides, total, bytes_read, truncated)))
-        return false;
-    return zip ? WritePresentation(g_pptx_session.slides, true, total, payload, truncated)
-               : WritePresentation(legacy_slides, false, total, payload, truncated);
+    return Pptx(session, total, bytes_read, truncated) &&
+           WritePresentation(session.slides, true, total, payload, truncated);
 }
 
 bool MakePresentationSlideCanvas(const std::wstring& path, uint32_t token,
@@ -1745,12 +1854,8 @@ bool MakePresentationSlideCanvas(const std::wstring& path, uint32_t token,
     const auto stamp = ReadPreviewFileStamp(path);
     if (!stamp.valid) return false;
     if (!SelectPresentation(path, stamp)) return false;
-    if (slide_index >= g_pptx_session.slides.size()) return false;
-    auto& slide = g_pptx_session.slides[slide_index];
-    if (!RenderSinglePptxSlide(g_pptx_session, slide, tier ? tier : kSlideBaseEdge)) {
-        return false;
-    }
-    image_path_out = slide.rendered_image;
+    if (!RenderPresentationSlide(g_pptx_session, slide_index, tier ? tier : kSlideBaseEdge)) return false;
+    image_path_out = g_pptx_session.Page(slide_index).rendered_image;
     return !image_path_out.empty();
 }
 } // namespace pulse::preview

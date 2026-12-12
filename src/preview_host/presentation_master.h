@@ -53,7 +53,7 @@ struct SlideDefaultsReader {
                 solid = name == L"solidFill";
                 if (name == L"latin" || name == L"ea") {
                     auto face = Attr(r, L"typeface");
-                    if (!face.empty() && face.size() <= 128 && face[0] != L'+')
+                    if (ValidTypeface(face))
                         (name == L"latin" ? level->style.latin : level->style.east_asian) = std::move(face);
                 }
             } else if (solid && depth == base + 4) {
@@ -87,6 +87,7 @@ void ApplyLevels(SlideShape& shape, const SlideLevels& levels) {
             if (!to.underline_set) { to.underline = style.underline; to.underline_set = style.underline_set; }
             if (!to.strike_set) { to.strike = style.strike; to.strike_set = style.strike_set; }
             if (!to.has_color && style.has_color) { to.has_color = true; to.rgb = style.rgb; }
+            if (to.script == SlideScript::Unspecified) to.script = style.script;
             if (to.latin.empty()) to.latin = style.latin;
             if (to.east_asian.empty()) to.east_asian = style.east_asian;
         }
