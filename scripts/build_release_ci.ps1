@@ -281,3 +281,7 @@ if ($Channel -eq 'win81') {
 # Pulse setup: bootstrapper + xz payload (scripts/pack_setup.bat).
 & (Join-Path $repo 'scripts/pack_setup.bat') $build $Channel
 if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed' }
+$installerSuffix = if ($Channel -eq 'win81') { '-win81' } else { '' }
+$installerName = 'PulseSetup-{0}{1}.exe' -f (Get-Content (Join-Path $repo 'version.txt') -Raw).Trim(), $installerSuffix
+& python -B (Join-Path $repo 'scripts/check_git_pack_boundary.py') --build-dir $build --installer (Join-Path $repo "dist/$installerName")
+if ($LASTEXITCODE -ne 0) { throw "Setup contains a bundled Git pack or mismatched main program ($Channel)" }
