@@ -17,6 +17,7 @@
 #include <shellapi.h>
 #include "file_lock_owner.h"
 #include "operation_item_control.h"
+#include "operation_receipt_types.h"
 #include "../common/rename_identity_types.h"
 #include "duplicate_cleanup_guard.h"
 #include "op_speed_graph.h"
@@ -29,6 +30,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <array>
@@ -130,6 +132,9 @@ struct OpRequest {
     // Retry of a locked-file failure (with or without ending processes): the
     // failed attempt may have handled part of the selection already.
     bool lock_retry = false;
+    bool retry_failed_items = false;
+    receipt::Snapshot source_versions;
+    receipt::Pending copied_move; // Already written. Only the verified source disposition may be retried.
     bool duplicate_cleanup = false;
     std::vector<DuplicateCleanupGroup> duplicate_groups;
     // Phone operations (IsShellTransferRequest): Pulse folders to re-list
@@ -248,6 +253,7 @@ struct OpFailure {
     std::wstring destination;
     std::wstring reason;        // in the user's words, without the path
     HRESULT hr = S_OK;
+    receipt::Pending copied_move;
 };
 
 enum class ExternalOutcome { None, Completed, Partial, Failed, Cancelled };
@@ -709,6 +715,7 @@ private:
     using CopyRemainderPtr = std::shared_ptr<const CopyRemainder>;
     std::deque<std::pair<uint64_t, CopyRemainderPtr>> copy_remainders_; // mutex_; session only
     struct QueueItem {
+        std::shared_future<receipt::Snapshot> pending_versions;
         CopyRemainderPtr copy_remainder;
         OpRequest req;
         std::shared_ptr<ControlledJob> controlled;
@@ -855,7 +862,7 @@ private:
         std::vector<LockOwner> owners;
         std::wstring path;              // the locked item
     };
-    std::optional<LockRetry> lock_retry_;   // guarded by mutex_
+    std::map<uint64_t, LockRetry> lock_retries_; // guarded by mutex_, retained like final_statuses_
     struct FailedItemsRetry {
         uint64_t task_id = 0;
         OpRequest req;

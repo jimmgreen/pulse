@@ -447,6 +447,10 @@ std::vector<OpStatus> OpsManager::ActiveStatuses(bool include_queued) const {
 }
 
 bool OpsManager::InteractiveBlocksLocked(const QueueItem& item) const {
+    // A delete cannot pause inside its backend. Keep it queued until the user
+    // resumes it, including when the primary worker is the only one running.
+    if (item.transfer_paused && !item.cancel_requested &&
+        (item.req.type == OpType::RealDelete || item.req.type == OpType::RecycleDelete)) return true;
     // The main worker starts the next queued item when no lane runs, or when
     // the scheduler cleared that item against the lanes running now (or fewer
     // of them): it then cannot touch what they touch. Otherwise a queued item
@@ -492,8 +496,9 @@ void OpsManager::InteractiveThread() {
         executor.copy_remainders_.clear();
         while (copy_remainders_.size() > 4) copy_remainders_.pop_front();
         while (failed_retries_.size() > 8) failed_retries_.pop_front();
-        if (executor.lock_retry_) lock_retry_ = std::move(executor.lock_retry_);
-        executor.lock_retry_.reset();
+        lock_retries_.merge(executor.lock_retries_);
+        executor.lock_retries_.clear();
+        while (lock_retries_.size() > 16) lock_retries_.erase(lock_retries_.begin());
         for (auto& final : executor.final_statuses_) {
             final.terminal_sequence = ++terminal_sequence_;
             final.completed_ops = ++status_.completed_ops;

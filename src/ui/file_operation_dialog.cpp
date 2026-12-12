@@ -2349,7 +2349,6 @@ private:
     static constexpr float kMoreH = 34.0f;
     static constexpr size_t kMaxRows = 4;
     static constexpr UINT_PTR kPingTimer = 4;
-    static constexpr UINT_PTR kContinueTimer = 5;
     static constexpr UINT kWatchMessage = WM_APP + 41;
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -2529,9 +2528,8 @@ private:
     }
 
     // ---- watching ---------------------------------------------------------
-    // A worker polls every 500 ms: has each owner exited (same instance), and
-    // can the item be opened with no sharing at all (nobody holds it)? Two
-    // free reads in a row count as released; folders rely on the owners.
+    // Owner badges reflect process lifetime. Automatic retry also needs
+    // consecutive successful probes for this operation on the worker.
     static bool OwnerGone(const ops::LockOwner& owner) {
         HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner.pid);
         if (!process) return GetLastError() == ERROR_INVALID_PARAMETER;
@@ -2545,15 +2543,12 @@ private:
         return gone;
     }
 
-    static bool ItemFree(const std::wstring& path) {
-        const DWORD attributes = GetFileAttributesW(path.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES) {
-            const DWORD error = GetLastError();
-            return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
-        }
-        if (attributes & FILE_ATTRIBUTE_DIRECTORY) return false;
-        HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
-                                  FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    static bool ItemFree(const std::wstring& path, ops::OpType type) {
+        // An executable image may allow exclusive reads while Windows still
+        // rejects disposition. This probe alone never proves an owner exited.
+        const DWORD access = type == ops::OpType::Copy ? GENERIC_READ : DELETE;
+        HANDLE file = CreateFileW(path.c_str(), access, 0, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (file == INVALID_HANDLE_VALUE) return false;
         CloseHandle(file);
         return true;
@@ -2564,8 +2559,8 @@ private:
         const HWND target = hwnd_;
         const std::vector<ops::LockOwner> owners = info_.owners;
         const std::wstring path = info_.path;
-        watcher_ = std::thread([this, target, owners, path] {
-            int free_reads = 0;
+        watcher_ = std::thread([this, target, owners, path, type = info_.type] {
+            unsigned ready_samples = 0;
             while (!stop_.load()) {
                 uint64_t mask = 0;
                 bool all_gone = !owners.empty();
@@ -2574,10 +2569,11 @@ private:
                     if (gone && i < 64) mask |= 1ull << i;
                     all_gone = all_gone && gone;
                 }
-                free_reads = !path.empty() && ItemFree(path) ? free_reads + 1 : 0;
-                const bool released = all_gone || free_reads >= 2;
+                const bool ready = all_gone && !path.empty() && ItemFree(path, type);
+                ready_samples = ready ? ready_samples + 1 : 0;
                 watch_mask_.store(mask);
-                PostMessageW(target, kWatchMessage, released ? 1 : 0, 0);
+                ready_samples_.store(ready_samples);
+                PostMessageW(target, kWatchMessage, 0, 0);
                 for (int slice = 0; slice < 10 && !stop_.load(); ++slice) Sleep(50);
             }
         });
@@ -2588,22 +2584,26 @@ private:
         if (watcher_.joinable()) watcher_.join();
     }
 
-    void OnWatch(bool released) {
+    void OnWatch() {
         const uint64_t mask = watch_mask_.load();
+        const unsigned samples = ready_samples_.load();
         bool changed = false;
         for (size_t i = 0; i < gone_.size() && i < 64; ++i) {
             const bool gone = (mask >> i) & 1u;
             if (gone && !gone_[i]) { gone_[i] = true; changed = true; }
         }
         if (changed) FindOwnerWindows();
-        if (released && !released_) {
-            released_ = true;
+        if (released_ != (samples >= 2)) {
+            released_ = samples >= 2;
             released_at_ = GetTickCount64();
-            // Every row reads as closed once the file is free.
-            for (size_t i = 0; i < gone_.size(); ++i) gone_[i] = true;
-            if (focus_ == 1) focus_ = FocusOrder().front();
-            SetTimer(hwnd_, kContinueTimer, 900, nullptr);
+            if (released_ && focus_ == 1) focus_ = FocusOrder().front();
             changed = true;
+        }
+        // Only a fresh worker observation may complete the countdown. A new
+        // lock or a missing item resets the wait, even if the UI was busy.
+        if (samples >= 4 && GetTickCount64() - released_at_ >= 900) {
+            Complete(LockedItemChoice::Retry);
+            return;
         }
         if (changed) InvalidateRect(hwnd_, nullptr, FALSE);
     }
@@ -2832,7 +2832,7 @@ private:
             return 0;
         }
         case kWatchMessage:
-            OnWatch(wparam != 0);
+            OnWatch();
             return 0;
         case WM_TIMER:
             if (wparam == kPingTimer) {
@@ -2841,11 +2841,6 @@ private:
                 RECT strip{ static_cast<LONG>((kPad - 2) * scale_), static_cast<LONG>((WaitTop() + 1) * scale_),
                             static_cast<LONG>((kPad + 17) * scale_), static_cast<LONG>((WaitTop() + 19) * scale_) };
                 InvalidateRect(hwnd_, &strip, FALSE);
-                return 0;
-            }
-            if (wparam == kContinueTimer) {
-                KillTimer(hwnd_, kContinueTimer);
-                Complete(LockedItemChoice::Retry);
                 return 0;
             }
             break;
@@ -2915,7 +2910,6 @@ private:
             return 1;
         case WM_DESTROY:
             KillTimer(hwnd_, kPingTimer);
-            KillTimer(hwnd_, kContinueTimer);
             compositor_.Shutdown();
             done_ = true;
             return 0;
@@ -2936,6 +2930,7 @@ private:
     std::thread watcher_;
     std::atomic<bool> stop_{ false };
     std::atomic<uint64_t> watch_mask_{ 0 };
+    std::atomic<unsigned> ready_samples_{ 0 };
     LockedItemChoice choice_ = LockedItemChoice::Cancel;
     D2D1_COLOR_F accent_ = HexColor(0x0078D4);
     float scale_ = 1.0f;

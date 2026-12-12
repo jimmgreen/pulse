@@ -1,5 +1,7 @@
 #include "ops_manager.h"
 #include "native_delete_stream.h"
+#include "operation_receipt.h"
+#include "failed_retry_template.h"
 #include "transfer_engine.h"
 #include "elevated_delete.h"
 #include "elevated_transfer_client.h"
@@ -397,6 +399,10 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         bool native_mutated = false;
         bool native_terminal = false;
         size_t in_use_retries = 0;
+        const auto* expected = receipt::Find(req.source_versions, source);
+        const auto same_source = [&] {
+            return !req.source_versions || (expected && expected->Same(receipt::Read(source)));
+        };
         if (permanent) {
             const bool remote =
                 (source.starts_with(L"\\\\") && !source.starts_with(L"\\\\?\\")) ||
@@ -417,7 +423,20 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             // loses again at 16. A FAT32 USB stick (3.4k files): 4 beat 1 and 2.
             // Unknown and removable storage get 4.
             const unsigned parallel = fixed && IsSolidStateStorage(native_delete::NativePath(source)) ? 8u : 4u;
-            const auto delete_native = [&] {
+            const auto delete_native = [&]() -> NativeDeleteOutcome {
+                if (expected && expected->Valid() && !expected->Directory()) {
+                    NativeDeleteOutcome guarded;
+                    guarded.cancelled = current_item->cancel.load();
+                    if (guarded.cancelled) return guarded;
+                    guarded.error = receipt::RemoveFile(source, *expected, true);
+                    guarded.done = guarded.mutated = guarded.error == ERROR_SUCCESS;
+                    return guarded;
+                }
+                if (!same_source()) {
+                    NativeDeleteOutcome changed;
+                    changed.error = ERROR_FILE_INVALID;
+                    return changed;
+                }
                 return fixed ? native_delete::DeleteNativeParallel(source, current_item->cancel, progress, parallel)
                              : DeleteNative(source, current_item->cancel, progress, workers);
             };
@@ -440,6 +459,10 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             native_mutated = native_mutated || native.mutated;
             native_terminal = native.mutated || native.enumeration_failed || native.cancelled;
             request_replay_unsafe = request_replay_unsafe || (!native.done && native_terminal);
+            // A sharing error from a guarded leaf must not fall back to a
+            // path-based Shell deletion. It can still be retried explicitly.
+            native_terminal = native_terminal || native.error == ERROR_FILE_INVALID ||
+                (expected && !expected->Directory() && NativeInUse(native.error));
             if (native.done || native_terminal) {
                 if (!native.done && native.error != ERROR_SUCCESS) result.hr = HRESULT_FROM_WIN32(native.error);
                 result.mutated = native.mutated;
@@ -474,6 +497,10 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                     {"elapsed_ms", begin ? 0 : now - stage_started}, {"hresult", static_cast<uint32_t>(hr)},
                     {"permanent", permanent}});
             };
+            if (!same_source()) {
+                result.hr = HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+                break;
+            }
             result = authorized
                 ? DeleteWithElevatedHelper({source}, permanent, UiWindow(), current_item->cancel, callbacks)
                 : DeleteWithCurrentToken({source}, permanent, UiWindow(), current_item->cancel, progress,
@@ -646,8 +673,15 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                                 item_failures.front().reason + L" | " + item_failures.front().source);
     }
     if (failed_items > 0 && !request_replay_unsafe) {
+        auto retry = MakeFailedRetryTemplate(req);
+        auto failed_versions = std::make_shared<receipt::Sources>();
+        for (const auto& item : item_failures) {
+            if (const auto* version = receipt::Find(req.source_versions, item.source))
+                failed_versions->try_emplace(item.source, *version);
+        }
+        retry.source_versions = std::move(failed_versions);
         std::lock_guard<std::mutex> lock(mutex_);
-        failed_retries_.push_back(FailedItemsRetry{task_id, req, item_failures});
+        failed_retries_.push_back(FailedItemsRetry{task_id, std::move(retry), item_failures});
         while (failed_retries_.size() > 8) failed_retries_.pop_front();
     }
     // Publish guarded receipts so the UI does not stat every scanned path again.

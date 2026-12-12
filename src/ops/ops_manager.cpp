@@ -10,6 +10,7 @@
 // ops_manager.cpp — See ops_manager.h for the contract.
 #include "ops_manager.h"
 #include "ops_error.h"
+#include "operation_receipt.h"
 #include "path_prefix_set.h"
 #include "archive_open_fallback.h"
 #include "controlled_transfer_probe.h"
@@ -1336,6 +1337,7 @@ std::wstring OpsManager::JournalJsonLocked() const {
     std::wstring out = L"{\n  \"schema\":1,\n  \"entries\":[";
     bool first = true;
     auto append = [&](const QueueItem& item, bool active) {
+        if (item.req.copied_move || item.req.lock_retry || item.req.retry_failed_items) return;
         if (item.controlled || item.copy_remainder || item.req.rename_authorized || item.req.generated_output) return; // Session authority must never become path-only recovery requests.
         if (item.req.sources.empty() && item.req.type != OpType::EmptyRecycle) return;
         // A phone operation is not resumed after a restart: the device may be
@@ -1573,6 +1575,21 @@ uint64_t OpsManager::Submit(OpRequest req) {
         req.type != OpType::CreateTextFile && req.type != OpType::RestoreRecycle) return 0;
     if (!own_shell_client_ && IsShellTransferRequest(req)) return 0;
     QueueItem item;
+    if ((req.type == OpType::RealDelete || req.type == OpType::RecycleDelete) &&
+        !req.source_versions && !req.duplicate_cleanup && !req.only_if_empty &&
+        !req.generated_directory_replay && !IsShellTransferRequest(req)) {
+        // The main delete dialog already supplies a snapshot. Other windowed
+        // clients (e.g. the picker) must not wait for metadata on their UI thread.
+        const HWND owner = UiWindow();
+        if (owner && GetWindowThreadProcessId(owner, nullptr) == GetCurrentThreadId()) {
+            std::packaged_task<receipt::Snapshot()> capture([paths = req.sources] { return receipt::Capture(paths); });
+            item.pending_versions = capture.get_future().share();
+            try { std::thread(std::move(capture)).detach(); }
+            catch (...) { return 0; }
+        } else {
+            req.source_versions = receipt::Capture(req.sources);
+        }
+    }
     item.req = std::move(req);
     uint64_t seq = 0;
     {
@@ -2292,7 +2309,7 @@ LockReport OpsManager::ProbeLock(const OpRequest& req, uint64_t task_id, HRESULT
     }
     std::lock_guard<std::mutex> lock(mutex_);
     if (report.Empty()) {
-        lock_retry_.reset();
+        lock_retries_.erase(task_id);
         report.path.clear();
         return report;
     }
@@ -2302,7 +2319,8 @@ LockReport OpsManager::ProbeLock(const OpRequest& req, uint64_t task_id, HRESULT
     retry.req.close_first.clear();
     retry.owners = report.owners;
     retry.path = report.path;
-    lock_retry_ = std::move(retry);
+    lock_retries_.insert_or_assign(task_id, std::move(retry));
+    while (lock_retries_.size() > 16) lock_retries_.erase(lock_retries_.begin());
     return report;
 }
 
@@ -2318,31 +2336,42 @@ bool IsSkippableSource(const OpRequest& req, const std::wstring& path) {
 
 bool OpsManager::CanSkipLockedItem(uint64_t task_id) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return lock_retry_ && lock_retry_->task_id == task_id && IsSkippableSource(lock_retry_->req, lock_retry_->path);
+    const auto found = lock_retries_.find(task_id);
+    return found != lock_retries_.end() && IsSkippableSource(found->second.req, found->second.path);
 }
 
 bool OpsManager::RetryLockedOperation(uint64_t task_id, bool close_owners, bool skip_item) {
     OpRequest req;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!running_ || !lock_retry_ || lock_retry_->task_id != task_id) return false;
-        if (skip_item && !IsSkippableSource(lock_retry_->req, lock_retry_->path)) return false;
-        req = std::move(lock_retry_->req);
+        const auto found = lock_retries_.find(task_id);
+        if (!running_ || stopping_ || update_preparing_ || found == lock_retries_.end()) return false;
+        auto& retry = found->second;
+        if (skip_item && !IsSkippableSource(retry.req, retry.path)) return false;
+        req = std::move(retry.req);
+        if (req.collision_policy == CollisionPolicy::Replace) req.collision_policy = CollisionPolicy::System;
         req.lock_retry = true;
         if (skip_item) {
-            const std::wstring skipped = lock_retry_->path;
+            const std::wstring skipped = retry.path;
             std::erase_if(req.sources, [&](const std::wstring& source) {
                 return _wcsicmp(source.c_str(), skipped.c_str()) == 0;
             });
             close_owners = false;
         }
         if (close_owners) {
-            for (const auto& owner : lock_retry_->owners)
+            for (const auto& owner : retry.owners)
                 if (owner.closable) req.close_first.push_back(owner);
         }
-        lock_retry_.reset();
+        QueueItem item;
+        item.seq = next_seq_++;
+        item.req = std::move(req);
+        queue_.push_back(std::move(item));
+        lock_retries_.erase(found);
+        std::erase_if(failed_retries_, [task_id](const auto& entry) { return entry.task_id == task_id; });
+        BumpUiRevision();
     }
-    Submit(std::move(req));
+    if (notify_) notify_();
+    cv_.notify_all();
     return true;
 }
 
@@ -2403,7 +2432,7 @@ std::vector<OpsManager::RetrySpawn> OpsManager::RetryFailedItems(uint64_t task_i
         std::lock_guard<std::mutex> lock(mutex_);
         const auto retry = std::find_if(failed_retries_.begin(), failed_retries_.end(),
             [&](const FailedItemsRetry& known) { return known.task_id == task_id; });
-        if (!running_ || retry == failed_retries_.end()) return {};
+        if (!running_ || stopping_ || update_preparing_ || retry == failed_retries_.end()) return {};
         const auto& failures = retry->failures;
         std::vector<size_t> chosen = indices;
         if (chosen.empty())
@@ -2436,9 +2465,9 @@ std::vector<OpsManager::RetrySpawn> OpsManager::RetryFailedItems(uint64_t task_i
             const bool renamed = _wcsicmp(FileName(failed.source).c_str(),
                                           FileName(failed.destination).c_str()) != 0;
             size_t shared = requests.size();
-            if (!renamed) {
+            if (!renamed && !failed.copied_move) {
                 for (size_t r = 0; r < requests.size(); ++r)
-                    if (requests[r].new_name.empty() && _wcsicmp(requests[r].dest_dir.c_str(), folder.c_str()) == 0)
+                    if (!requests[r].copied_move && requests[r].new_name.empty() && _wcsicmp(requests[r].dest_dir.c_str(), folder.c_str()) == 0)
                         shared = r;
             }
             if (shared < requests.size()) {
@@ -2451,6 +2480,7 @@ std::vector<OpsManager::RetrySpawn> OpsManager::RetryFailedItems(uint64_t task_i
             }
             OpRequest request = retry->req;
             request.sources = {failed.source};
+            request.copied_move = failed.copied_move;
             request.dest_dir = folder;
             request.new_name = renamed ? FileName(failed.destination) : std::wstring{};
             request.lock_retry = false;
@@ -2461,22 +2491,40 @@ std::vector<OpsManager::RetrySpawn> OpsManager::RetryFailedItems(uint64_t task_i
             spawns.push_back({0, {i}});
         }
         if (requests.empty()) return {};
+        for (size_t r = 0; r < requests.size(); ++r) {
+            auto& request = requests[r];
+            request.retry_failed_items = true;
+            if (request.collision_policy == CollisionPolicy::Replace) request.collision_policy = CollisionPolicy::System;
+            QueueItem item;
+            spawns[r].task_id = item.seq = next_seq_++;
+            item.req = std::move(request);
+            queue_.push_back(std::move(item));
+        }
         if (indices.empty()) failed_retries_.erase(retry);
+        lock_retries_.erase(task_id);
+        BumpUiRevision();
     }
-    for (size_t r = 0; r < requests.size(); ++r) spawns[r].task_id = Submit(std::move(requests[r]));
-    std::erase_if(spawns, [](const RetrySpawn& spawn) { return spawn.task_id == 0; });
+    if (notify_) notify_();
+    cv_.notify_all();
     return spawns;
 }
 
-// Ends the chosen lock owners (if any), then drops delete/move sources that are
-// already gone (the failed attempt may have handled part of the selection).
-// Both retry buttons go through here. Returns false when the operation must
-// not run; the status is published here then.
+// Both retry entry points must still refer to the objects that failed. A
+// missing source is not proof that a move reached its intended destination.
 bool OpsManager::PrepareLockRetry(OpRequest& req, uint64_t task_id) {
     const std::vector<LockOwner> owners = std::move(req.close_first);
     req.close_first.clear();
-    const std::wstring summary = Describe(req);
-    if (!owners.empty()) {
+    const auto check_sources = [&]() -> std::wstring {
+        for (const auto& source : req.sources) {
+            const auto* expected = receipt::Find(req.source_versions, source);
+            if (!expected || !expected->Same(receipt::Read(source)))
+                return Win32Message(ERROR_FILE_INVALID) + L" | " + source;
+        }
+        return {};
+    };
+    std::wstring failure = check_sources();
+    bool owner_failure = false;
+    if (!owners.empty() && failure.empty()) {
         SetStatus([&](OpStatus& st) {
             st.active = true;
             st.type = req.type;
@@ -2490,26 +2538,19 @@ bool OpsManager::PrepareLockRetry(OpRequest& req, uint64_t task_id) {
             st.lock_owners.clear();
         });
     }
-    std::wstring failure;
     for (const auto& owner : owners) {
+        if (!failure.empty()) break;
         DWORD error = ERROR_SUCCESS;
         const CloseOwnerResult result = CloseLockOwner(owner, 5000, &error);
         if (result == CloseOwnerResult::Closed || result == CloseOwnerResult::AlreadyGone) continue;
+        owner_failure = true;
         failure = l10n::Get(l10n::StringId::CouldNotEndProcess).c_str() + DescribeLockOwner(owner);
         if (result == CloseOwnerResult::TimedOut) failure += l10n::Get(l10n::StringId::TheProcessDidNotExitInTime).c_str();
         else if (error != ERROR_SUCCESS) failure += L" | " + Win32Message(error);
         break;
     }
-    bool nothing_left = false;
-    if (failure.empty() && (req.type == OpType::RecycleDelete || req.type == OpType::RealDelete
-                            || req.type == OpType::Move)) {
-        std::vector<std::wstring> remaining;
-        for (auto& source : req.sources)
-            if (PathExists(source)) remaining.push_back(std::move(source));
-        req.sources = std::move(remaining);
-        nothing_left = req.sources.empty();
-    }
-    if (failure.empty() && !nothing_left) return true;
+    if (!owners.empty() && failure.empty()) failure = check_sources();
+    if (failure.empty()) return true;
     SetStatus([&](OpStatus& st) {
         st.active = false;
         st.type = req.type;
@@ -2522,18 +2563,15 @@ bool OpsManager::PrepareLockRetry(OpRequest& req, uint64_t task_id) {
         st.speed_basis = SpeedBasisFor(req.type);
         st.eta_seconds = 0;
         st.completed_ops++;
-        if (nothing_left) {
-            st.phase = OpPhase::Completed;
-            st.percent = 100.0f;
-            st.last_error.clear();
-            st.last_error_hr = S_OK;
-            st.summary = summary + l10n::Get(l10n::StringId::Completed).c_str();
-        } else {
-            st.phase = OpPhase::Failed;
-            st.percent = -1.0f;
-            st.last_error = failure;
-            st.summary = std::wstring(OpVerb(req.type)) + l10n::Get(l10n::StringId::Failed).c_str();
-        }
+        st.phase = OpPhase::Failed;
+        st.percent = -1.0f;
+        st.failures.clear();
+        st.failed_items = 0;
+        st.completed_items = 0;
+        st.total_items = req.sources.size();
+        st.last_error = failure;
+        st.last_error_hr = owner_failure ? E_FAIL : HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+        st.summary = std::wstring(OpVerb(req.type)) + l10n::Get(l10n::StringId::Failed).c_str();
     });
     return false;
 }
@@ -3838,7 +3876,18 @@ void OpsManager::WorkerThread() {
         std::map<std::wstring, std::vector<std::wstring>> recycle_before;
         if (item.req.generated_output && item.req.is_undo && item.req.type == OpType::RecycleDelete && !skip && !generated_directory_failed)
             for (const auto& source : item.req.sources) recycle_before.emplace(source, GeneratedRecycleCandidates(source));
-        const bool run = !skip && !generated_directory_failed && ((!item.req.lock_retry && item.req.close_first.empty()) ||
+        const bool retrying = item.req.lock_retry || item.req.retry_failed_items || !item.req.close_first.empty();
+        if (item.pending_versions.valid()) {
+            try { item.req.source_versions = item.pending_versions.get(); }
+            catch (...) { item.req.source_versions = std::make_shared<receipt::Sources>(); }
+        }
+        if (!retrying && !item.req.source_versions && !item.controlled && !item.copy_remainder &&
+            !item.req.generated_output && !item.req.duplicate_cleanup && !item.req.only_if_empty &&
+            (item.req.type == OpType::Move || item.req.type == OpType::Copy || item.req.type == OpType::Rename ||
+             item.req.type == OpType::RealDelete || item.req.type == OpType::RecycleDelete) &&
+            !IsShellTransferRequest(item.req))
+            item.req.source_versions = receipt::Capture(item.req.sources, &stopping_);
+        const bool run = !skip && !generated_directory_failed && (!retrying ||
                          PrepareLockRetry(item.req, item.seq));
         moved_sources_.clear();
         recycle_refused_.clear();
@@ -4966,6 +5015,50 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
         }
     }
     CopyRetryDirectoryPins copy_retry_pins;
+    if (req.copied_move && failure.empty() && !stop_requested()) {
+        // The previous attempt committed the bytes. Replaying the transfer
+        // would run conflict handling a second time and create another copy.
+        const auto& pending = *req.copied_move;
+        const auto reader = preview_file::ForMutation(pending.source);
+        const bool bound = req.type == OpType::Move && req.sources.size() == 1 &&
+            req.sources.front() == pending.source && JoinPath(req.dest_dir, root_name(pending.source)) == pending.destination;
+        const DWORD code = !bound ? ERROR_FILE_INVALID : stop_requested() ? ERROR_CANCELLED : receipt::FinishMove(pending);
+        LockReport report;
+        std::vector<OpFailure> failures;
+        if (code == ERROR_SUCCESS) {
+            moved_sources_ = req.sources;
+            const std::vector<std::wstring> destinations{pending.destination};
+            PushUndo(req, task_id, &destinations);
+        } else if (code != ERROR_CANCELLED) {
+            const HRESULT hr = HRESULT_FROM_WIN32(code);
+            failure = FailureReason(l10n::Get(l10n::StringId::MoveCopiedSourceKept).c_str(), TransferFailureText(hr));
+            failures.push_back({pending.source, pending.destination, failure, hr, req.copied_move});
+            report = ProbeLock(req, task_id, hr, failure + L" | " + pending.source);
+            std::lock_guard lock(mutex_);
+            failed_retries_.push_back({task_id, MakeFailedRetryTemplate(req), failures});
+            while (failed_retries_.size() > 8) failed_retries_.pop_front();
+        } else {
+            failure = l10n::Get(l10n::StringId::Canceled);
+        }
+        SetStatus([&](OpStatus& st) {
+            st.active = st.pause_requested = false;
+            st.phase = code ? OpPhase::Failed : OpPhase::Completed;
+            st.total_items = 1;
+            st.completed_items = code ? 0 : 1;
+            st.percent = code ? -1.0f : 100.0f;
+            st.last_error = failure;
+            st.last_error_hr = HRESULT_FROM_WIN32(code);
+            st.locked_path = report.path;
+            st.lock_owners = report.owners;
+            st.failed_items = failures.size();
+            st.failures = std::move(failures);
+            st.summary = Describe(req) + l10n::Get(!code ? l10n::StringId::Completed :
+                code == ERROR_CANCELLED ? l10n::StringId::Canceled_2 : l10n::StringId::Failed).c_str();
+            ++st.completed_ops;
+        });
+        transfer_active_.store(false);
+        return;
+    }
     const bool tree_replay = remainder && !remainder->tree_source.empty();
     bool retry_target_unavailable = false;
     std::optional<CopyRetryTarget> remainder_target;
@@ -5921,6 +6014,8 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
     // of failures with no success between while the target or a source folder
     // is unreachable, stops the task instead.
     std::vector<OpFailure> item_failures;
+    const auto failed_versions = std::make_shared<receipt::Sources>();
+    std::unordered_map<size_t, receipt::Move> move_receipts;
     uint64_t failed_items = 0;
     size_t failures_in_a_row = 0;
     constexpr size_t kStopAfterFailuresInARow = 64;
@@ -5975,8 +6070,20 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
             return false;
         }
         restore_backup(entry.destination);
-        if (item_failures.size() < kMaxReportedFailures)
+        if (item_failures.size() < kMaxReportedFailures) {
+            // A failed descendant is retried independently of its selected
+            // parent. Keep only its own original version, not the whole tree.
+            const auto* selected = receipt::Find(req.source_versions, entry.source);
+            const auto move = move_receipts.find(static_cast<size_t>(&entry - entries.data()));
+            auto original = selected ? *selected : move != move_receipts.end() ?
+                move->second.original : receipt::Read(entry.source);
+            if (!selected && !entry.directory &&
+                (original.bytes != entry.bytes || static_cast<uint64_t>(original.written) !=
+                    ((static_cast<uint64_t>(entry.modified.dwHighDateTime) << 32) | entry.modified.dwLowDateTime)))
+                original = {};
+            failed_versions->try_emplace(entry.source, original);
             item_failures.push_back({entry.source, entry.destination, std::move(reason), hr});
+        }
         ++failed_items;
         entry.had_item_failure = true;
         if (entry.directory) skipped_prefixes.Add(entry.source);
@@ -6007,6 +6114,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
         pending_moves.clear();
         std::vector<std::pair<std::wstring, size_t>> volumes;  // volume -> a copy on it
         for (size_t i : batch) {
+            if (entries[i].attributes & FILE_ATTRIBUTE_READONLY) continue; // synced before stamping
             const std::wstring volume = volume_of(entries[i].destination);
             if (std::none_of(volumes.begin(), volumes.end(), [&](const auto& known) {
                     return _wcsicmp(known.first.c_str(), volume.c_str()) == 0; }))
@@ -6030,17 +6138,12 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
         bool ok = true;
         for (size_t i : batch) {
             auto& moved = entries[i];
-            const std::wstring moved_source = LongPathForApi(moved.source);
-            // The attributes were read while scanning.
-            if (moved.attributes & FILE_ATTRIBUTE_READONLY)
-                SetFileAttributesW(moved_source.c_str(), moved.attributes & ~FILE_ATTRIBUTE_READONLY);
-            if (!DeleteFileW(moved_source.c_str())) {
-                const DWORD code = GetLastError();
+            auto record = move_receipts.extract(i);
+            const DWORD code = record.empty() ? ERROR_FILE_INVALID : receipt::FinishMove(record.mapped());
+            if (code != ERROR_SUCCESS) {
                 diagnostics::runtime::Event("move_commit_failed", {{"task", task_id}, {"stage", 3},
                     {"error", code}, {"source", preview::DiagnosticPathId(moved.source)},
                     {"destination", preview::DiagnosticPathId(moved.destination)}});
-                if (moved.attributes & FILE_ATTRIBUTE_READONLY)
-                    SetFileAttributesW(moved_source.c_str(), moved.attributes);
                 const HRESULT hr = HRESULT_FROM_WIN32(code);
                 std::wstring reason = FailureReason(l10n::Get(l10n::StringId::MoveCopiedSourceKept).c_str(),
                                                     TransferFailureText(hr));
@@ -6053,8 +6156,12 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
                     continue;
                 }
                 // Both copies stay; the item is listed, the task goes on.
-                if (item_failures.size() < kMaxReportedFailures)
-                    item_failures.push_back({moved.source, moved.destination, std::move(reason), hr});
+                if (item_failures.size() < kMaxReportedFailures) {
+                    auto pending = std::make_shared<receipt::Move>();
+                    if (!record.empty()) *pending = std::move(record.mapped());
+                    failed_versions->try_emplace(moved.source, pending->original);
+                    item_failures.push_back({moved.source, moved.destination, std::move(reason), hr, std::move(pending)});
+                }
                 ++failed_items;
                 skipped_sources.push_back(moved.source);
                 continue;
@@ -6064,7 +6171,22 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
         }
         return ok;
     };
-    const auto queue_move = [&](size_t index) -> bool {
+    const auto queue_move = [&](size_t index, const VerificationStamp* owned) -> bool {
+        auto& record = move_receipts.at(index);
+        const auto& entry = entries[index];
+        DWORD flush_error = 0;
+        // Flushing a read-only output temporarily changes attributes. Do it
+        // before recording the final change time, never at a later pathname.
+        if ((entry.attributes & FILE_ATTRIBUTE_READONLY) &&
+            !FlushCopyToDisk(LongPathForApi(entry.destination), entry.attributes, flush_error, true)) {
+            failure_hr = HRESULT_FROM_WIN32(flush_error ? flush_error : ERROR_WRITE_FAULT);
+            failure = l10n::Get(l10n::StringId::MoveKeptSourceNotFlushed).c_str() + entry.destination;
+            return false;
+        }
+        const auto target = receipt::Read(entry.destination);
+        if (owned && owned->volume == target.volume && owned->index_high == target.high &&
+            owned->index_low == target.low && target.bytes == record.original.bytes)
+            record.copy = target;
         if (pending_moves.empty()) pending_since = GetTickCount64();
         pending_moves.push_back(index);
         if (pending_moves.size() >= 512 || GetTickCount64() - pending_since >= 2000) return commit_moves();
@@ -6128,7 +6250,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
                 done.bytes = result.bytes;
             }
             if (result.move_pending) {
-                if (!queue_move(result.index)) pool->Stop();
+                if (!queue_move(result.index, result.owned_output.get())) pool->Stop();
             } else {
                 done.completed = true;
                 done.source_removed = result.source_removed;
@@ -6540,6 +6662,18 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
         const auto target_reader = conflict && choice == ConflictChoice::Replace ?
             preview_file::ForMutation(entry.destination) : nullptr;
         if ((source_reader || target_reader) && stop_requested()) { cancelled = true; break; }
+        if (req.type == OpType::Move && !entry.directory && !entry.reparse) {
+            const auto version = receipt::Read(entry.source);
+            const auto* selected = receipt::Find(req.source_versions, entry.source);
+            const ULARGE_INTEGER modified{entry.modified.dwLowDateTime, entry.modified.dwHighDateTime};
+            if (!version.Valid() || version.Directory() || version.bytes != entry.bytes ||
+                static_cast<ULONGLONG>(version.written) != modified.QuadPart || (selected && !selected->Same(version))) {
+                const auto hr = HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+                if (!item_failed(entry, hr, TransferFailureText(hr), entry.source)) break;
+                continue;
+            }
+            move_receipts.emplace(index, receipt::Move{entry.source, entry.destination, version, {}});
+        }
         if (req.generated_output && !req.is_undo && conflict && choice == ConflictChoice::Replace) {
             const auto backup_path = UniqueTemporaryPath(entry.destination, L".pulse-generated-original-", task_id, index);
             ReplacementBackup backup;
@@ -6623,6 +6757,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
             MoveFileExW(LongPathForApi(entry.source).c_str(), LongPathForApi(entry.destination).c_str(),
                         rename_replace ? MOVEFILE_REPLACE_EXISTING : 0)) {
             entry.renamed = true;
+            move_receipts.erase(index);
             entry.completed = true;
             entry.source_removed = true;
             if (entry.directory) {
@@ -6816,7 +6951,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
             if (medium_pool_enabled && (entry.bytes >= kProgressCallbackMinBytes || bounded_verification))
                 pool_progress.Admit(index);
             if (stage_report.enabled) ++stage_report.pooled_files;
-            const bool staging_required = bounded_verification || pooled_large;
+            const bool staging_required = bounded_verification || pooled_large || req.type == OpType::Move;
             const std::wstring pooled_target = staging_required
                 ? UniqueTemporaryPath(entry.destination, bounded_verification ? L".pulse-verify-" : L".pulse-copy-", task_id, index) : entry.destination;
             if (staging_required) verified_staging.emplace(index, pooled_target);
@@ -6879,6 +7014,12 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
             TransferDeviceBudget::Waiter waiter;
             for (;;) {
                 if (transfer_cancel_.load() || stopping_.load()) return false;
+                if (transfer_pause_.load()) {
+                    waiter.Reset();
+                    serial_turn.Release();
+                    if (stop_requested() || !serial_turn.Reacquire(turn_abort)) return false;
+                    continue;
+                }
                 serial_lease = waiter ? device_budget.TryAcquire(waiter)
                     : device_budget.TryAcquire(serial_origin, serial_destination, serial_weight);
                 if (serial_lease) return true;
@@ -6915,7 +7056,12 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
                 if (transfer_cancel_.load() || stopping_.load()) { cancelled = true; break; }
                 if (transfer_pause_.load()) {
                     budget_waiter.Reset();
-                    if (stop_requested()) break;
+                    // Pause may arrive after the spindle was acquired but
+                    // before a device permit. Other lanes still need the disk.
+                    serial_turn.Release();
+                    diagnostics::runtime::Event("copy_paused_before_permit",
+                        {{"task", task_id}, {"spindles", task_spindles->size()}});
+                    if (stop_requested() || !serial_turn.Reacquire(turn_abort)) { cancelled = true; break; }
                     continue;
                 }
                 serial_lease = budget_waiter ? device_budget.TryAcquire(budget_waiter)
@@ -7121,7 +7267,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
             // Small files finish within one callback interval; the callback
             // only adds a round trip per file. Pause and cancel are checked
             // between files for them.
-            if (context.skip || entry.bytes >= kProgressCallbackMinBytes || verify_requested || !direct) {
+            if (context.skip || entry.bytes >= kProgressCallbackMinBytes || verify_requested || !direct || req.type == OpType::Move) {
                 parameters.pProgressRoutine = CopyProgress;
                 parameters.pvCallbackContext = &context;
             }
@@ -7297,7 +7443,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
                           L" | " + Win32Message(flush_error);
                 break;
             }
-            if (!queue_move(index)) break;
+            if (!queue_move(index, context.owned_output.get())) break;
         } else {
             entry.completed = true;
         }
@@ -7693,6 +7839,8 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
         IsLockLikeError(item_failures.front().hr)) {
         OpRequest narrowed = req;
         narrowed.sources = {item_failures.front().source};
+        narrowed.copied_move = item_failures.front().copied_move;
+        narrowed.source_versions = failed_versions;
         narrowed.dest_dir = ParentOf(item_failures.front().destination);
         narrowed.new_name.clear();
         if (_wcsicmp(FileName(item_failures.front().source).c_str(),
@@ -7784,8 +7932,10 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
         while (copy_remainders_.size() > 4) copy_remainders_.pop_front();
     }
     if (failed_items > 0 && !tree_replay && (req.type != OpType::Copy || failure.empty())) {
+        auto retry = MakeFailedRetryTemplate(req);
+        retry.source_versions = failed_versions;
         std::lock_guard<std::mutex> lock(mutex_);
-        failed_retries_.push_back(FailedItemsRetry{task_id, MakeFailedRetryTemplate(req), item_failures});
+        failed_retries_.push_back(FailedItemsRetry{task_id, std::move(retry), item_failures});
         while (failed_retries_.size() > 8) failed_retries_.pop_front();
     }
     rollback_note = kept_backup_note + rollback_note;

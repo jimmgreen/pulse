@@ -1904,7 +1904,12 @@ int RunBulkTransfer(int argc, wchar_t** argv) {
     return st.phase == ops::OpPhase::Completed ? 0 : 1;
 }
 
+#include "ops_integrity_test.inl"
+
 int wmain(int argc, wchar_t** argv) {
+    // Optional second-volume fixture directory for the copy-and-remove move path.
+    if ((argc == 2 || argc == 3) && std::wstring_view(argv[1]) == L"--integrity-only")
+        return integrity::Run(argc == 3 ? argv[2] : nullptr);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--recursive-eta-only") return RunRecursiveEtaValidation();
     if (argc >= 5 && std::wstring_view(argv[1]) == L"--bulk-transfer") return RunBulkTransfer(argc, argv);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--item-failure-run-only") return RunItemFailureRunTests();

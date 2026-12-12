@@ -2,6 +2,7 @@
 #include "tree_transfer_destination.h"
 #include "clipboard_copy_stage.h"
 #include "delete_preflight.h"
+#include "../ops/operation_receipt.h"
 #include "taskbar_progress.h"
 // app_ops_ui.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
@@ -770,6 +771,12 @@ void CancelDeletePreflight(AppState& s) {
     s.delete_preflight_window.Destroy();
 }
 
+// The worker captures the selection before confirmation, including files that
+// the recycle preflight later separates out for a permanent-delete prompt.
+struct BoundDeletePreflight final : DeletePreflight {
+    ops::receipt::Snapshot versions;
+};
+
 std::shared_ptr<DeletePreflight> DeletePaths(AppState& s, std::vector<std::wstring> paths, bool permanent,
     bool recycle_only, bool force_confirmation) {
     if (paths.empty() || (recycle_only && s.delete_preflight)) return {};
@@ -778,7 +785,7 @@ std::shared_ptr<DeletePreflight> DeletePaths(AppState& s, std::vector<std::wstri
         s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest,
             l10n::Get(l10n::StringId::Delete), l10n::Get(l10n::StringId::OperationFailedMessage), {}, {}, 5000);
     };
-    auto request = std::make_shared<DeletePreflight>();
+    auto request = std::make_shared<BoundDeletePreflight>();
     request->notify_window = s.hwnd;
     request->paths = std::move(paths);
     request->permanent = permanent;
@@ -797,6 +804,11 @@ std::shared_ptr<DeletePreflight> DeletePaths(AppState& s, std::vector<std::wstri
             };
         }
     }
+    request->before_probe = [weak = std::weak_ptr(request), delay = std::move(request->before_probe)] {
+        if (delay) delay();
+        if (const auto pending = weak.lock(); pending && !pending->cancel.load())
+            pending->versions = ops::receipt::Capture(pending->paths, &pending->cancel);
+    };
     s.delete_preflight = request;
     StartDeletePreflight(request);
     if (!SetTimer(s.hwnd, 0xD311, 30, nullptr)) {
@@ -809,7 +821,7 @@ std::shared_ptr<DeletePreflight> DeletePaths(AppState& s, std::vector<std::wstri
 }
 
 void PollDeletePreflight(AppState& s) {
-    const auto request = s.delete_preflight;
+    const auto request = std::static_pointer_cast<BoundDeletePreflight>(s.delete_preflight);
     if (!request) return;
     if (request->cancel.load()) { CancelDeletePreflight(s); return; }
     if (!request->done.load()) {
@@ -880,6 +892,7 @@ void PollDeletePreflight(AppState& s) {
             ops::OpRequest req;
             req.type = ops::OpType::RealDelete;
             req.sources = std::move(direct);
+            req.source_versions = request->versions;
             s.ops.Submit(std::move(req));
             if (paths.empty()) return;
         }
@@ -914,6 +927,7 @@ void PollDeletePreflight(AppState& s) {
     ops::OpRequest req;
     req.type = permanent ? ops::OpType::RealDelete : ops::OpType::RecycleDelete;
     req.sources = std::move(paths);
+    req.source_versions = request->versions;
     request->task_id = s.ops.Submit(std::move(req));
     if (request->task_id && request->recycle_only && !s.ops.RetainTask(request->task_id)) {
         s.ops.CancelTask(request->task_id);
