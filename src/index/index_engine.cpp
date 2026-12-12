@@ -1477,6 +1477,13 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
         const bool direct_literal = QueryIsSimpleName(cq) &&
             term.name_how == NameHow::Substring && prefix_node < 0 && !folders_only &&
             inactive_volume_roots_.empty();
+        const bool have_deletions = !tombstones_.empty();
+        const bool have_patches = !patches_.empty();
+        const auto patch_for = [&](int32_t id) -> const Patch* {
+            if (!have_patches) return nullptr;
+            const auto it = patches_.find(id);
+            return it == patches_.end() ? nullptr : &it->second;
+        };
         auto collect_table = [&](const MappedFile& mapped, int32_t global_first) {
             const uint32_t* starts = single_char ? mapped.prefix1_start : mapped.prefix2_start;
             const int32_t* postings = single_char ? mapped.prefix1_ids : mapped.prefix2_ids;
@@ -1537,12 +1544,12 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
                 if (local_id < 0 || static_cast<uint32_t>(local_id) >= mapped.n ||
                     global_first < 0 || local_id >= BaseCount() - global_first) continue;
                 const int32_t id = global_first + local_id;
-                if (tombstones_.contains(id)) continue;
-                const auto patch = patches_.find(id);
-                if (patch != patches_.end() && patch->second.has_name) continue;
+                if (have_deletions && tombstones_.contains(id)) continue;
+                const auto* patch = patch_for(id);
+                if (patch && patch->has_name) continue;
                 if (direct_literal) {
                     Node node = mapped.nodes[static_cast<size_t>(local_id)];
-                    if (patch != patches_.end()) patch->second.ApplyTo(node);
+                    if (patch) patch->ApplyTo(node);
                     if (node.parent >= 0 && !(node.flags & (kFlagHidden | kFlagDeleted)) &&
                         (single_char || ContainsFolded(mapped.pool + node.off, node.len, term.name)))
                         ids.Add(id);
@@ -1573,10 +1580,14 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
             size_t checked = 0;
             for (int32_t id : candidates) {
                 if ((checked++ & 0x3ff) == 0 && latest && latest->load() != expected) return;
-                const auto patch = patches_.find(id);
-                if (patch != patches_.end() && patch->second.has_name) continue; // renamed: below
-                const auto name = NameOf(id);
-                // Literal matches were already visited by the disk postings.
+                if (id < 0 || id >= BaseCount()) continue;
+                // The literal pass already resolved these IDs. A sparse list
+                // has no membership bitmap, so it still checks the name below.
+                if (ids.dense && (ids.bits[static_cast<size_t>(id) / 64] & (1ull << (id & 63)))) continue;
+                if (have_deletions && tombstones_.contains(id)) continue;
+                if (const auto* patch = patch_for(id); patch && patch->has_name) continue;
+                const auto& node = map_->nodes[id];
+                const auto name = PoolView(map_->pool, map_->hdr->pool_chars, node.off, node.len);
                 if (ContainsFolded(name.data(), static_cast<uint32_t>(name.size()), term.name)) continue;
                 if (MatchNodeLocked(id, cq, prefix_node, folders_only, use_attrs)) ids.Add(id);
             }
@@ -1750,36 +1761,26 @@ SearchResult Engine::Search(const Query& q, const std::atomic<uint32_t>* latest,
     const auto* base = map_ && live_.nodes.empty() && patches_.empty() && tombstones_.empty()
         ? map_.get() : nullptr;
     const auto node_at = [&](int32_t id) { return base ? base->nodes[id] : NodeAt(id); };
-    const auto sort_value = [&](int32_t id) {
-        const auto a = base && base->attrs ? base->attrs[id] : AttrAt(id);
-        return q.sort == ResultSort::Size ? a.size : a.mtime;
-    };
-    const auto score_of = [&](int32_t id) {
+    struct Ranked { int32_t id; int score; };
+    const auto ranked = [&](int32_t id) {
         const Node n = node_at(id);
         const auto nm = base ? std::wstring_view(base->pool + n.off, n.len) : NameOf(id);
-        return rank_single_char
+        const int score = rank_single_char
             ? RankSingleCharMatch(nm.data(), static_cast<uint32_t>(nm.size()),
                                   (n.flags & kFlagDir) != 0, rank_char)
             : RankName(nm.data(), static_cast<uint32_t>(nm.size()),
                        (n.flags & kFlagDir) != 0, cq);
+        return Ranked{id, score};
+    };
+    const auto by_rank = [](Ranked a, Ranked b) {
+        return a.score != b.score ? a.score > b.score : a.id < b.id;
     };
     // Select from either end of the order. The heap root is always the worst
     // retained entry. Pending folders participate only in TopFirst discovery.
-    struct Entry { int32_t id; int score; };
-    auto select = [&](const MatchSet& set, size_t count, bool tail, size_t ordered) {
-        const auto better = [&](Entry a, Entry b) {
-            if (tail) std::swap(a, b);
-            if (q.rank) return a.score != b.score ? a.score > b.score : a.id < b.id;
-            if (q.sort != ResultSort::Name) {
-                const bool dir_a = (node_at(a.id).flags & kFlagDir) != 0;
-                const bool dir_b = (node_at(b.id).flags & kFlagDir) != 0;
-                if (dir_a != dir_b) return dir_a;
-                const auto x = sort_value(a.id), y = sort_value(b.id);
-                if (x != y) return q.sort_desc ? x > y : x < y;
-            }
-            const int cmp = CmpLogical(NameOf(a.id), NameOf(b.id));
-            if (cmp) return q.sort_desc ? cmp > 0 : cmp < 0;
-            return q.sort_desc ? a.id > b.id : a.id < b.id;
+    auto select = [&](const MatchSet& set, size_t count, bool tail, size_t ordered, auto project, auto before) {
+        using Entry = decltype(project(int32_t{}));
+        const auto better = [&](const Entry& a, const Entry& b) {
+            return tail ? before(b, a) : before(a, b);
         };
         std::vector<Entry> best;
         best.reserve(count);
@@ -1789,7 +1790,7 @@ SearchResult Engine::Search(const Query& q, const std::atomic<uint32_t>* latest,
                 const auto parent = node_at(id).parent;
                 if (parent >= 0 && visibility->State(parent) == 0) return true;
             }
-            const Entry item{id, q.rank ? score_of(id) : 0};
+            const auto item = project(id);
             if (best.size() < count) {
                 best.push_back(item);
                 if (best.size() == count) std::make_heap(best.begin(), best.end(), better);
@@ -1846,7 +1847,7 @@ SearchResult Engine::Search(const Query& q, const std::atomic<uint32_t>* latest,
         if (cancelled()) return {};
         if (parents.size() <= kParentLimit) cache_parents_ = std::move(parents);
         if (!unchecked.empty() && q.rank && q.limit && visibility->TopFirst()) {
-            const auto top = select(candidates, page_end(candidates.total), false, 0);
+            const auto top = select(candidates, page_end(candidates.total), false, 0, ranked, by_rank);
             unchecked.clear();
             for (const auto& entry : top) {
                 const auto parent = node_at(entry.id).parent;
@@ -1871,34 +1872,72 @@ SearchResult Engine::Search(const Query& q, const std::atomic<uint32_t>* latest,
     const size_t end = page_end(matches.total);
     const size_t page_size = end - start;
     std::vector<int32_t> chosen;
-    chosen.reserve(page_size);
+    // The query lock keeps cached IDs stable until the page is materialized.
+    std::span<const int32_t> page_ids;
     if (q.rank || q.sort != ResultSort::Index) {
         // Grow with navigation, up to four file-list pages (32 KiB of ids).
         constexpr size_t kPrefixLimit = 4 * kSearchUiPageSize;
         const bool retain = shared && end <= kPrefixLimit;
         const bool hit = retain && cache_order_.size() >= end && cache_ranked_ == q.rank &&
             (q.rank || (cache_sort_ == q.sort && cache_sort_desc_ == q.sort_desc));
-        if (hit) {
-            chosen.assign(cache_order_.begin() + start, cache_order_.begin() + end);
-        } else {
+        if (!hit) {
             const bool tail = !retain && matches.total - start < end;
             const size_t target = std::clamp(start ? end * 2 : end, size_t{512}, kPrefixLimit);
             const size_t count = retain ? (std::min)(matches.total, target)
                                         : tail ? matches.total - start : end;
-            const auto best = select(matches, count, tail, retain ? count : page_size);
-            if (cancelled() || best.size() != count) return {};
-            if (retain) {
-                cache_order_.clear();
-                cache_order_.reserve(count);
-                for (const auto& entry : best) cache_order_.push_back(entry.id);
-                cache_ranked_ = q.rank;
-                cache_sort_ = q.sort;
-                cache_sort_desc_ = q.sort_desc;
-            }
-            for (size_t i = start; i < end; ++i)
-                chosen.push_back(best[tail ? matches.total - 1 - i : i].id);
+            const auto page = [&](auto project, auto before) {
+                const auto best = select(matches, count, tail, retain ? count : page_size, project, before);
+                if (cancelled() || best.size() != count) return false;
+                if (retain) {
+                    cache_order_.clear();
+                    cache_order_.reserve(count);
+                    for (const auto& entry : best) cache_order_.push_back(entry.id);
+                    cache_ranked_ = q.rank;
+                    cache_sort_ = q.sort;
+                    cache_sort_desc_ = q.sort_desc;
+                } else {
+                    chosen.reserve(page_size);
+                    for (size_t i = start; i < end; ++i)
+                        chosen.push_back(best[tail ? matches.total - 1 - i : i].id);
+                }
+                return true;
+            };
+            struct Id { int32_t id; };
+            struct Key { int32_t id; bool directory; uint64_t value; };
+            const auto index = [](int32_t id) { return Id{id}; };
+            const auto key = [&](int32_t id) {
+                const auto a = base && base->attrs ? base->attrs[id] : AttrAt(id);
+                return Key{id, (node_at(id).flags & kFlagDir) != 0, q.sort == ResultSort::Size ? a.size : a.mtime};
+            };
+            // Candidates that lose to the same heap root share its name view.
+            // Views stay valid under the search lock and never enter cache_order_.
+            int32_t last_id = -1;
+            std::wstring_view last_name;
+            const auto by_name = [&](Id a, Id b) {
+                if (last_id != b.id) {
+                    last_id = b.id;
+                    last_name = NameOf(b.id);
+                }
+                const int cmp = CmpLogical(NameOf(a.id), last_name);
+                if (cmp) return q.sort_desc ? cmp > 0 : cmp < 0;
+                return q.sort_desc ? a.id > b.id : a.id < b.id;
+            };
+            const auto by_key = [&](const Key& a, const Key& b) {
+                if (a.directory != b.directory) return a.directory;
+                if (a.value != b.value) return q.sort_desc ? a.value > b.value : a.value < b.value;
+                return by_name({a.id}, {b.id});
+            };
+            // Cache each numeric key once for ordinary pages, but keep only
+            // IDs for unbounded deep-page heaps. The retained cache is IDs only.
+            const bool ok = q.rank ? page(ranked, by_rank)
+                : q.sort == ResultSort::Name ? page(index, by_name)
+                : count <= kPrefixLimit ? page(key, by_key)
+                : page(index, [&](Id a, Id b) { return by_key(key(a.id), key(b.id)); });
+            if (!ok) return {};
         }
+        if (retain) page_ids = std::span<const int32_t>(cache_order_).subspan(start, page_size);
     } else {
+        chosen.reserve(page_size);
         matches.Visit([&](int32_t id) {
             chosen.push_back(id);
             return chosen.size() < page_size && !cancelled();
@@ -1906,15 +1945,16 @@ SearchResult Engine::Search(const Query& q, const std::atomic<uint32_t>* latest,
     }
     if (cancelled()) return {};
 
-    out.hits.reserve(chosen.size());
-    for (size_t k = 0; k < chosen.size(); ++k) {
+    if (page_ids.empty()) page_ids = chosen;
+    out.hits.reserve(page_ids.size());
+    for (const int32_t id : page_ids) {
         if (cancelled()) return {};
-        const Node n = NodeAt(chosen[k]);
-        const Attr a = AttrAt(chosen[k]);
+        const Node n = node_at(id);
+        const Attr a = AttrAt(id);
         Hit h;
-        h.path = BuildPathLocked(chosen[k]);
+        h.path = BuildPathLocked(id);
         if (h.path.empty()) continue;
-        h.name.assign(NameOf(chosen[k]));
+        h.name.assign(NameOf(id));
         h.is_dir = (n.flags & kFlagDir) != 0;
         h.size = a.size;
         h.mtime = UnixToFt(a.mtime);

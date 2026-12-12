@@ -4,7 +4,8 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
-#include <new>
+#include <memory_resource>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -97,40 +98,55 @@ public:
 
 template <class Value>
 class OverlayMap {
+    struct IdHash {
+        size_t operator()(int32_t id) const noexcept {
+            // Keep adjacent base IDs close during a posting scan. Mix the
+            // high bits so the same offset in different runs uses new buckets.
+            const uint32_t x = static_cast<uint32_t>(id);
+            const uint32_t group = (x >> 8) * 0x9e3779b1u;
+            return (x & 255u) ^ group ^ (group >> 16);
+        }
+    };
 public:
-    using Map = std::unordered_map<int32_t, Value>;
+    using Map = std::pmr::unordered_map<int32_t, Value, IdHash>;
     using iterator = typename Map::iterator;
     using const_iterator = typename Map::const_iterator;
 
     Value& operator[](int32_t id) {
+        if (!entries_) entries_.emplace();
         bits_.insert(id);
-        return map_[id];
+        return entries_->map[id];
     }
-    // An empty overlay (the state right after every merge) costs one size check.
-    iterator find(int32_t id) { return !map_.empty() && bits_.contains(id) ? map_.find(id) : map_.end(); }
-    const_iterator find(int32_t id) const { return !map_.empty() && bits_.contains(id) ? map_.find(id) : map_.end(); }
-    bool contains(int32_t id) const { return !map_.empty() && bits_.contains(id) && map_.contains(id); }
+    iterator find(int32_t id) { return entries_ && bits_.contains(id) ? entries_->map.find(id) : end(); }
+    const_iterator find(int32_t id) const { return entries_ && bits_.contains(id) ? entries_->map.find(id) : end(); }
+    bool contains(int32_t id) const { return find(id) != end(); }
     size_t count(int32_t id) const { return contains(id) ? 1u : 0u; }
     size_t erase(int32_t id) {
-        bits_.erase(id);
-        return map_.erase(id);
+        if (!bits_.erase(id)) return 0;
+        const auto removed = entries_->map.erase(id);
+        if (entries_->map.empty()) clear();
+        return removed;
     }
     void clear() noexcept {
-        map_.clear();
+        entries_.reset();
         bits_.clear();
-        // MSVC keeps its bucket array on clear, even after a large replay.
-        if (map_.bucket_count() > 1024) {
-            try { Map{}.swap(map_); } catch (const std::bad_alloc&) {}
-        }
     }
-    bool empty() const noexcept { return map_.empty(); }
-    size_t size() const noexcept { return map_.size(); }
-    iterator begin() noexcept { return map_.begin(); }
-    iterator end() noexcept { return map_.end(); }
-    const_iterator begin() const noexcept { return map_.begin(); }
-    const_iterator end() const noexcept { return map_.end(); }
+    bool empty() const noexcept { return size() == 0; }
+    size_t size() const noexcept { return entries_ ? entries_->map.size() : 0; }
+    iterator begin() noexcept { return entries_ ? entries_->map.begin() : iterator{}; }
+    iterator end() noexcept { return entries_ ? entries_->map.end() : iterator{}; }
+    const_iterator begin() const noexcept { return entries_ ? entries_->map.begin() : const_iterator{}; }
+    const_iterator end() const noexcept { return entries_ ? entries_->map.end() : const_iterator{}; }
 private:
-    Map map_;
+    // Writers already hold the engine lock. Recycle nodes during a replay
+    // and destroy the map before returning all its blocks on snapshot change.
+    struct Entries {
+        // Pool nodes only. Bucket arrays must be returned as the hash table grows.
+        std::pmr::unsynchronized_pool_resource pool{std::pmr::pool_options{1024, 64}};
+        Map map{&pool};
+        Entries() { map.max_load_factor(2.0f); }
+    };
+    std::optional<Entries> entries_;
     OverlaySet bits_;
 };
 

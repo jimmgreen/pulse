@@ -1,4 +1,5 @@
 #include "../index/index_engine.h"
+#include "../index/index_path_builder.h"
 #include <shlwapi.h>
 #include <algorithm>
 #include <atomic>
@@ -64,6 +65,16 @@ struct EngineTestAccess {
         return false;
     }
     static void Cold(Engine& engine) { engine.InvalidateFilterLocked(); }
+    static void PatchRows(Engine& engine, int files) {
+        for (int i = 0; i < files; i += 2) {
+            auto& p = engine.patches_[i + (i < files / 2 ? 2 : 3)];
+            p.has_attr = p.has_meta = true;
+            p.parent = i < files / 2 ? 1 : files / 2 + 2;
+            p.attr.size = (uint64_t{1} << 48) + (i * 71) % 211;
+            p.attr.mtime = 1800000000u + i % 173;
+        }
+        engine.InvalidateFilterLocked();
+    }
     static size_t CachedBytes(const Engine& engine) {
         return engine.cache_set_.ids.size() * sizeof(int32_t) + engine.cache_set_.bits.size() * sizeof(uint64_t);
     }
@@ -216,6 +227,7 @@ uint64_t Hash(const SearchResult& result) {
     return hash;
 }
 #include "index_search_properties.inl"
+#include "index_result_properties.inl"
 
 void Performance(Engine& engine, int files) {
     for (const auto* mode : {"count", "index", "index_desc", "name", "rank"}) {
@@ -261,15 +273,17 @@ int main(int argc, char** argv) {
     namespace fs = std::filesystem;
     const bool perf = argc > 1 && std::string_view(argv[1]) == "--perf";
     const bool matrix = argc > 1 && std::string_view(argv[1]) == "--matrix";
+    const bool rows = argc > 1 && std::string_view(argv[1]) == "--rows";
     if (argc > 1 && std::string_view(argv[1]) == "--properties") {
         SearchProperties();
+        CheckPatchStorage();
         std::printf("Failures: %d\n", failures);
         return failures ? 1 : 0;
     }
     const auto root = fs::absolute(fs::path(L"bench_data") /
         (L"match_cache_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64())));
     if (!fs::create_directory(root)) return 2;
-    for (int files : matrix ? std::vector<int>{262144} :
+    for (int files : rows ? std::vector<int>{65536} : matrix ? std::vector<int>{262144} :
                      perf ? std::vector<int>{50000, 200000} : std::vector<int>{4096, 70000}) {
         pulse::index::Engine engine;
         const auto start = std::chrono::steady_clock::now();
@@ -278,7 +292,8 @@ int main(int argc, char** argv) {
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         Check(ready, "owned mapped index fixture ready with pinyin settled, no service");
         if (ready) {
-            if (matrix) MeasureSearch(engine, files);
+            if (rows) ResultPages(engine, files);
+            else if (matrix) MeasureSearch(engine, files);
             else if (perf) Performance(engine, files);
             else Regression(engine, files);
         }
