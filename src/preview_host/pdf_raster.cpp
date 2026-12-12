@@ -335,16 +335,18 @@ struct PdfDocCache {
                   UINT source_width, UINT source_height, const std::vector<unsigned char>& pixels) {
         if (!doc.stamp.valid || pixels.size() > kPageBytesPerDoc ||
             (doc.reader && doc.reader->failed) || IsCurrentRequestCancelled()) return;
-        // The view already holds the visible bitmaps. Avoid copying every new
-        // page on a linear read. A repeated request for the same page and size
-        // indicates the view had to evict it, so retain it in the host as well.
+        // A linear read already holds the visible bitmaps in the view. Once
+        // the same page is enlarged, retain that detail on its first render
+        // so returning to the zoom level does not rasterize the page again.
         {
             std::lock_guard lock(mutex);
             const auto key = std::pair{index, edge};
             if (std::find(doc.seen.begin(), doc.seen.end(), key) == doc.seen.end()) {
+                const bool enlarged = edge >= 2048 && std::any_of(doc.seen.begin(), doc.seen.end(),
+                    [=](const auto& prior) { return prior.first == index && prior.second && prior.second < edge; });
                 doc.seen[doc.next_seen] = key;
                 doc.next_seen = (doc.next_seen + 1) % doc.seen.size();
-                return;
+                if (!enlarged) return;
             }
         }
         try {

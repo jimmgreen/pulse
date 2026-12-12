@@ -151,6 +151,17 @@ int wmain(int argc, wchar_t** argv) {
           render_file(sealed, 1024, 0, again) && again.pixels == mark.pixels &&
           render_file(sealed, 1024, 0, again) && again.pixels == mark.pixels,
           "signature stays aligned through zoom, paging and cached replay");
+    const auto zoom_hits = GetPdfCacheStats().page_hits;
+    Check(render_file(sealed, 2048, 0, again) && again.pixels == resized.pixels &&
+          correct_marks(again) && GetPdfCacheStats().page_hits == zoom_hits + 1,
+          "first return to an enlarged page reuses the exact signed raster");
+    const auto zoom_stores = GetPdfCacheStats().page_stores;
+    Check(render_file(sealed, 3072, 0, resized) && correct_marks(resized) &&
+          GetPdfCacheStats().page_stores == zoom_stores + 1 &&
+          render_file(sealed, 2048, 0, again) && again.width == 2048 &&
+          render_file(sealed, 3072, 0, again) && again.pixels == resized.pixels &&
+          GetPdfCacheStats().page_hits == zoom_hits + 3,
+          "multiple signed zoom levels retain separate full-resolution pixels");
 
     const auto large = directory / L"large.pdf";
     // Pad between objects and the cross-reference table, leaving object offsets unchanged.

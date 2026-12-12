@@ -34,7 +34,7 @@ constexpr float kMinZoom = 0.25f;
 constexpr float kMaxZoom = 5.0f;
 constexpr float kWheelStep = 100.0f;
 constexpr uint32_t kThumbPixels = 160;      // strip thumbnails only
-constexpr uint32_t kMaxPagePixels = 3072;
+constexpr uint32_t kMaxPrefetchPixels = 3072;
 constexpr float kDefaultAspect = 1.41421356f;  // A4 portrait until page 1 reports its size
 
 bool Inside(const D2D1_RECT_F& rect, POINT point) {
@@ -680,7 +680,10 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
                                       rect.bottom + s), shadow.get());
         dc->FillRectangle(rect, paper.get());
         const float edge = (std::max)(rect.right - rect.left, rect.bottom - rect.top);
-        const uint32_t pixels = (std::min)(kMaxPagePixels,
+        // Render visible detail up to the native transport limit. Keep the
+        // smaller prefetch budget for pages still outside the viewport.
+        const bool visible = rect.bottom > layout.view.top && rect.top < layout.view.bottom;
+        const uint32_t pixels = (std::min)(visible ? ipc::kPreviewMaxPixelSize : kMaxPrefetchPixels,
             ipc::BucketPreviewPixelSize(static_cast<uint32_t>((std::max)(1.0f, edge))));
         if (draw_page(slot.page, rect, pixels, slot.page == current) != PreviewDrawResult::Bitmap && text_format) {
             wchar_t label[16];
