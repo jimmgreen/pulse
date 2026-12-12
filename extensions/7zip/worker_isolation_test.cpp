@@ -140,6 +140,49 @@ engine::AskPassword PasswordAnswers(std::vector<std::wstring> answers, int* prom
     };
 }
 
+// Opt-in regression for large solid 7z archives. Use the real worker with its
+// production job limits, and do not put this large fixture in the default suite.
+int RunLargeCreate() {
+    const auto root = fs::temp_directory_path() /
+        (L"pulse-large-create-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directory(root)) return 2;
+    struct Cleanup {
+        fs::path root;
+        ~Cleanup() {
+            engine::ShutdownWorkers();
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{root};
+
+    const auto input = root / L"资料";
+    const auto output = root / L"out";
+    fs::create_directory(output);
+    // Several blocks are needed before unrestricted LZMA2 starts enough
+    // encoders to hit the memory ceiling. Keep the test data compressible.
+    constexpr uint64_t bytes = 848ull << 20;
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto path = input / (std::to_wstring(i) + L".bin");
+        WriteBytes(path, "archive test " + std::to_string(i));
+        fs::resize_file(path, bytes / 4);
+    }
+    engine::CreateOptions options;
+    options.format = engine::Format::SevenZip;
+    for (const unsigned level : {5u, 9u}) {
+        const auto name = L"资料-" + std::to_wstring(level) + L".7z";
+        options.level = level;
+        std::printf("Creating 848 MiB 7z at level %u\n", level);
+        const auto created = engine::Create({input.wstring()}, output.wstring(), name, options, {}, {});
+        Check(created.status == engine::Status::Ok && created.files == 4 && created.bytes == bytes &&
+              created.outputs.size() == 1, "848 MiB solid archive fits the production worker budget", created.error);
+        if (created.status != engine::Status::Ok) continue;
+        const auto test = engine::Extract((output / name).wstring(), {}, true, {}, {}, {});
+        Check(test.status == engine::Status::Ok && test.files == 4 && test.bytes == bytes,
+              "worker verifies all four files and the uncompressed size", test.error);
+    }
+    return g_failures ? 1 : 0;
+}
+
 int RunSuite(bool preview_only) {
     const fs::path bin_dir = ModuleDir();
     const fs::path root = bin_dir / L"worker-isolation-test-data";
@@ -412,6 +455,7 @@ int RunSuite(bool preview_only) {
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     try {
+        if (argc == 2 && std::wstring(argv[1]) == L"--large-create") return RunLargeCreate();
         const int rc = RunSuite(argc == 2 && std::wstring(argv[1]) == L"--preview-only");
         std::printf("worker_isolation_test: %d failed\n", g_failures);
         return rc;

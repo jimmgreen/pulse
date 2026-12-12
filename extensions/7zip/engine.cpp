@@ -1330,6 +1330,10 @@ std::string LoadErrorMessage() {
     return "7z.dll load failed (Win32 error " + std::to_string(dyn::LoadError()) + ")";
 }
 
+std::string ArchiveIoError(const char* operation, DWORD code) {
+    return std::string(operation) + " (Win32 error " + std::to_string(code) + ")";
+}
+
 // One archive of `handler_name` from `items` into `target` (or volumes of it).
 Status Write(const std::wstring& handler_name, const std::vector<Item>& items, uint64_t total, std::vector<Prop> props,
              const std::wstring& password, const std::wstring& target, uint64_t volume, std::vector<std::wstring>& outputs,
@@ -1364,14 +1368,25 @@ Status Write(const std::wstring& handler_name, const std::vector<Item>& items, u
         outputs.insert(outputs.end(), out->names.begin(), out->names.end());
     } else {
         HANDLE file = CreateFileW(LongPath(target).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) { error = "cannot create the archive file"; return Status::IoError; }
+        if (file == INVALID_HANDLE_VALUE) {
+            error = ArchiveIoError("CreateFileW(archive, CREATE_NEW)", GetLastError());
+            return Status::IoError;
+        }
         std::unique_ptr<FileOut, ComRelease<FileOut>> out(new FileOut(file, cancelled));
         updated = archive->UpdateItems(out.get(), static_cast<UInt32>(items.size()), callback.get());
         closed = out->Close();
         outputs.push_back(target);
     }
     if (IsCancelled(cancelled)) return Status::Cancelled;
-    if (updated != S_OK || !closed) { error = "writing the archive failed"; return Status::IoError; }
+    if (updated != S_OK) {
+        char detail[80]{};
+        std::snprintf(detail, sizeof(detail), "7-Zip UpdateItems (HRESULT 0x%08lX)", static_cast<unsigned long>(updated));
+        error = detail;
+        if (updated == E_OUTOFMEMORY || updated == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY) ||
+            updated == HRESULT_FROM_WIN32(ERROR_COMMITMENT_LIMIT)) return Status::WorkerMemoryLimit;
+        return Status::IoError;
+    }
+    if (!closed) { error = "FlushFileBuffers(archive) failed"; return Status::IoError; }
     return Status::Ok;
 }
 
@@ -2598,6 +2613,27 @@ bool SerialReads(const std::vector<Item>& items) {
     return false;
 }
 
+// A reader can briefly hold the completed temp file without FILE_SHARE_DELETE.
+// Retry only the rename, never the encoder or an existing destination.
+DWORD PublishArchive(const std::wstring& temp, const std::wstring& target, const Cancelled& cancelled) {
+    const auto from = LongPath(temp);
+    const auto to = LongPath(target);
+    DWORD failure = ERROR_SUCCESS;
+    for (DWORD delay : {0u, 16u, 32u, 64u, 128u, 256u}) {
+        while (delay) {
+            if (IsCancelled(cancelled)) return ERROR_CANCELLED;
+            const DWORD slice = std::min<DWORD>(delay, 16);
+            Sleep(slice);
+            delay -= slice;
+        }
+        if (IsCancelled(cancelled)) return ERROR_CANCELLED;
+        if (MoveFileExW(from.c_str(), to.c_str(), 0)) return ERROR_SUCCESS;
+        failure = GetLastError();
+        if (failure != ERROR_SHARING_VIOLATION && failure != ERROR_LOCK_VIOLATION) break;
+    }
+    return failure;
+}
+
 // Writes `items` to `target` (which must not exist, as 7-Zip's CREATE_NEW
 // requires): the Rust engine writes to a short name in a private, same-volume
 // temporary directory, then takes the destination name without replacing it. `tar`: a .tar (level 0) or a
@@ -2608,7 +2644,10 @@ bool SerialReads(const std::vector<Item>& items) {
 Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned level, const std::wstring& target,
                     std::vector<std::wstring>& outputs, std::string& error, const Cancelled& cancelled, const Report& report,
                     bool tar = false) {
-    if (GetFileAttributesW(LongPath(target).c_str()) != INVALID_FILE_ATTRIBUTES) { error = "cannot create the archive file"; return Status::IoError; }
+    if (GetFileAttributesW(LongPath(target).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        error = ArchiveIoError("archive already exists", ERROR_FILE_EXISTS);
+        return Status::IoError;
+    }
     // Appending a suffix to the target can exceed the filesystem's component limit.
     TempFolder staging;
     const std::wstring temp = (staging.Create(fs::path(target).parent_path()) / L"archive.tmp").wstring();
@@ -2668,13 +2707,15 @@ Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned lev
         SetFileAttributesW(LongPath(temp).c_str(), FILE_ATTRIBUTE_NORMAL);
         DeleteFileW(LongPath(temp).c_str());
         if (outcome.status == ERROR_CANCELLED || IsCancelled(cancelled)) return Status::Cancelled;
-        error = outcome.failed_entry < items.size() ? "cannot read " + Narrow(items[outcome.failed_entry].path) : "writing the archive failed";
+        error = ArchiveIoError(tar ? "pulse_tar_create" : "pulse_zip_create", outcome.status);
+        if (outcome.failed_entry < items.size()) error += " cannot read " + Narrow(items[outcome.failed_entry].path);
         return Status::IoError;
     }
     SetFileAttributesW(LongPath(temp).c_str(), FILE_ATTRIBUTE_NORMAL);
-    if (!MoveFileExW(LongPath(temp).c_str(), LongPath(target).c_str(), 0)) {
+    if (const DWORD failure = PublishArchive(temp, target, cancelled); failure != ERROR_SUCCESS) {
         DeleteFileW(LongPath(temp).c_str());
-        error = "cannot create the archive file";
+        if (failure == ERROR_CANCELLED) return Status::Cancelled;
+        error = ArchiveIoError("MoveFileExW(publish archive)", failure);
         return Status::IoError;
     }
     outputs.push_back(target);
@@ -2725,15 +2766,23 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
             ~WipePassword() { if (!ref.empty()) SecureZeroMemory(ref.data(), ref.size() * sizeof(wchar_t)); }
         } wipe_password{password};
         switch (options.format) {
-        case Format::SevenZip:
+        case Format::SevenZip: {
             props.push_back(Uint(L"x", options.level));
             props.push_back(Flag(L"s", options.solid && options.level > 0));
-            props.push_back(Flag(L"mt", true));
+            // Each parallel LZMA2 block has its own dictionary and match finder.
+            // With the 2 GiB worker limit, unrestricted mt exhausts the job on
+            // large inputs even at level 5. Leave room for the writer and IPC.
+            const unsigned limit = options.level > 5 ? 2u : options.level > 3 ? 4u : 8u;
+            props.push_back(Uint(L"mt", std::clamp(std::thread::hardware_concurrency(), 1u, limit)));
+            // Ultra can exceed the same budget even with a single encoder.
+            // Keep its search level; bound the dictionary only on large jobs.
+            if (options.level >= 8 && total > (128ull << 20)) props.push_back(Text(L"0d", L"128m"));
             if (!options.password.empty()) {
                 password = options.password;
                 props.push_back(Flag(L"he", options.encrypt_names));
             }
             break;
+        }
         case Format::Zip:
             props.push_back(Uint(L"x", options.level));
             props.push_back(Flag(L"mt", true));

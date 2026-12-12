@@ -6,6 +6,7 @@
 #include <set>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 namespace {
@@ -91,6 +92,60 @@ static void CheckArchiveOutputNames(const fs::path& root) {
     Check(std::distance(fs::directory_iterator(out), fs::directory_iterator()) == 8 &&
           Read(unrelated / L"keep.txt") == "must remain untouched" && Read(input) == original,
           "archive creation cleans only its own stage and preserves source bytes");
+    Check(collision.error.find("MoveFileExW") != std::string::npos && collision.error.find("Win32") != std::string::npos,
+          "late name collision reports the failed operation and Windows error");
+
+    // A scanner can read the staged ZIP but briefly deny sharing for rename.
+    const auto shared = root / L"sharing";
+    fs::create_directory(shared);
+    const auto lock_temp = [&]() -> HANDLE {
+        for (const auto& item : fs::directory_iterator(shared)) {
+            if (!item.path().filename().wstring().starts_with(L".PulseZip-")) continue;
+            return CreateFileW((item.path() / L"archive.tmp").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+        return INVALID_HANDLE_VALUE;
+    };
+    std::jthread reader;
+    const auto saved = engine::Create({input.wstring()}, shared.wstring(), L"附件.zip", options, {},
+        [&](const engine::Progress& progress) {
+            if (!progress.completed_bytes || reader.joinable()) return;
+            HANDLE file = lock_temp();
+            if (file != INVALID_HANDLE_VALUE) reader = std::jthread([file] { Sleep(120); CloseHandle(file); });
+        });
+    Check(reader.joinable(), "a real read handle denies rename while the ZIP is being written");
+    if (reader.joinable()) reader.join();
+    std::printf("  shared status=%d detail=%s\n", static_cast<int>(saved.status), saved.error.c_str());
+    Check(saved.status == engine::Status::Ok && saved.outputs.size() == 1 &&
+          std::distance(fs::directory_iterator(shared), fs::directory_iterator()) == 1,
+          "short-lived sharing conflict publishes exactly one ZIP and leaves no temporary folder");
+    if (saved.status == engine::Status::Ok) {
+        const auto restored = root / L"restored";
+        fs::create_directory(restored);
+        const auto extracted = engine::Extract((shared / L"附件.zip").wstring(), restored.wstring(), false, {}, {}, {});
+        Check(extracted.status == engine::Status::Ok && Read(restored / input.filename()) == original,
+              "ZIP published after sharing conflict restores the original bytes");
+    }
+    HANDLE blocked = INVALID_HANDLE_VALUE;
+    ULONGLONG stop_at = 0;
+    const auto cancelled = engine::Create({input.wstring()}, shared.wstring(), L"cancel.zip", options,
+        [&] {
+            if (!stop_at || GetTickCount64() < stop_at) return false;
+            if (blocked != INVALID_HANDLE_VALUE) {
+                CloseHandle(blocked);
+                blocked = INVALID_HANDLE_VALUE;
+            }
+            return true;
+        }, [&](const engine::Progress& progress) {
+            if (!progress.completed_bytes || stop_at) return;
+            blocked = lock_temp();
+            if (blocked != INVALID_HANDLE_VALUE) stop_at = GetTickCount64() + 40;
+        });
+    if (blocked != INVALID_HANDLE_VALUE) CloseHandle(blocked);
+    Check(stop_at && cancelled.status == engine::Status::Cancelled && cancelled.outputs.empty() &&
+          !fs::exists(shared / L"cancel.zip") &&
+          std::distance(fs::directory_iterator(shared), fs::directory_iterator()) == 1,
+          "cancellation during publication retry leaves no partial archive or temp folder");
 }
 // --fixture DIR: sample archives for trying the extension in Pulse by hand.
 static int Fixture(const fs::path& dir) {
