@@ -37,7 +37,7 @@
 namespace pulse::ui {
 
 // Three layouts for the context menu's edit-action strip, in settings order.
-enum class SwatchButtonStyle : unsigned char { None = 0, Wide = 1, Narrow = 2 };
+enum class SwatchButtonStyle : unsigned char { None = 0, Wide = 1, Narrow = 2, Segment = 3 };
 
 struct FluentMenuSwatch {
     int command = 0;
@@ -322,6 +322,10 @@ public:
     bool CanPlaceLateRows() const noexcept;
     // A clicked command the handler accepts runs with the menu kept open (the
     // context menu's 📌); the handler may call ReplaceItems. One popup only.
+    // When installed, dragging a row stays within this popup. The callback
+    // receives the source and destination drag identities on release.
+    using ReorderFn = std::function<void(int, int)>;
+    void SetReorderHandler(ReorderFn fn) { reorder_fn_ = std::move(fn); }
     using KeepOpenFn = std::function<bool(int command)>;
     void SetKeepOpenHandler(KeepOpenFn fn) { keep_open_fn_ = std::move(fn); }
     // Right-click on a row with context_command: returns a command that ends
@@ -641,6 +645,8 @@ private:
     bool refreshing_sub_ = false;   // OpenSubmenu re-lays the open flyout in place
     void RefreshFirstSubmenu();
     KeepOpenFn keep_open_fn_;
+    ReorderFn reorder_fn_;
+    bool reordering_ = false;
     RowMenuFn row_menu_fn_;
     bool KeepOpen(int command) { return keep_open_fn_ && keep_open_fn_(command); }
     size_t SubmenuDepth() const;

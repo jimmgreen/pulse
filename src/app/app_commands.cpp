@@ -73,6 +73,7 @@
 #include "tag_rules.h"
 #include "entry_sort.h"
 #include "media_columns_ui.h"
+#include "details_column_menu.h"
 #include "extension_columns_ui.h"
 #include "session.h"
 #include "theme_pack_apply.h"
@@ -4691,10 +4692,19 @@ void ShowViewDropdown(AppState& s, int pane_index) {
     ClientToScreen(s.hwnd, &anchor);
     auto items = app::BuildViewMenu(tab->view_mode, s.showDetailsPanel,
         !tab->current_path.empty() && !fs::IsVirtualPath(tab->current_path), tab->wall, s.appPrefs.photo_wall_auto);
+    constexpr int kChooseColumns = 34498;
+    if (tab->view_mode == ui::ViewMode::Details && !tab->wall && !tab->current_path.empty()) {
+        items.back().separator_after = true;
+        auto& choose = items.emplace_back();
+        choose.command = kChooseColumns;
+        choose.text = l10n::Get(l10n::StringId::ColumnPicker);
+        choose.glyph = L"\xE8FD";
+    }
     items.back().separator_after=true;
     items.push_back(app::BuildShortcutHints());
     const int cmd = s.menu->TrackPopup(anchor, items);
-    if (cmd != app::CmdNone) DispatchMenuCommand(s, cmd);
+    if (cmd == kChooseColumns) ShowPaneColumns(s, anchor, pane_index);
+    else if (cmd != app::CmdNone) DispatchMenuCommand(s, cmd);
 }
 
 // Drum pickers (group_wheel_ui.cpp) instead of popup menus; false restores the menu.
@@ -7477,7 +7487,7 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         s.renderer.SetFolderCardLook(s.appPrefs.folder_card_preset, s.appPrefs.folder_card_photos,
             s.appPrefs.folder_card_tags, s.appPrefs.folder_card_fan,
             s.appPrefs.folder_card_glass);
-        app::SetMediaColumnsEnabled(s.appPrefs.media_columns, s.appPrefs.media_masks);
+        app::SetMediaColumnsEnabled(s.appPrefs.media_columns, s.appPrefs.media_views);
         app::SetExtensionColumnPrefs(s.appPrefs.extension_columns_hidden, s.appPrefs.extension_column_widths);
     }
     if (app::HasEffect(effects, app::SettingsEffect::FolderSort)) {

@@ -727,12 +727,12 @@ std::wstring MainRenderer::MediaColumnLabel(ColumnKind kind, uint8_t media_colum
 
 MainRenderer::DetailsColumnLayout MainRenderer::MediaColumns(
     const D2D1_RECT_F& pane_bounds, const PaneViewModel& vm) const {
-    auto out = DetailsColumns(pane_bounds, vm.details_column_dividers, false, {}, StatusColumnFor(vm));
+    auto out = DetailsColumns(pane_bounds, vm.details_column_dividers, false, {}, StatusColumnFor(vm), vm.media_layout.standard);
     if (!compositor_ || !compositor_->HeaderFormat()) return out;
     const auto cols = MediaFields(vm.media_columns);
     if (cols.empty()) return out;
-    const uint32_t selected = vm.media_selection == kDefaultMediaSelection
-        ? kDefaultMediaMasks[vm.media_columns - 1] : vm.media_selection;
+    const uint32_t selected = vm.media_layout.fields == kDefaultMediaSelection
+        ? kDefaultMediaMasks[vm.media_columns - 1] : vm.media_layout.fields;
     std::vector<bool> shown(cols.size());
     for (size_t i = 0; i < cols.size(); ++i) shown[i] = (selected & (1u << i)) != 0;
     // User-selected columns take precedence; media uses only the spare name width.
@@ -754,7 +754,7 @@ MainRenderer::DetailsColumnLayout MainRenderer::MediaColumns(
     const bool custom = std::any_of(vm.details_column_dividers.begin(), vm.details_column_dividers.end(),
                                     [](float width) { return width > 1.0f; });
     const float default_total = custom
-        ? DetailsColumns(pane_bounds, {}, false, {}, StatusColumnFor(vm)).widths[0] : total;
+        ? DetailsColumns(pane_bounds, {}, false, {}, StatusColumnFor(vm), vm.media_layout.standard).widths[0] : total;
     for (const auto* sizes : {&default_widths, &widths}) {
         const float available = sizes == &default_widths ? default_total : total;
         float required = 200.0f * scale_;
@@ -776,6 +776,24 @@ MainRenderer::DetailsColumnLayout MainRenderer::MediaColumns(
         out.kinds[static_cast<size_t>(out.count)] = cols[i].kind;
         out.widths[static_cast<size_t>(out.count)] = widths[i];
         ++out.count;
+    }
+    // Mix ordinary and media fields without changing the width slots used
+    // by double-click, manual resize and hit testing.
+    if (vm.media_layout.order[0]) {
+        const auto order = CompleteMediaOrder(vm.media_layout.order, details_order_);
+        const auto before = out;
+        int dest = 1;
+        for (uint8_t token : order) {
+            const size_t slot = static_cast<size_t>(token - kMediaSlotBase);
+            if (token >= kMediaSlotBase && slot >= cols.size()) continue;
+            const auto kind = token < kMediaSlotBase ? static_cast<ColumnKind>(token) : cols[slot].kind;
+            for (int i = 1; i < before.count; ++i) {
+                if (before.kinds[i] != kind) continue;
+                out.kinds[dest] = kind;
+                out.widths[dest++] = before.widths[i];
+                break;
+            }
+        }
     }
     return out;
 }
@@ -1168,7 +1186,8 @@ MainRenderer::DetailsColumnLayout MainRenderer::DetailsColumns(
     const DetailsColumnWidths& dividers,
     bool search_view,
     const std::array<float, 4>& search_dividers,
-    bool status_column) const {
+    bool status_column, uint32_t mask_override) const {
+    const auto mask = mask_override == kDefaultMediaSelection ? details_columns_ : mask_override;
     DetailsColumnLayout out;
     const auto content = DetailsContentRect(pane_bounds, scale_);
     out.left = content.left + margin_;
@@ -1200,7 +1219,7 @@ MainRenderer::DetailsColumnLayout MainRenderer::DetailsColumns(
     for (const uint8_t raw : details_order_) {
         const ColumnKind kind = static_cast<ColumnKind>(raw);
         const float automatic = fitted_width(kind);
-        if (!(details_columns_ & (1u << static_cast<uint32_t>(kind)))) continue;
+        if (!(mask & (1u << static_cast<uint32_t>(kind)))) continue;
         const bool status = kind == ColumnKind::Status;
         if (status && (!status_column || search_view)) continue;
         const int slot = ManualColumnSlot(kind, search_view);

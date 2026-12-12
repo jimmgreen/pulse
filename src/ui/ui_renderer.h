@@ -779,7 +779,7 @@ public:
     static std::wstring MediaColumnLabel(ColumnKind kind, uint8_t media_columns);
     DetailsColumnWidths ResizeMediaDetailsColumnDivider(const D2D1_RECT_F& bounds,
         const PaneViewModel& view, int divider, float cursor_x) const;
-    static constexpr size_t kMaxDetailsColumns = 16;
+    static constexpr size_t kMaxDetailsColumns = 1 + 6 + kMediaSlots + kMaxExtensionColumns;
     static_assert(kDetailsColumnModified == 1u << static_cast<uint32_t>(ColumnKind::Date) &&
                   kDetailsColumnType == 1u << static_cast<uint32_t>(ColumnKind::Type) &&
                   kDetailsColumnSize == 1u << static_cast<uint32_t>(ColumnKind::Size) &&
@@ -951,7 +951,7 @@ public:
         const DetailsColumnWidths& dividers = {},
         bool search_view = false,
         const std::array<float, 4>& search_dividers = {},
-        bool status_column = false) const;
+        bool status_column = false, uint32_t mask_override = kDefaultMediaSelection) const;
     DetailsColumnLayout DetailsColumns(const D2D1_RECT_F& pane_bounds,
                                        const PaneViewModel& vm) const;
     DetailsColumnLayout BaseDetailsColumns(const D2D1_RECT_F& pane_bounds,

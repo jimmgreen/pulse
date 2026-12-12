@@ -5,7 +5,7 @@
 #include "folder_sort_prefs.h"
 #include "entry_group.h"
 #include "../ui/details_column_set.h"
-#include "../ui/media_column_set.h"
+#include "media_column_prefs.h"
 #include "toolbar_selection.h"
 #include "toolbar_tools.h"
 #include "toolbar_view_order.h"
@@ -79,7 +79,7 @@ struct AppPrefs {
     bool folder_card_tags = true;     // tagged folders take their first tag's colour
     bool folder_card_fan = true;      // pages fan out of a hovered card
     int folder_card_glass = 55;       // 玻璃: how frosted the front flap is, 0 clear .. 100 frosted
-    ui::MediaMasks media_masks = ui::kDefaultMediaMasks;
+    MediaViews media_views;
     bool media_columns = true;          // 媒体文件夹使用专用列 (media_columns_ui.h)
     // 修改时间提示 (ui/mtime_hint.h): 0 off, 1 dots, 2 bars, 3 text only.
     int list_mtime_hint = 1;

@@ -7081,5 +7081,24 @@
 #define IDS_MEDIA_USE_HERE                                                               8553
 #define IDS_MEDIA_RESET                                                                  8554
 #define IDS_MEDIA_NONE                                                                   8555
+#define IDS_COLUMN_PICKER                                                                8556
+#define IDS_COLUMN_HIDE_HERE                                                             8557
+#define IDS_COLUMN_CUSTOMIZE                                                             8558
+#define IDS_COLUMN_LAYOUT_SCOPE                                                          8559
+#define IDS_COLUMN_VIEWS                                                                 8560
+#define IDS_COLUMN_VIEW_NAME                                                             8561
+#define IDS_COLUMN_DRAG_TIP                                                              8562
+#define IDS_COLUMN_PHOTO_GEAR                                                            8563
+#define IDS_COLUMN_PHOTO_SHOT                                                            8564
+#define IDS_COLUMN_AUDIO_QUALITY                                                         8565
+#define IDS_COLUMN_VIDEO_QUALITY                                                         8566
+#define IDS_COLUMN_VIDEO_AUDIO                                                           8567
+#define IDS_COLUMN_MODEL_GEOMETRY                                                        8568
+#define IDS_COLUMN_MODEL_FILES                                                           8569
+#define IDS_COLUMN_STANDARD_FIELDS                                                       8570
+#define IDS_COLUMN_BACK                                                                  8571
+#define IDS_COLUMN_PRESETS                                                               8572
+#define IDS_COLUMN_DELETE_VIEW                                                           8573
+#define IDS_COLUMN_RESTORE                                                               8574
 
 #endif  // PULSE_STRING_IDS_H

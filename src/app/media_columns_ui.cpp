@@ -4,6 +4,7 @@
 #include "app_state.h"
 #include "app_runtime.h"
 #include "entry_group.h"
+#include "folder_view_prefs.h"
 #include "entry_sort.h"
 #include "../common/localization.h"
 #include "../common/string_ids.h"
@@ -18,6 +19,7 @@ namespace pulse::app {
 // What a tab's media columns were worked out from (Tab::media_state).
 struct MediaColumnsState {
     fs::SnapshotPtr snapshot;
+    std::wstring path, key;
     std::wstring prefix;   // the folder, ending in a backslash
     media::Kind kind = media::Kind::None;
     int profile_override = 0;
@@ -27,10 +29,10 @@ struct MediaColumnsState {
 namespace {
 
 std::atomic<bool> g_enabled{true};
-ui::MediaMasks g_masks = ui::kDefaultMediaMasks; // UI thread only
+MediaViews g_views; // UI thread only
 
-bool NeedsValues(const Tab& tab, media::Kind kind) {
-    return kind != media::Kind::None && (g_masks[static_cast<size_t>(kind) - 1] != 0 ||
+bool NeedsValues(const Tab& tab, const MediaColumnsState& state) {
+    return state.kind != media::Kind::None && (g_views.Get(state.key, static_cast<int>(state.kind)).fields != 0 ||
         IsMediaGroup(GroupByFromInt(tab.EffectiveGroup())) || ui::IsMediaSortColumn(tab.sort_column));
 }
 
@@ -51,7 +53,9 @@ bool Eligible(const std::wstring& path) {
 std::shared_ptr<const MediaColumnsState> Build(const Tab& tab) {
     auto state = std::make_shared<MediaColumnsState>();
     state->snapshot = tab.snapshot;
-    state->profile_override = MediaOverride(tab);
+    state->path = tab.current_path;
+    state->key = FolderPrefKey(tab.current_path);
+    state->profile_override = g_views.Override(state->key);
     if (state->profile_override > 0) {
         state->kind = static_cast<media::Kind>(state->profile_override);
     } else if (state->profile_override == 0) {
@@ -59,7 +63,7 @@ std::shared_ptr<const MediaColumnsState> Build(const Tab& tab) {
         for (const fs::DirEntry& e : *tab.snapshot) tally.Add(e.name, e.is_dir);
         state->kind = media::Classify(tally);
     }
-    state->reading = NeedsValues(tab, state->kind);
+    state->reading = NeedsValues(tab, *state);
     if (!state->reading) { media::Cancel(&tab); return state; }
     state->prefix = Prefix(tab.current_path);
     std::vector<media::Job> jobs;
@@ -133,16 +137,17 @@ void Decorate(const Tab& tab, ui::PaneViewModel& out) {
         return;
     }
     if (tab.media_snapshot != tab.snapshot || !tab.media_state ||
-        tab.media_state->profile_override != MediaOverride(tab) ||
-        tab.media_state->reading != NeedsValues(tab, tab.media_state->kind)) {
+        tab.media_state->path != tab.current_path ||
+        tab.media_state->profile_override != g_views.Override(tab.media_state->key) ||
+        tab.media_state->reading != NeedsValues(tab, *tab.media_state)) {
         tab.media_snapshot = tab.snapshot;
         tab.media_state = Build(tab);
     }
     const std::shared_ptr<const MediaColumnsState>& state = tab.media_state;
-    if (state->kind == media::Kind::None || !state->reading) return;
-    out.media_selection = g_masks[static_cast<size_t>(state->kind) - 1];
-    if (!out.media_selection) return;
+    if (state->kind == media::Kind::None) return;
+    out.media_layout = g_views.Get(state->key, static_cast<int>(state->kind));
     out.media_columns = static_cast<uint8_t>(state->kind);
+    if (!state->reading || !out.media_layout.fields) return;
     out.media_cell = [state](int source, ui::SortColumn column) { return Cell(*state, source, column); };
 }
 
@@ -282,8 +287,8 @@ void InstallMediaColumns() {
     SetMediaGroupSource(&MediaGroups);
 }
 
-void SetMediaColumnsEnabled(bool on, const ui::MediaMasks& masks) noexcept {
-    g_masks = masks;
+void SetMediaColumnsEnabled(bool on, const MediaViews& views) {
+    g_views = views;
     g_enabled.store(on, std::memory_order_relaxed);
 }
 
@@ -292,7 +297,9 @@ bool SupportsMediaColumns(const Tab& tab) {
 }
 
 int MediaOverride(const Tab& tab) {
-    return tab.media_override_path == tab.current_path ? tab.media_override : 0;
+    if (tab.media_state && tab.media_state->path == tab.current_path)
+        return g_views.Override(tab.media_state->key);
+    return g_views.Override(FolderPrefKey(tab.current_path));
 }
 
 int MediaFolderKindFor(const Tab& tab) {

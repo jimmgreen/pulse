@@ -2420,7 +2420,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             s->appPrefs.folder_card_tags, s->appPrefs.folder_card_fan,
             s->appPrefs.folder_card_glass);
         app::InstallMediaColumns();
-        app::SetMediaColumnsEnabled(s->appPrefs.media_columns, s->appPrefs.media_masks);
+        app::SetMediaColumnsEnabled(s->appPrefs.media_columns, s->appPrefs.media_views);
         app::InstallExtensionColumns();
         app::SetExtensionColumnPrefs(s->appPrefs.extension_columns_hidden, s->appPrefs.extension_column_widths);
         s->renderer.SetMtimeHint(app::MtimeHintFromPrefs(s->appPrefs));

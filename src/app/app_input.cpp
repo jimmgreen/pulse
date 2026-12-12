@@ -4516,25 +4516,7 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             // The Details header picks the shown columns, as in File Explorer.
             if (hit.region == ui::HitTestResult::ColumnHeader && hit.pane_index >= 0) {
                 s->context_menu.Close();
-                uint32_t visible = 0xFFFFFFFFu;
-                bool search = false;
-                std::vector<std::wstring> shown_extensions;
-                if (hit.pane_index < static_cast<int>(vm.pane_slots.size())) {
-                    const auto& slot = vm.pane_slots[static_cast<size_t>(hit.pane_index)];
-                    const auto columns = s->renderer.DetailsColumns(
-                        s->renderer.PaneBodyBounds(slot.pane, slot.rect), slot.pane);
-                    visible = 0;
-                    for (int i = 0; i < columns.count; ++i) {
-                        const auto kind = columns.kinds[static_cast<size_t>(i)];
-                        visible |= 1u << static_cast<uint32_t>(kind);
-                        const size_t ext = ui::MainRenderer::IsExtensionColumn(kind)
-                            ? ui::MainRenderer::ExtensionColumnIndex(kind) : SIZE_MAX;
-                        if (ext < slot.pane.extension_columns.size())
-                            shown_extensions.push_back(slot.pane.extension_columns[ext].key);
-                    }
-                    search = slot.pane.is_search;
-                }
-                ShowDetailsColumnMenu(*s, sp, visible, search, shown_extensions, hit.pane_index);
+                ShowPaneColumns(*s, sp, hit.pane_index, hit.sub_index);
                 shown = true;
             } else if (hit.pane_index >= 0 ||
                 (mx >= content.left && mx < content.right && my >= content.top && my < content.bottom)) {

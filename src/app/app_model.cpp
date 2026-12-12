@@ -2889,7 +2889,7 @@ void FillPaneViewModel(ui::PaneViewModel& out, const Pane& pane, const PlacesCat
     out.dup_chips = false;
     out.dup_empty_title.clear();
     out.media_columns = 0;
-    out.media_selection = ui::kDefaultMediaSelection;
+    out.media_layout = {};
     out.media_cell = nullptr;
     out.extension_columns.clear();
     out.extension_cell = nullptr;

@@ -14,26 +14,61 @@
 
 namespace pulse::ui {
 static bool CheckMediaMenuCommands() {
+    namespace mc = app::media_menu;
     app::AppPrefs prefs;
-    app::Tab tab;
-    tab.current_path = L"C:\\mixed";
-    const auto automatic = app::media_menu::Build(prefs, 0, 0, UINT32_MAX);
+    const std::wstring path = L"C:\\mixed";
+    const auto automatic = mc::Profiles(0, 0, true);
     if (automatic.children.size() != 6 || !automatic.children[0].checked ||
-        !app::media_menu::Apply(tab, prefs.media_masks, 0, automatic.children[2].command) ||
-        app::MediaOverride(tab) != 2) return false;
-    const auto music = app::media_menu::Build(prefs, 2, 2, 0);
-    if (music.children.size() != 17 || !music.children[2].checked ||
-        music.children[6].badge_text.empty() || music.children[10].checked ||
-        !app::media_menu::Apply(tab, prefs.media_masks, 2, music.children[10].command) ||
-        prefs.media_masks[1] != 31 || prefs.media_masks[2] != 7) return false;
-    const auto updated = app::media_menu::Build(prefs, 2, 2, UINT32_MAX);
-    if (!updated.children[10].checked || !updated.children.back().enabled ||
-        !app::media_menu::Apply(tab, prefs.media_masks, 2, updated.children.back().command) ||
-        prefs.media_masks != ui::kDefaultMediaMasks) return false;
-    if (!app::media_menu::Apply(tab, prefs.media_masks, 2, music.children[5].command) ||
-        app::MediaOverride(tab) != -1) return false;
-    tab.current_path += L"2";
-    return app::MediaOverride(tab) == 0 && !app::media_menu::Apply(tab, prefs.media_masks, 0, 0);
+        automatic.children[2].command != mc::kProfile + 2) return false;
+    prefs.media_views.Select(path, 2);
+    if (prefs.media_views.Override(path) != 2) return false;
+    auto view = mc::Resolve(prefs, path, 2);
+    const auto fields = mc::FieldList(2, view, true);
+    const auto music = mc::Build(prefs, path, 2, 0, 0, true, fields);
+    auto row = [](const auto& rows, int slot) -> const FluentMenuItem* {
+        for (const auto& r : rows) if (r.command == mc::kField + kMediaSlotBase + slot) return &r;
+        return nullptr;
+    };
+    if (!music[1].children[2].checked || !row(music, 0) || row(music, 0)->badge_text.empty() ||
+        !row(music, 4) || row(music, 4)->checked) return false;
+    mc::Toggle(view, kMediaSlotBase + 4);
+    prefs.media_views.Set(path, 2, view);
+    if (prefs.media_views.Get(path, 2).fields != 31 || prefs.media_views.Get(path, 3).fields != 7 ||
+        prefs.media_views.Get(path + L"2", 2).fields != 15) return false;
+    const auto updated = mc::Build(prefs, path, 2, UINT32_MAX, 0, true, fields);
+    if (!row(updated, 4) || !row(updated, 4)->checked || !updated.back().enabled ||
+        updated.back().command != mc::kMediaReset || music.size() != updated.size()) return false;
+    for (size_t i = 0; i < music.size(); ++i) if (music[i].command != updated[i].command) return false;
+    prefs.media_views.Set(path, 2, {});
+    if (prefs.media_views.Get(path, 2).fields != 15) return false;
+    prefs.media_views.Select(path, -1);
+    return prefs.media_views.Override(path) == -1 && prefs.media_views.Override(path + L"2") == 0;
+}
+
+static bool CheckMediaViewScope() {
+    namespace mc = app::media_menu;
+    app::AppPrefs prefs, copy;
+    const std::wstring first = L"C:\\音乐库\\第一组";
+    const std::wstring second = L"C:\\音乐库\\第二组";
+    auto& views = prefs.media_views;
+    auto quality = mc::PresetLayout(2, 1);
+    if (!mc::Checked(quality, kMediaSlotBase + 8) || mc::Checked(quality, kMediaSlotBase + 2)) return false;
+    quality.order = MoveMediaField(quality.order, 4, kMediaSlotBase, false);
+    if (quality.order.front() != 4) return false;
+    views.Set(first, 2, quality);
+    views.Set(second, 2, mc::PresetLayout(2, 2));
+    views.ToggleScope(first, 2);
+    if (views.Get(second, 2) != quality || views.Get(first, 3).fields != 7) return false;
+    views.Select(first, 2);
+    views.Select(second, -1);
+    views.profiles[1].saved[L"我的 | 视图 \"A\""] = quality;
+    if (!copy.FromJson(prefs.ToJson()) || copy.media_views.Get(second, 2) != quality ||
+        copy.media_views.Override(first) != 2 || copy.media_views.Override(second) != -1 ||
+        copy.media_views.profiles[1].saved != views.profiles[1].saved) return false;
+    copy.media_views.ToggleScope(first, 2);
+    if (copy.media_views.Get(second, 2) != mc::PresetLayout(2, 2)) return false;
+    copy.media_views.LoadRecord(L"1F2|9999999999999999|123|4,|C:\\bad");
+    return copy.media_views.Get(L"C:\\bad", 2) == quality;
 }
 
 static bool CheckMixedModels(const std::filesystem::path& root) {
@@ -55,8 +90,9 @@ static bool CheckMixedModels(const std::filesystem::path& root) {
     PaneViewModel vm;
     app::FillPaneViewModel(vm, pane);
     if (vm.media_columns) return false;
-    tab.media_override_path = tab.current_path;
-    tab.media_override = 4;
+    app::MediaViews views;
+    views.Select(tab.current_path, 4);
+    app::SetMediaColumnsEnabled(true, views);
     app::FillPaneViewModel(vm, pane);
     const auto start = GetTickCount64();
     while (app::media::Pending() && GetTickCount64() - start < 5000) Sleep(10);
@@ -70,9 +106,65 @@ static bool CheckMixedModels(const std::filesystem::path& root) {
     if (sorted[0].name != L"10.obj" || sorted[2].name != L"0.obj") return false;
     app::SortEntries(sorted, SortColumn::MediaVertices, SortDirection::Asc);
     if (sorted[0].name != L"2.obj" || sorted[2].name != L"0.obj") return false;
-    tab.media_override = -1;
+    views.Select(tab.current_path, -1);
+    app::SetMediaColumnsEnabled(true, views);
     app::FillPaneViewModel(vm, pane);
     return !vm.media_columns && !vm.media_cell;
+}
+
+// Exercise the native popup message loop, without moving the system pointer.
+static bool CheckMediaMenuInput(FluentMenu& menu, Compositor& compositor) {
+    namespace mc = app::media_menu;
+    app::AppPrefs prefs;
+    const std::wstring path = L"C:\\music";
+    const auto fields = mc::FieldList(2, mc::Resolve(prefs, path, 2), true);
+    auto rows = [&] { return mc::Build(prefs, path, 2, UINT32_MAX, 0, true, fields); };
+    FluentMenuModel model;
+    model.SetItems(rows());
+    model.Layout(compositor.DwriteFactory(), 1.f);
+    struct Probe { FluentMenu* popup; FluentMenuModel* model; };
+    static thread_local Probe probe;
+    probe = {&menu, &model};
+    std::vector<int> toggled;
+    int moved = 0, target = 0;
+    bool patched = true;
+    menu.SetKeepOpenHandler([&](int command) {
+        toggled.push_back(command - mc::kField);
+        auto view = mc::Resolve(prefs, path, 2);
+        mc::Toggle(view, command - mc::kField);
+        prefs.media_views.Set(path, 2, view);
+        patched &= menu.ReplaceItems(rows(), false);
+        return true;
+    });
+    menu.SetReorderHandler([&](int from, int to) { moved = from; target = to; });
+    const auto timer = SetTimer(nullptr, 0, 220, [](HWND, UINT, UINT_PTR id, DWORD) {
+        KillTimer(nullptr, id);
+        const auto hwnd = probe.popup->MaterialWindow();
+        RECT rect{};
+        GetClientRect(hwnd, &rect);
+        const auto& layout = *probe.model;
+        const int margin = (rect.right - layout.WidthPx()) / 2;
+        auto at = [&](int row) {
+            return MAKELPARAM(rect.right / 2, margin + static_cast<int>(layout.RowTopPx(row) + layout.RowHeightPx(row) / 2));
+        };
+        for (int row : {2, 3}) {
+            SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at(row));
+            SendMessageW(hwnd, WM_LBUTTONUP, 0, at(row));
+        }
+        SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at(4));
+        SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, at(5));
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, at(5));
+        probe.popup->DismissImmediately();
+    });
+    if (timer) {
+        menu.TrackPopup({60, 40}, rows());
+        KillTimer(nullptr, timer);
+    }
+    probe = {};
+    menu.SetKeepOpenHandler({});
+    menu.SetReorderHandler({});
+    return timer && patched && toggled == std::vector<int>{fields[0], fields[1]} &&
+           moved == fields[2] && target == fields[3];
 }
 
 struct ColumnResizeUiTest {
@@ -95,13 +187,40 @@ struct ColumnResizeUiTest {
                 check(CheckMediaMenuCommands(), "menu selection, checkmarks, no-room, reset and per-folder hiding");
                 check(CheckMixedModels(root), "manual model profile, worker cells, numeric sorts, unknown last and hide");
                 app::AppPrefs prefs, loaded;
-                prefs.media_masks = {0, 0x201, 0x55, 2};
+                check(CheckMediaViewScope(), "folder, profile, named view and cross-column order persistence");
+                const MediaMasks masks{0, 0x201, 0x55, 2};
+                for (size_t i = 0; i < masks.size(); ++i) prefs.media_views.profiles[i].common.fields = masks[i];
+                auto matches = [&](const MediaMasks& expected) {
+                    for (int i = 1; i <= kMediaProfileCount; ++i)
+                        if (loaded.media_views.Get({}, i).fields != expected[i - 1]) return false;
+                    return true;
+                };
+                {
+                    FluentMenu menu;
+                    check(menu.Create(hwnd, &compositor, 1.0f), "create native column menu");
+                    if (GetEnvironmentVariableW(L"PULSE_MEDIA_MENU_INPUT", nullptr, 0))
+                        check(CheckMediaMenuInput(menu, compositor), "native popup: two live toggles then drag without a third toggle");
+                    const app::AppPrefs base;
+                    for (int profile : {1, 2, 3, 4}) for (bool advanced : {false, true}) {
+                        const auto view = app::media_menu::Resolve(base, L"C:\\music", profile);
+                        const auto fields = app::media_menu::FieldList(profile, view, advanced);
+                        auto visible = UINT32_MAX & ~kDetailsColumnStatus;
+                        if (profile == 3) visible &= ~(1u << static_cast<unsigned>(MainRenderer::ColumnKind::MediaFps));
+                        const auto items = app::media_menu::Build(base, L"C:\\music", profile, visible,
+                            kMediaSlotBase + 1, advanced, fields);
+                        check(!items[1].shortcut.empty(), "profile mode visible alongside flyout arrow");
+                        menu.SetTheme(profile == 4, HexColor(0x0078D4));
+                        const auto shot = root / (L"menu-" + std::to_wstring(profile) +
+                            (advanced ? L"-advanced.png" : L"-quick.png"));
+                        check(menu.SaveDebugSnapshot(shot.c_str(), items), "render column menu");
+                    }
+                }
                 const app::FolderSort by_faces{SortColumn::MediaFaces, SortDirection::Desc};
                 prefs.folder_sorts.Set(L"C:\\media-test", by_faces);
-                check(loaded.FromJson(prefs.ToJson()) && loaded.media_masks == prefs.media_masks &&
+                check(loaded.FromJson(prefs.ToJson()) && matches(masks) &&
                       loaded.folder_sorts.Find(L"C:\\media-test") == by_faces,
                       "independent masks including zero and model sort survive preferences round trip");
-                check(loaded.FromJson(L"{\"media_columns\":true}") && loaded.media_masks == kDefaultMediaMasks,
+                check(loaded.FromJson(L"{\"media_columns\":true}") && matches(kDefaultMediaMasks),
                       "legacy preferences retain default media columns");
                 WindowViewModel settings; settings.settings_open = true; settings.settings_page = 9;
                 const auto settings_bounds = D2D1::RectF(0, 0, 1200, 4000);
@@ -158,13 +277,13 @@ struct ColumnResizeUiTest {
                     const auto unchecked = renderer.DetailsColumns(body, pane);
                     check(!unchecked.Has(MainRenderer::ColumnKind::Date) && !unchecked.Has(MainRenderer::ColumnKind::Size),
                           "media layout respects unchecked ordinary columns");
-                    pane.media_selection = 0;
+                    pane.media_layout.fields = 0;
                     const auto none = renderer.DetailsColumns(body, pane);
                     check(none.count == 1 && none.kinds[0] == MainRenderer::ColumnKind::Name,
                           "all media fields can be unchecked");
                     const auto fields = MainRenderer::MediaFields(media);
                     for (size_t i = 0; i < fields.size(); ++i) {
-                        pane.media_selection = 1u << i;
+                        pane.media_layout.fields = 1u << i;
                         const auto single = renderer.DetailsColumns(body, pane);
                         check(single.count == 2 && single.kinds[1] == fields[i].kind &&
                               MainRenderer::MediaColumnSlot(fields[i].kind, media) == static_cast<int>(i) &&
@@ -172,7 +291,16 @@ struct ColumnResizeUiTest {
                               !MainRenderer::MediaColumnLabel(fields[i].kind, pane.media_columns).empty(),
                               "individual media field has a header, width slot and sort column");
                     }
-                    pane.media_selection = kDefaultMediaSelection;
+                    if (width == 2000) {
+                        renderer.SetDetailsColumns(kDetailsColumnsDefault);
+                        pane.media_layout = app::media_menu::PresetLayout(media, 0);
+                        pane.media_layout.order = MoveMediaField(pane.media_layout.order, 4, kMediaSlotBase, false);
+                        const auto moved = renderer.DetailsColumns(body, pane);
+                        check(moved.kinds[1] == MainRenderer::ColumnKind::Size &&
+                              moved.kinds[2] == fields[0].kind, "ordinary column can move before media fields");
+                        pane.media_layout = {};
+                    }
+                    pane.media_layout.fields = kDefaultMediaSelection;
                     renderer.SetDetailsColumns(kDetailsColumnsAll);
                     const auto before = renderer.DetailsColumns(body, pane);
                     if (width == 2000) {

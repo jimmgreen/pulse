@@ -320,12 +320,12 @@ struct PaneViewModel {
     // to the drives; the global column choice and widths stay as they are.
     bool this_pc_columns = false;
     DriveOverviewView drive_overview; // with this_pc_columns: the 存储总览 card
-    // Folder of mostly pictures (1), music (2) or videos (3) in details view:
+    // Automatic or selected picture (1), music (2), video (3) or model (4) view:
     // 名称 + that kind's columns (MainRenderer::MediaColumns); 0 = the usual
     // columns. media_cell gives a row's text for one SortColumn::Media* value,
     // empty while it is unknown or still being read.
     uint8_t media_columns = 0;
-    uint32_t media_selection = kDefaultMediaSelection;
+    MediaLayout media_layout;
     std::function<std::wstring(int source, SortColumn column)> media_cell;
     // Extension columns (pulse.columns) of a local folder in details view,
     // after the other columns; display-only. extension_cell gives a row's

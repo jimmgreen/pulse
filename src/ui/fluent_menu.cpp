@@ -347,7 +347,7 @@ bool DisplayEqualItem(const FluentMenuItem& a, const FluentMenuItem& b) {
     if (a.group_tint != b.group_tint || a.group_start != b.group_start || a.group_end != b.group_end ||
         a.primary != b.primary || a.trailing_vector_icon != b.trailing_vector_icon || a.vector_icon != b.vector_icon || a.custom_icon != b.custom_icon || a.text != b.text || a.placement_key != b.placement_key || a.enabled != b.enabled ||
         a.toggle != b.toggle || a.secondary != b.secondary || a.checked != b.checked ||
-        a.shortcut_inline != b.shortcut_inline || a.shortcut != b.shortcut ||
+        a.shortcut_inline != b.shortcut_inline || a.shortcut != b.shortcut || a.badge_text != b.badge_text ||
         a.heading != b.heading || a.match_start != b.match_start ||
         a.match_length != b.match_length || a.accent_glyph != b.accent_glyph ||
         a.separator_after != b.separator_after || a.tooltip != b.tooltip ||
@@ -357,6 +357,11 @@ bool DisplayEqualItem(const FluentMenuItem& a, const FluentMenuItem& b) {
         a.children.size() != b.children.size() ||
         a.quick_swatches.size() != b.quick_swatches.size())
         return false;
+    for (size_t i = 0; i < a.quick_swatches.size(); ++i) {
+        const auto& x = a.quick_swatches[i];
+        const auto& y = b.quick_swatches[i];
+        if (x.button_style != y.button_style || x.checked != y.checked || x.label != y.label) return false;
+    }
     for (size_t i = 0; i < a.children.size(); ++i) {
         if (!DisplayEqualItem(a.children[i], b.children[i])) return false;
     }
@@ -518,7 +523,8 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
 
     float h = pad_v_ * 2.0f;
     for (const auto& it : items_) {
-        h += HasLargeButtons(it) ? 62.0f * scale_
+        h += ButtonStyle(it) == SwatchButtonStyle::Segment ? 36.0f * scale_
+            : HasLargeButtons(it) ? 62.0f * scale_
            : HasLayoutTiles(it) ? 72.0f * scale_ : it.heading ? heading_h_ : it.group_tint ? (it.detail.empty() ? 32.0f : 46.0f) * scale_ : it.detail.empty() || it.detail_inline ? row_h_ : detail_row_h_;
         if (it.separator_after) h += sep_h_;
     }
@@ -535,7 +541,8 @@ bool FluentMenuModel::Truncated(int i) const {
 
 float FluentMenuModel::RowHeightPx(int i) const {
     const FluentMenuItem* it = At(i);
-    return it && HasLargeButtons(*it) ? 62.0f * scale_
+    return it && ButtonStyle(*it) == SwatchButtonStyle::Segment ? 36.0f * scale_
+        : it && HasLargeButtons(*it) ? 62.0f * scale_
         : it && HasLayoutTiles(*it) ? 72.0f * scale_ : it && it->heading ? heading_h_
         : it && it->group_tint ? (it->detail.empty() ? 32.0f : 46.0f) * scale_
         : it && !it->detail.empty() && !it->detail_inline ? detail_row_h_ : row_h_;
@@ -887,6 +894,12 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         if (!is_sub && self->drag_row_ >= 0 && (wParam & MK_LBUTTON)) {
             if (std::hypot(static_cast<float>(pt.x - self->drag_start_.x),
                            static_cast<float>(pt.y - self->drag_start_.y)) >= 6.0f * self->scale_) {
+                if (self->reorder_fn_) {
+                    self->reordering_ = true;
+                    self->OnMouse(pt, false);
+                    SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                    return 0;
+                }
                 self->dragged_command_ = self->model_.Items()[static_cast<size_t>(self->drag_row_)].drag_command;
                 self->drag_point_ = pt;
                 ClientToScreen(hwnd, &self->drag_point_);
@@ -995,6 +1008,10 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         return 0;
     }
     case WM_CAPTURECHANGED:
+        if (!is_sub && self->reorder_fn_ && reinterpret_cast<HWND>(lParam) != hwnd) {
+            self->drag_row_ = -1;
+            self->reordering_ = false;
+        }
         if (is_sub && reinterpret_cast<HWND>(lParam) != hwnd) self->sub_->bar_drag = false;
         if (!is_sub && self->bar_drag_ && reinterpret_cast<HWND>(lParam) != hwnd) self->BarRelease();
         break;
@@ -1004,9 +1021,23 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (GetCapture() == hwnd) ReleaseCapture();
             return 0;
         }
+        POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        if (self->reordering_ && self->reorder_fn_) {
+            self->reordering_ = false;
+            const auto* from = self->model_.At(self->drag_row_);
+            self->drag_row_ = -1;
+            const float y = static_cast<float>(pt.y - self->ShadowMargin()) - self->FilterHeaderPx();
+            const auto* to = y >= 0 && y < self->BodyHeightPx() && pt.x >= self->ShadowMargin() &&
+                pt.x < self->ShadowMargin() + self->model_.WidthPx()
+                ? self->model_.At(self->model_.HitTestRow(y + self->scroll_y_)) : nullptr;
+            const int source = from ? from->drag_command : 0;
+            const int dest = to ? to->drag_command : 0;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            if (source && dest && source != dest) self->reorder_fn_(source, dest);
+            return 0;
+        }
         self->drag_row_ = -1;
         if (GetCapture() == hwnd && !self->bar_drag_) ReleaseCapture();
-        POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         if (!is_sub && self->bar_drag_) {
             // A scrollbar drag ends here; it never invokes the row below.
             self->BarRelease();
@@ -1922,7 +1953,19 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     const float center_x = strip.Center(swatch_index);
                     const bool hovered = i == hover_row &&
                                          static_cast<int>(swatch_index) == hover_swatch;
-                    if (swatch.button_style != SwatchButtonStyle::None) {
+                    if (swatch.button_style == SwatchButtonStyle::Segment) {
+                        const float half = strip.step * .5f - 2 * scale_;
+                        const auto pill = D2D1::RectF(center_x - half, center_y - 14 * scale_,
+                                                      center_x + half, center_y + 14 * scale_);
+                        const auto ink = swatch.checked ? active_row_theme->accent : active_row_theme->text;
+                        if (swatch.checked || hovered) {
+                            auto fill = swatch.checked ? active_row_theme->accent : active_row_theme->fill_hover;
+                            if (swatch.checked) fill.a = hovered ? .21f : .13f;
+                            painter_.FillRoundedRect(pill, 6 * scale_, fill);
+                        }
+                        painter_.DrawText(swatch.label, pill, painter_.RampFormat(fluent::Painter::TextRamp::Caption),
+                                          ink, fluent::HorizontalAlignment::Center);
+                    } else if (swatch.button_style != SwatchButtonStyle::None) {
                         // File Explorer style action: big glyph on top, its
                         // name underneath. The whole tile is the hit target.
                         // Narrow keeps the same glyph size but trims the tile
@@ -3570,7 +3613,7 @@ int FluentMenu::RunModalLoop() {
                             } else {
                                 int cmd = hov && HasLayoutTiles(*hov) && hover_swatch_ >= 0
                                     ? hov->quick_swatches[static_cast<size_t>(hover_swatch_)].command : InvokeRow(hover_row_);
-                                if (cmd != 0) { result_ = cmd; Dismiss(); }
+                                if (cmd != 0 && !KeepOpen(cmd)) { result_ = cmd; Dismiss(); }
                             }
                         }
                         swallow = true;
@@ -3620,6 +3663,8 @@ int FluentMenu::RunModalLoop() {
     HideRootWindow();
     HideFilterEdit();
     keep_open_fn_ = nullptr;
+    reorder_fn_ = nullptr;
+    reordering_ = false;
     row_menu_fn_ = nullptr;
     sub_close_pending_ = false;
     has_last_pointer_ = false;

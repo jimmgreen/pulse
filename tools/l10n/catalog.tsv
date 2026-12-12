@@ -7088,3 +7088,22 @@ MediaAutomatic	IDS_MEDIA_AUTOMATIC	8552	自动识别	Detect automatically	自動
 MediaUseHere	IDS_MEDIA_USE_HERE	8553	在此文件夹使用	Use in this folder	在此資料夾使用
 MediaReset	IDS_MEDIA_RESET	8554	恢复此类默认列	Reset these columns	還原此類預設欄
 MediaNone	IDS_MEDIA_NONE	8555	不显示媒体列	Hide media columns	隱藏媒體欄
+ColumnPicker	IDS_COLUMN_PICKER	8556	选择列…	Choose columns…	選擇欄位…
+ColumnHideHere	IDS_COLUMN_HIDE_HERE	8557	隐藏此列	Hide this column	隱藏此欄
+ColumnCustomize	IDS_COLUMN_CUSTOMIZE	8558	自定义列…	Customize columns…	自訂欄位…
+ColumnLayoutScope	IDS_COLUMN_LAYOUT_SCOPE	8559	应用到同类文件夹	Apply to folders of this type	套用至同類資料夾
+ColumnViews	IDS_COLUMN_VIEWS	8560	已保存的视图	Saved views	已儲存的檢視
+ColumnViewName	IDS_COLUMN_VIEW_NAME	8561	输入视图名称	Enter a view name	輸入檢視名稱
+ColumnDragTip	IDS_COLUMN_DRAG_TIP	8562	拖动调整顺序，单击切换显示	Drag to reorder, click to show or hide	拖曳調整順序，按一下切換顯示
+ColumnPhotoGear	IDS_COLUMN_PHOTO_GEAR	8563	器材	Gear	器材
+ColumnPhotoShot	IDS_COLUMN_PHOTO_SHOT	8564	拍摄信息	Capture	拍攝資訊
+ColumnAudioQuality	IDS_COLUMN_AUDIO_QUALITY	8565	音质	Audio quality	音質
+ColumnVideoQuality	IDS_COLUMN_VIDEO_QUALITY	8566	画质	Video quality	畫質
+ColumnVideoAudio	IDS_COLUMN_VIDEO_AUDIO	8567	音轨	Audio	音軌
+ColumnModelGeometry	IDS_COLUMN_MODEL_GEOMETRY	8568	几何	Geometry	幾何
+ColumnModelFiles	IDS_COLUMN_MODEL_FILES	8569	文件信息	File info	檔案資訊
+ColumnStandardFields	IDS_COLUMN_STANDARD_FIELDS	8570	基本列	Basic columns	基本欄位
+ColumnBack	IDS_COLUMN_BACK	8571	返回选列	Back to columns	返回選擇欄位
+ColumnPresets	IDS_COLUMN_PRESETS	8572	预设	Presets	預設
+ColumnDeleteView	IDS_COLUMN_DELETE_VIEW	8573	删除已保存的视图	Delete saved view	刪除已儲存的檢視
+ColumnRestore	IDS_COLUMN_RESTORE	8574	恢复默认列	Restore default columns	還原預設欄位
