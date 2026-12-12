@@ -1,8 +1,10 @@
 // wireless_battery_test.cpp - Unit tests for 2.4G wireless peripheral battery protocols,
 // sleep-grace cache, device naming, WidgetPrefs backwards compatibility, and optional --live probe.
 #include "host/live/wireless_battery_provider.h"
+#include "host/render/desktop_renderer.h"
 #include "ipc/widget_prefs.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -196,6 +198,56 @@ void TestWidgetPrefsBackCompat() {
           "Legacy 27-field WidgetPrefs keeps battery_wireless_24g=true");
 }
 
+void TestBatteryScrollMetrics() {
+    model::DesktopTile tile2x2{};
+    tile2x2.id = "bat-1";
+    tile2x2.kind = model::TileKind::Battery;
+    tile2x2.size = {2, 2};
+    const D2D1_RECT_F r2x2 = D2D1::RectF(0.0f, 0.0f, 168.0f, 168.0f);
+
+    const auto m2_fit = render::DesktopRenderer::ComputeBatteryScrollMetrics(tile2x2, r2x2, 4, 0.0f);
+    Check(!m2_fit.scrollable && m2_fit.max_scroll == 0.0f, "2x2 with 4 devices does not require scrollbar");
+
+    const auto m2_top = render::DesktopRenderer::ComputeBatteryScrollMetrics(tile2x2, r2x2, 6, 0.0f);
+    const auto m2_bot = render::DesktopRenderer::ComputeBatteryScrollMetrics(tile2x2, r2x2, 6, m2_top.max_scroll);
+    Check(m2_top.scrollable && m2_top.max_scroll > 50.0f, "2x2 with 6 devices enables vertical scroll");
+    Check(std::abs(m2_top.thumb_rect.top - m2_top.track_rect.top) < 0.5f, "2x2 thumb starts at track top");
+    Check(std::abs(m2_bot.thumb_rect.bottom - m2_bot.track_rect.bottom) < 0.5f, "2x2 thumb reaches track bottom");
+    Check(m2_top.hit_rect.left <= m2_top.track_rect.left && m2_top.hit_rect.right >= m2_top.track_rect.right,
+          "2x2 scrollbar hit_rect encloses track_rect");
+
+    model::DesktopTile tile4x2{};
+    tile4x2.id = "bat-2";
+    tile4x2.kind = model::TileKind::Battery;
+    tile4x2.size = {4, 2};
+    const D2D1_RECT_F r4x2 = D2D1::RectF(0.0f, 0.0f, 424.0f, 208.0f);
+
+    const auto m4_fit = render::DesktopRenderer::ComputeBatteryScrollMetrics(tile4x2, r4x2, 4, 0.0f);
+    Check(!m4_fit.scrollable, "4x2 with 4 devices does not require scrollbar");
+
+    const auto m4_over = render::DesktopRenderer::ComputeBatteryScrollMetrics(tile4x2, r4x2, 6, 18.0f);
+    Check(m4_over.scrollable && m4_over.max_scroll > 60.0f, "4x2 with 6 devices enables list scrollbar");
+    Check(m4_over.clip_rect.bottom <= r4x2.bottom - 18.0f, "4x2 list clip preserves bottom footer area");
+
+    model::DesktopTile tile1x1{};
+    tile1x1.size = {1, 1};
+    Check(!render::DesktopRenderer::ComputeBatteryScrollMetrics(tile1x1, D2D1::RectF(0, 0, 78, 78), 6, 0.0f).scrollable,
+          "1x1 battery tile never enables scrollbar");
+
+    model::DesktopModelState st{};
+    render::LiveTileRuntimeData live{};
+    live.battery.has_battery = false;
+    live.battery.bt_devices = {
+        {L"Basilisk V3 X", 29, 2, false, BatteryTransport::Wireless24G, L"razer:1532:00B9"},
+        {L"FlyDigi BS3", 94, 4, false, BatteryTransport::Bluetooth, L"bt:flydigi"},
+    };
+    Check(render::DesktopRenderer::BatteryDisplayDeviceCount(st, live) == 2,
+          "BatteryDisplayDeviceCount skips AC slot on desktop with peripherals");
+    st.settings.widgets.battery_bluetooth = false;
+    Check(render::DesktopRenderer::BatteryDisplayDeviceCount(st, live) == 1,
+          "BatteryDisplayDeviceCount respects battery_bluetooth toggle");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -206,6 +258,7 @@ int main(int argc, char** argv) {
     TestDeviceNameNormalization();
     TestSleepCache();
     TestWidgetPrefsBackCompat();
+    TestBatteryScrollMetrics();
 
     bool live_mode = false;
     for (int i = 1; i < argc; ++i) {

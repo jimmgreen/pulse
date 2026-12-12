@@ -210,6 +210,9 @@ struct DesktopInteractionState {
     float edit_phase = 0.0f;                 // 0..1 jiggle phase, advanced by the host while editing
     int hovered_todo_index = -1;             // a to-do row under the pointer
     int apps_page = 0;                       // the 应用 tile's page (the wheel turns it)
+    std::unordered_map<std::string, float> battery_scroll_y;
+    std::string hovered_battery_scrollbar_tile_id;
+    std::string dragging_battery_scrollbar_tile_id;
     int hovered_tile_row = -1;               // hovered item row inside Downloads / Recent / PinnedFolder / StagingTray
     int hovered_widget_btn = -1;             // hovered inline interactive button inside Pomodoro / MediaPlayer tiles
     bool hovered_tile_action = false;        // hovered inline action (e.g. "+ 添加待办…")
@@ -556,6 +559,20 @@ public:
     // The 应用 tile's grid: columns, cells per page and page count for `count` shortcuts (the host hit-tests with it).
     struct AppsPaging { int cols = 5; int rows = 2; size_t room = 10; int pages = 1; float top = 0.0f; float cell_h = 74.0f; };
     static AppsPaging AppsTilePaging(const model::DesktopTile& tile, const D2D1_RECT_F& rect, size_t count) noexcept;
+    struct BatteryScrollMetrics {
+        bool scrollable = false;
+        float max_scroll = 0.0f;
+        float view_h = 0.0f;
+        float content_h = 0.0f;
+        float wheel_step = 42.0f;
+        D2D1_RECT_F clip_rect{};
+        D2D1_RECT_F track_rect{};
+        D2D1_RECT_F hit_rect{};
+        D2D1_RECT_F thumb_rect{};
+    };
+    static size_t BatteryDisplayDeviceCount(const model::DesktopModelState& state, const LiveTileRuntimeData& live) noexcept;
+    static BatteryScrollMetrics ComputeBatteryScrollMetrics(const model::DesktopTile& tile, const D2D1_RECT_F& tile_rect,
+                                                            size_t device_count, float scroll_y) noexcept;
     // A stack's page dots on the card's right edge (the active one is a longer pill), and the arrows shown above
     // and below them on hover. The rects are what the host clicks against too.
     static D2D1_RECT_F StackDotRect(const D2D1_RECT_F& card, size_t count, int active, size_t index) noexcept;
