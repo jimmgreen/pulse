@@ -26,7 +26,41 @@ bool CheckResultPaths() {
     return build().empty();
 }
 
+bool CheckAttributePages() {
+    AttributePages<Attr> pages;
+    std::unordered_map<uint32_t, Attr> expected;
+    auto matches = [&](uint32_t id) {
+        const auto* actual = pages.Find(id);
+        const auto it = expected.find(id);
+        return pages.size() == expected.size() && (it == expected.end() ? !actual :
+            actual && actual->size == it->second.size && actual->mtime == it->second.mtime);
+    };
+    std::mt19937 rng(0xb117u);
+    for (uint32_t step = 0; step < 40000; ++step) {
+        const uint32_t id = step < 128 ? 4159 - step :
+            (step % 7 ? rng() % 8192 : (rng() % 4096) * 4096 + 63);
+        if (step >= 128 && rng() % 3 == 0) {
+            pages.Erase(id);
+            expected.erase(id);
+        } else {
+            const Attr value{rng(), (uint64_t{rng()} << 32) | rng()};
+            pages.Set(id, value);
+            expected[id] = value;
+        }
+        if (!matches(id) || !matches(id ^ 1) || !matches(id ^ 63)) return false;
+    }
+    while (!expected.empty()) {
+        const auto id = expected.begin()->first;
+        if (!matches(id)) return false;
+        pages.Erase(id);
+        expected.erase(id);
+        if (!matches(id)) return false;
+    }
+    return pages.empty() && pages.CapacityBytes() == 0;
+}
+
 void CheckPatchStorage() {
+    Check(CheckAttributePages(), "attribute page ranks match a map across boundaries, overwrites, erasure and reuse");
     // Striding by 65536 once put 4096 keys in only eight MSVC buckets.
     OverlayMap<int>::Map table;
     table.max_load_factor(2.0f);

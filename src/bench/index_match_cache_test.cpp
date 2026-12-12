@@ -1,7 +1,10 @@
 #include "../index/index_engine.h"
+#include "../index/index_delta.h"
 #include "../index/index_path_builder.h"
+#include "../index/index_paths.h"
 #include <shlwapi.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -11,6 +14,7 @@
 #include <numeric>
 #include <random>
 #include <string_view>
+#include <unordered_map>
 
 namespace {
 thread_local bool count_allocations = false;
@@ -65,6 +69,154 @@ struct EngineTestAccess {
         return false;
     }
     static void Cold(Engine& engine) { engine.InvalidateFilterLocked(); }
+    static void AttributeReplay(Engine& e, const std::wstring& dir) {
+        SetMachineIndexScope(false);
+        SetActiveIndexDirectory(dir);
+        constexpr auto attr = static_cast<uint8_t>(PatchBits::Attr);
+        constexpr auto name = static_cast<uint8_t>(PatchBits::Name);
+        constexpr auto meta = static_cast<uint8_t>(PatchBits::Meta);
+        const Attr original = e.AttrAt(2);
+        const int32_t added = e.LiveCount();
+        const int32_t hidden = e.ResolvePathLocked(L"C:\\Hidden");
+        const std::wstring unmoved(e.NameOf(5));
+        const std::wstring deleted(e.NameOf(6));
+        {
+            DeltaLog log;
+            if (!log.Open(DeltaFilePathForVolume(e.vols_[0].volume_id), e.built_unix_)) {
+                Check(false, "open mapped fixture log");
+                return;
+            }
+            log.QueuePatch(2, attr, 0, 0, 800, 900, {});
+            log.QueuePatch(2, attr, 0, 0, original.mtime, original.size, {});
+            log.QueuePatch(3, attr, 0, 0, 42, 43, {});
+            log.QueuePatch(3, name, 0, 0, 0, 0, L"renamed.txt");
+            log.QueuePatch(4, attr, 0, 0, 51, 52, {});
+            log.QueuePatch(4, meta | name | attr, hidden, 0, 53, 54, L"moved.txt");
+            log.QueuePatch(5, attr, 0, 0, 0, UINT64_MAX, {});
+            log.QueueTomb(6);
+            log.QueueAdd(added, 1, 0, 70, 71, L"added.txt", 0);
+            log.QueuePatch(added, attr, 0, 0, 72, 73, {});
+            Check(log.Flush(), "persist mixed changes on a mapped snapshot");
+        }
+        if (!e.ReplayDeltasLocked()) { Check(false, "replay mixed attribute log"); return; }
+        Check(!e.changed_attrs_.Find(2) && e.AttrAt(2).size == original.size && e.AttrAt(2).mtime == original.mtime,
+              "replay discards restored values");
+        auto verify = [&](const std::wstring& path, uint32_t mtime, uint64_t size) {
+            const int32_t id = e.ResolvePathLocked(path);
+            return id >= 0 && e.AttrAt(id).mtime == mtime && e.AttrAt(id).size == size;
+        };
+        auto verify_all = [&] {
+            return verify(L"C:\\Allowed\\renamed.txt", 42, 43) && verify(L"C:\\Hidden\\moved.txt", 53, 54) &&
+                   verify(L"C:\\Allowed\\" + unmoved, 0, UINT64_MAX) && verify(L"C:\\Allowed\\added.txt", 72, 73) &&
+                   e.ResolvePathLocked(L"C:\\Allowed\\" + deleted) < 0;
+        };
+        Check(verify_all(), "rename, move, tombstone, add and 64-bit size retain replayed values");
+        e.CompactLocked();
+        Check(!e.changed_attrs_.CapacityBytes() && verify_all(), "compacting consumes changed attributes and releases old pages");
+    }
+    static void AttributeCycle(Engine& e, int files) {
+        using Clock = std::chrono::steady_clock;
+        constexpr uint64_t high = 1ull << 49;
+        auto mapped = [](const char* label, const void* view, size_t bytes) {
+            if (!view) return;
+            SYSTEM_INFO info{};
+            GetSystemInfo(&info);
+            std::array<PSAPI_WORKING_SET_EX_INFORMATION, 1024> batch{};
+            size_t resident = 0;
+            for (size_t offset = 0; offset < bytes;) {
+                size_t n = 0;
+                for (; n < batch.size() && offset < bytes; ++n, offset += info.dwPageSize)
+                    batch[n].VirtualAddress = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(view) + offset);
+                if (!K32QueryWorkingSetEx(GetCurrentProcess(), batch.data(), static_cast<DWORD>(n * sizeof(batch[0])))) {
+                    Check(false, "sample page residency for isolated index mappings");
+                    return;
+                }
+                for (size_t i = 0; i < n; ++i) if (batch[i].VirtualAttributes.Valid) resident += info.dwPageSize;
+            }
+            std::printf("mapping=%s bytes=%zu resident=%zu\n", label, bytes, resident);
+        };
+        auto update = [&](int i, bool restore) {
+            const int id = i + (i < files / 2 ? 2 : 3);
+            const auto original = e.map_->attrs[id];
+            const auto size = restore ? original.size : high + i;
+            const auto seconds = restore ? original.mtime : 1800000000u + i;
+            e.AddForTest(e.BuildPathLocked(id), {}, false, size, (11644473600ull + seconds) * 10000000);
+            const auto value = e.AttrAt(id);
+            return value.size == size && value.mtime == seconds;
+        };
+        auto sample = [&](const char* phase, int stride, int remaining) {
+            const auto start = Clock::now();
+            bool valid = true;
+            for (int i = 0; stride && i < files; i += stride) {
+                if (remaining && i % remaining == 0 && remaining != stride) continue;
+                valid &= update(i, remaining != stride);
+            }
+            const auto write_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+            Check(valid && e.LiveCount() == files + 3, "attribute writes preserve mapped IDs and full values");
+            Query q;
+            q.needle = L"match"; q.rank = false; q.limit = 48;
+            const auto query_start = Clock::now();
+            const auto first = e.Search(q);
+            const auto first_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - query_start).count();
+            Check(first.total == static_cast<size_t>(files) && first.hits.size() == 48, "file-name search preserves membership");
+            q.sort = ResultSort::Size; q.sort_desc = true;
+            const auto sort_start = Clock::now();
+            const auto sorted = e.Search(q);
+            const auto sort_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - sort_start).count();
+            bool ordered = sorted.total == static_cast<size_t>(files) && sorted.hits.size() == 48;
+            for (size_t k = 0; k < sorted.hits.size(); ++k)
+                ordered &= remaining ? sorted.hits[k].size == high + files - (k + 1) * remaining : sorted.hits[k].size < high;
+            Check(ordered, "size order sees current attributes including restored and 49-bit values");
+            if (IndexDiagnosticsEnabled()) {
+                e.CaptureMemoryState();
+                Check(e.filename_timing_.Memory().retained.query_cache_bytes > 0, "diagnostics see hot query storage");
+                std::printf("hot=%s\n", e.filename_timing_.Memory().Json().c_str());
+            }
+            Check(Trim(e), "idle trim releases query caches");
+            if (IndexDiagnosticsEnabled()) {
+                e.CaptureMemoryState();
+                const auto& r = e.filename_timing_.Memory().retained;
+                const auto expected = remaining ? static_cast<size_t>(files / remaining) : 0;
+                Check(r.attribute_rows == expected && (r.attribute_capacity_bytes > 0) == (expected > 0) &&
+                      r.overlay_patches == 0 && r.aggregate_mapped_file_bytes > 0 && !r.query_cache_bytes &&
+                      r.containers_tick == r.query_cache_tick, "idle counters separate changed attributes from disposable caches");
+                std::printf("idle=%s\n", e.filename_timing_.Memory().Json().c_str());
+                mapped("index", e.map_->view, e.map_->size);
+                mapped("pinyin", e.pinyin_postings_.view, e.pinyin_postings_.view_bytes);
+            }
+            PROCESS_MEMORY_COUNTERS_EX mem{};
+            mem.cb = sizeof(mem);
+            Check(K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem),
+                                          sizeof(mem)) != 0, "read isolated private commit");
+            const auto wake = Clock::now();
+            const auto resumed = e.Search(q);
+            const auto wake_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - wake).count();
+            bool same = resumed.total == sorted.total && resumed.hits.size() == sorted.hits.size();
+            for (size_t k = 0; same && k < sorted.hits.size(); ++k)
+                same = resumed.hits[k].path == sorted.hits[k].path && resumed.hits[k].size == sorted.hits[k].size &&
+                       resumed.hits[k].mtime == sorted.hits[k].mtime;
+            Check(same, "post-idle size page matches pre-idle values and paths");
+            if (IndexDiagnosticsEnabled()) {
+                q.needle = L"match size:>1000000";
+                q.sort = ResultSort::Mtime;
+                const auto filtered = e.Search(q);
+                bool current = filtered.total == (remaining ? static_cast<size_t>(files / remaining) : 0) &&
+                    filtered.hits.size() == (remaining ? q.limit : 0);
+                for (size_t k = 0; k < filtered.hits.size(); ++k) {
+                    const auto ordinal = files - (k + 1) * remaining;
+                    current &= filtered.hits[k].size == high + ordinal &&
+                        filtered.hits[k].mtime == (11644473600ull + 1800000000u + ordinal) * 10000000;
+                }
+                Check(current, "size filtering and mtime order follow current values through partial and full restoration");
+            }
+            std::printf("phase=%s private=%zu write_us=%lld name_us=%lld sort_us=%lld wake_us=%lld patches=%zu\n",
+                        phase, mem.PrivateUsage, write_us, first_us, sort_us, wake_us, e.patches_.size());
+        };
+        sample("base", 0, 0);
+        sample("changed", 2, 2);
+        sample("partial", 2, 16);
+        sample("restored", 16, 0);
+    }
     static void PatchRows(Engine& engine, int files) {
         for (int i = 0; i < files; i += 2) {
             auto& p = engine.patches_[i + (i < files / 2 ? 2 : 3)];
@@ -274,6 +426,8 @@ int main(int argc, char** argv) {
     const bool perf = argc > 1 && std::string_view(argv[1]) == "--perf";
     const bool matrix = argc > 1 && std::string_view(argv[1]) == "--matrix";
     const bool rows = argc > 1 && std::string_view(argv[1]) == "--rows";
+    const bool cycle = argc > 1 && std::string_view(argv[1]) == "--attribute-cycle";
+    const bool replay = argc > 1 && std::string_view(argv[1]) == "--attribute-replay";
     if (argc > 1 && std::string_view(argv[1]) == "--properties") {
         SearchProperties();
         CheckPatchStorage();
@@ -283,7 +437,8 @@ int main(int argc, char** argv) {
     const auto root = fs::absolute(fs::path(L"bench_data") /
         (L"match_cache_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64())));
     if (!fs::create_directory(root)) return 2;
-    for (int files : rows ? std::vector<int>{65536} : matrix ? std::vector<int>{262144} :
+    for (int files : replay ? std::vector<int>{4096} : cycle ? std::vector<int>{240000} :
+                     rows ? std::vector<int>{65536} : matrix ? std::vector<int>{262144} :
                      perf ? std::vector<int>{50000, 200000} : std::vector<int>{4096, 70000}) {
         pulse::index::Engine engine;
         const auto start = std::chrono::steady_clock::now();
@@ -292,7 +447,9 @@ int main(int argc, char** argv) {
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         Check(ready, "owned mapped index fixture ready with pinyin settled, no service");
         if (ready) {
-            if (rows) ResultPages(engine, files);
+            if (replay) EngineTestAccess::AttributeReplay(engine, root.wstring());
+            else if (cycle) EngineTestAccess::AttributeCycle(engine, files);
+            else if (rows) ResultPages(engine, files);
             else if (matrix) MeasureSearch(engine, files);
             else if (perf) Performance(engine, files);
             else Regression(engine, files);

@@ -506,6 +506,17 @@ void Engine::CaptureMemoryState() {
     retained.shard_mapped_file_bytes = 0;  // volume shards removed; field kept for the JSON schema
     retained.overlay_nodes = live_.nodes.size();
     retained.overlay_patches = patches_.size();
+    retained.attribute_rows = changed_attrs_.size();
+    retained.attribute_capacity_bytes = changed_attrs_.CapacityBytes();
+    retained.live_store_capacity_bytes = live_.pool.capacity() * sizeof(wchar_t) +
+        live_.nodes.capacity() * sizeof(Node) + live_.attrs.capacity() * sizeof(Attr);
+    retained.pinyin_heap_bytes = PinyinPrivateHeapBytesLocked();
+    // Searches mutate their cached vectors under query_mu_ while sharing mutex_.
+    if (std::unique_lock query(query_mu_, std::try_to_lock); query.owns_lock()) {
+        retained.query_cache_bytes = cache_set_.bits.capacity() * sizeof(uint64_t) +
+            (cache_set_.ids.capacity() + cache_order_.capacity() + cache_parents_.capacity()) * sizeof(int32_t);
+        retained.query_cache_tick = retained.containers_tick;
+    }
     // Stream ownership is worker-only; producers touch only their own queue.
     retained.usn_streams = journal_streams_.size();
     retained.usn_queue_packets = retained.usn_queue_payload_bytes = 0;
@@ -895,6 +906,7 @@ void Engine::Stop() {
     pinyin_postings_.Reset();
     if (map_) map_->Close();
     map_.reset();
+    changed_attrs_.clear();
     ++layout_epoch_;
 }
 
@@ -924,10 +936,27 @@ Attr Engine::AttrAt(int32_t i) const {
     if (it != patches_.end() && it->second.has_attr) return it->second.attr;
     const int32_t base = BaseCount();
     if (i < base) {
+        if (const auto* changed = changed_attrs_.Find(i)) return *changed;
         if (!map_ || !map_->attrs) return {};
         return map_->attrs[static_cast<size_t>(i)];
     }
     return live_.attrs[static_cast<size_t>(i - base)];
+}
+
+void Engine::SetAttrLocked(int32_t i, Attr value) {
+    const int32_t base = BaseCount();
+    if (i >= base) {
+        live_.attrs[static_cast<size_t>(i - base)] = value;
+    } else if (auto it = patches_.find(i); it != patches_.end()) {
+        // A rename or move already owns a patch. Keep a single attribute source.
+        it->second.attr = value;
+        it->second.has_attr = true;
+        changed_attrs_.Erase(i);
+    } else {
+        const Attr original = map_->attrs ? map_->attrs[i] : Attr{};
+        if (value.size == original.size && value.mtime == original.mtime) changed_attrs_.Erase(i);
+        else changed_attrs_.Set(i, value);
+    }
 }
 
 std::wstring_view Engine::NameOf(int32_t i) const {
@@ -1143,19 +1172,7 @@ void Engine::AddForTest(std::wstring path, std::wstring name, bool is_dir,
     const bool live = !building_;
     int32_t idx = EnsureChainLocked(dest, path, is_dir, live);
     if (idx >= 0 && (size || mtime) && live) {
-        const int32_t base = BaseCount();
-        if (idx >= base) {
-            live_.attrs[static_cast<size_t>(idx - base)].size = size;
-            live_.attrs[static_cast<size_t>(idx - base)].mtime = FtToUnix(mtime);
-        } else {
-            Patch& p = patches_[idx];
-            p.parent = NodeAt(idx).parent;
-            p.flags = NodeAt(idx).flags;
-            p.has_meta = true;
-            p.has_attr = true;
-            p.attr.size = size;
-            p.attr.mtime = FtToUnix(mtime);
-        }
+        SetAttrLocked(idx, {FtToUnix(mtime), size});
     } else if (idx >= 0 && (size || mtime) && !live) {
         dest.attrs[static_cast<size_t>(idx)].size = size;
         dest.attrs[static_cast<size_t>(idx)].mtime = FtToUnix(mtime);
@@ -1906,7 +1923,7 @@ SearchResult Engine::Search(const Query& q, const std::atomic<uint32_t>* latest,
             struct Key { int32_t id; bool directory; uint64_t value; };
             const auto index = [](int32_t id) { return Id{id}; };
             const auto key = [&](int32_t id) {
-                const auto a = base && base->attrs ? base->attrs[id] : AttrAt(id);
+                const auto a = base && base->attrs && changed_attrs_.empty() ? base->attrs[id] : AttrAt(id);
                 return Key{id, (node_at(id).flags & kFlagDir) != 0, q.sort == ResultSort::Size ? a.size : a.mtime};
             };
             // Candidates that lose to the same heap root share its name view.
@@ -2480,6 +2497,7 @@ void Engine::AdoptMappedLocked(std::unique_ptr<MappedFile> mapped) {
     live_.Shrink();
     tombstones_.clear();
     patches_.clear();
+    changed_attrs_.clear();
     vols_.clear();
     inactive_volume_roots_.clear();
     deleted_ = 0;
@@ -2961,21 +2979,17 @@ bool Engine::ReplayDeltasLocked() {
         }
         if (op == DeltaOp::Patch && idx >= 0) {
             if (idx >= LiveCount()) return;
-            Patch& p = patches_[idx];
             if (which & static_cast<uint8_t>(PatchBits::Meta)) {
                 if (NodeAt(idx).parent != parent) subtree_intervals_valid_ = false;
+                Patch& p = patches_[idx];
                 p.parent = parent;
                 p.flags = flags;
                 p.has_meta = true;
             }
-            if (which & static_cast<uint8_t>(PatchBits::Attr)) {
-                p.attr.mtime = mtime;
-                p.attr.size = size;
-                p.has_attr = true;
-                // Attribute-only records preserve the existing parent and flags.
-            }
+            if (which & static_cast<uint8_t>(PatchBits::Attr)) SetAttrLocked(idx, {mtime, size});
             if (which & static_cast<uint8_t>(PatchBits::Name)) {
                 if (!name.data() && !name.empty()) return;
+                Patch& p = patches_[idx];
                 if (p.has_name) pool_waste_ += p.len;
                 p.off = static_cast<uint32_t>(live_.pool.size());
                 p.len = static_cast<uint16_t>(name.size());
@@ -3239,6 +3253,7 @@ void Engine::CompactLocked() {
     vols_ = std::move(vols);
     tombstones_.clear();
     patches_.clear();
+    changed_attrs_.clear();
     deleted_ = 0;
     pool_waste_ = 0;
     RebuildChildMapLocked();
@@ -3499,19 +3514,7 @@ Engine::UsnApply Engine::ApplyUsnLocked(VolState& v, const USN_RECORD_V2* rec) {
         const Attr previous = AttrAt(i);
         if (a.size == previous.size && a.mtime == previous.mtime &&
             !(reason & (USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION | USN_REASON_DATA_OVERWRITE))) return;
-        const int32_t base = BaseCount();
-        if (i >= base) live_.attrs[static_cast<size_t>(i - base)] = a;
-        else {
-            Patch& p = patches_[i];
-            if (!p.has_meta) {
-                Node n = NodeAt(i);
-                p.parent = n.parent;
-                p.flags = n.flags;
-                p.has_meta = true;
-            }
-            p.has_attr = true;
-            p.attr = a;
-        }
+        SetAttrLocked(i, a);
         if (delta) delta->QueuePatch(i, static_cast<uint8_t>(PatchBits::Attr), 0, 0, a.mtime, a.size, {});
         InvalidateFilterLocked();
         if (effect == UsnApply::None) effect = UsnApply::Attr;
@@ -4679,6 +4682,7 @@ void Engine::FullRebuild(const char* reason) {
                 vols_ = std::move(build_vols_);
                 tombstones_.clear();
                 patches_.clear();
+                changed_attrs_.clear();
                 deleted_ = 0;
                 RebuildChildMapLocked();
                 indexed_.store(live_.nodes.size());
@@ -5663,17 +5667,7 @@ void Engine::IndexAddedDirectories(const std::vector<std::wstring>& dirs, std::w
             Attr a;
             a.size = item.is_dir ? 0 : item.size;
             a.mtime = FtToUnix(item.mtime_ft);
-            const int32_t base = BaseCount();
-            if (idx >= base) live_.attrs[static_cast<size_t>(idx - base)] = a;
-            else {
-                Patch& pt = patches_[idx];
-                Node n = NodeAt(idx);
-                pt.parent = n.parent;
-                pt.flags = n.flags;
-                pt.has_meta = true;
-                pt.has_attr = true;
-                pt.attr = a;
-            }
+            SetAttrLocked(idx, a);
             if (!item.hidden && !IsExcludedPath(item.path)) {
                 ChangeRecord event;
                 event.path = item.path;
@@ -5810,17 +5804,7 @@ uint64_t Engine::ApplyNotifyLocked(const std::wstring& root, const BYTE* buf, DW
                 a.size = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
                 a.mtime = FtToUnix((static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
                                    fad.ftLastWriteTime.dwLowDateTime);
-                const int32_t base = BaseCount();
-                if (idx >= base) live_.attrs[static_cast<size_t>(idx - base)] = a;
-                else {
-                    Patch& pt = patches_[idx];
-                    Node n = NodeAt(idx);
-                    pt.parent = n.parent;
-                    pt.flags = n.flags;
-                    pt.has_meta = true;
-                    pt.has_attr = true;
-                    pt.attr = a;
-                }
+                SetAttrLocked(idx, a);
             }
             if (idx >= 0 && is_dir && !is_reparse && !should_hide && added_dirs) {
                 added_dirs->push_back(full);
@@ -5871,17 +5855,7 @@ uint64_t Engine::ApplyNotifyLocked(const std::wstring& root, const BYTE* buf, DW
                     a.mtime = FtToUnix((static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
                                        fad.ftLastWriteTime.dwLowDateTime);
                     const Attr previous = AttrAt(idx);
-                    const int32_t base = BaseCount();
-                    if (idx >= base) live_.attrs[static_cast<size_t>(idx - base)] = a;
-                    else {
-                        Patch& pt = patches_[idx];
-                        Node n = NodeAt(idx);
-                        pt.parent = n.parent;
-                        pt.flags = n.flags;
-                        pt.has_meta = true;
-                        pt.has_attr = true;
-                        pt.attr = a;
-                    }
+                    SetAttrLocked(idx, a);
                     if (previous.size != a.size || previous.mtime != a.mtime)
                         InvalidateFilterLocked();
                 }

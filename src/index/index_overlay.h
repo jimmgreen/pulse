@@ -12,6 +12,85 @@
 
 namespace pulse::index {
 
+// Size/time updates do not change the name or parent. Keep only the values
+// that differ from the snapshot. Pack both levels so a lone edit in a group
+// doesn't allocate 64 page pointers. Each insertion moves at most 63 neighbours.
+template<class Value>
+class AttributePages {
+    template<class T>
+    struct Slots {
+        uint64_t mask = 0;
+        std::vector<T> rows;
+        static uint64_t Bit(uint32_t id) { return uint64_t{1} << (id & 63); }
+        size_t Rank(uint32_t id) const {
+            return mask == UINT64_MAX ? id & 63 : std::popcount(mask & (Bit(id) - 1));
+        }
+        const T* Find(uint32_t id) const { return mask & Bit(id) ? &rows[Rank(id)] : nullptr; }
+        T& Ensure(uint32_t id) {
+            const auto rank = Rank(id);
+            if (!(mask & Bit(id))) {
+                if (rows.size() == rows.capacity()) rows.reserve(rows.empty() ? 1 : rows.size() * 2);
+                rows.emplace(rows.begin() + rank);
+                mask |= Bit(id);
+            }
+            return rows[rank];
+        }
+        void Erase(uint32_t id) {
+            rows.erase(rows.begin() + Rank(id));
+            mask &= ~Bit(id);
+            if (mask && rows.capacity() >= 16 && rows.size() <= rows.capacity() / 4) rows.shrink_to_fit();
+        }
+    };
+    using Page = Slots<Value>;
+    using Group = Slots<Page>;
+    std::vector<std::unique_ptr<Group>> groups_;
+    size_t size_ = 0;
+public:
+    size_t size() const { return size_; }
+    bool empty() const { return !size_; }
+    void clear() {
+        decltype(groups_){}.swap(groups_);
+        size_ = 0;
+    }
+    const Value* Find(uint32_t id) const {
+        const size_t n = id >> 12;
+        if (n >= groups_.size() || !groups_[n]) return nullptr;
+        const auto* page = groups_[n]->Find(id >> 6);
+        return page ? page->Find(id) : nullptr;
+    }
+    void Set(uint32_t id, Value value) {
+        const size_t n = id >> 12;
+        if (n >= groups_.size()) groups_.resize(n + 1);
+        auto& group = groups_[n];
+        if (!group) group = std::make_unique<Group>();
+        auto& page = group->Ensure(id >> 6);
+        const auto before = page.rows.size();
+        page.Ensure(id) = value;
+        size_ += page.rows.size() - before;
+    }
+    void Erase(uint32_t id) {
+        const size_t n = id >> 12;
+        if (n >= groups_.size() || !groups_[n]) return;
+        auto& group = groups_[n];
+        if (!(group->mask & Group::Bit(id >> 6))) return;
+        auto& page = group->rows[group->Rank(id >> 6)];
+        if (!(page.mask & Page::Bit(id))) return;
+        page.Erase(id);
+        if (!page.mask) group->Erase(id >> 6);
+        if (!group->mask) group.reset();
+        if (!--size_) clear();
+    }
+    // Opt-in diagnostics only. Excludes allocator overhead.
+    size_t CapacityBytes() const {
+        size_t bytes = groups_.capacity() * sizeof(groups_[0]);
+        for (const auto& group : groups_) if (group) {
+            bytes += sizeof(Group) + group->rows.capacity() * sizeof(Page);
+            for (const auto& page : group->rows) bytes += page.rows.capacity() * sizeof(Value);
+        }
+        return bytes;
+    }
+};
+
 // Scans probe every base node. One exact bit per ID avoids hash probes for both
 // hits and misses, and a lone high ID commits only one page of bits.
 class OverlaySet {

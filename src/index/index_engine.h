@@ -526,6 +526,7 @@ private:
     bool IsTomb(int32_t i) const;
     Node NodeAt(int32_t i) const;
     Attr AttrAt(int32_t i) const;
+    void SetAttrLocked(int32_t i, Attr value);
     std::wstring_view NameOf(int32_t i) const;
     void ChildMapAdd(int32_t parent, std::wstring_view name, int32_t idx);
     void ChildMapRemove(int32_t parent, std::wstring_view name, int32_t idx);
@@ -553,6 +554,7 @@ private:
     std::vector<int32_t> inactive_volume_roots_;
     OverlaySet tombstones_;
     OverlayMap<Patch> patches_;
+    AttributePages<Attr> changed_attrs_;
     std::unordered_multimap<uint64_t, int32_t> child_map_;
     std::unordered_map<std::wstring, std::unique_ptr<DeltaLog>> delta_logs_;
     std::atomic<bool> topology_dirty_{false};

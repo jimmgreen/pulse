@@ -114,3 +114,25 @@ word = BitVec("word", 64)
 mask = BitVec("mask", 64)
 prove("revisiting a matched ID cannot add another dense result",
       Implies((word & mask) == mask, word | mask == word))
+
+# Both levels of AttributePages use the same 64-slot rule. Rank counts the
+# occupied bits strictly before a slot. Prove the exact change to that set,
+# including the top bit, rather than relying on a bound on the number of rows.
+prove("attribute group and two slots identify a unique file",
+      Implies(And(LShR(x, 12) == LShR(y, 12),
+                  LShR(x, 6) & 63 == LShR(y, 6) & 63, x & 63 == y & 63), x == y))
+i = ZeroExt(58, BitVec("slot", 6))
+j = ZeroExt(58, BitVec("other_slot", 6))
+bit = 1 << i
+prefix = (1 << j) - 1
+before = word & prefix
+prove("a slot belongs to the rank prefix iff it precedes the queried slot",
+      (bit & prefix) == If(ULT(i, j), bit, 0))
+prove("insertion adds exactly one bit to later rank prefixes and none elsewhere",
+      Implies(word & bit == 0, And(before & bit == 0,
+              ((word | bit) & prefix) == If(ULT(i, j), before | bit, before))))
+prove("erasure removes exactly one bit from later rank prefixes and none elsewhere",
+      Implies(word & bit != 0, And((before & bit != 0) == ULT(i, j),
+              ((word & ~bit) & prefix) == If(ULT(i, j), before ^ bit, before))))
+prove("overwriting an occupied slot preserves every rank prefix",
+      Implies(word & bit != 0, ((word | bit) & prefix) == before))
