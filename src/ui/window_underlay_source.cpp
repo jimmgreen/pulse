@@ -1,4 +1,5 @@
 #include "window_underlay_source.h"
+#include "window_wallpaper_capture.h"
 #include "../common/desktop_video_glass_ipc.h"
 #include "../common/json_utils.h"
 #include "../common/os_version.h"
@@ -187,12 +188,18 @@ void ClampAxis(LONG& lo, LONG& hi, LONG owner_lo, LONG b_lo, LONG b_hi) noexcept
 struct UnderlayTarget {
     HWND hwnd{}; DWORD pid{}; RECT frame{};
     bool opaque_full{}, translucent_layered{};
-    bool SameId(const UnderlayTarget& o) const noexcept { return hwnd == o.hwnd && pid == o.pid; }
-    bool SameBounds(const UnderlayTarget& o) const noexcept { return SameId(o) && EqualRect(&frame, &o.frame); }
+    detail::WallpaperWindow wallpaper{};
+    bool SameId(const UnderlayTarget& o) const noexcept {
+        return hwnd == o.hwnd && pid == o.pid && wallpaper.hwnd == o.wallpaper.hwnd && wallpaper.pid == o.wallpaper.pid;
+    }
+    bool SameBounds(const UnderlayTarget& o) const noexcept {
+        return SameId(o) && EqualRect(&frame, &o.frame) && EqualRect(&wallpaper.bounds, &o.wallpaper.bounds);
+    }
 };
 
 struct TargetList {
     std::array<UnderlayTarget, kMaxUnderlayWindows> items{}; size_t count = 0;
+    bool HasWallpaperHost() const noexcept { return count && items[0].wallpaper.hwnd; }
     void Push(const UnderlayTarget& t) noexcept { if (count < kMaxUnderlayWindows) items[count++] = t; }
     bool SameBoundsAs(const TargetList& o) const noexcept {
         return count == o.count && std::equal(items.begin(), items.begin() + static_cast<ptrdiff_t>(count),
@@ -238,18 +245,38 @@ struct RectRemainder {
     }
 };
 
-bool HasLiveWallpaperChild(HWND host, DWORD explorer_pid, const RectRemainder& rem, int depth = 0) noexcept {
+bool IsDesktopSurfaceVisible() noexcept;
+bool HasTestUnderlayOverride() noexcept;
+
+detail::WallpaperWindow FindLiveWallpaperChild(HWND host, DWORD explorer_pid, const RectRemainder& rem, int depth = 0) noexcept {
     unsigned guard = 0;
     for (HWND c = GetWindow(host, GW_CHILD); c && ++guard < 64; c = GetWindow(c, GW_HWNDNEXT)) {
         if (!IsWindowVisible(c) || IsIconic(c)) continue;
         wchar_t cls[64]{}; DWORD cloak = 0, cpid = 0; RECT cr{};
-        if (!GetClassNameW(c, cls, static_cast<int>(std::size(cls))) || !wcscmp(cls, L"SHELLDLL_DefView")) continue;
-        if (!wcscmp(cls, L"WorkerW")) { if (depth < 1 && HasLiveWallpaperChild(c, explorer_pid, rem, depth + 1)) return true; continue; }
+        if (!GetClassNameW(c, cls, static_cast<int>(std::size(cls))) || !wcscmp(cls, L"SHELLDLL_DefView") ||
+            !wcscmp(cls, L"PulseDesktopSurfaceWindow") || !wcscmp(cls, L"PulseDesktopSecondaryVideoLayer")) continue;
         if (SUCCEEDED(DwmGetWindowAttribute(c, DWMWA_CLOAKED, &cloak, sizeof(cloak))) && cloak) continue;
+        if (!wcscmp(cls, L"WorkerW")) {
+            if (depth == 0) {
+                const auto child = FindLiveWallpaperChild(c, explorer_pid, rem, depth + 1);
+                if (child.hwnd) return child;
+            }
+            continue;
+        }
         GetWindowThreadProcessId(c, &cpid);
-        if (cpid && cpid != explorer_pid && GetWindowRect(c, &cr) && RectW(cr) >= 64 && RectH(cr) >= 64 && rem.Intersects(cr)) return true;
+        if (!cpid || cpid == explorer_pid || cpid == GetCurrentProcessId() ||
+            !GetWindowRect(c, &cr) || !rem.Intersects(cr)) continue;
+        // A small desktop widget must not start a desktop-sized capture. Compare against
+        // one display, not the virtual desktop, for per-monitor video renderers.
+        MONITORINFO mi{sizeof(mi)};
+        RECT area{};
+        if (!GetMonitorInfoW(MonitorFromRect(&cr, MONITOR_DEFAULTTONULL), &mi) ||
+            !IntersectRect(&area, &cr, &mi.rcMonitor) ||
+            int64_t(RectW(area)) * RectH(area) * 2 < int64_t(RectW(mi.rcMonitor)) * RectH(mi.rcMonitor)) continue;
+        DWORD affinity = WDA_NONE;
+        if (!GetWindowDisplayAffinity(c, &affinity) || affinity == WDA_NONE) return {c, cpid, cr};
     }
-    return false;
+    return {};
 }
 
 bool CollectUnderlayTargets(HWND owner, bool allow_wgc, const RECT* override_owner_screen, RECT& owner_screen,
@@ -270,7 +297,7 @@ bool CollectUnderlayTargets(HWND owner, bool allow_wgc, const RECT* override_own
             if (!allow_wgc) break;
             continue;
         }
-        if (win == shell || win == desk || !IsWindowVisible(win) || IsIconic(win)) continue;
+        if ((!below && win == shell) || win == desk || !IsWindowVisible(win) || IsIconic(win)) continue;
         RECT rough{}, hit{}, frame{};
         if (!GetWindowRect(win, &rough) || !IntersectRect(&hit, &rough, &owner_screen)) continue;
 
@@ -302,8 +329,20 @@ bool CollectUnderlayTargets(HWND owner, bool allow_wgc, const RECT* override_own
         GetWindowThreadProcessId(win, &pid);
 
         if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW")) {
-            if (HasLiveWallpaperChild(win, pid, below_rem)) { uncapturable = true; break; }
-            continue;
+            // The renderer is a child, but WGC needs its top-level host. On newer
+            // desktops the host can be GetShellWindow() itself (Progman -> WorkerW).
+            DWORD shell_pid = 0, affinity = WDA_NONE;
+            if (self_policy != UnderlaySelfPolicy::Block || !shell ||
+                !GetWindowThreadProcessId(shell, &shell_pid) || !pid || pid != shell_pid ||
+                pid == self_pid || HasTestUnderlayOverride() ||
+                (GetWindowDisplayAffinity(win, &affinity) && affinity != WDA_NONE)) continue;
+            const auto child = FindLiveWallpaperChild(win, pid, below_rem);
+            if (!child.hwnd) continue;
+            const bool covers_all = RectContains(frame, owner_screen) && RectContains(child.bounds, owner_screen);
+            out.Push({win, pid, frame, covers_all, false, child});
+            // Keep the Pulse Desktop shared texture eligible when its surface is present.
+            all_opaque = covers_all && !IsDesktopSurfaceVisible();
+            break;
         }
         if (!wcscmp(cls, L"ApplicationFrameInputSinkWindow") ||
             !wcscmp(cls, L"PulseDesktopSurfaceWindow") || !wcscmp(cls, L"PulseDesktopSecondaryVideoLayer")) continue;
@@ -639,15 +678,17 @@ struct CaptureSlot {
     UnderlayTarget target{};
     bool wgc_attempted{}, wgc_failed{}, has_frame{}, fast_exact_size{};
     std::unique_ptr<WgcSession> wgc;
+    std::shared_ptr<detail::WallpaperCapture> wallpaper;
     uint64_t consumed_gen = 0; int64_t copy_us = 0; ULONGLONG last_retrigger_ms = 0, retry_wgc_at = 0;
     ComPtr<ID3D11Texture2D> gpu_tex; ComPtr<ID2D1Bitmap1> bitmap;
     UINT tex_w = 0, tex_h = 0, bmp_w = 0, bmp_h = 0; RECT crop_screen{};
 
     ~CaptureSlot() { CloseWgc(); }
-    bool Active() const noexcept { return wgc != nullptr; }
+    bool Active() const noexcept { return wgc || wallpaper; }
     bool Drawable() const noexcept { return Active() && has_frame && bitmap && bmp_w && bmp_h; }
 
     void CloseWgc() noexcept {
+        if (wallpaper) { wallpaper->Cancel(); wallpaper.reset(); has_frame = false; }
         if (!wgc) return;
         if (wgc->signal) wgc->signal->alive.store(false, std::memory_order_release);
         if (auto* raw = wgc.release(); !TrySubmitThreadpoolCallback(WgcCleanupCallback, raw, nullptr)) std::unique_ptr<WgcSession>(raw)->Close();
@@ -678,7 +719,14 @@ struct CaptureSlot {
         try {
             if (!gpu || !winrt_dev || !wc::GraphicsCaptureSession::IsSupported()) { FailWgc(); return false; }
             auto factory = winrt::get_activation_factory<wc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-            winrt::check_hresult(factory->CreateForWindow(target.hwnd, winrt::guid_of<wc::GraphicsCaptureItem>(), winrt::put_abi(sess->item)));
+            const HRESULT item_hr = factory->CreateForWindow(target.hwnd, winrt::guid_of<wc::GraphicsCaptureItem>(), winrt::put_abi(sess->item));
+            if (item_hr == E_INVALIDARG && target.wallpaper.hwnd && wake && (wake->HasEvent() || msg) &&
+                !GetSystemMetrics(SM_REMOTESESSION)) {
+                wallpaper = detail::WallpaperCapture::Start(target.hwnd, target.wallpaper, owner_screen, fps,
+                    [wake, owner, msg]() noexcept { wake->Signal(owner, msg); });
+                if (wallpaper) { wgc_failed = false; return true; }
+            }
+            winrt::check_hresult(item_hr);
             const auto sz = sess->item.Size();
             if (sz.Width <= 0 || sz.Height <= 0) { FailWgc(); return false; }
 
@@ -743,6 +791,17 @@ struct CaptureSlot {
 
     bool PumpWgcFrame(ID3D11Device* gpu, ID3D11DeviceContext* d3d_ctx, const dx::Direct3D11::IDirect3DDevice& winrt_dev,
                       ID2D1DeviceContext* dc, unsigned fps, const RECT& owner_screen, bool single_fast) noexcept {
+        if (wallpaper) {
+            return wallpaper->Consume(owner_screen, fps, [&](const detail::WallpaperCapture::Frame& frame) noexcept {
+                const UINT w = frame.Width(), h = frame.Height();
+                if ((!gpu_tex || !bitmap || tex_w != w || tex_h != h) && !AllocateGpuSurface(gpu, dc, w, h)) return false;
+                d3d_ctx->UpdateSubresource(gpu_tex.Get(), 0, nullptr, frame.pixels.get(), w * 4, 0);
+                bmp_w = w; bmp_h = h; crop_screen = frame.rect;
+                fast_exact_size = single_fast && RectContains(crop_screen, owner_screen);
+                has_frame = true;
+                return true;
+            });
+        }
         if (!wgc || !gpu || !d3d_ctx || !dc) return false;
         auto& sig = *wgc->signal;
         if (sig.closed.load(std::memory_order_acquire)) { FailWgc(); return false; }
@@ -782,7 +841,7 @@ struct CaptureSlot {
             UINT sx = 0, sy = 0, cw = std::min(fw, kMaxCompositeEdge), ch = std::min(fh, kMaxCompositeEdge);
             RECT next_crop = target.frame; bool next_fast = false;
             if (exact) {
-                RECT des = InflateClamped(owner_screen, kCropMarginPx, wgc_rect);
+                RECT des = InflateClamped(owner_screen, target.wallpaper.hwnd ? kVideoCropMarginPx : kCropMarginPx, wgc_rect);
                 if (single_fast && gpu_tex && bitmap && tex_w <= fw && tex_h <= fh &&
                     tex_w <= kMaxCompositeEdge && tex_h <= kMaxCompositeEdge) {
                     if (fast_exact_size && RectContains(crop_screen, owner_screen) && RectContains(wgc_rect, crop_screen) &&
@@ -1236,14 +1295,15 @@ struct WindowUnderlaySource::Impl {
 
     void SyncSlots(const TargetList& targets, const RECT& owner_screen, bool moved, HWND owner, UINT msg, unsigned fps) noexcept {
         std::array<std::unique_ptr<CaptureSlot>, kMaxUnderlayWindows> next{}; size_t n = 0;
-        for (size_t ti = 0; ti < targets.count; ++ti) {
+        const bool skip_host = targets.HasWallpaperHost() && shared_video.Drawable();
+        for (size_t ti = skip_host ? 1u : 0u; ti < targets.count; ++ti) {
             const auto& t = targets.items[ti]; std::unique_ptr<CaptureSlot> slot;
             for (auto& old : ActiveSlots()) if (old && old->target.SameId(t)) { slot = std::move(old); break; }
             if (!slot) { slot = std::make_unique<CaptureSlot>(); slot->target = t; }
             else {
                 const bool t_moved = !EqualRect(&slot->target.frame, &t.frame);
                 slot->target = t;
-                if (slot->Active()) {
+                if (slot->wgc) {
                     if (slot->wgc->signal->gate.fps.load(std::memory_order_relaxed) != fps) slot->SetRate(fps);
                     if (moved || t_moved) slot->wgc->signal->UpdateWatchGeometry(t.frame, owner_screen, true);
                 }
@@ -1386,7 +1446,7 @@ bool WindowUnderlaySource::HasPendingFirstFrame() const noexcept {
     const auto& p = *impl_;
     for (size_t i = 0; i < p.slot_count; ++i) {
         const auto* s = p.slots[i].get();
-        if (s && !s->Drawable() && (s->Active() || !s->wgc_attempted)) return true;
+        if (s && !s->Drawable() && (s->wgc || !s->wgc_attempted || (s->wallpaper && s->wallpaper->Pending()))) return true;
     }
     if (!p.all_opaque_covered && !p.shared_video.Drawable() && p.wallpaper_job) {
         return true;
@@ -1425,7 +1485,9 @@ bool WindowUnderlaySource::PollChanged(HWND owner, const RECT* override_window_r
     }
     for (const auto& s : p.ActiveSlots()) {
         if (!s) continue;
-        if (s->Active()) {
+        if (s->wallpaper) {
+            if (s->wallpaper->Changed()) return true;
+        } else if (s->wgc) {
             const auto& sig = *s->wgc->signal;
             if (sig.closed.load(std::memory_order_acquire) || sig.gate.deferred_frame.load(std::memory_order_acquire) ||
                 sig.gate.generation.load(std::memory_order_acquire) != s->consumed_gen) return true;
@@ -1488,17 +1550,11 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
             layout_changed = moved || all_opaque != p.all_opaque_covered || uncapt != p.uncapturable || !targets.SameBoundsAs(p.last_targets);
             p.last_scan_tick = now; p.last_monitor = cur_mon; p.targets_dirty = false;
             p.all_opaque_covered = all_opaque; p.uncapturable = uncapt; p.last_targets = targets;
-            if (!uncapt) p.SyncSlots(p.last_targets, owner_screen, moved, owner, message, fps); else p.ClearSlots();
-        } else if (!p.uncapturable) {
-            for (auto& s : p.ActiveSlots()) {
-                if (!s || !s->Active()) continue;
-                if (fps_changed) s->SetRate(fps);
-                if (moved) s->wgc->signal->UpdateWatchGeometry(s->target.frame, owner_screen, false);
-            }
-            p.StartPendingWgc(owner_screen, owner, message, fps);
+            if (uncapt) p.ClearSlots();
         }
 
         if (p.uncapturable) { p.ReleaseSharedVideo(); p.ReleaseWallpaper(); p.DropComposite(); p.last_owner_screen = owner_screen; p.valid = true; p.active_output_bmp = nullptr; return nullptr; }
+        const bool had_shared_video = p.shared_video.Drawable();
         bool video_updated = false;
         if (p.all_opaque_covered) { p.ReleaseSharedVideo(); p.ReleaseWallpaper(); }
         else {
@@ -1512,13 +1568,26 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
             else p.RefreshWallpaper(owner, owner_screen, message, !p.valid || (!p.wallpaper_bmp && !p.wallpaper_job && !p.wallpaper_failed && !p.wallpaper_key.path.empty()));
         }
 
-        const bool single_fast = (p.all_opaque_covered && p.slot_count == 1u && p.slots[0] && p.slots[0]->target.opaque_full && p.slots[0]->Active());
+        // A ready shared video replaces the wallpaper host, never the windows above it.
+        const bool base_changed = p.last_targets.HasWallpaperHost() && had_shared_video != p.shared_video.Drawable();
+        if (need_scan || base_changed) {
+            p.SyncSlots(p.last_targets, owner_screen, moved, owner, message, fps);
+            layout_changed |= base_changed;
+        } else {
+            for (auto& s : p.ActiveSlots()) {
+                if (!s || !s->wgc) continue;
+                if (fps_changed) s->SetRate(fps);
+                if (moved) s->wgc->signal->UpdateWatchGeometry(s->target.frame, owner_screen, false);
+            }
+            p.StartPendingWgc(owner_screen, owner, message, fps);
+        }
+        const bool single_fast = (p.slot_count == 1u && p.slots[0] && p.slots[0]->target.opaque_full && p.slots[0]->Active());
         bool updated = std::exchange(p.wallpaper_dirty, false) || video_updated;
         unsigned ready_mask = 0, slot_index = 0;
         for (auto& s : p.ActiveSlots()) {
             if (s && s->Active()) {
                 if (s->PumpWgcFrame(gpu, p.d3d_ctx.Get(), p.winrt_d3d, p.comp_dc.Get(), fps, owner_screen, single_fast)) updated = true;
-                else if (moved && s->has_frame && !RectContains(s->crop_screen, owner_screen) && p.EnsureWinRtDevice()) s->RetriggerStatic(p.winrt_d3d, owner_screen);
+                else if (s->wgc && moved && s->has_frame && !RectContains(s->crop_screen, owner_screen) && p.EnsureWinRtDevice()) s->RetriggerStatic(p.winrt_d3d, owner_screen);
             }
             if (s && s->Drawable()) ready_mask |= 1u << slot_index;
             ++slot_index;
