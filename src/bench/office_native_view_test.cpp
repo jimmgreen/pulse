@@ -99,6 +99,23 @@ struct ThumbnailCacheTestAccess {
         }
         return false;
     }
+    static bool WordFormulas(const MarkdownView& view) {
+        unsigned display = 0, embedded = 0;
+        for (const auto& block : view.blocks_) {
+            for (const auto& run : block.runs) {
+                if (!(run.flags & (128u | 256u))) continue;
+                WrlPtr<IDWriteInlineObject> object;
+                DWRITE_INLINE_OBJECT_METRICS metrics{};
+                if (!block.layout || FAILED(block.layout->GetInlineObject(run.start, &object)) || !object ||
+                    FAILED(object->GetMetrics(&metrics)) || metrics.height < 20 || metrics.width < 10 ||
+                    metrics.height > block.h + 1 || metrics.width > block.w + 1) return false;
+                if (run.flags & 256u) ++display;
+                else ++embedded;
+            }
+        }
+        return display == 2 && embedded == 1 && view.PlainText().find(L"(a)/(b)+√(c)") != std::wstring::npos &&
+               view.PlainText().find(L"\\frac") == std::wstring::npos;
+    }
     static bool MergedRows(const MarkdownView& view) {
         if (view.tables_.empty()) return false;
         const auto& t = view.tables_.front();
@@ -212,11 +229,15 @@ int wmain(int argc, wchar_t** argv) {
     const bool word_table = argc == 5 && std::wstring_view(argv[2]) == L"--word-table";
     const bool word_grid = argc == 5 && std::wstring_view(argv[2]) == L"--word-grid";
     const bool word_merge = argc == 5 && std::wstring_view(argv[2]) == L"--word-merge";
-    const bool formatted = word_grid || word_table || word_merge || (argc == 5 && std::wstring_view(argv[2]) == L"--format");
-    const bool slides = argc == 4 && std::wstring_view(argv[2]) == L"--slide-view";
+    const bool formulas = argc == 5 && std::wstring_view(argv[2]) == L"--word-formulas";
+    const bool formatted = formulas || word_grid || word_table || word_merge ||
+                           (argc == 5 && std::wstring_view(argv[2]) == L"--format");
+    const bool tail_slide = argc == 4 && std::wstring_view(argv[2]) == L"--slide-tail";
+    const bool slides = tail_slide || (argc == 4 && std::wstring_view(argv[2]) == L"--slide-view");
     const bool letterhead = argc == 4 && std::wstring_view(argv[2]) == L"--letterhead";
     const bool many = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-many";
-    const bool charts = many || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-charts");
+    const bool deferred = argc == 4 && std::wstring_view(argv[2]) == L"--sheet-range";
+    const bool charts = deferred || many || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-charts");
     const bool sheet = charts || (argc == 4 && std::wstring_view(argv[2]) == L"--sheet-pictures");
     const bool header = argc == 6 && std::wstring_view(argv[2]) == L"--header-stream";
     const bool sections = argc == 5 && std::wstring_view(argv[2]) == L"--section-stream";
@@ -312,11 +333,48 @@ int wmain(int argc, wchar_t** argv) {
                 }
                 return false;
             };
+            pulse_test::Result top_group;
+            const auto request_group = [&](pulse_test::Result& result, bool bottom) {
+                images.BeginFrame();
+                dc->BeginDraw();
+                dc->Clear(ui::HexColor(0xffffff));
+                table.Draw(dc, comp.DwriteFactory(), D2D1::RectF(0, 0, 1100, 800),
+                    ui::MakeTheme(bottom, ui::HexColor(0x0078d4)), bottom, bottom ? 1.5f : 1.f,
+                    ui::HexColor(0xffffff), {});
+                uint32_t sheet_index = 0, chunk = 0;
+                if (FAILED(dc->EndDraw()) || !table.NeedsStreamChunk(sheet_index, chunk) ||
+                    sheet_index || chunk != (bottom ? 0xf014u : 0xf000u)) return false;
+                const auto before = table.PlainText();
+                if (bottom && table.AppendChunkPayload(top_group.text)) return false;
+                if (!host.Request(std::filesystem::absolute(argv[3]).wstring(), result, MAXDWORD, 1024,
+                    ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagRichText |
+                    ipc::kPreviewRequestFlagStreamChunk, ipc::PackStreamSheetChunk(sheet_index, chunk)) ||
+                    result.response.status) return false;
+                auto wrong_anchor = result.text;
+                const auto col = wrong_anchor.rfind(L"G\tpic\t3\t");
+                if (col == std::wstring::npos) return false;
+                wrong_anchor[col + 6] = L'4';
+                return !table.AppendChunkPayload(wrong_anchor) &&
+                       !table.AppendChunkPayload(L"PULSETBLCHUNK\t1\nH\t0\t1\t3\t1\t0\nR\tstale\n") &&
+                       table.AppendChunkPayload(result.text) && !table.AppendChunkPayload(result.text) &&
+                       before == table.PlainText();
+            };
+            if (deferred)
+                check(ready && request_group(top_group, false), "first visible chart group preserves plain text");
             for (const bool dark : {false, true}) {
                 check(draw_sheet(dark, charts ? 2 : 1, dark ? L"sheet-dark.png" : L"sheet.png"),
                       "worksheet image loaded via the Quick Look thumbnail queue and drawn to the device");
             }
-            if (many) {
+            if (deferred) {
+                pulse_test::Result bottom;
+                const bool loaded = table.Scroll(-10000.f, false) && request_group(bottom, true);
+                const auto pos = bottom.text.find(L"G\tpic\t3\t2171\t");
+                const auto end = bottom.text.find(L'\n', pos);
+                const auto slash = bottom.text.rfind(L'\\', end);
+                check(loaded && pos != std::wstring::npos && end != std::wstring::npos && slash > pos && slash < end &&
+                      draw_sheet(true, 1, L"sheet-bottom.png", bottom.text.substr(slash + 1, end - slash - 1)),
+                      "direct jump to chart 168 rejects stale top group and loads the final high-DPI bitmap");
+            } else if (many) {
                 size_t count = 0;
                 std::wstring_view leaf;
                 const std::wstring_view payload = first.text;
@@ -379,6 +437,20 @@ int wmain(int argc, wchar_t** argv) {
                 ipc::kPreviewRequestFlagRichText) && !first.response.status && view.SetPayload(first.text, path);
             const double payload_ms = elapsed();
             check(ready && view.DocFormat() == L"pptx", "presentation opens with first canvas");
+            const int page = tail_slide ? 619 : 0;
+            if (tail_slide) {
+                pulse_test::Result base;
+                int requested = -1;
+                const auto original = view.PlainText();
+                check(view.SectionCount() == 620 && view.ShowSection(page) &&
+                      view.NeedsSectionCanvas(requested) && requested == page &&
+                      host.Request(path, base, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
+                          ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk,
+                          preview::SlideCanvasToken(page, preview::kSlideBaseEdge)) &&
+                      !base.response.status && view.ApplySectionCanvas(page, base.text) &&
+                      view.ShowSection(0) && view.ShowSection(page) && view.CurrentSectionHasContent() &&
+                      original == view.PlainText(), "slide 620 materializes in place and survives a round trip");
+            }
             WrlPtr<ID2D1Bitmap1> wide;
             if (FAILED(dc->CreateBitmap(D2D1::SizeU(2880, 1620), nullptr, 0, props, &wide))) return 2;
             dc->SetTarget(wide.Get());
@@ -399,7 +471,7 @@ int wmain(int argc, wchar_t** argv) {
                     printf("request edge=%u\n", edge);
                     if (edge != 4096 || !host.Request(path, hd, MAXDWORD, 1024, ipc::PreviewRequestKind::Content,
                         ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk,
-                        preview::SlideCanvasToken(0, edge)) || hd.response.status) break;
+                        preview::SlideCanvasToken(page, edge)) || hd.response.status) break;
                     pulse_test::Result decoded;
                     const double decode_start = elapsed();
                     const bool got = host.Request(hd.text, decoded, MAXDWORD, edge, ipc::PreviewRequestKind::Content,
@@ -441,6 +513,9 @@ int wmain(int argc, wchar_t** argv) {
                                                   (scale > 1 ? L"-150.png" : L"-100.png");
                     check(SUCCEEDED(dc->EndDraw()) && SavePng(dc, bitmap.Get(), root / filename),
                           "formatted DOCX draws in light/dark and narrow high-DPI layouts");
+                    if (formulas)
+                        check(ui::ThumbnailCacheTestAccess::WordFormulas(view),
+                              "Word inline and display fractions use 2D DirectWrite objects with searchable text");
                     if (word_table)
                         check(ui::ThumbnailCacheTestAccess::TableWrapping(view, scale > 1.f),
                               "natural-width headers stay aligned, compressed cells wrap within their bounds");

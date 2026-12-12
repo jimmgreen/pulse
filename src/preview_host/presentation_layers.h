@@ -244,5 +244,8 @@ void PrepareSlide(PptxSession& session, Slide& slide, SlideResources& resources)
     if (master && layout->content.show_master && slide.show_master) add(master->content, master->rels);
     if (layout) add(layout->content, layout->rels);
     add(slide, rels);
+    // A genuinely empty slide still has a visible page. Do this after resolving
+    // layout and master artwork, never on a failed picture or chart decode.
+    if (resources.layers.empty() && !resources.background && !slide.has_text) resources.painted = true;
     if (!IsCurrentRequestCancelled()) resources.Prepare(session.path);
 }

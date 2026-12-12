@@ -34,7 +34,7 @@
 
 namespace pulse::preview {
 namespace {
-constexpr size_t kMaxSlides = 512;
+constexpr size_t kMaxLegacySlides = 512;
 constexpr size_t kPartLimit = 16u << 20;
 constexpr size_t kMediaLimit = 32u << 20;
 constexpr size_t kTotalLimit = 128u << 20;
@@ -196,8 +196,15 @@ struct SlideLayer {
     size_t index;
 };
 
-struct Slide {
+struct SlidePage {
     std::vector<std::wstring> text;
+    std::vector<std::wstring> diagram_text;
+    std::wstring part_w, rendered_image;
+    UINT rendered_edge = 0;
+    bool rendered_partial = false;
+};
+
+struct Slide : SlidePage {
     // Legacy placeholder text points into the current slide's text-header list.
     std::vector<std::pair<size_t, uint32_t>> outline_refs;
     bool has_bg = false;
@@ -208,21 +215,9 @@ struct Slide {
     std::vector<SlidePicture> pictures;
     std::vector<SlideTable> tables;
     std::vector<SlideChart> charts, diagrams;
-    std::vector<std::wstring> diagram_text;
     bool show_master = true;
-    bool inherited_canvas = false;
     std::vector<SlideLayer> layers;
-    std::wstring part_w;
     bool has_text = false;
-    bool HasNonPictureContent() const noexcept {
-        return has_text || has_bg || !shapes.empty() || !tables.empty();
-    }
-    bool CanRenderCanvas() const noexcept {
-        return HasNonPictureContent() || !background.rel_id.empty() || !pictures.empty() || !charts.empty() || !diagrams.empty() || inherited_canvas;
-    }
-    std::wstring rendered_image;
-    UINT rendered_edge = 0;
-    bool rendered_partial = false;
 };
 
 struct Rel {
@@ -251,7 +246,10 @@ struct PptxSession {
     PreviewFileStamp stamp{};
     double slide_w_pt = 720.0;
     double slide_h_pt = 540.0;
-    std::vector<Slide> slides;
+    std::vector<SlidePage> slides;
+    Slide drawing;
+    uint32_t drawing_bytes = 0;
+    bool drawing_partial = false, indexed = false;
     PreviewImageCache image_cache;
     std::map<std::wstring, DesignPart> designs;
     std::map<std::wstring, SlidePalette> themes;
@@ -1471,192 +1469,8 @@ bool ReadSlideTree(const std::vector<uint8_t>& slide_bytes, Slide& slide, std::w
 }
 
 #include "presentation_layers.h"
+#include "presentation_deck.h"
 
-bool RenderSinglePptxSlide(PptxSession& session, Slide& slide, UINT edge, bool* missing_content_out = nullptr) {
-    if (IsCurrentRequestCancelled()) return false;
-    if (!slide.rendered_image.empty() && slide.rendered_edge >= edge) {
-        WIN32_FILE_ATTRIBUTE_DATA data{};
-        if (GetFileAttributesExW(slide.rendered_image.c_str(), GetFileExInfoStandard, &data) &&
-            !(data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
-            data.nFileSizeLow >= 8) {
-            FILETIME now{};
-            GetSystemTimeAsFileTime(&now);
-            const auto ticks = [](FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
-            if (ticks(now) > ticks(data.ftLastWriteTime) + 5ull * 60 * 10000000) {
-                HANDLE file = CreateFileW(slide.rendered_image.c_str(), FILE_WRITE_ATTRIBUTES,
-                                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                          OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-                if (file != INVALID_HANDLE_VALUE) {
-                    SetFileTime(file, nullptr, nullptr, &now);
-                    CloseHandle(file);
-                }
-            }
-            if (missing_content_out) *missing_content_out = slide.rendered_partial;
-            return true;
-        }
-    }
-    bool missing_content = false;
-    std::vector<unsigned char> png;
-    SlideResources resources;
-    PrepareSlide(session, slide, resources);
-    if (IsCurrentRequestCancelled()) return false;
-    const bool rendered = RenderSlideToPng(session.path, session.slide_w_pt, session.slide_h_pt,
-                                            edge, resources, png, missing_content);
-    if (missing_content_out) *missing_content_out = missing_content;
-    if (!rendered || IsCurrentRequestCancelled() || ReadPreviewFileStamp(session.path) != session.stamp) return false;
-    auto file = session.image_cache.Store(png, L".png", true);
-    if (file.empty()) return false;
-    slide.rendered_image = std::move(file);
-    slide.rendered_edge = edge;
-    slide.rendered_partial = missing_content;
-    return true;
-}
-
-bool LoadPptxSession(const std::wstring& path, PptxSession& session, size_t& total,
-                     uint32_t& read, bool& cut) {
-    session = PptxSession{};
-    session.path = path;
-    session.stamp = ReadPreviewFileStamp(path);
-    std::vector<uint8_t> bytes;
-    auto part = [&](const std::wstring& name) {
-        if (!ReadZipEntry(path, ToUtf8(name), kPartLimit, bytes, nullptr)) return false;
-        if (bytes.size() > kTotalLimit - read) return false;
-        read += static_cast<uint32_t>(bytes.size());
-        return true;
-    };
-    std::map<std::wstring, Rel> roots;
-    if (!part(L"_rels/.rels") || !Rels(bytes, roots)) return false;
-    std::wstring main;
-    for (const auto& [id, r] : roots)
-        if (r.type.ends_with(L"/officeDocument")) main = ResolvePartName(L"", r.target);
-    if (main.empty() || !part(main)) return false;
-    std::vector<std::wstring> ids;
-    bool presentation = false;
-    double slide_w_pt = 720.0, slide_h_pt = 540.0;
-    if (!Xml(bytes,
-             [&](IXmlReader* r, XmlNodeType t, std::wstring_view n) {
-                 if (t != XmlNodeType_Element) return;
-                 if (n == L"presentation") presentation = true;
-                 if (n == L"sldSz") {
-                     const double cx = ToDouble(Attr(r, L"cx"));
-                     const double cy = ToDouble(Attr(r, L"cy"));
-                     if (cx > 12700.0 && cy > 12700.0) {
-                         slide_w_pt = cx / 12700.0;
-                         slide_h_pt = cy / 12700.0;
-                     }
-                 }
-                 if (n == L"sldId") {
-                     ++total;
-                     if (ids.size() < kMaxSlides) {
-                         ids.push_back(RelIdAttr(r));
-                     } else
-                         cut = true;
-                 }
-             }) ||
-        !presentation || ids.empty())
-        return false;
-    session.slide_w_pt = slide_w_pt;
-    session.slide_h_pt = slide_h_pt;
-    auto slash = main.find_last_of(L'/');
-    std::wstring dir = slash == std::wstring::npos ? L"" : main.substr(0, slash + 1);
-    std::wstring filename = main.substr(slash == std::wstring::npos ? 0 : slash + 1);
-    std::map<std::wstring, Rel> rels;
-    if (!part(dir + L"_rels/" + filename + L".rels") || !Rels(bytes, rels)) return false;
-    std::vector<std::wstring> part_w;
-    std::vector<std::string> parts;
-    part_w.reserve(ids.size());
-    parts.reserve(ids.size());
-    for (const auto& id : ids) {
-        auto found = rels.find(id);
-        if (found == rels.end() || !found->second.type.ends_with(L"/slide")) return false;
-        std::wstring resolved = ResolvePartName(dir, found->second.target);
-        parts.push_back(ToUtf8(resolved));
-        part_w.push_back(std::move(resolved));
-    }
-    session.slides.resize(ids.size());
-    const double slide_w_emu = slide_w_pt * 12700.0;
-    const double slide_h_emu = slide_h_pt * 12700.0;
-    size_t style_bytes = 0;
-    bool ok = VisitZipEntries(path, parts, kPartLimit, [&](size_t index, const auto& slide_bytes) {
-        if (slide_bytes.size() > kTotalLimit - read) return false;
-        read += static_cast<uint32_t>(slide_bytes.size());
-        Slide slide;
-        slide.part_w = part_w[index];
-        if (!ReadSlideTree(slide_bytes, slide, L"sld", slide_w_emu, slide_h_emu, style_bytes, cut))
-            return false;
-        session.slides[index] = std::move(slide);
-        return true;
-    });
-    // Optional relationships for otherwise empty slides can be read in one
-    // archive traversal. Missing relations must not prevent opening the deck.
-    std::vector<std::string> optional;
-    std::vector<size_t> blanks;
-    for (size_t i = 0; ok && i < session.slides.size(); ++i) {
-        const auto& page = session.slides[i];
-        if (page.part_w.empty()) { ok = false; break; }
-        if (!page.CanRenderCanvas()) {
-            optional.push_back(ToUtf8(RelsName(page.part_w)));
-            blanks.push_back(i);
-        }
-    }
-    if (ok && !optional.empty()) {
-        VisitZipEntries(path, optional, 1 << 20, [&](size_t i, const auto& xml) {
-            auto& page = session.slides[blanks[i]];
-            SlideRels links;
-            page.inherited_canvas = Rels(xml, links) && !LinkedPart(links, page.part_w, L"/slideLayout").empty();
-            return !IsCurrentRequestCancelled();
-        });
-    }
-    if (!ok || IsCurrentRequestCancelled() || !session.stamp.valid || ReadPreviewFileStamp(path) != session.stamp) {
-        session = PptxSession{};
-        return false;
-    }
-    session.total = total;
-    session.read = read;
-    session.cut = cut;
-    return true;
-}
-
-// Keep a few recent lightweight presentations when the user moves back and
-// forth. Sessions own layout data and validated image paths, never source handles.
-bool SelectPresentation(const std::wstring& path, const PreviewFileStamp& stamp) {
-    auto& active = g_pptx_session;
-    if (!stamp.valid || IsCurrentRequestCancelled()) return false;
-    if (active.path == path && active.stamp == stamp && !active.slides.empty()) return true;
-    static std::deque<PptxSession> recent;
-    PptxSession found;
-    for (auto it = recent.begin(); it != recent.end(); ++it) {
-        if (it->path != path) continue;
-        if (it->stamp == stamp) found = std::move(*it);
-        recent.erase(it);
-        break;
-    }
-    if (active.path != path && active.stamp.valid && !active.slides.empty() && active.slides.size() <= 256 &&
-        active.read <= (8u << 20) && active.layout_bytes <= (4u << 20)) {
-        if (recent.size() >= 3) recent.pop_back();
-        recent.push_front(std::move(active));
-    }
-    active = std::move(found);
-    if (!active.slides.empty()) return true;
-    size_t total = 0;
-    uint32_t read = 0;
-    bool cut = false;
-    return LoadPptxSession(path, active, total, read, cut);
-}
-
-bool Pptx(const std::wstring& path, size_t& total, uint32_t& read, bool& cut) {
-    if (!SelectPresentation(path, ReadPreviewFileStamp(path))) return false;
-    total = g_pptx_session.total;
-    read = g_pptx_session.read;
-    cut = g_pptx_session.cut;
-    // Only rasterize the first page. Other pages are drawn by MakePresentationSlideCanvas.
-    if (!g_pptx_session.slides.empty() && g_pptx_session.slides[0].CanRenderCanvas()) {
-        bool missing_content = false;
-        RenderSinglePptxSlide(g_pptx_session, g_pptx_session.slides[0], kSlideBaseEdge, &missing_content);
-        if (missing_content) cut = true;
-    }
-    return !IsCurrentRequestCancelled();
-}
 struct Rec {
     uint16_t type = 0, instance = 0;
     bool container = false;
@@ -1791,7 +1605,7 @@ bool Ppt(const std::wstring& path, std::vector<Slide>& slides, size_t& total, ui
                 if (!finish_slide()) return false;
                 ++total;
                 active = nullptr;
-                if (slides.size() >= kMaxSlides) {
+                if (slides.size() >= kMaxLegacySlides) {
                     cut = true;
                     continue;
                 }
@@ -1834,34 +1648,8 @@ bool MakePresentationDocument(const std::wstring& path, std::wstring& payload, u
     if (!(zip ? Pptx(path, total, bytes_read, truncated)
               : Ppt(path, legacy_slides, total, bytes_read, truncated)))
         return false;
-    const auto& slides = zip ? g_pptx_session.slides : legacy_slides;
-    DocPayload out(ipc::kPreviewMaxTableChars - 256);
-    out.Record(std::wstring(L"M\t") + (zip ? L"pptx" : L"ppt") + L"\t" + std::to_wstring(total));
-    size_t loaded = 0;
-    for (size_t i = 0; i < slides.size() && !out.full(); ++i) {
-        const std::wstring title = std::to_wstring(i + 1);
-        out.Record(L"P\t" + title);
-        out.Record(L"C\t1\t" + std::to_wstring(i) + L"\t0\t" + title);
-        if ((!zip || i == 0) && !slides[i].rendered_image.empty()) {
-            out.Image(slides[i].rendered_image, L"Slide " + title);
-        } else if (zip && slides[i].CanRenderCanvas()) {
-            // Advertise on-demand visual canvas availability for deferred slides.
-            out.Record(L"D\t" + std::to_wstring(i));
-        }
-        for (const auto* lines : {&slides[i].text, &slides[i].diagram_text}) {
-            for (const auto& text : *lines) {
-                if (out.full()) break;
-                out.Begin(L'p');
-                out.Text(text);
-                out.End();
-            }
-        }
-        if (!out.full()) ++loaded;
-    }
-    truncated = truncated || out.full() || loaded < total;
-    payload = std::move(out.str());
-    payload += L"V\tchapters\t" + std::to_wstring(loaded) + L"\t" + std::to_wstring(total) + L"\n";
-    return !slides.empty();
+    return zip ? WritePresentation(g_pptx_session.slides, true, total, payload, truncated)
+               : WritePresentation(legacy_slides, false, total, payload, truncated);
 }
 
 bool MakePresentationSlideCanvas(const std::wstring& path, uint32_t token,
@@ -1875,7 +1663,6 @@ bool MakePresentationSlideCanvas(const std::wstring& path, uint32_t token,
     if (!SelectPresentation(path, stamp)) return false;
     if (slide_index >= g_pptx_session.slides.size()) return false;
     auto& slide = g_pptx_session.slides[slide_index];
-    if (!slide.CanRenderCanvas()) return false;
     if (!RenderSinglePptxSlide(g_pptx_session, slide, tier ? tier : kSlideBaseEdge)) {
         return false;
     }

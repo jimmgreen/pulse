@@ -2,6 +2,7 @@
 #include "table_view.h"
 #include "typography.h"
 #include "../common/localization.h"
+#include "../common/worksheet_drawings.h"
 #include "../ipc/preview_protocol.h"
 #include <algorithm>
 #include <cmath>
@@ -220,11 +221,18 @@ void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
         const size_t start = ToSize(fields[6]), end = ToSize(fields[7]);
         if (bar && start <= 1000 && end <= 1000 && sheet.bars.size() < 32768)
             sheet.bars[{r, c}] = {bar, static_cast<float>(start) / 1000.0f, static_cast<float>(end) / 1000.0f};
-    } else if (line[0] == L'G' && fields.size() == 17 && sheet.drawings.size() < 128) {
+    } else if (line[0] == L'G' && fields.size() == 17 && sheet.drawings.size() < preview::kSheetDrawingLimit) {
         Drawing item;
         item.kind = fields[0];
-        if (item.kind != L"pic" && item.kind != L"rect" && item.kind != L"roundRect" &&
-            item.kind != L"ellipse" && item.kind != L"line") return;
+        if (item.kind == L"defer") {
+            const auto token = fields[16];
+            if (token.size() != 5 || token.find_first_not_of(L"0123456789") != token.npos) return;
+            item.deferred = static_cast<uint32_t>(ToSize(token));
+            if (item.deferred < preview::kDrawingChunkBase ||
+                item.deferred - preview::kDrawingChunkBase >= preview::kSheetDrawingLimit / preview::kDrawingBatch)
+                return;
+        } else if (item.kind != L"pic" && item.kind != L"rect" && item.kind != L"roundRect" &&
+                   item.kind != L"ellipse" && item.kind != L"line") return;
         item.two = fields[5] != L"-";
         for (size_t i = 0; i < 4; ++i) {
             item.from[i] = ToSize(fields[i + 1]);
@@ -530,6 +538,7 @@ std::vector<std::wstring> TableView::StatusParts(uint32_t encoding) const {
                                : rows + L" rows \x00D7 " + cols + L" columns";
         if (s->truncated) size = zh ? pulse::l10n::Cn(L"\x524D ") + size + pulse::l10n::Cn(L"\xFF08\x5DF2\x622A\x65AD\xFF09")
                                     : L"first " + size + L" (truncated)";
+        if (s->drawings_incomplete) size += pulse::l10n::Get(pulse::l10n::StringId::Incomplete).c_str();
         return size;
     };
     if (spreadsheet_) {
@@ -857,6 +866,20 @@ void TableView::DrawObjects(ID2D1DeviceContext* dc, const Sheet& sheet, const Ge
         const auto box = R(bounds.left + dx, bounds.top + dy, bounds.right + dx, bounds.bottom + dy);
         if (box.right < clip.left || box.left >= clip.right || box.bottom < clip.top || box.top >= clip.bottom ||
             box.left > box.right || box.top > box.bottom) continue;
+        if (item.deferred) {
+            // Reserve the exact anchor while the host prepares the image.
+            ink->SetColor(WithAlpha(theme.text, .04f));
+            dc->FillRectangle(box, ink);
+            ink->SetColor(WithAlpha(theme.text, .14f));
+            dc->DrawRectangle(box, ink, scale_);
+            if (item.retry_at && box.right - box.left >= 120 * scale_ && box.bottom - box.top >= 28 * scale_) {
+                const auto label = l10n::Get(l10n::StringId::PreviewLoadFailed);
+                ink->SetColor(theme.text);
+                dc->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), text_center_.Get(), box,
+                              ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            continue;
+        }
         if (item.kind == L"pic") {
             if (draw_image && box.right > box.left && box.bottom > box.top)
                 draw_image(item.value, box, item.size, item.modified);
@@ -1387,7 +1410,7 @@ float TableView::DrawTabsIn(ID2D1DeviceContext* dc, IDWriteFactory2* factory, co
         (zh ? L" 表 · 已读取 " : L" sheets · read ") + std::to_wstring(loaded_sheets_);
     if (sheets_.size() < total_sheets_)
         size += zh ? L" · 列表已截断（容量上限）" : L" · list capped (size limit)";
-    if (s.truncated) size += pulse::l10n::Get(pulse::l10n::StringId::Incomplete).c_str();
+    if (s.truncated || s.drawings_incomplete) size += pulse::l10n::Get(pulse::l10n::StringId::Incomplete).c_str();
     WrlPtr<IDWriteTextLayout> size_layout;
     const float status_width = (std::max)(1.0f, (tabs.right - tabs.left - 100.0f * k) * 0.55f);
     factory->CreateTextLayout(size.data(), static_cast<UINT32>(size.size()), small_.Get(), status_width, 30.0f * k, &size_layout);
@@ -1631,26 +1654,102 @@ void TableView::FailPendingSheetRequest(uint32_t index) {
     sheets_[sheet_].truncated = true;
 }
 
-bool TableView::NeedsStreamChunk(uint32_t& sheet_index, uint32_t& chunk_index) const noexcept {
-    const Sheet* s = Current();
-    if (!s || awaiting_sheet_ || !s->truncated || s->stream_exhausted || s->cells.empty()) return false;
-    if (s->cells.size() >= 100000u || s->next_chunk == 0 || s->next_chunk >= 0xFFFFu) return false;
-    if (!s->detail.empty() && s->detail != L"comma" && s->detail != L"tab" &&
-        s->detail != L"semicolon" && s->detail != L"pipe")
-        return false;
+bool TableView::NeedsStreamChunk(uint32_t& sheet_index, uint32_t& chunk_index) noexcept {
+    Sheet* s = Current();
+    if (!s || awaiting_sheet_) return false;
+    s->requested_drawing = 0;
+    const bool rows = s->truncated && !s->stream_exhausted && !s->cells.empty() && s->cells.size() < 100000u &&
+        s->next_chunk && s->next_chunk < (s->xlsx ? preview::kDrawingChunkBase : 0xFFFFu) &&
+        (s->detail.empty() || s->detail == L"comma" || s->detail == L"tab" ||
+         s->detail == L"semicolon" || s->detail == L"pipe");
+    if (!rows && std::none_of(s->drawings.begin(), s->drawings.end(),
+                              [](const Drawing& item) { return item.deferred != 0; })) return false;
     const Geometry g = Measure();
     const float view_h = (std::max)(1.0f, g.body.bottom - g.body.top);
-    if (g.max_sy > 1.0f && s->sy < g.max_sy - view_h * 1.5f) return false;
+    const float view_w = (std::max)(1.0f, g.body.right - g.body.left);
+    const auto now = GetTickCount64();
+    uint32_t nearby = 0;
+    for (const auto& item : s->drawings) {
+        if (!item.deferred || item.retry_at > now) continue;
+        const auto box = DrawingBounds(*s, item);
+        if (box.right < s->sx || box.left > s->sx + view_w) continue;
+        if (box.bottom >= s->sy && box.top <= s->sy + view_h) {
+            s->requested_drawing = item.deferred;
+            break;
+        }
+        if (!nearby && box.bottom >= s->sy - .5f * view_h && box.top <= s->sy + 2 * view_h)
+            nearby = item.deferred;
+    }
+    if (!s->requested_drawing && !(rows && (g.max_sy <= 1.0f || s->sy >= g.max_sy - view_h * 1.5f))) {
+        if (!nearby) return false;
+        s->requested_drawing = nearby;
+    }
     sheet_index = static_cast<uint32_t>(sheet_);
-    chunk_index = s->next_chunk;
+    chunk_index = s->requested_drawing ? s->requested_drawing : s->next_chunk;
     return true;
 }
 
 void TableView::FailStreamChunk(uint32_t sheet_index) noexcept {
-    if (sheet_index < sheets_.size()) sheets_[sheet_index].stream_exhausted = true;
+    if (sheet_index >= sheets_.size()) return;
+    Sheet& s = sheets_[sheet_index];
+    if (!s.requested_drawing) {
+        s.stream_exhausted = true;
+        return;
+    }
+    const auto retry = GetTickCount64() + 2000;
+    for (auto& item : s.drawings)
+        if (item.deferred == s.requested_drawing) item.retry_at = retry;
+    s.requested_drawing = 0;
+}
+
+bool TableView::AppendDrawingChunk(std::wstring_view payload) {
+    Sheet* s = Current();
+    if (!s || awaiting_sheet_ || !s->requested_drawing) return false;
+    const size_t eol = payload.find(L'\n');
+    if (eol == payload.npos) return false;
+    const auto header = Split(payload.substr(0, eol), L'\t');
+    if (header.size() != 3 || header[0] != L"H" || header[1] != std::to_wstring(sheet_) ||
+        header[2] != std::to_wstring(s->requested_drawing)) return false;
+
+    // Validate the entire group before touching the sheet. A stale or malformed
+    // packet must not move other drawings, change selection or append rows.
+    auto first = std::find_if(s->drawings.begin(), s->drawings.end(),
+        [&](const Drawing& d) { return d.deferred == s->requested_drawing; });
+    auto last = first;
+    while (last != s->drawings.end() && last->deferred == s->requested_drawing) ++last;
+    if (first == last || static_cast<size_t>(last - first) > preview::kDrawingBatch) return false;
+    Sheet batch;
+    batch.xlsx = true;
+    auto anchor = first;
+    for (size_t pos = eol + 1; pos < payload.size();) {
+        const auto end = payload.find(L'\n', pos);
+        const auto line = payload.substr(pos, end - pos);
+        if (!line.starts_with(L"G\t") || anchor == last) return false;
+        const auto before = batch.drawings.size();
+        ReadFormat(batch, line, 0);
+        if (before == batch.drawings.size()) return false;
+        const auto& item = batch.drawings.back();
+        if (item.deferred) return false;
+        while (anchor != last && (item.from != anchor->from || item.to != anchor->to || item.two != anchor->two))
+            ++anchor;
+        if (anchor == last) return false;
+        ++anchor;
+        if (end == payload.npos) break;
+        pos = end + 1;
+    }
+    auto tail = std::move(batch.drawings.begin(), batch.drawings.end(), first);
+    if (tail != last) {
+        s->drawings_incomplete = true;
+        s->drawings.erase(tail, last);
+    }
+    s->requested_drawing = 0;
+    return true;
 }
 
 bool TableView::AppendChunkPayload(const std::wstring& payload) {
+    constexpr std::wstring_view drawing_header = L"PULSEDRAW\t1\n";
+    if (payload.starts_with(drawing_header))
+        return AppendDrawingChunk(std::wstring_view(payload).substr(drawing_header.size()));
     if (payload.rfind(L"PULSETBLCHUNK\t1\n", 0) != 0 || sheets_.empty()) return false;
     size_t pos = payload.find(L'\n') + 1;
     size_t target_sheet = static_cast<size_t>(-1);
@@ -1674,7 +1773,7 @@ bool TableView::AppendChunkPayload(const std::wstring& payload) {
             has_more = f[4] == L"1";
             if (target_sheet >= sheets_.size()) return false;
             Sheet& sheet = sheets_[target_sheet];
-            if (chunk_index != sheet.next_chunk) return false;
+            if (sheet.requested_drawing || chunk_index != sheet.next_chunk) return false;
             if (chunk_cols > sheet.cols) {
                 sheet.cols = chunk_cols;
                 for (auto& r : sheet.cells) r.resize(sheet.cols);

@@ -283,13 +283,19 @@ struct RunFormat {
 
 // Both the style sheet and document runs use the same Word run properties.
 void ReadRunProperties(auto& x, RunFormat& run, WordTheme& theme, std::wstring* character_style = nullptr,
-                       bool defaults = false) {
+                       bool defaults = false, DocxFormula* formula = nullptr) {
     if (x.self_closing()) return;
     std::wstring latin_theme, east_theme, language;
     for (XmlPull::Kind k; !IsCurrentRequestCancelled() && (k = x.Next()) != XmlPull::Eof;) {
         const auto& n = x.name();
         if (k == XmlPull::Close && n == L"rPr") break;
         if (k != XmlPull::Open) continue;
+        if (formula && (n == L"sty" || n == L"scr" || n == L"nor" || n == L"lit")) {
+            const auto value = x.Attr(L"val");
+            if ((n == L"sty" && value != L"i" && value != L"p") ||
+                (n == L"scr" && value != L"roman") || n == L"nor" || n == L"lit")
+                formula->enabled = false;
+        }
         unsigned flag = 0;
         if (n == L"b") flag = kDocBold;
         else if (n == L"i") flag = kDocItalic;
@@ -1230,7 +1236,7 @@ private:
         else p.trailing_notes += label;  // Review anchors can fall in the middle of a searchable word.
     }
 
-    void ParseRun(Para& p) {
+    void ParseRun(Para& p, DocxFormula* formula = nullptr) {
         RunFormat run = p.style.run;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
             const std::wstring& n = x_.name();
@@ -1243,16 +1249,24 @@ private:
                 continue;
             }
             // Open
+            if (formula && n != L"rPr" && n != L"t") formula->enabled = false;
             if (n == L"rPr") {
                 RunFormat direct;
                 std::wstring character;
-                ReadRunProperties(x_, direct, theme_, &character);
+                ReadRunProperties(x_, direct, theme_, &character, false, formula);
                 if (!character.empty()) {
                     Style style;
                     StyleSheet().Apply(style, character);
                     run.Apply(style.run);
                 }
                 run.Apply(direct);
+                if (formula) {
+                    const auto& base = p.style.run.text;
+                    if (run.flags || run.hidden || !character.empty() || run.text.highlight != base.highlight ||
+                        (run.text.color != base.color && run.text.color != kAutoColor) ||
+                        (run.text.font != base.font && run.text.font != L"Cambria Math") ||
+                        run.text.half_points != base.half_points) formula->enabled = false;
+                }
             } else if ((run.hidden && (owner_ || text_box_depth_ || n == L"drawing" || n == L"pict")) ||
                        n == L"moveFrom" || n == L"del") {
                 if (run.hidden) x_.SelectAlternative();
@@ -1261,8 +1275,10 @@ private:
                 if (x_.self_closing()) continue;
                 in_text_ = true;
                 for (XmlPull::Kind t; (t = x_.Next()) != XmlPull::Eof;) {
-                    if (t == XmlPull::Text) AddText(p, x_.text(), run);
-                    else if (t == XmlPull::Close && x_.name() == L"t") break;
+                    if (t == XmlPull::Text) {
+                        if (formula) formula->Literal(x_.text());
+                        AddText(p, x_.text(), run);
+                    } else if (t == XmlPull::Close && x_.name() == L"t") break;
                 }
                 in_text_ = false;
             } else if (n == L"tab" || n == L"ptab") {
@@ -1381,9 +1397,39 @@ private:
 
     void ParseMath(Para& p) {
         if (owner_ && p.style.run.hidden) { x_.SkipElement(); return; }
-        if (x_.name() == L"oMathPara" && !p.style.alignment) p.style.alignment = 1;
+        const bool display = x_.name() == L"oMathPara";
+        if (display && !p.style.alignment) p.style.alignment = 1;
+        const auto start = p.pieces.size();
+        const auto offset = start ? p.pieces.back().text.size() : 0;
+        auto& host = owner_ ? *owner_ : *this;
+        DocxFormula formula;
+        formula.enabled = link_.empty() && !p.deferred_style && !p.style.run.flags && !p.style.run.hidden &&
+                          p.style.run.text.highlight > 0xffffff && host.math_count_ < 256 && host.math_chars_ < 65536;
         ReadDocxMath(x_, [&](std::wstring_view text) { AddText(p, text, p.style.run); },
-                     [&] { ParseRun(p); });
+                     [&] { ParseRun(p, &formula); }, formula);
+        if (!formula.enabled || !formula.structured || x_.failed() || IsCurrentRequestCancelled() ||
+            formula.source.size() > 65536 - host.math_chars_) return;
+
+        // Keep the original runs untouched until the complete equation is
+        // known to be renderable. AddText may have coalesced its first piece
+        // with the text preceding the equation.
+        Piece math;
+        for (size_t i = start ? start - 1 : 0; i < p.pieces.size(); ++i) {
+            const auto& piece = p.pieces[i];
+            const auto text = std::wstring_view(piece.text).substr(i < start ? offset : 0);
+            if (text.empty()) continue;
+            if (piece.flags || !piece.target.empty() || text.size() > DocxFormula::kMaxSource - math.text.size()) return;
+            math.text.append(text);
+        }
+        if (math.text.empty() || math.text.back() == L' ') return;
+        ++host.math_count_;
+        host.math_chars_ += formula.source.size();
+        math.flags = display ? kDocDisplayMath : kDocMath;
+        math.style = p.style.run.text;
+        math.target = std::move(formula.source);
+        p.pieces.resize(start);
+        if (start) p.pieces.back().text.resize(offset);
+        p.pieces.push_back(std::move(math));
     }
 
     void ParseParagraph(Para& p, const Style* table = nullptr) {
@@ -1560,9 +1606,13 @@ private:
             if (budget + 4 > room) break;
             size_t length = (std::min)({DocPayload::kMaxBlockChars - out.text().size(),
                                         text.size(), (room - budget) / 2});
+            // A math target describes its whole range. Defer it to the next
+            // fragment if the remaining block or wire budget would split it.
+            const bool math = (piece.flags & (kDocMath | kDocDisplayMath)) != 0;
+            if (math && length < text.size()) break;
             // Select fonts at emission time. Alternating scripts in one long
             // text node need only the runs that fit in this response.
-            const bool separate = !piece.east_asia.empty() && piece.east_asia != piece.style.font;
+            const bool separate = !math && !piece.east_asia.empty() && piece.east_asia != piece.style.font;
             const bool east = separate && (piece.style.font.empty() || is_east(text[0]));
             bool font_change = false;
             if (separate && !piece.style.font.empty()) {
@@ -1855,6 +1905,7 @@ private:
     unsigned text_box_depth_ = 0;
     bool in_text_ = false;
     size_t words_ = 0;
+    size_t math_count_ = 0, math_chars_ = 0;
 };
 
 size_t CountRunWords(std::wstring_view text, bool& in_word) {

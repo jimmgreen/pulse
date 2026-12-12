@@ -39,9 +39,9 @@ public:
     // with SetPayload. Clear() must be called when changing the source file.
     bool TakePendingSheetRequest(uint32_t& index);
     void FailPendingSheetRequest(uint32_t index);
-    // Progressive streaming continuation: returns true when the current sheet is
-    // truncated and the user has scrolled near the bottom of loaded rows.
-    bool NeedsStreamChunk(uint32_t& sheet_index, uint32_t& chunk_index) const noexcept;
+    // Visible drawing groups and the next row page share the stream transport.
+    // Keep separate progress so a missing chart cannot stop row pagination.
+    bool NeedsStreamChunk(uint32_t& sheet_index, uint32_t& chunk_index) noexcept;
     bool AppendChunkPayload(const std::wstring& payload);
     void FailStreamChunk(uint32_t sheet_index) noexcept;
     const std::wstring& Source() const noexcept { return source_; }
@@ -115,6 +115,8 @@ private:
         bool two = false, bold = false;
         unsigned fill = 0, stroke = 0, ink = 0, point100 = 1100;
         uint64_t size = 0, modified = 0;
+        uint32_t deferred = 0;
+        uint64_t retry_at = 0;
     };
     struct DataBar {
         unsigned color;
@@ -131,6 +133,8 @@ private:
         std::map<std::pair<size_t, size_t>, std::vector<TextRun>> runs;
         size_t run_count = 0;
         std::vector<Drawing> drawings;
+        uint32_t requested_drawing = 0;
+        bool drawings_incomplete = false;
         std::map<std::pair<size_t, size_t>, DataBar> bars;
         std::vector<RowFormat> row_formats;
         std::vector<float> row_y;       // variable-height XLSX rows, including trailing boundary
@@ -173,6 +177,7 @@ private:
     bool EnsureFormats(IDWriteFactory2* factory, float scale);
     void EnsureWidths(Sheet& sheet);
     static void ReadFormat(Sheet& sheet, std::wstring_view line, size_t base);
+    bool AppendDrawingChunk(std::wstring_view payload);
     static const CellFormat* FormatAt(const Sheet& sheet, size_t row, size_t col);
     static std::span<const TextRun> RunsAt(const Sheet& sheet, size_t row, size_t col);
     float FontSize(const CellFormat* format, std::span<const TextRun> runs = {}) const;

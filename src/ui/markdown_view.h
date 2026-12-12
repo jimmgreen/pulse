@@ -142,7 +142,10 @@ private:
         float x = 0, y = 0, w = 0, h = 0;      // text box
         float box_top = 0, box_bottom = 0;     // decoration extent (code, quote)
     };
-    static Block DecodeBlock(const std::vector<std::wstring_view>& fields);
+    struct MathBudget {
+        size_t count = 0, chars = 0;
+    };
+    static Block DecodeBlock(const std::vector<std::wstring_view>& fields, MathBudget& math);
     struct Table {
         int columns = 0, quote = 0, indent = 0;
         std::vector<int> cells;  // block indices, row-major

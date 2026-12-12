@@ -101,12 +101,15 @@ class ChartCellIndex {
     }
 
 public:
+    bool Full() const { return !bytes_left_ || !cells_left_; }
+
     bool Read(const std::wstring& path, const std::string& part, unsigned row, unsigned col,
               ULONGLONG started, uint64_t& total, std::wstring& value, auto decode) {
         if (part.empty() || (sources_.size() >= 32 && !sources_.contains(part))) return false;
         auto [it, first] = sources_.try_emplace(part);
         auto& s = it->second;
-        if (s.failed) return false;
+        // A corrupt or over-budget tail cannot invalidate already indexed rows.
+        if (s.failed && row >= s.next) return false;
         if ((first && !s.xml.zip.Open(path, part)) ||
             (!s.finished && s.next <= row && !Advance(s, row, started, total))) {
             s.failed = true;

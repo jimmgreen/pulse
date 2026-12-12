@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../common/presentation_canvas.h"
+#include "../common/worksheet_drawings.h"
 
 // Included by preview_regression_test.cpp after the ZIP fixture helpers.
 namespace {
@@ -292,6 +293,8 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"ReviewComment") != std::wstring::npos && first.text.find(L"FinalNote") != std::wstring::npos &&
           first.text.find(L"UnusedNote") == std::wstring::npos,
           "DOCX keeps fraction and radical structure and referenced notes without splitting searchable words");
+    Check(first.text.find(L"0,12,128,\\\\frac{a}{b}+\\\\sqrt{c};") != std::wstring::npos,
+          "DOCX inline fraction and radical include a layout expression alongside the plain text");
 
     const auto xlsx = dir / L"shared.xlsx";
     std::string sheet = "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData>";
@@ -565,6 +568,18 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
     Check(ordered_charts && first.text.find(L"\nG\tpic\t", chart_pos) == std::wstring::npos &&
           first.text.find(L"R\t77\n") == std::wstring::npos && request(cross_chart, next) && next.text == first.text,
           "XLSX 11 charts keep their order across batches and read a hidden range without replacing active rows");
+    const auto many = dir / L"many-charts.xlsx";
+    Write(many, sales_chart("'West &amp; East'!$B$1200:$B$1201", 168));
+    const auto drawings = [](uint32_t batch) {
+        return ipc::PackStreamSheetChunk(0, pulse::preview::kDrawingChunkBase + batch);
+    };
+    Check(request(many, first) && first.text.find(L"G\tdefer\t2\t2004\t") != std::wstring::npos &&
+          first.text.find(L"G\tpic\t") == std::wstring::npos &&
+          request(many, last, drawings(20), true) && last.text.starts_with(L"PULSEDRAW\t1\nH\t0\t61460\n") &&
+          last.text.find(L"G\tpic\t2\t2004\t") != std::wstring::npos &&
+          request(many, next, drawings(0), true) && next.text.find(L"G\tpic\t2\t0\t") != std::wstring::npos &&
+          !request(many, next, drawings(21), true),
+          "XLSX opens all 168 anchors, streams last and first chart groups out of order and rejects an extra group");
     const auto formula_chart = dir / L"missing-value.xlsx";
     Write(formula_chart, sales_chart("'West &amp; East'!$B$1201:$B$1202"));
     Check(request(formula_chart, first) && first.text.find(L"G\tpic\t") == std::wstring::npos,
@@ -575,6 +590,45 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
           first.text.find(L"10") != std::wstring::npos,
           "XLSX chart with an external source never substitutes cells from the current sheet");
 
+    const auto long_deck = dir / L"sections.pptx";
+    {
+        std::vector<std::pair<std::string, std::string>> parts;
+        std::string ids, relationships;
+        for (int i = 1; i <= 513; ++i) {
+            const auto id = std::to_string(i);
+            ids += "<p:sldId id=\"" + std::to_string(255 + i) + "\" r:id=\"s" + id + "\"/>";
+            relationships += "<Relationship Id=\"s" + id + "\" "
+                "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" "
+                "Target=\"slides/slide" + id + ".xml\"/>";
+            parts.emplace_back("ppt/slides/slide" + id + ".xml",
+                "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" "
+                "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">"
+                "<p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x=\"10000\" y=\"10000\"/>"
+                "<a:ext cx=\"8000000\" cy=\"1000000\"/></a:xfrm><a:prstGeom prst=\"rect\"/></p:spPr>"
+                "<p:txBody><a:p><a:r><a:t>Position" + id +
+                "</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>");
+        }
+        parts.emplace_back("_rels/.rels",
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            "<Relationship Id=\"main\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" "
+            "Target=\"ppt/presentation.xml\"/></Relationships>");
+        parts.emplace_back("ppt/presentation.xml",
+            "<p:presentation xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" "
+            "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" "
+            "xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\">"
+            "<p:sldIdLst>" + ids + "</p:sldIdLst><p:sldSz cx=\"12192000\" cy=\"6858000\"/>"
+            "<p:extLst><p:ext><p14:sectionLst><p14:section><p14:sldIdLst><p14:sldId id=\"256\"/>"
+            "</p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>");
+        parts.emplace_back("ppt/_rels/presentation.xml.rels",
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+            relationships + "</Relationships>");
+        Write(long_deck, ZipEntries(parts));
+    }
+    Check(request(long_deck, first) && first.text.find(L"V\tchapters\t513\t513") != std::wstring::npos &&
+          first.text.find(L"Position513") != std::wstring::npos &&
+          request(long_deck, last, pulse::preview::SlideCanvasToken(512, 4096), true) && !last.text.empty() &&
+          request(long_deck, next, pulse::preview::SlideCanvasToken(1, 2048), true) && !next.text.empty(),
+          "PPTX section references never inflate the page count and slide 513 opens directly at high resolution");
     const auto deck = dir / L"background.pptx";
     std::string bmp(70, '\0');
     bmp[0] = 'B'; bmp[1] = 'M'; bmp[2] = 70; bmp[10] = 54; bmp[14] = 40;

@@ -306,7 +306,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         format_ = L"docx";
     size_t pos = all.find(L'\n') + 1;
     int table = -1, row = -1, col = 0;
-    size_t math_count = 0, math_chars = 0;
+    MathBudget math;
     while (pos < all.size()) {
         size_t end = all.find(L'\n', pos);
         if (end == std::wstring_view::npos) end = all.size();
@@ -329,7 +329,13 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
             sections_.push_back(std::move(section));
         } else if (f[0] == L"D" && f.size() >= 2) {
             const size_t idx = static_cast<size_t>(ToU32(f[1]));
-            if (idx < sections_.size()) sections_[idx].deferred_canvas = true;
+            if (idx < sections_.size() && idx + 1 == sections_.size() &&
+                sections_[idx].begin == blocks_.size()) {
+                // Reserve the canvas slot once. Flipping a long deck must not
+                // move every later block and renumber thousands of sections.
+                sections_[idx].deferred_canvas = true;
+                blocks_.emplace_back().kind = 0;
+            }
         } else if (f[0] == L"C" && f.size() >= 5) {
             TocEntry entry;
             entry.level = static_cast<int>((std::min)(ToU32(f[1]), 6u));
@@ -355,18 +361,7 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
         } else if (f[0] == L"E") {
             table = -1;
         } else if (f[0] == L"B" && f.size() >= 8) {
-            Block b = DecodeBlock(f);
-            for (Run& run : b.runs) {
-                if (run.flags & (kMath | kDisplayMath)) {
-                    // Bound layout work across the document as well as inside each formula.
-                    if (math_count >= 256 || run.length > 4096 || math_chars + run.length > 65536)
-                        run.flags &= ~(kMath | kDisplayMath);
-                    else {
-                        ++math_count;
-                        math_chars += run.length;
-                    }
-                }
-            }
+            Block b = DecodeBlock(f, math);
             if (b.kind == L't' && !AddTableCell(b, table, row, col)) continue;
             b.image = b.kind == L'p' && b.runs.size() == 1 && (b.runs[0].flags & kImage) &&
                       b.runs[0].start == 0 && b.runs[0].length == b.text.size();
@@ -374,9 +369,14 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
             blocks_.push_back(std::move(b));
         }
     }
-    for (size_t i = 0; i < blocks_.size(); ++i) {
-        Block& b = blocks_[i];
-        if (i) plain_ += b.table >= 0 && b.col > 0 ? L'\t' : L'\n';
+    bool have_block = false;
+    for (Block& b : blocks_) {
+        if (!b.kind) {
+            b.plain_start = static_cast<uint32_t>(plain_.size() + (have_block ? 1 : 0));
+            continue;
+        }
+        if (have_block) plain_ += b.table >= 0 && b.col > 0 ? L'\t' : L'\n';
+        have_block = true;
         b.plain_start = static_cast<uint32_t>(plain_.size());
         plain_ += b.text;
     }
@@ -413,7 +413,8 @@ bool MarkdownView::ShowSection(int index, int block, bool at_end) {
                 if (blocks_[i].image) all_blocks_[old.begin + i].image_aspect = blocks_[i].image_aspect;
     }
     const Section& section = sections_[index];
-    blocks_.assign(all_blocks_.begin() + static_cast<std::ptrdiff_t>(section.begin),
+    const size_t begin = section.begin + (section.deferred_canvas && !all_blocks_[section.begin].kind ? 1 : 0);
+    blocks_.assign(all_blocks_.begin() + static_cast<std::ptrdiff_t>(begin),
                    all_blocks_.begin() + static_cast<std::ptrdiff_t>(section.end));
     tables_.clear();
     std::vector<int> remap(all_tables_.size(), -1);
@@ -423,7 +424,7 @@ bool MarkdownView::ShowSection(int index, int block, bool at_end) {
         int& mapped = remap[b.table];
         if (mapped < 0) {
             Table copy = all_tables_[b.table];
-            for (int& cell : copy.cells) cell -= static_cast<int>(section.begin);
+            for (int& cell : copy.cells) cell -= static_cast<int>(begin);
             tables_.push_back(std::move(copy));
             mapped = static_cast<int>(tables_.size()) - 1;
         }
@@ -507,7 +508,7 @@ bool MarkdownView::AddTableCell(Block& b, int table, int row, int& col) {
     return true;
 }
 
-MarkdownView::Block MarkdownView::DecodeBlock(const std::vector<std::wstring_view>& f) {
+MarkdownView::Block MarkdownView::DecodeBlock(const std::vector<std::wstring_view>& f, MathBudget& math) {
     Block b;
     b.kind = f[1].empty() ? L'p' : f[1][0];
     b.arg = Unescape(f[2]);
@@ -530,6 +531,15 @@ MarkdownView::Block MarkdownView::DecodeBlock(const std::vector<std::wstring_vie
         if (parts.size() >= 4) run.target = PercentDecode(Unescape(parts[3]));
         if (run.start > b.text.size()) continue;
         run.length = (std::min)(run.length, static_cast<uint32_t>(b.text.size()) - run.start);
+        if (run.flags & (kMath | kDisplayMath)) {
+            const size_t cost = (std::max)(static_cast<size_t>(run.length), run.target.size());
+            if (math.count >= 256 || cost > 4096 || cost > 65536 - math.chars)
+                run.flags &= ~(kMath | kDisplayMath);
+            else {
+                ++math.count;
+                math.chars += cost;
+            }
+        }
         if (parts.size() > 4) run.ink = DocumentRgb(parts[4]);
         if (parts.size() > 5) run.highlight = DocumentRgb(parts[5]);
         if (parts.size() > 6) run.half_points = ToU32(parts[6]);
@@ -581,7 +591,7 @@ void MarkdownView::FailSectionCanvas(int section_index) noexcept {
 bool MarkdownView::ApplySectionCanvas(int section_index, const std::wstring& image_path) {
     if (section_index < 0 || section_index >= SectionCount() || image_path.empty()) return false;
     Section& sec = sections_[section_index];
-    if (sec.canvas_loaded) return false;
+    if (!sec.deferred_canvas || sec.canvas_loaded || sec.begin >= all_blocks_.size()) return false;
     sec.canvas_loaded = true;
 
     const std::wstring alt = L"Slide " + (sec.name.empty() ? std::to_wstring(section_index + 1) : sec.name);
@@ -590,24 +600,8 @@ bool MarkdownView::ApplySectionCanvas(int section_index, const std::wstring& ima
     img.text = alt;
     img.runs.push_back({0, static_cast<uint32_t>(alt.size()), kImage, image_path});
     img.image = true;
-    img.plain_start = sec.begin < all_blocks_.size() ? all_blocks_[sec.begin].plain_start
-                                                     : static_cast<uint32_t>(plain_.size());
-
-    const size_t insert_at = sec.begin;
-    all_blocks_.insert(all_blocks_.begin() + static_cast<std::ptrdiff_t>(insert_at), img);
-    sec.end += 1;
-    for (size_t i = static_cast<size_t>(section_index) + 1; i < sections_.size(); ++i) {
-        sections_[i].begin += 1;
-        sections_[i].end += 1;
-    }
-    for (Table& t : all_tables_) {
-        for (int& cell : t.cells) {
-            if (cell >= static_cast<int>(insert_at)) ++cell;
-        }
-    }
-    for (TocEntry& e : toc_) {
-        if (e.section == section_index && e.block > 0) ++e.block;
-    }
+    img.plain_start = all_blocks_[sec.begin].plain_start;
+    all_blocks_[sec.begin] = img;
     if (section_ == section_index) {
         blocks_.insert(blocks_.begin(), std::move(img));
         for (Table& t : tables_) {
@@ -642,6 +636,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
     const size_t old_table_count = tables_.size();
     size_t header_end = 0, prefix_blocks = 0, insert_at = 0;
     uint32_t header_section = 1;
+    MathBudget math;
     while (pos < payload.size()) {
         size_t end = payload.find(L'\n', pos);
         if (end == std::wstring::npos) end = payload.size();
@@ -697,7 +692,7 @@ bool MarkdownView::AppendChunkPayload(const std::wstring& payload, uint32_t* ins
         } else if (f[0] == L"E") {
             table = -1;
         } else if (f[0] == L"B" && f.size() >= 8) {
-            Block b = DecodeBlock(f);
+            Block b = DecodeBlock(f, math);
             if (b.kind == L't' && !AddTableCell(b, table, row, col)) continue;
             b.image = b.kind == L'p' && b.runs.size() == 1 && (b.runs[0].flags & kImage) &&
                       b.runs[0].start == 0 && b.runs[0].length == b.text.size();
@@ -970,20 +965,27 @@ WrlPtr<IDWriteTextLayout> MarkdownView::MakeLayout(IDWriteFactory2* factory, con
     for (const Run& run : b.runs) {
         if (!(run.flags & (kMath | kDisplayMath))) continue;
         const bool display = (run.flags & kDisplayMath) != 0;
-        const std::wstring_view text(b.text.data() + run.start, run.length);
-        size_t delimiter = display ? 2 : 1;
-        if (text.starts_with(display ? L"\\[" : L"\\(") &&
-            text.ends_with(display ? L"\\]" : L"\\)")) {
-            delimiter = 2;
-        } else if (!text.starts_with(display ? L"$$" : L"$") ||
-                   !text.ends_with(display ? L"$$" : L"$")) {
-            continue;
+        std::wstring_view source(b.text.data() + run.start, run.length);
+        if (format_ == L"docx" && !run.target.empty() && !(run.flags & (kImage | kLink))) {
+            // Word keeps a linear version in the text for search, copy and
+            // fallback when the local math font cannot lay this expression out.
+            source = run.target;
+        } else {
+            size_t delimiter = display ? 2 : 1;
+            if (source.starts_with(display ? L"\\[" : L"\\(") &&
+                source.ends_with(display ? L"\\]" : L"\\)")) {
+                delimiter = 2;
+            } else if (!source.starts_with(display ? L"$$" : L"$") ||
+                       !source.ends_with(display ? L"$$" : L"$")) {
+                continue;
+            }
+            if (source.size() <= delimiter * 2) continue;
+            source = source.substr(delimiter, source.size() - delimiter * 2);
         }
-        if (text.size() <= delimiter * 2) continue;
         float size = base;
         layout->GetFontSize(run.start, &size);
         const bool applied = ApplyMathInline(factory, layout.Get(), {run.start, run.length},
-            text.substr(delimiter, text.size() - delimiter * 2),
+            source,
             display ? (std::max)(size, 18.0f * scale_) : size, display, width, scale_);
         display_rendered = display_rendered || (display && applied);
     }

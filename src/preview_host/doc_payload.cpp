@@ -189,7 +189,7 @@ void DocPayload::Text(std::wstring_view text, unsigned flags, const std::wstring
     const size_t start = text_.size();
     text_.append(text);
     if (!flags && style.empty()) return;
-    if (!runs_.empty()) {
+    if (!runs_.empty() && !(flags & (kDocMath | kDocDisplayMath))) {
         Run& last = runs_.back();
         if (last.flags == flags && last.target == target && last.style == style && last.start + last.length == start) {
             last.length += text.size();

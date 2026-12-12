@@ -17,6 +17,9 @@
 //   M\t<r0>\t<c0>\t<r1>\t<c1>  optional merged cell range, zero-based inclusive.
 //   C\t<column>\t<tenths>       optional Excel column width in tenths of a character.
 //   Z\t<frozen_rows>\t<frozen_cols> optional frozen pane split count.
+//   G\t<kind>\t<from x4>\t<to x4>\t<fill>\t<stroke>\t<ink>\t<size>\t<bold>\t<bytes>\t<mtime>\t<value>
+//       "defer" keeps the original anchor and stores a decimal drawing token
+//       in value. Consecutive placeholders with that token form one group.
 //   X\t<source>            CSV only: the decoded text for the source view.
 //   W\t<total>\t<read>\t<selected> XLSX: total sheets, read parts (0/1), and
 //       the requested zero-based workbook sheet index.
@@ -54,7 +57,9 @@ bool MakeCsvTableChunk(const std::wstring& path, std::wstring_view extension, st
 bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                    uint32_t sheet_index = 0);
 // Streams continuation row batch `chunk_index` (>= 1) of `sheet_index` from an
-// active streaming XLSX session, emitting `PULSETBLCHUNK\t1`.
+// active streaming XLSX session, emitting PULSETBLCHUNK\t1. Drawing tokens
+// (>= kDrawingChunkBase) return PULSEDRAW\t1 followed by H\t<sheet>\t<token>
+// and the group's G records, independently of row paging.
 bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                         bool& truncated, uint32_t sheet_index, uint32_t chunk_index);
 bool MakeOdsTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,

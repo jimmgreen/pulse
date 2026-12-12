@@ -2,6 +2,7 @@
 // are eligible. Image bytes are published by the preview host, never by UI.
 #pragma once
 
+#include "../common/worksheet_drawings.h"
 #include "doc_payload.h"
 #include "preview_file_stamp.h"
 #include "request_cancel.h"
@@ -18,6 +19,7 @@
 #include <cwchar>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -56,24 +58,6 @@ inline unsigned DrawingColor(std::string_view name, std::string_view value, cons
             if (value == keys[i]) return theme[i] | 0xFF000000u;
     }
     return 0;
-}
-
-template<class Reader>
-std::string DrawingRel(std::string_view rels, std::string_view owner, std::string_view type,
-                       std::string_view id) {
-    Reader x(rels);
-    using K = typename Reader::Kind;
-    std::string result;
-    for (auto k = x.Next(); k != K::End; k = x.Next()) {
-        if (k != K::Open || x.name() != "Relationship" || !RelationshipTypeIs(x.Attr("Type"), type) ||
-            (!id.empty() && x.Attr("Id") != id)) continue;
-        const auto mode = x.Attr("TargetMode"), target = x.Attr("Target");
-        if (!InternalPartTarget(mode, target)) continue;
-        if (!result.empty()) return {};  // Ambiguous relationship.
-        result = ResolvePartTarget(owner, target);
-        if (!id.empty()) break;
-    }
-    return result;
 }
 
 template<class Reader>
@@ -344,12 +328,29 @@ inline bool ChartSize(const Graphic& g, unsigned& width, unsigned& height) {
     return width >= 64 && height >= 64;
 }
 
+inline void AppendGraphicRecord(std::wstring& record, const Graphic& g, std::wstring_view kind,
+                                std::wstring_view text, uint64_t bytes, uint64_t modified, auto escape) {
+    record += L"G\t";
+    record += kind;
+    for (const auto v : g.from) record += L'\t' + std::to_wstring(v);
+    for (size_t i = 0; i < 4; ++i)
+        record += !g.two && i < 2 ? L"\t-" : L'\t' + std::to_wstring(g.to[i]);
+    wchar_t tail[144];
+    swprintf_s(tail, L"\t%08X\t%08X\t%08X\t%u\t%u\t%llu\t%llu\t",
+               g.fill, g.stroke, g.ink, g.size, g.bold ? 1u : 0u,
+               static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(modified));
+    record += tail;
+    escape(record, text);
+    record += L'\n';
+}
+
 template<class Reader, class Escape>
-void AppendDrawings(const std::wstring& path, const std::string& sheet, std::string_view id, bool more,
+bool RenderDrawings(const std::wstring& path, std::span<const Graphic> objects,
                     const std::vector<unsigned>& theme, ChartCells cells, auto& lookup, size_t budget,
                     uint64_t& total, ULONGLONG started, ULONGLONG deadline_ms, Escape escape,
                     std::wstring& records, auto& assets) {
-    if (budget < 128 || (id.empty() && !more)) return;
+    static_assert(kDrawingBatch <= kInitialDrawings);
+    if (objects.size() > kInitialDrawings) return false;
     const auto done = [&] { return IsCurrentRequestCancelled() || GetTickCount64() - started >= deadline_ms; };
     const auto xml = [&](const std::string& name, size_t cap) {
         std::vector<unsigned char> bytes;
@@ -357,17 +358,6 @@ void AppendDrawings(const std::wstring& path, const std::string& sheet, std::str
         total += bytes.size();
         return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     };
-    const auto rels = xml(RelationshipsPart(sheet), 1024 * 1024);
-    if (rels.empty()) return;
-    // In a streamed worksheet the drawing element follows the unread rows.
-    // Only use a unique internal drawing relationship before reaching that tag.
-    const auto part = DrawingRel<Reader>(rels, sheet, "drawing", id);
-    if (part.empty()) return;
-    const auto drawing = xml(part, 4 * 1024 * 1024);
-    if (drawing.empty()) return;
-    const auto media = xml(RelationshipsPart(part), 1024 * 1024);
-    Reader x(drawing);
-    using K = typename Reader::Kind;
     PreviewImageCache cache;
     struct Image {
         std::wstring path;
@@ -381,17 +371,17 @@ void AppendDrawings(const std::wstring& path, const std::string& sheet, std::str
     // Keep destinations stable until the queue has drained, even on early return.
     std::map<std::string, Image> images;
     // Excel can give repeated copies of the same chart different part names.
-    // Within a sheet, identical XML, theme and pixel size share one surface.
-    // Keep the full keys within the same 16 MiB chart input budget.
+    // In one batch, identical XML, theme and pixel size share one surface.
     std::map<std::tuple<unsigned, unsigned, std::string>, Image> charts;
     std::map<std::string, Image*> chart_sources;
     std::array<Pending, 4> batch;
     ChartRenderQueue queue(theme);
-    // The view accepts 128 drawing objects per sheet. Bound raster work and
-    // retained bytes independently of the number of charts on a dashboard.
-    size_t count = 0, pending = 0, image_budget = 48u << 20;
-    size_t chart_budget = 16u << 20, pixel_budget = 96u << 20;
+    // Each slot gets its own allowance. Even a batch full of large pictures
+    // cannot use the next slot's budget or affect a later group.
+    size_t pending = 0;
     constexpr size_t image_limit = 12u << 20;
+    size_t image_budget = 96u << 20; // PreviewImageCache per-document limit.
+    static_assert(kDrawingBatch * image_limit <= (96u << 20));
     const auto publish = [&](Graphic& g, Image* image) {
         if (done()) return false;
         uint64_t bytes = 0, modified = 0;
@@ -399,9 +389,10 @@ void AppendDrawings(const std::wstring& path, const std::string& sheet, std::str
             if (!image->data.empty()) {
                 std::vector<unsigned char> data;
                 data.swap(image->data);
-                if (data.size() < 8 || data.size() > (std::min)(image_limit, image_budget)) return true;
+                if (data.size() < 8 || data.size() > image_limit) return true;
                 const auto ext = RasterExtension(data);
                 if (ext.empty() || (g.kind == L"chart" && ext != L".png")) return true;
+                if (data.size() > image_budget) return false;
                 image_budget -= data.size();
                 image->path = g_xlsx_image_store(cache, data, ext);
                 if (!image->path.empty()) image->stamp = ReadPreviewFileStamp(image->path);
@@ -413,21 +404,8 @@ void AppendDrawings(const std::wstring& path, const std::string& sheet, std::str
             g.kind = L"pic";
             g.text = image->path;
         }
-        std::wstring record = L"G\t" + g.kind;
-        for (const auto v : g.from) record += L'\t' + std::to_wstring(v);
-        for (size_t i = 0; i < 4; ++i)
-            record += !g.two && i < 2 ? L"\t-" : L'\t' + std::to_wstring(g.to[i]);
-        wchar_t tail[144];
-        swprintf_s(tail, L"\t%08X\t%08X\t%08X\t%u\t%u\t%llu\t%llu\t",
-                   g.fill, g.stroke, g.ink, g.size, g.bold ? 1u : 0u,
-                   static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(modified));
-        record += tail;
-        escape(record, g.text);
-        record += L'\n';
-        if (record.size() > budget) return false;
-        budget -= record.size();
-        records += record;
-        return true;
+        AppendGraphicRecord(records, g, g.kind, g.text, bytes, modified, escape);
+        return records.size() <= budget;
     };
     const auto flush = [&] {
         queue.Drain();
@@ -436,37 +414,28 @@ void AppendDrawings(const std::wstring& path, const std::string& sheet, std::str
         pending = 0;
         return true;
     };
-    for (auto k = x.Next(); k != K::End && !done() && count < 128; k = x.Next()) {
-        if (k != K::Open || (x.name() != "oneCellAnchor" && x.name() != "twoCellAnchor")) continue;
-        ++count;
-        auto g = ReadGraphic(x, theme);
-        if (g.kind.empty() || g.from[0] >= 16384 || g.from[1] >= 1048576 || g.to[0] >= 16384 || g.to[1] >= 1048576 ||
-            (!g.two && (!g.to[2] || !g.to[3]))) continue;
+    for (auto g : objects) {
+        if (done()) return false;
         const bool chart = g.kind == L"chart";
-        if (!chart && pending && !flush()) return;
+        if (!chart && pending && !flush()) return false;
         Image* image = nullptr;
         if (chart || g.kind == L"pic") {
             if (g.image.empty() || !g_xlsx_image_store || (chart && !g_chart_renderer)) continue;
-            const auto source = DrawingRel<Reader>(media, part, chart ? "chart" : "image", g.image);
-            if (source.empty()) continue;
+            const auto& source = g.image;
             if (chart) {
                 unsigned width = 0, height = 0;
                 if (!ChartSize(g, width, height)) continue;
                 const auto key = source + ":" + std::to_string(width) + "x" + std::to_string(height);
                 auto [it, inserted] = chart_sources.try_emplace(key, nullptr);
-                if (inserted && image_budget && chart_budget) {
-                    auto part_xml = xml(source, (std::min)(kChartPartLimit, chart_budget));
+                if (inserted) {
+                    auto part_xml = xml(source, kChartPartLimit);
                     if (part_xml.empty()) continue;
-                    chart_budget -= part_xml.size();
                     auto [part_it, unique] = charts.try_emplace(std::make_tuple(width, height, std::move(part_xml)));
                     it->second = &part_it->second;
                     if (unique) {
                         const auto& content = std::get<2>(part_it->first);
-                        const size_t pixels = static_cast<size_t>(width) * height;
-                        if (pixels > pixel_budget) continue;
                         std::vector<unsigned char> prepared;
                         if (!ChartXml<Reader>(content, cells, lookup, prepared, done) || done()) continue;
-                        pixel_budget -= pixels;
                         if (!queue.Submit(std::move(prepared), width, height, it->second->data)) continue;
                     }
                 }
@@ -475,10 +444,9 @@ void AppendDrawings(const std::wstring& path, const std::string& sheet, std::str
             } else {
                 auto [it, inserted] = images.try_emplace(source);
                 image = &it->second;
-                if (inserted && image_budget) {
-                    const size_t limit = (std::min)(image_budget, image_limit);
+                if (inserted) {
                     std::vector<unsigned char> data;
-                    if (!ReadZipEntry(path, source, limit, data, nullptr)) continue;
+                    if (!ReadZipEntry(path, source, image_limit, data, nullptr)) continue;
                     total += data.size();
                     image->data.swap(data);
                 }
@@ -486,10 +454,10 @@ void AppendDrawings(const std::wstring& path, const std::string& sheet, std::str
         }
         if (chart) {
             batch[pending++] = {std::move(g), image};
-            if (pending == batch.size() && !flush()) return;
-        } else if (!publish(g, image)) return;
+            if (pending == batch.size() && !flush()) return false;
+        } else if (!publish(g, image)) return false;
     }
-    if (pending) flush();
+    return (!pending || flush()) && !done();
 }
 
 } // namespace pulse::preview::xlsx

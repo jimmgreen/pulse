@@ -17,6 +17,8 @@
 //   A final \t v continues a vertical merge from the preceding table batch.
 //   A spanning B t cell is followed by span - 1 empty physical cells.
 //   Runs: start,length,flags[,target[,color,highlight,half_points,font]].
+//   A DOCX math run covers the original linear text of exactly one equation.
+//   Its target is math source without delimiters, never a link or image path.
 //   Colors are RRGGBB or empty. Font uses target escaping. Preserve empty
 //   fields within a suffix and omit the entire suffix for unstyled records.
 #pragma once
@@ -31,7 +33,7 @@ namespace pulse::preview {
 
 enum : unsigned {
     kDocBold = 1, kDocItalic = 2, kDocCode = 4, kDocStrike = 8, kDocLink = 16, kDocImage = 32,
-    kDocUnderline = 64, kDocSuperscript = 512, kDocSubscript = 1024,
+    kDocUnderline = 64, kDocMath = 128, kDocDisplayMath = 256, kDocSuperscript = 512, kDocSubscript = 1024,
 };
 
 void AppendPayloadField(std::wstring& out, std::wstring_view text);  // escapes \ tab newline

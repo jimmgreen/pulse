@@ -6,7 +6,7 @@
 #include "xlsx_parts.h"
 #include "xlsx_conditional.h"
 #include "office_page_cache.h"
-#include "xlsx_drawings.h"
+#include "xlsx_drawing_stream.h"
 #include "utf32_text.h"
 
 #include "zip_entry.h"
@@ -23,7 +23,10 @@
 #include <cwchar>
 #include <cwctype>
 #include <map>
+#include <memory>
+#include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace pulse::preview {
@@ -127,6 +130,10 @@ bool AppendSheet(std::wstring& out, const wchar_t* kind, std::wstring_view name,
         if (out.size() + body.size() + 512 > budget) { body.resize(mark); truncated = true; break; }
         ++written;
     }
+    // The parser has already budgeted the overlay. Optional merge and legacy
+    // style records must not displace an entire sheet's drawing anchors.
+    const size_t overlay_size = extras ? extras->xlsx_overlay.size() : 0;
+    const size_t style_budget = budget > overlay_size ? budget - overlay_size : 0;
     if (extras && written > 0) {
         body += extras->xlsx_formats;
         for (const auto& m : extras->merges) {
@@ -136,7 +143,7 @@ bool AppendSheet(std::wstring& out, const wchar_t* kind, std::wstring_view name,
             if (r1 <= m.r0 && c1 <= m.c0) continue;
             std::wstring rec = L"M\t" + std::to_wstring(m.r0) + L'\t' + std::to_wstring(m.c0) +
                                L'\t' + std::to_wstring(r1) + L'\t' + std::to_wstring(c1) + L'\n';
-            if (out.size() + body.size() + rec.size() + 256 > budget) break;
+            if (out.size() + body.size() + rec.size() + 256 > style_budget) break;
             body += rec;
         }
         for (const auto& attr : extras->cell_attrs) {
@@ -146,13 +153,13 @@ bool AppendSheet(std::wstring& out, const wchar_t* kind, std::wstring_view name,
                 swprintf_s(color, L"%08X", attr.text_color);
                 std::wstring rec = L"K\t" + std::to_wstring(attr.row) + L'\t' +
                                    std::to_wstring(attr.col) + L'\t' + color + L'\n';
-                if (out.size() + body.size() + rec.size() + 256 > budget) break;
+                if (out.size() + body.size() + rec.size() + 256 > style_budget) break;
                 body += rec;
             }
             if (attr.align) {
                 std::wstring rec = L"A\t" + std::to_wstring(attr.row) + L'\t' +
                                    std::to_wstring(attr.col) + L'\t' + std::to_wstring(attr.align) + L'\n';
-                if (out.size() + body.size() + rec.size() + 256 > budget) break;
+                if (out.size() + body.size() + rec.size() + 256 > style_budget) break;
                 body += rec;
             }
         }
@@ -1307,6 +1314,75 @@ struct XlsxRequestScope {
     }
 };
 
+// The drawing cursor holds only package metadata, never the active row
+// reader. This is also used after host restart or a first-page cache hit.
+struct XlsxDrawingSession {
+    XlsxStreamSession source;
+    std::vector<xlsx::SheetRef> sheets;
+    xlsx::DrawingList list;
+};
+thread_local std::unique_ptr<XlsxDrawingSession> g_xlsx_drawings;
+thread_local OfficePageCache g_xlsx_drawing_pages{128, 4u << 20};
+
+static bool RenderXlsxDrawings(XlsxStreamSession& s, const std::vector<xlsx::SheetRef>& sheets,
+                               const std::vector<Row>& rows, std::span<const xlsx::Graphic> objects,
+                               size_t budget, ULONGLONG started, std::wstring& records,
+                               OfficePageCache::Assets& assets) {
+    xlsx::ChartCellIndex<XmlReader, XlsxXmlStream> chart_index;
+    const auto lookup = [&](const std::string& part, unsigned y, unsigned column, bool numeric, std::wstring& raw) {
+        const bool ok = chart_index.Read(s.path, part, y, column, started, s.total_read, raw,
+            [&](std::string_view kind, unsigned xf, std::wstring& data) {
+                if (numeric) return kind.empty() || kind == "n" || (kind == "e" && data == L"#N/A");
+                if (kind == "s") {
+                    unsigned idx = 0;
+                    for (const auto c : data) {
+                        if (c < L'0' || c > L'9' || idx > 100000000u) return false;
+                        idx = idx * 10 + static_cast<unsigned>(c - L'0');
+                    }
+                    bool cut = false;
+                    const std::vector<XlsxTextRun>* runs = nullptr;
+                    if (!s.GetShared(idx, started, data, cut, runs)) {
+                        // A timed-out chart lookup must not poison later table pages.
+                        s.shared.reset();
+                        return false;
+                    }
+                    return !cut;
+                }
+                if (kind == "b") data = data == L"1" ? L"TRUE" : L"FALSE";
+                else if (kind.empty() || kind == "n") {
+                    static const std::wstring general;
+                    const auto& fmt = xf < s.styles.format.size() ? s.styles.format[xf] : general;
+                    data = FormatNumber(data, fmt, s.date1904);
+                }
+                return true;
+            });
+        // A failed, oversized reference must not starve the next chart.
+        if (!ok && chart_index.Full()) chart_index = {};
+        return ok;
+    };
+    return xlsx::RenderDrawings<XmlReader>(s.path, objects, s.styles.theme,
+                                           {sheets, s.sheet_index, rows, s.numbers.cells, kMaxColumns, {}},
+                                           lookup, budget, s.total_read, started, kXlsxBudgetMs,
+                                           AppendEscaped, records, assets);
+}
+
+static void RememberXlsxDrawings(const XlsxStreamSession& s, const std::vector<xlsx::SheetRef>& sheets,
+                                 xlsx::DrawingList&& list) {
+    if (!s.stamp.valid) return;
+    auto session = std::make_unique<XlsxDrawingSession>();
+    auto& source = session->source;
+    source.path = s.path;
+    source.stamp = s.stamp;
+    source.sheet_index = s.sheet_index;
+    source.shared_part = s.shared_part;
+    source.date1904 = s.date1904;
+    source.styles.theme = s.styles.theme;
+    source.styles.format = s.styles.format;
+    session->sheets = sheets;
+    session->list = std::move(list);
+    g_xlsx_drawings = std::move(session);
+}
+
 bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULONGLONG started,
                     std::vector<Row>& rows, SheetExtras& extras, bool& has_more, bool& truncated,
                     size_t payload_space = ipc::kPreviewMaxTableChars,
@@ -1314,6 +1390,23 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
     rows.clear();
     extras = {};
     has_more = false;
+    // Reserve the anchors before filling a dense row packet. A row replay
+    // must stop at precisely the same boundary as the original first page.
+    xlsx::DrawingList drawing_list;
+    size_t drawing_space = 0;
+    if (first_batch) {
+        if (!xlsx::ReadDrawingList<XmlReader>(s.path, s.sheet_part, s.styles.theme,
+                                              s.total_read, started, kXlsxBudgetMs, drawing_list)) return false;
+        if (drawing_list.objects.size() > kInitialDrawings) {
+            drawing_list.Defer(extras.xlsx_overlay, AppendEscaped);
+            drawing_space = extras.xlsx_overlay.size();
+        } else {
+            // Allow escaped shape text (up to 2048 UTF-16 units) plus the anchor.
+            drawing_space = drawing_list.objects.size() * 4352;
+        }
+        if (drawing_space > payload_space) return false;
+        payload_space -= drawing_space;
+    }
     XmlReader x(s.sheet.buf);
     size_t cut_pos = 0, row_start = 0, rows_seen = 0, start_attrs = 0;
     size_t row_chars = 0, content_chars = 0;
@@ -1643,46 +1736,30 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
             }
         }
     }
+    if (!drawing_list.objects.empty()) {
+        const bool linked = drawing_id.empty() ? has_more : drawing_id == drawing_list.id;
+        if (!linked || s.request_depth > 1) {
+            extras.xlsx_overlay.clear();
+        } else {
+            bool deferred = !extras.xlsx_overlay.empty();
+            if (!deferred && !RenderXlsxDrawings(s, sheets, rows, drawing_list.objects, drawing_space, started,
+                                                  extras.xlsx_overlay, extras.assets)) {
+                if (IsCurrentRequestCancelled()) return false;
+                // Never publish a timed-out prefix. A fresh drawing request
+                // can render this small sheet in groups with its own deadline.
+                extras.assets.clear();
+                drawing_list.Defer(extras.xlsx_overlay, AppendEscaped);
+                deferred = true;
+            }
+            if (deferred) RememberXlsxDrawings(s, sheets, std::move(drawing_list));
+        }
+    }
     // The rule XML follows sheetData. Keep text and raw numbers distinct
     // across batches so numeric formatting cannot change comparisons.
-    const size_t used = required(rows.size(), s.columns, content_chars) + extras.merges.size() * 32;
+    payload_space += drawing_space;
+    const size_t used = required(rows.size(), s.columns, content_chars) +
+                        extras.merges.size() * 32 + extras.xlsx_overlay.size();
     size_t remaining = payload_space > used ? payload_space - used : 0;
-    if (first_batch && remaining) {
-        xlsx::ChartCellIndex<XmlReader, XlsxXmlStream> chart_index;
-        const auto lookup = [&](const std::string& part, unsigned y, unsigned column, bool numeric, std::wstring& raw) {
-            return chart_index.Read(s.path, part, y, column, started, s.total_read, raw,
-                [&](std::string_view kind, unsigned xf, std::wstring& data) {
-                    if (numeric) return kind.empty() || kind == "n" || (kind == "e" && data == L"#N/A");
-                    if (kind == "s") {
-                        unsigned idx = 0;
-                        for (const auto c : data) {
-                            if (c < L'0' || c > L'9' || idx > 100000000u) return false;
-                            idx = idx * 10 + static_cast<unsigned>(c - L'0');
-                        }
-                        bool cut = false;
-                        const std::vector<XlsxTextRun>* runs = nullptr;
-                        if (!s.GetShared(idx, started, data, cut, runs)) {
-                            // A timed-out chart lookup must not poison later table pages.
-                            s.shared.reset();
-                            return false;
-                        }
-                        return !cut;
-                    }
-                    if (kind == "b") data = data == L"1" ? L"TRUE" : L"FALSE";
-                    else if (kind.empty() || kind == "n") {
-                        static const std::wstring general;
-                        const auto& fmt = xf < s.styles.format.size() ? s.styles.format[xf] : general;
-                        data = FormatNumber(data, fmt, s.date1904);
-                    }
-                    return true;
-                });
-        };
-        xlsx::AppendDrawings<XmlReader>(s.path, s.sheet_part, drawing_id, has_more, s.styles.theme,
-                                        {sheets, s.sheet_index, rows, s.numbers.cells, kMaxColumns, {}},
-                                        lookup, remaining, s.total_read, started, kXlsxBudgetMs,
-                                        AppendEscaped, extras.xlsx_overlay, extras.assets);
-        remaining -= extras.xlsx_overlay.size();
-    }
     // The ZIP reader may already have buffered the end of the sheet.
     // Resolve self-contained rules now without another read or moving
     // the stream cursor. Do not accept a partial set of priority rules.
@@ -1844,23 +1921,9 @@ bool MakeCsvTableChunk(const std::wstring& path, std::wstring_view extension, st
     return true;
 }
 
-bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
-                   uint32_t sheet_index) {
-    const XlsxRequestScope request;
-    payload.clear();
-    bytes_read = 0;
-    const ULONGLONG started = GetTickCount64();
-    const auto stamp = ReadPreviewFileStamp(path);
-    // A replay for a missing continuation needs a live XML reader. Only an
-    // ordinary open or tab switch is allowed to reuse the first response.
-    bool cached_more = false;
-    if (g_xlsx_stream.request_depth == 1 &&
-        g_xlsx_first_pages.Get(path, stamp, sheet_index, payload, bytes_read, cached_more)) return true;
-    g_xlsx_stream.Reset(stamp.valid && g_xlsx_stream.path == path && g_xlsx_stream.stamp == stamp);
-    if (IsCurrentRequestCancelled()) {
-        g_xlsx_stream.Reset();
-        return false;
-    }
+static bool ReadXlsxWorkbook(const std::wstring& path, const PreviewFileStamp& stamp, uint32_t sheet_index,
+                             XlsxStreamSession& session, std::vector<xlsx::SheetRef>& sheets,
+                             size_t& total_sheets, size_t& metadata_chars) {
     uint64_t total = 0;
     std::string workbook, rels, styles_xml;
     // Parts are found through relationships: not every generator names the
@@ -1895,7 +1958,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
     {
         XmlReader x(rels);
         for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
-            if (IsCurrentRequestCancelled()) { g_xlsx_stream.Reset(); return false; }
+            if (IsCurrentRequestCancelled()) return false;
             if (k != XmlReader::Kind::Open || x.name() != "Relationship" ||
                 !InternalPartTarget(x.Attr("TargetMode"), x.Attr("Target"))) continue;
             const std::string target = ResolvePartTarget(workbook_part, x.Attr("Target"));
@@ -1910,15 +1973,12 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
             }
         }
     }
-    using xlsx::SheetRef;
-    std::vector<SheetRef> sheets;
-    size_t total_sheets = 0, metadata_chars = 0;
     bool metadata_full = false;
     bool date1904 = false;
     {
         XmlReader x(workbook);
         for (auto k = x.Next(); k != XmlReader::Kind::End; k = x.Next()) {
-            if (IsCurrentRequestCancelled()) { g_xlsx_stream.Reset(); return false; }
+            if (IsCurrentRequestCancelled()) return false;
             if (k != XmlReader::Kind::Open) continue;
             if (x.name() == "workbookPr") {
                 const auto value = x.Attr("date1904");
@@ -1951,6 +2011,40 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
             styles = ReadStyles(styles_xml, theme_xml);
         }
     }
+    if (session.shared_part != shared_part) session.shared.reset();
+    session.path = path;
+    session.stamp = stamp;
+    session.sheet_index = sheet_index;
+    session.styles = std::move(styles);
+    session.sheet_part = sheets[sheet_index].part;
+    session.shared_part = std::move(shared_part);
+    session.date1904 = date1904;
+    session.total_read = total;
+    return !IsCurrentRequestCancelled();
+}
+
+bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                   uint32_t sheet_index) {
+    const XlsxRequestScope request;
+    payload.clear();
+    bytes_read = 0;
+    const ULONGLONG started = GetTickCount64();
+    const auto stamp = ReadPreviewFileStamp(path);
+    // A replay for a missing continuation needs a live XML reader. Only an
+    // ordinary open or tab switch is allowed to reuse the first response.
+    bool cached_more = false;
+    if (g_xlsx_stream.request_depth == 1 &&
+        g_xlsx_first_pages.Get(path, stamp, sheet_index, payload, bytes_read, cached_more)) return true;
+    g_xlsx_stream.Reset(stamp.valid && g_xlsx_stream.path == path && g_xlsx_stream.stamp == stamp);
+    if (IsCurrentRequestCancelled()) {
+        g_xlsx_stream.Reset();
+        return false;
+    }
+    using xlsx::SheetRef;
+    std::vector<SheetRef> sheets;
+    size_t total_sheets = 0, metadata_chars = 0;
+    if (!ReadXlsxWorkbook(path, stamp, sheet_index, g_xlsx_stream, sheets, total_sheets, metadata_chars)) return false;
+    uint64_t total = g_xlsx_stream.total_read;
     payload = L"PULSETBL\t1\n";
     size_t loaded = 0;
     bool cacheable = false;
@@ -1969,16 +2063,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
         else if (GetTickCount64() - started >= kXlsxBudgetMs) reason = L"time-limit";
         else if (payload.size() + metadata_chars + 512 >= ipc::kPreviewMaxTableChars) reason = L"payload-limit";
         else {
-            if (g_xlsx_stream.shared_part != shared_part) g_xlsx_stream.shared.reset();
-            g_xlsx_stream.path = path;
-            g_xlsx_stream.stamp = stamp;
-            g_xlsx_stream.sheet_index = sheet_index;
             g_xlsx_stream.next_chunk = 1;
-            g_xlsx_stream.styles = std::move(styles);
-            g_xlsx_stream.sheet_part = sheet.part;
-            g_xlsx_stream.shared_part = shared_part;
-            g_xlsx_stream.date1904 = date1904;
-            g_xlsx_stream.total_read = total;
             if (g_xlsx_stream.sheet.zip.Open(path, sheet.part)) {
                 bool has_more = false;
                 if (ParseXlsxBatch(g_xlsx_stream, true, kXlsxStreamBatchRows, started,
@@ -2025,12 +2110,64 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
     return true;
 }
 
+static bool MakeXlsxDrawingChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                                 uint32_t sheet_index, uint32_t chunk_index) {
+    if (chunk_index - kDrawingChunkBase > (kSheetDrawingLimit - 1) / kDrawingBatch || IsCurrentRequestCancelled())
+        return false;
+    const auto started = GetTickCount64();
+    const auto stamp = ReadPreviewFileStamp(path);
+    if (!stamp.valid) return false;
+    const uint64_t key = (static_cast<uint64_t>(sheet_index) << 32) | chunk_index;
+    bool unused = false;
+    if (g_xlsx_drawing_pages.Get(path, stamp, key, payload, bytes_read, unused)) {
+        if (!IsCurrentRequestCancelled() && ReadPreviewFileStamp(path) == stamp) return true;
+        payload.clear();
+        bytes_read = 0;
+        return false;
+    }
+
+    if (!g_xlsx_drawings || g_xlsx_drawings->source.path != path || g_xlsx_drawings->source.stamp != stamp ||
+        g_xlsx_drawings->source.sheet_index != sheet_index) {
+        // A direct jump to a late group must not reopen or replay row pages.
+        auto next = std::make_unique<XlsxDrawingSession>();
+        auto& source = next->source;
+        size_t total_sheets = 0, metadata_chars = 0;
+        if (!ReadXlsxWorkbook(path, stamp, sheet_index, source, next->sheets, total_sheets, metadata_chars) ||
+            next->sheets[sheet_index].hidden || source.sheet_part.empty() ||
+            !xlsx::ReadDrawingList<XmlReader>(path, source.sheet_part, source.styles.theme, source.total_read,
+                                              started, kXlsxBudgetMs, next->list)) return false;
+        g_xlsx_drawings = std::move(next);
+    }
+    auto& session = *g_xlsx_drawings;
+    const auto group = session.list.Group(chunk_index);
+    if (group.empty()) return false;
+
+    std::wstring packet = L"PULSEDRAW\t1\nH\t" + std::to_wstring(sheet_index) +
+                          L'\t' + std::to_wstring(chunk_index) + L'\n';
+    OfficePageCache::Assets assets;
+    auto& s = session.source;
+    const bool complete = RenderXlsxDrawings(s, session.sheets, {}, group, ipc::kPreviewMaxTableChars,
+                                             started, packet, assets);
+    s.shared.reset();
+    const auto total = std::exchange(s.total_read, 0);
+    if (!complete || IsCurrentRequestCancelled() || ReadPreviewFileStamp(path) != stamp) return false;
+    payload = std::move(packet);
+    bytes_read = static_cast<uint32_t>((std::min)(total, uint64_t{0xffffffffu}));
+    // A broken object can be skipped without losing its neighbours. Only
+    // memoize intact groups so an asset creation failure can be retried.
+    if (static_cast<size_t>(std::count(payload.begin(), payload.end(), L'\n')) == group.size() + 2)
+        g_xlsx_drawing_pages.Put(path, stamp, key, payload, bytes_read, false, std::move(assets));
+    return true;
+}
+
 bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                         bool& truncated, uint32_t sheet_index, uint32_t chunk_index) {
-    const XlsxRequestScope request;
     payload.clear();
     bytes_read = 0;
     truncated = false;
+    if (chunk_index >= kDrawingChunkBase)
+        return MakeXlsxDrawingChunk(path, payload, bytes_read, sheet_index, chunk_index);
+    const XlsxRequestScope request;
     if (chunk_index == 0) return false;
     const auto stamp = ReadPreviewFileStamp(path);
     if (IsCurrentRequestCancelled() || !stamp.valid) {
