@@ -59,7 +59,7 @@ void Normalize(PickerAppearanceSnapshot& value) {
     value.preview_trigger = NormalizePreviewTrigger(value.preview_trigger);
     value.hover_preview_delay_ms = NormalizeHoverPreviewDelay(value.hover_preview_delay_ms);
     value.hover_card_size = NormalizeHoverCardSize(value.hover_card_size);
-    if (value.panel_transparency < 0 || value.panel_transparency > 90) value.panel_transparency = 50;
+    if (value.panel_transparency < 0 || value.panel_transparency > 100) value.panel_transparency = 50;
     if (value.frame_transparency < 0 || value.frame_transparency > 100) value.frame_transparency = 10;
 }
 PickerAppearanceReadResult Failure(DWORD error) {
@@ -112,7 +112,7 @@ bool ParsePickerAppearanceJson(const std::wstring& json, PickerAppearanceSnapsho
         int legacy = Integer(json, L"wallpaper_look", 1);
         if (legacy < 0 || legacy > 2) legacy = 1;
         value.panel_transparency = Integer(json, L"panel_transparency", kLookLevels[legacy]);
-        if (value.panel_transparency < 0 || value.panel_transparency > 90) value.panel_transparency = kLookLevels[legacy];
+        if (value.panel_transparency < 0 || value.panel_transparency > 100) value.panel_transparency = kLookLevels[legacy];
     }
     value.frame_transparency = Integer(json, L"frame_transparency", 10);
     value.ui_font_scale = Integer(json, L"ui_font_scale", 100);

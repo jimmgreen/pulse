@@ -34,7 +34,7 @@ inline LayerAlphas ComputeLayerAlphas(bool image_mode, bool backdrop_drawn,
                                       int transparency, int wallpaper_blur,
                                       int frame = 10, bool glass = false) noexcept {
     LayerAlphas a;
-    const float t = static_cast<float>(std::clamp(transparency, 0, 90)) / 100.0f;
+    const float t = static_cast<float>(std::clamp(transparency, 0, 100)) / 100.0f;
     if (image_mode) {
         // Decode failure stays opaque rather than exposing the desktop.
         if (!backdrop_drawn) return a;
@@ -66,7 +66,7 @@ inline LayerAlphas ComputeLayerAlphas(bool image_mode, bool backdrop_drawn,
         // so the cards have to stay translucent for it to show: no cut-through
         // pane (that would go near-opaque and hide the desktop behind it),
         // and thinner layers than the DWM materials.
-        static constexpr float kGlassScale[5] = {1.40f, 1.20f, 1.0f, 0.80f, 0.60f};
+        static constexpr float kGlassScale[5] = {1.40f, 1.20f, 1.0f, 0.76f, 0.40f};
         const float k = LerpStops(t, kGlassScale);
         a.title = (std::min)(1.0f, (dark ? 0.58f : 0.62f) * k);
         a.sheet = (std::min)(1.0f, (dark ? 0.44f : 0.50f) * k);

@@ -1057,7 +1057,7 @@ bool FluentMenu::EnsurePlate(Surface& s, const D2D1_RECT_F& card, POINT origin,
     // over white (dark menus) and black (light menus).
     ComPtr<ID2D1Bitmap1> plate;
     const bool ok = BuildAcrylicPlate(dc, frame, client, RECT{ key.left, key.top, key.left + pw, key.top + ph },
-                                      16.0f * scale_, dark_, dark_ ? 0.80f : 0.72f, dark_ ? 0.20f : 0.05f, plate);
+                                      16.0f * scale_, dark_, dark_ ? 0.66f : 0.56f, dark_ ? 0.20f : 0.05f, plate);
     dc->SetTarget(target);
     if (!ok) return false;
     s.plate = std::move(plate);

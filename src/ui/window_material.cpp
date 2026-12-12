@@ -525,7 +525,7 @@ bool BuildDialogAcrylicPlate(ID2D1DeviceContext* dc, ID2D1Bitmap1* frame, POINT 
                              float scale, bool dark, ComPtr<ID2D1Bitmap1>& plate) {
     if (!SystemAllowsPopupAcrylic()) return false;
     return BuildAcrylicPlate(dc, frame, frame_origin, card, 16.0f * scale, dark,
-                             dark ? 0.80f : 0.72f, dark ? 0.20f : 0.05f, plate);
+                             dark ? 0.66f : 0.56f, dark ? 0.20f : 0.05f, plate);
 }
 [[maybe_unused]] const bool kDialogAcrylicRegistered =
     (Compositor::SetAcrylicPlateBuilder(&BuildDialogAcrylicPlate), true);

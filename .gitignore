@@ -94,3 +94,4 @@ CONERR$
 # Local scratch: experiment backups and size/test scripts.
 /_backups/
 /.size-test/
+*.bak-*

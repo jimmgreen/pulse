@@ -501,7 +501,7 @@ struct FloatingShelfWindow::Impl {
             // thinner or thicker with that slider like the main window's layers;
             // the old 0.72/0.76 read as a solid card next to a Mica window.
             static constexpr float kGlassScale[5] = {1.30f, 1.15f, 1.0f, 0.80f, 0.60f};
-            const float t = static_cast<float>(std::clamp(transparency, 0, 90)) / 100.0f;
+            const float t = static_cast<float>(std::clamp(transparency, 0, 100)) / 100.0f;
             surf.a = (std::min)(0.90f, (dark ? 0.54f : 0.62f) * LerpStops(t, kGlassScale));
         } else {
             surf = p.shelf_solid;
