@@ -253,6 +253,7 @@ struct WindowGlassThread::Impl {
     uint64_t wall_mat_gen = 0;
     uint64_t wall_epoch = 0;
     uint64_t wall_checked_ms = 0;
+    uint64_t wall_release_ms = 0;
     std::wstring resolved_sys_wall;
 
     // Worker-thread last-frame state (for Rim-Only fast path; CE-T6: cached plan ensures 0 LSB seam)
@@ -263,6 +264,7 @@ struct WindowGlassThread::Impl {
     int last_lw = 0;
     int last_lh = 0;
     uint64_t last_sharp_gen = 0;
+    uint64_t last_underlay_gen = 0;
     bool last_was_sharp_full = false;
     // Compact pre-minimize CPU underlay snapshot (0 MB VRAM while paused, <= 960x540 PBGRA <= 2 MB RAM).
     // Bridges multi-window WGC cold-start on restore so Frame 1 renders in <60 ms with zero flash.
@@ -535,6 +537,7 @@ struct WindowGlassThread::Impl {
         }
         last_sharp_src.Reset();
         last_sharp_gen = 0;
+        last_underlay_gen = 0;
         last_lw = 0;
         last_lh = 0;
         last_was_sharp_full = false;
@@ -550,6 +553,7 @@ struct WindowGlassThread::Impl {
         local_luma.Invalidate();
         wall_bmp.Reset();
         wall_path.clear();
+        wall_release_ms = 0;
         luma_rt.Reset();
         luma_dc.Reset();
         luma_tex.Reset();
@@ -1297,6 +1301,7 @@ struct WindowGlassThread::Impl {
     }
 
     ID2D1Bitmap1* EnsureWallpaperBitmap(const std::wstring& requested, uint64_t mat_gen) noexcept {
+        wall_release_ms = 0;
         const uint64_t epoch = wallpaper_epoch.load(std::memory_order_acquire);
         std::wstring path = requested;
         if (path.empty()) {
@@ -1598,11 +1603,10 @@ struct WindowGlassThread::Impl {
                         ClearResumeSnapshot();
                     }
                 } else {
-                    // On subsequent stream-only wakes while WGC slots are still warming up over
-                    // resume_bmp or cold-start static plate, skip redundant GPU redraws until
-                    // real live sharp_bmp arrives.
+                    // Keep the first present while waiting, including the solid fallback
+                    // used when the wallpaper is missing or outside the monitor.
                     if (stream_only_wake && active.load(std::memory_order_relaxed) &&
-                        (resume_bmp || (last_rim_is_static && underlay_source->HasPendingFirstFrame()))) {
+                        (resume_bmp || ((last_rim_is_static || !last_sharp_src) && underlay_source->HasPendingFirstFrame()))) {
                         return false;
                     }
                     if (ID2D1Bitmap1* rbmp = EnsureResumeBitmap(override_rc)) {
@@ -1613,7 +1617,7 @@ struct WindowGlassThread::Impl {
                     }
                 }
                 // Spurious wake on unchanged live frame: skip redundant 4K shader + Present.
-                if (!using_resume_bridge && stream_only_wake && sharp_bmp && last_was_sharp_full &&
+                if (!using_resume_bridge && stream_only_wake && sharp_bmp && last_was_sharp_full && !last_rim_is_static &&
                     source_gen != 0 && source_gen == last_sharp_gen &&
                     origin.x == last_origin.x && origin.y == last_origin.y &&
                     source_screen.left == last_sharp_scr.left && source_screen.top == last_sharp_scr.top &&
@@ -1632,8 +1636,10 @@ struct WindowGlassThread::Impl {
 
         const int64_t draw_t0 = QpcNowUs();
         dc->BeginDraw();
-        const uint64_t prev_sharp_gen = last_sharp_gen;
+        const uint64_t prev_sharp_gen = last_rim_is_static ? 0 : last_sharp_gen;
         if (sharp_bmp) {
+            // The static plate and the first live frame can both be generation 1.
+            if (last_rim_is_static) luma_sampled_gen = 0;
             const auto clip = WindowRefractedUnderlay::Coverage(source_screen, origin, win_px);
             const bool full = (clip.left == win_px.left && clip.top == win_px.top &&
                                clip.right == win_px.right && clip.bottom == win_px.bottom);
@@ -1804,8 +1810,13 @@ struct WindowGlassThread::Impl {
         last_presented_move_seq = cur_move_seq;
         last_presented_pointer_seq = cur_pointer_seq;
         last_presented_resize_seq = cur_resize_seq;
+        last_underlay_gen = source_gen;
         last_present_us = QpcNowUs();
         trim_due_ms = now_ms + kIdleTrimMs;
+        // Once the live source covers the whole client, the cold-start plate can
+        // retain a full monitor texture per window. Continuous frames never go idle.
+        if (!sharp_full || drag_active) wall_release_ms = 0;
+        else if (wall_bmp && !wall_release_ms) wall_release_ms = trim_due_ms;
         frames_presented.fetch_add(1u, std::memory_order_relaxed);
 
         // Publish updated 32x32 luma grid to UI thread BEFORE marking active / waking sync_wait
@@ -1949,6 +1960,14 @@ struct WindowGlassThread::Impl {
             if (popup_any_active.load(std::memory_order_acquire) || popup_luma_tex) {
                 SamplePopupSlots(cur_scene, now_ms);
             }
+            if (wall_release_ms && now_ms >= wall_release_ms && realtime && !scene_dirty &&
+                !move_dirty && !resize_dirty && !interactive_drag.load(std::memory_order_acquire) &&
+                !popup_any_active.load(std::memory_order_acquire) && last_was_sharp_full &&
+                !last_rim_is_static && last_sharp_src && last_sharp_src.Get() != wall_bmp.Get()) {
+                wall_bmp.Reset();
+                wall_path.clear();
+                wall_release_ms = 0;
+            }
             if (realtime && underlay_source && (now_ms - last_poll_ms >= 220u || luma_pending || luma_deferred)) {
                 last_poll_ms = now_ms;
                 const RECT ov{
@@ -1975,8 +1994,10 @@ struct WindowGlassThread::Impl {
             if (resume_poll_due) last_resume_poll_ms = now_ms;
             const bool stream_wake = (wake_signaled || resume_poll_due) && realtime &&
                 !scene_dirty && !move_dirty && !resize_dirty && !pointer_dirty;
+            // A static fallback has its own rim generation. Comparing it to the
+            // not-yet-ready stream keeps presenting the same plate every VBlank.
             const bool woke_for_stream = stream_wake || (realtime && underlay_source &&
-                (underlay_source->FrameGeneration() != last_sharp_gen || !active.load(std::memory_order_relaxed)));
+                (underlay_source->FrameGeneration() != last_underlay_gen || !active.load(std::memory_order_relaxed)));
             wake_signaled = false;
 
             const bool any_work = scene_dirty || move_dirty || resize_dirty || pointer_dirty ||
