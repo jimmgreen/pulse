@@ -1,4 +1,6 @@
 #include "../ui/settings_dialog_records.h"
+#include "../ui/settings_glass_controls.h"
+#include "../ui/high_contrast_state.h"
 #include "app_internal.h"
 #include "../common/app_runtime_paths.h"
 #include "../ui/ui_renderer.h"
@@ -1173,15 +1175,23 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
             ui::WindowViewModel recent_vm;
             s.settingsSearchQuery = l10n::Get(I::SettingsRecentItems);
             FillSettingsSearchVm(s, recent_vm);
-            const bool recent_found = std::any_of(recent_vm.settings_search_results.begin(), recent_vm.settings_search_results.end(),
+            const auto& results = recent_vm.settings_search_results;
+            const auto recent = std::find_if(results.begin(), results.end(),
                 [&](const auto& result) { return result.title == l10n::Get(I::SettingsRecentItems) && result.page == 12; });
-            check(recent_found, "settings search finds recent recording setting on file operations page");
-            if (recent_found) {
-                recent_vm.settings_open = true;
-                recent_vm.settings_page = 12;
-                const auto recent_layout = ui::MakeSettingsLayout(recent_vm, D2D1::RectF(0, 0, 900, 800), 1, 40, 24, nullptr);
-                check(recent_layout.recent_items_row.bottom > recent_layout.recent_items_row.top,
-                    "settings search target keeps recent recording row geometry");
+            check(recent != results.end(), "settings search finds recent recording setting on file operations page");
+            if (recent != results.end()) {
+                // The search results replace the page until the user opens a match.
+                OpenSettingsSearchResult(s, static_cast<int>(recent - results.begin()));
+                const auto destination = BuildVm(s, false);
+                check(destination.settings_open && destination.settings_page == 12 &&
+                      destination.settings_search_query.empty() && destination.settings_search_results.empty() &&
+                      destination.settings_search_target == static_cast<int>(I::SettingsRecentItems),
+                      "opening recent recording clears results and highlights the file operations setting");
+                const auto recent_layout = ui::MakeSettingsLayout(destination, D2D1::RectF(0, 0, 900, 800), 1, 40, 24, nullptr);
+                check(recent_layout.recent_items_row.bottom > recent_layout.recent_items_row.top &&
+                      recent_layout.recent_items_row.right > recent_layout.recent_items_row.left,
+                      "settings search target keeps recent recording row geometry");
+                s.settingsSearchTargetUntil = 0;
             }
             s.settingsSearchQuery.clear();
             ui::WindowViewModel vm;
@@ -1219,6 +1229,21 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
                 s.settingsSearchQuery=scenario==5 ? L"no-setting-xyz" : L"标签";
                 FillSettingsSearchVm(s,vm);
             }
+            // Render selects the workspace for this window size. Do not measure
+            // stale chrome inherited from the preceding DPI/width scenario.
+            vm.background_image.clear();
+            vm.window_effect = ui::WindowEffect::None;
+            const auto window=D2D1::RectF(0,0,width,height);
+            auto* dc=s.compositor.Dc();
+            dc->BeginDraw();
+            s.renderer.Render(vm,window,ui::MakeTheme(vm.dark,s.accentColor));
+            check(SUCCEEDED(dc->EndDraw()),"tab workspace first frame renders");
+            ui::PulseGlassStyle fixture;
+            fixture.BeginControls(dc, vm.dark, fixture_scale, vm.safe_mode || vm.high_contrast || ui::IsHighContrast());
+            const bool floating = fixture.Active() && width >= 760*fixture_scale && height >= 620*fixture_scale;
+            const float pitch_dip = floating ? 52.0f : 44.0f;
+            const float pitch = pitch_dip * fixture_scale;
+            check(std::fabs(s.renderer.TabRowDip()-pitch_dip)<0.1f, "workspace selects the expected floating or compact tab pitch");
             if(vm.tab_layout) {
                 s.renderer.UpdateTabLayout(vm,1600);
                 s.renderer.UpdateTabLayout(vm,width);
@@ -1226,17 +1251,16 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
                 check(s.renderer.TabItemRect(vm,width,8,&active) && active.bottom>active.top && active.top<s.renderer.TitleBarHeight(),"resize keeps active tab visible");
                 s.renderer.ScrollTabStripPage(vm,width,1);
                 D2D1_RECT_F pinned{};s.renderer.TabItemRect(vm,width,0,&pinned);
-                check(pinned.top<44*fixture_scale,"paging leaves first row fixed");
+                check(pinned.top<pitch,"paging leaves first row fixed");
                 s.renderer.ScrollTabStripPage(vm,width,-1);
             }
             s.renderer.UpdateTabLayout(vm,width);
-            check(std::fabs(s.renderer.TitleControlsHeight()-44*fixture_scale)<0.1f,"single and multi row title controls share height");
-            if(!vm.tab_layout) check(std::fabs(s.renderer.TitleBarHeight()-44*fixture_scale)<0.1f,"single row title bar uses compact row height");
+            check(std::fabs(s.renderer.TitleControlsHeight()-pitch)<0.1f,"single and multi row title controls share height");
+            if(!vm.tab_layout) check(std::fabs(s.renderer.TitleBarHeight()-pitch)<0.1f,"single row title bar uses the expected workspace row height");
             if(vm.tab_layout) vm.settings_scroll=s.renderer.SettingsDestinationOffset(vm,static_cast<int>(I::SettingsTabLayout),width,height);
-            const auto window=D2D1::RectF(0,0,width,height);
             if (vm.tab_layout) {
-                const int rows=static_cast<int>(std::lround(s.renderer.TitleBarHeight()/(44*fixture_scale)));
-                const auto pager=ui::MakeTabPagerLayout(width,44*fixture_scale,rows,fixture_scale);
+                const int rows=static_cast<int>(std::lround(s.renderer.TitleBarHeight()/pitch));
+                const auto pager=ui::MakeTabPagerLayout(width,pitch,rows,fixture_scale);
                 auto hit_pager=[&](const D2D1_RECT_F& r) {return s.renderer.HitTest(vm,window,(r.left+r.right)/2,(r.top+r.bottom)/2);};
                 s.renderer.ScrollTabStripPage(vm,width,-999);
                 check(hit_pager(pager.up).region!=ui::HitTestResult::TabScroll,"first page disables previous arrow");
@@ -1247,7 +1271,7 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
                 check(hit_pager(pager.up).region==ui::HitTestResult::TabScroll && hit_pager(pager.up).index==-1,"previous arrow uses drawn bounds");
                 s.renderer.ScrollTabStripPage(vm,width,-999);
             }
-            auto* dc=s.compositor.Dc();dc->BeginDraw();
+            dc->BeginDraw();
             s.renderer.Render(vm,window,ui::MakeTheme(vm.dark,s.accentColor));
             check(SUCCEEDED(dc->EndDraw()),"search/tab fixture renders");
             check(s.compositor.SaveSnapshot((base/(L"tab-settings-"+std::to_wstring(scenario)+L".png")).c_str()),"application screenshot saved");
@@ -1277,11 +1301,129 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
                 D2D1_RECT_F tab{};
                 if(s.renderer.TabItemRect(vm,width,static_cast<int>(i),&tab) && tab.right>tab.left && tab.bottom>tab.top) {
                     {
-                        check(std::fabs((tab.bottom-tab.top)-40*fixture_scale)<0.1f,"all tab rows have equal tab height");
-                        check(std::fabs(std::remainder((tab.top-4*fixture_scale)/fixture_scale,44.0f))<0.1f,"all rows use the same compact pitch");
+                        check(std::fabs((tab.bottom-tab.top)-(pitch_dip-4)*fixture_scale)<0.1f,"all tab rows have equal tab height");
+                        check(std::fabs(std::remainder((tab.top-4*fixture_scale)/fixture_scale,pitch_dip))<0.1f,"all rows use the same workspace pitch");
                     }
                     const auto hit=s.renderer.HitTest(vm,window,(tab.left+tab.right)/2,(tab.top+tab.bottom)/2);
                     check(hit.region==ui::HitTestResult::Tab && hit.index==static_cast<int>(i),"visible tab center hit matches drawn slot");
+                }
+            }
+        }
+        {
+            // Exercise Pulse's production switch adapter, including a reversal
+            // before the lens lands and a different button dragged into its slot.
+            ui::fluent::Painter painter(&s.compositor);
+            painter.Glass().BeginControls(s.compositor.Dc(), false, s.scale, false);
+            const bool native = painter.Glass().Active();
+            const bool animate = native && ui::motion::SystemAnimationsEnabled();
+            log << "settings glass=" << native << " animations=" << animate << std::endl;
+            ui::WindowViewModel vm;
+            vm.settings_page = ui::kSettingsPageUiLayout;
+            bool wants_frame = false;
+            std::unordered_map<int, ui::motion::RectMotion> motions;
+            ui::SettingsGlassControls controls{painter, vm, motions, 1, 100, wants_frame};
+            const auto sample = [&](uint64_t now, int kind, bool checked, bool enabled = true) {
+                ++controls.frame;
+                controls.now = now;
+                wants_frame = false;
+                ui::fluent::ControlState state{};
+                state.checked = checked;
+                state.enabled = enabled;
+                controls.Switch(state, ui::SettingsGlassControls::Group::Title, 100, static_cast<uint64_t>(kind));
+                return state.check_progress < 0 ? (checked ? 1.0f : 0.0f) : state.check_progress;
+            };
+            check(sample(100, 1, false) == 0 && !wants_frame, "first switch frame starts at rest");
+            check(sample(120, 1, true) == (animate ? 0.0f : 1.0f) && wants_frame == animate,
+                  "switch respects the current system animation policy");
+            const float middle = sample(180, 1, true);
+            check(animate ? (middle > 0 && middle < 1) : middle == 1, "switch travels only with motion enabled");
+            check(sample(181, 1, false) == (animate ? middle : 0) && wants_frame == animate,
+                  "rapid reversal starts at the current lens position");
+            check(sample(190, 2, true) == 1 && !wants_frame, "reordered button never inherits another switch's motion");
+            check(sample(200, 2, false, false) == 0 && !wants_frame, "disabled switch snaps without animating");
+            check(sample(220, 2, true) == 1 && !wants_frame, "reenabling a switch has no stale velocity");
+            painter.Glass().BeginControls(s.compositor.Dc(), false, s.scale, true);
+            check(sample(235, 2, false) == 0 && !wants_frame, "high contrast bypasses the glass switch");
+        }
+        // Check the real renderer (including its active glass insets), not
+        // an independently constructed painter with a different workspace.
+        for (const float scale : {1.0f, 1.5f}) {
+            s.scale = scale;
+            s.compositor.RecreateTextFormats(scale);
+            s.renderer.SetScale(scale);
+            for (const float width_dip : {620.0f, 1120.0f}) {
+                const float width = width_dip * scale, height = 640 * scale;
+                s.compositor.Resize(static_cast<int>(width), static_cast<int>(height));
+                const auto window = D2D1::RectF(0, 0, width, height);
+                auto vm = BuildVm(s, false);
+                vm.settings_open = true;
+                vm.settings_page = 0;
+                vm.settings_scroll = 0;
+                vm.settings_inset_left = 32 * scale;
+                vm.settings_inset_right = 24 * scale;
+                vm.settings_search_query = L"Pulse";
+                vm.settings_search_edit_visible = true;
+                vm.settings_search_results.resize(24);
+                for (auto& row : vm.settings_search_results) {
+                    row.title = L"Pulse";
+                    row.category = l10n::Get(I::SettingsAppearance);
+                }
+                vm.dark = scale > 1;
+                vm.window_effect = ui::WindowEffect::None;
+                s.renderer.UpdateTabLayout(vm, width);
+                auto render = [&] {
+                    auto* dc = s.compositor.Dc();
+                    dc->BeginDraw();
+                    s.renderer.Render(vm, window, ui::MakeTheme(vm.dark, s.accentColor));
+                    check(SUCCEEDED(dc->EndDraw()), "settings glass fixture presents");
+                };
+                render();
+                const auto cell = s.renderer.SettingsSearchEditRect(vm, width, height);
+                const float cy = (cell.top + cell.bottom) / 2;
+                const auto hit = [&](float x, float y) { return s.renderer.HitTest(vm, window, x, y); };
+                check(hit(cell.left, cy).region == ui::HitTestResult::SettingsFind &&
+                      hit(cell.right, cy).region == ui::HitTestResult::SettingsFind,
+                      "both sides of the hosted editor hit the rendered search field");
+                check(hit(cell.left - 35*scale, cy).region != ui::HitTestResult::SettingsFind &&
+                      hit(cell.left, cell.top - scale).region != ui::HitTestResult::SettingsFind &&
+                      hit(cell.left, cell.top + scale).region == ui::HitTestResult::SettingsFind,
+                      "hosted editor uses the floating pane's actual inset and top");
+                const auto clear = [&] { return hit(cell.right + 14*scale, cy).region; };
+                const auto clear_before = clear();
+                vm.settings_search_edit_visible = false;
+                check(clear_before == ui::HitTestResult::SettingsSearchClear && clear() == clear_before,
+                      "search clear survives focus loss before pointer dispatch");
+                vm.settings_search_edit_visible = true;
+                for (const int index : {23, 0, 18, 3}) {
+                    float max_scroll = 0;
+                    vm.settings_search_selected = index;
+                    vm.settings_scroll = s.renderer.SettingsSearchScroll(vm, index, width, height, max_scroll);
+                    D2D1_RECT_F track{}, thumb{};
+                    float bar_max = 0;
+                    const bool scrollable = s.renderer.SettingsScrollbarGeometry(vm, width, height, track, thumb, bar_max);
+                    check(scrollable && std::fabs(max_scroll - bar_max) < .5f,
+                          "keyboard reveal uses the rendered scrollbar viewport");
+                    const float row_top = track.top + (76 + 72*index)*scale - vm.settings_scroll;
+                    const float x = track.right - 100*scale;
+                    check(row_top >= track.top + 7*scale && row_top + 71*scale <= track.bottom &&
+                          hit(x, row_top + 2*scale).region == ui::HitTestResult::SettingsSearchResult &&
+                          hit(x, row_top + 62*scale).index == index,
+                          "keyboard selection remains fully visible and clickable in both directions");
+                }
+                render();
+                const auto suffix = std::to_wstring(static_cast<int>(width_dip)) + L"-" +
+                                    std::to_wstring(static_cast<int>(scale * 100)) + L".png";
+                check(s.compositor.SaveSnapshot((base/(L"settings-results-" + suffix)).c_str()),
+                      "keyboard search result screenshot saved");
+                vm.settings_search_query.clear();
+                vm.settings_search_results.clear();
+                vm.settings_search_edit_visible = false;
+                vm.settings_scroll = 0;
+                for (const int page : {0, ui::kSettingsPageUiLayout, 8}) {
+                    vm.settings_page = page;
+                    render();
+                    const auto file = L"settings-page-" + std::to_wstring(page) + L"-" + suffix;
+                    check(s.compositor.SaveSnapshot((base/file).c_str()), "settings card screenshot saved");
                 }
             }
         }

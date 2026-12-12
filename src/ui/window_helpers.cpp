@@ -664,7 +664,7 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         optical_veil.a = 0.90f;
     }
     painter.BeginFrame(theme, high_contrast);
-    painter.SetGlassMode(optical && !stable_optical_plate);
+    painter.SetGlassMode(optical && !stable_optical_plate, optical_veil.a);
     D2D1_COLOR_F tint = theme.bg;
     // Acrylic carries its own frost, so the tint stays thin (效果图 ④); Mica
     // needs more to read as a dialog rather than the wallpaper.
@@ -674,6 +674,20 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
     if (stable_optical_plate) tint = optical_veil;
     const float inset = 0.5f;
     const float radius = kCornerRadiusDip * scale;
+    // The desktop, acrylic or owner frame is already frosted. Use one kit
+    // overlay with the resolved veil, not a second scene over those pixels.
+    // The same path paints the hidden first frame and the visible dialog.
+    auto draw_plate = [&](float corner) {
+        if (plate) dc->DrawBitmap(plate, area, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        const auto wash = optical ? optical_veil : tint;
+        if (painter.Glass().Active() && allowed) {
+            const bool composed = optical || plate || backdrop_enabled || stable_optical_plate;
+            if (!composed) painter.FillRoundedRect(area, 0, tint);
+            if (painter.Glass().Widget(GlassWidget::Menu, area, {.selected = composed},
+                                       plate ? GlassCard(dark) : wash, kCornerRadiusDip)) return;
+        }
+        if (!plate) painter.FillRoundedRect(area, optical ? corner : 0.0f, wash);
+    };
     g_own_corner_frame = {};
     if (DrawsOwnCorners()) {
         // Everything drawn this frame is clipped to the rounded card; the
@@ -690,16 +704,10 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
             D2D1::RectF(inset, inset, width - inset, height - inset), radius - inset, radius - inset);
         g_own_corner_frame.color = theme.stroke_card;
         g_own_corner_frame.color.a = (std::max)(g_own_corner_frame.color.a, dark ? 0.16f : 0.14f);
-        if (plate) dc->DrawBitmap(plate, D2D1::RectF(0, 0, width, height), 1.0f,
-                                   D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-        else if (optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, optical_veil);
-        else painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
+        draw_plate(0.0f);
         return;
     }
-    if (plate) dc->DrawBitmap(plate, D2D1::RectF(0, 0, width, height), 1.0f,
-                                   D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-    else if (optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), radius, optical_veil);
-    else painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
+    draw_plate(radius);
     // DWM rounds the window by 8 px and draws its own edge: ours follows the
     // same curve, or the two part at the corners.
     painter.StrokeRoundedRect(D2D1::RectF(inset, inset, width - inset, height - inset),

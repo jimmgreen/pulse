@@ -12,10 +12,11 @@ class FileItemSelectionPainter {
 public:
     FileItemSelectionPainter(ID2D1DeviceContext* dc, const Theme& theme, float scale,
                              bool active, bool high_contrast, bool outline,
-                             bool split_mode = false, PulseGlassStyle* glass = nullptr)
+                             bool split_mode = false, PulseGlassStyle* glass = nullptr, bool icon_grid = false)
         : dc_(dc), theme_(theme), glass_(high_contrast ? nullptr : glass), scale_(scale), active_(active),
           outline_(split_mode ? (active || high_contrast) : outline),
-          split_mode_(split_mode), style_(high_contrast ? LookSelection::Bar : CurrentLookSelection()) {
+          split_mode_(split_mode), glass_grid_(icon_grid && glass_ && glass_->Active()),
+          style_(high_contrast ? LookSelection::Bar : CurrentLookSelection()) {
         const bool dark = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
         const D2D1_COLOR_F accent_ink = (!high_contrast && dark)
             ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
@@ -38,38 +39,42 @@ public:
             dc_->CreateSolidColorBrush(active ? WithAlpha(accent_ink, dark ? 0.12f : 0.08f)
                                               : WithAlpha(theme.text, dark ? 0.06f : 0.04f), &ring_fill_);
         }
-        if (active && !high_contrast && !split_mode && style_ == LookSelection::Bar) {
+        if (active && !high_contrast && !split_mode && style_ == LookSelection::Bar && !(glass_ && glass_->Active())) {
             const D2D1_GRADIENT_STOP stops[] = {{0, theme.list_selected_start}, {1, theme.list_selected_end}};
             Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
             if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 2, &collection)))
                 dc_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, 0}, {1, 0}), collection.Get(), &gradient_);
         }
     }
-    static D2D1_RECT_F Bounds(D2D1_RECT_F cell, float scale) {
-        return {cell.left + 4 * scale, cell.top + scale,
-                (std::max)(cell.left + 4 * scale, cell.right - 4 * scale),
-                (std::max)(cell.top + scale, cell.bottom - scale)};
+    D2D1_RECT_F Bounds(D2D1_RECT_F cell) const noexcept {
+        // A grid photo starts 4 DIP inside its tile. Leave a little room
+        // around the artwork for the rim without changing its size or target.
+        const float dx = (glass_grid_ ? 1.0f : 4.0f) * scale_;
+        return {cell.left + dx, cell.top + scale_,
+                (std::max)(cell.left + dx, cell.right - dx),
+                (std::max)(cell.top + scale_, cell.bottom - scale_)};
     }
     // Match the interior of Selected(), including the horizontal gradient.
     D2D1_COLOR_F SelectionFillAt(D2D1_RECT_F cell, float x) const noexcept {
         if (ring_ && ring_fill_) return ring_fill_->GetColor();
         if (!gradient_) return fill_ ? fill_->GetColor() : D2D1_COLOR_F{};
-        const auto sel = Bounds(cell, scale_);
+        const auto sel = Bounds(cell);
         const float t = std::clamp((x - sel.left) / (std::max)(1.f, sel.right - sel.left), 0.f, 1.f);
         const auto a = theme_.list_selected_start, b = theme_.list_selected_end;
         return WithAlpha(MixColor(a, b, t), a.a + (b.a - a.a) * t);
     }
-    void Hover(D2D1_RECT_F cell) const {
-        if (glass_ && glass_->Draw(GlassPart::Command, Bounds(cell, scale_), true, 0.57f)) return;
-        const float radius = (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
-        if (hover_) dc_->FillRoundedRectangle(D2D1::RoundedRect(Bounds(cell, scale_),
-            radius, radius), hover_.Get());
+    // The spring already targets the inset selection bounds. Never inset its
+    // sample a second time or let a hover shadow bleed into adjacent rows.
+    void HoverPlate(D2D1_RECT_F plate) const {
+        if (glass_ && glass_->Draw(GlassPart::Hover, plate, true)) return;
+        const float radius = theme_.radius_control * scale_;
+        if (hover_) dc_->FillRoundedRectangle(D2D1::RoundedRect(plate, radius, radius), hover_.Get());
     }
     // bar: the accent bar at the left edge (off where an item check box marks the row).
     void Selected(D2D1_RECT_F cell, bool bar = true) const {
-        const auto sel = Bounds(cell, scale_);
+        const auto sel = Bounds(cell);
         const bool liquid = glass_ && glass_->Active();
-        const float radius = liquid ? (std::min)(17.0f * scale_, 0.5f * (sel.bottom - sel.top))
+        const float radius = liquid ? (std::min)({17.0f * scale_, 0.5f * (sel.bottom - sel.top), 0.5f * (sel.right - sel.left)})
                                     : (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
         const auto rr = D2D1::RoundedRect(sel, radius, radius);
         if (style_ == LookSelection::Outline && ring_) {
@@ -81,7 +86,8 @@ public:
             return;
         }
         if (style_ == LookSelection::Fill) bar = false;
-        const bool glass = glass_ && glass_->Draw(GlassPart::File, sel, false, active_ ? 1.0f : 0.53f);
+        const bool glass = glass_ && (active_ ? glass_->Draw(GlassPart::File, sel)
+                                             : glass_->Draw(GlassPart::Hover, sel));
         if (!glass) {
             if (gradient_) {
                 gradient_->SetStartPoint({sel.left, 0}); gradient_->SetEndPoint({sel.right, 0});
@@ -94,7 +100,18 @@ public:
             dc_->DrawRoundedRectangle(D2D1::RoundedRect({sel.left + half, sel.top + half,
                 sel.right - half, sel.bottom - half}, in_r, in_r), outline_brush_.Get(), scale_);
         }
-        if (bar && active_ && accent_ && !glass) {
+        if (bar && active_ && accent_) {
+            // The glass selection still honours Bar vs Fill. Keep the mark
+            // short, centred and inside the leading edge of the curved lens.
+            if (glass) {
+                const float h = (std::min)(16.0f * scale_, (sel.bottom - sel.top) * 0.40f);
+                const float y = (sel.top + sel.bottom - h) * 0.5f;
+                const float x = sel.left + (glass_grid_ ? 0.5f : 1.5f) * scale_;
+                if (sel.right - sel.left > 8.0f * scale_)
+                    dc_->FillRoundedRectangle(D2D1::RoundedRect({x, y, x + 2.0f * scale_, y + h},
+                        scale_, scale_), accent_.Get());
+                return;
+            }
             if (split_mode_) {
                 const float height = (std::max)(8.0f * scale_, sel.bottom - sel.top - 12.0f * scale_);
                 const float y = (sel.top + sel.bottom - height) * 0.5f;
@@ -113,7 +130,7 @@ private:
     const Theme& theme_;
     PulseGlassStyle* glass_;
     float scale_;
-    bool active_, outline_, split_mode_ = false;
+    bool active_, outline_, split_mode_ = false, glass_grid_ = false;
     LookSelection style_ = LookSelection::Bar;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fill_, accent_, outline_brush_, hover_, ring_, ring_fill_;
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> gradient_;

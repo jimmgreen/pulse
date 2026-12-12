@@ -1181,18 +1181,26 @@ private:
         const D2D1_RECT_F& r = pill.bounds;
         const float radius = (r.bottom - r.top) * 0.5f;
         D2D1_COLOR_F fg = pill.enabled ? pal_.text : pal_.text3;
+        const auto kind = pill.chip && !pill.selected ? GlassWidget::Button : GlassWidget::MenuItem;
+        const bool lens = painter_.Glass().Widget(kind, r,
+            {.enabled = pill.enabled, .hovered = hovered, .pressed = pressed, .selected = pill.selected},
+            pill.selected ? pal_.accent : D2D1_COLOR_F{});
         if (pill.chip) {
-            Fill(r, radius, pill.selected ? pal_.accent_soft : (hovered ? pal_.hover : pal_.card));
-            Stroke(r, radius, pill.selected ? pal_.accent_line : pal_.line);
+            if (!lens) {
+                Fill(r, radius, pill.selected ? pal_.accent_soft : (hovered ? pal_.hover : pal_.card));
+                Stroke(r, radius, pill.selected ? pal_.accent_line : pal_.line);
+            }
             fg = pill.selected ? pal_.accent : pal_.text2;
             Text(pill.text, kF125, r, fg, true);
             return;
         }
         if (pill.selected) {
-            Fill(r, radius, pal_.accent_soft);
-            Stroke(r, radius, pal_.accent_line);
+            if (!lens) {
+                Fill(r, radius, pal_.accent_soft);
+                Stroke(r, radius, pal_.accent_line);
+            }
             fg = pal_.accent;
-        } else if (hovered || pressed) {
+        } else if (!lens && (hovered || pressed)) {
             Fill(r, radius, pressed ? Mix(pal_.hover, pal_.text, 0.06f) : pal_.hover);
         }
         float x = r.left + X(12);
@@ -1297,6 +1305,14 @@ private:
         const bool eff_dark = !IsHighContrast() && dialog_glass::HasOpticalPixels(hwnd_)
             ? (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f) : dark_;
         pal_ = MakePal(eff_dark, IsHighContrast(), theme, backdrop_ && IsAcrylicBackdrop(hwnd_));
+        auto& glass = painter_.Glass();
+        if (glass.Active()) {
+            pal_.text = theme.text;
+            pal_.text2 = theme.text_secondary;
+            pal_.text3 = Alpha(theme.text, 0.68f);
+            pal_.line2 = theme.stroke_divider;
+            pal_.accent = fluent::AccentSubtleInk(theme.accent, eff_dark);
+        }
         ID2D1DeviceContext* dc = compositor_.Dc();
         if (FAILED(dc->CreateSolidColorBrush(pal_.text, &brush_))) brush_ = nullptr;
         if (brush_) {
@@ -1311,16 +1327,22 @@ private:
             if (x < seg_rect_.left - X(24))
                 Text(Format(I::AdvScopeSubtitle, ScopeName()), kF13, D2D1::RectF(x, 0, seg_rect_.left - X(12), X(kTitleH)),
                      pal_.text3);
-            Fill(seg_rect_, X(9), pal_.hover);
+            if (!glass.Widget(GlassWidget::Track, seg_rect_, {})) Fill(seg_rect_, X(9), pal_.hover);
+            const int mode_id = kHitMode + (content_mode_ ? 1 : 0);
             const D2D1_RECT_F on = mode_rect_[content_mode_ ? 1 : 0];
-            Fill(D2D1::RectF(on.left, on.top + X(1), on.right, on.bottom + X(1)), X(7), Hex(0x000000, dark_ ? 0.25f : 0.08f));
-            Fill(on, X(7), pal_.solid);
-            Stroke(on, X(7), Alpha(pal_.text, 0.06f));
+            if (!glass.Widget(GlassWidget::Segment, on,
+                    {.hovered = hover_ == mode_id, .pressed = pressed_ == mode_id, .selected = true})) {
+                Fill(D2D1::RectF(on.left, on.top + X(1), on.right, on.bottom + X(1)), X(7), Hex(0x000000, eff_dark ? 0.25f : 0.08f));
+                Fill(on, X(7), pal_.solid);
+                Stroke(on, X(7), Alpha(pal_.text, 0.06f));
+            }
             const I mode_labels[2] = {I::AdvModeName, I::AdvModeContent};
             for (int i = 0; i < 2; ++i) {
                 const D2D1_RECT_F& r = mode_rect_[i];
                 const bool chosen = content_mode_ == (i == 1);
-                if (!chosen && hover_ == kHitMode + i) Fill(r, X(7), Alpha(pal_.card, 0.5f));
+                if (!chosen && hover_ == kHitMode + i &&
+                    !glass.Widget(GlassWidget::Quiet, r, {.hovered = true, .pressed = pressed_ == kHitMode + i}))
+                    Fill(r, X(7), Alpha(pal_.card, 0.5f));
                 const D2D1_COLOR_F c = chosen ? pal_.text : pal_.text2;
                 if (i == 0) Icon(kIcoModeName, 16, r.left + X(12), r.top + X(7), X(14), c);
                 else Icon(kIcoModeContent, 16, r.left + X(12), r.top + X(7), X(14), c);
@@ -1350,8 +1372,12 @@ private:
             field(kw_rect_, edit_kw_, KeywordHint());
             auto toggle = [&](const D2D1_RECT_F& r, const std::wstring& label, bool on_state, int id) {
                 if (!Visible(r)) return;
-                if (on_state) Fill(r, X(5), pal_.accent_soft);
-                else if (hover_ == id) Fill(r, X(5), pal_.hover);
+                if (!glass.Widget(GlassWidget::MenuItem, r,
+                        {.hovered = hover_ == id, .pressed = pressed_ == id, .selected = on_state},
+                        on_state ? theme.accent : D2D1_COLOR_F{})) {
+                    if (on_state) Fill(r, X(5), pal_.accent_soft);
+                    else if (hover_ == id) Fill(r, X(5), pal_.hover);
+                }
                 Text(label, on_state ? kF12b : kF12, r, on_state ? pal_.accent : pal_.text2, true);
             };
             toggle(ww_rect_, l10n::Get(I::AdvWholeWordShort), spec_.whole_word, kHitWholeWord);
@@ -1363,8 +1389,10 @@ private:
             // Cards with hairlines between rows.
             for (const auto& card : card_) {
                 if (!Visible(card)) continue;
-                Fill(card, X(10), pal_.card);
-                Stroke(card, X(10), pal_.line);
+                if (!glass.Widget(GlassWidget::Card, card, {})) {
+                    Fill(card, X(10), pal_.card);
+                    Stroke(card, X(10), pal_.line);
+                }
             }
             const float hair = std::max(1.0f, std::floor(s));
             for (float y : separators_) {
@@ -1395,8 +1423,11 @@ private:
             }
 
             // Footer band.
-            Fill(D2D1::RectF(0, footer_top_, W, height_px_), 0.0f, pal_.sheet);
-            Fill(D2D1::RectF(0, footer_top_, W, footer_top_ + hair), 0.0f, pal_.line2);
+            const auto footer = D2D1::RectF(0, footer_top_, W, height_px_);
+            if (!glass.Draw(GlassPart::Shelf, footer)) {
+                Fill(footer, 0.0f, pal_.sheet);
+                Fill(D2D1::RectF(0, footer_top_, W, footer_top_ + hair), 0.0f, pal_.line2);
+            }
             DrawFooterSummary(count_rect_.right);
             fluent::ButtonSpec clear;
             clear.bounds = clear_rect_;

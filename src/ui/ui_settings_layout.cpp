@@ -8,7 +8,15 @@
 
 namespace pulse::ui {
 
-SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& window,
+namespace {
+struct SettingsFrame {
+    D2D1_RECT_F body{}, nav{}, content{}, search_box{};
+    float content_radius = 0;
+};
+
+// The hosted EDIT is repositioned after every frame. Compute only the shell here,
+// not the store, extension controls, or every search match a second time.
+SettingsFrame LayoutSettingsFrame(const WindowViewModel& vm, const D2D1_RECT_F& window,
                                   float scale, float title_h, float status_h,
                                   const fluent::Painter* painter) {
     // The docked 助手 column takes the left edge (vm.settings_inset_left), or
@@ -16,7 +24,7 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
     const float right_edge = (std::max)(window.left, window.right - vm.settings_inset_right);
     const D2D1_RECT_F rect = D2D1::RectF((std::min)(right_edge, window.left + vm.settings_inset_left),
                                          window.top, right_edge, window.bottom);
-    SettingsLayout l;
+    SettingsFrame l;
     l.body = D2D1::RectF(rect.left, title_h, rect.right, rect.bottom - status_h);
     const float nav_width = (rect.right - rect.left < 760 * scale ? 64.0f :
         rect.right - rect.left < 1000 * scale ? 200.0f : 220.0f) * scale;
@@ -46,8 +54,57 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
     }
 #endif
     l.search_box = D2D1::RectF(l.nav.left + 8*scale, l.nav.top + 10*scale, l.nav.right - 8*scale, l.nav.top + 46*scale);
-    if (nav_width < 100*scale && vm.settings_search_edit_visible) l.search_box.right = (std::min)(l.body.right-8*scale, l.nav.left+252*scale);
-    if (!vm.settings_search_query.empty() && (nav_width >= 100*scale || vm.settings_search_edit_visible)) l.search_clear = D2D1::RectF(l.search_box.right-30*scale, l.search_box.top+4*scale, l.search_box.right-4*scale, l.search_box.bottom-4*scale);
+    if (nav_width < 100*scale && (vm.settings_search_edit_visible || !vm.settings_search_query.empty())) {
+        l.search_box.right = (std::min)(l.body.right - 8*scale, l.nav.left + 252*scale);
+        // WM_KILLFOCUS runs before click hit testing. Preserve the expanded field
+        // and clear button while results exist, even after the EDIT loses focus.
+        if (!vm.settings_search_query.empty())
+            l.content.top = (std::min)(l.content.bottom, l.search_box.bottom + 8*scale);
+    }
+    return l;
+}
+} // namespace
+
+D2D1_RECT_F MainRenderer::SettingsSearchEditRect(const WindowViewModel& vm, float window_w, float window_h) const {
+    auto box = LayoutSettingsFrame(vm, D2D1::RectF(0, 0, window_w, window_h), scale_,
+                                   title_bar_height_, status_height_, &painter_).search_box;
+    // Match DrawTextField's 10 + 18 + 6 DIP leading icon and leave the clear
+    // control outside the child window, even as the first character is typed.
+    box.left += 34*scale_;
+    box.right -= 32*scale_;
+    return box;
+}
+
+float MainRenderer::SettingsSearchScroll(const WindowViewModel& vm, int index, float window_w, float window_h,
+                                         float& maximum) const {
+    const auto lay = MakeSettingsLayout(vm, D2D1::RectF(0, 0, window_w, window_h), scale_,
+                                        title_bar_height_, status_height_, &painter_);
+    const float view = (std::max)(0.0f, lay.content.bottom - lay.content.top);
+    maximum = (std::max)(0.0f, lay.content_h - view);
+    float scroll = vm.settings_scroll;
+    if (index >= 0 && static_cast<size_t>(index) < lay.search_results.size()) {
+        const auto& row = lay.search_results[static_cast<size_t>(index)];
+        const float gutter = std::clamp((view - (row.bottom - row.top)) / 2, 0.0f, 8*scale_);
+        if (row.top < lay.content.top + gutter) scroll += row.top - lay.content.top - gutter;
+        else if (row.bottom > lay.content.bottom - gutter) scroll += row.bottom - lay.content.bottom + gutter;
+    }
+    return std::clamp(scroll, 0.0f, maximum);
+}
+
+SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& window,
+                                  float scale, float title_h, float status_h,
+                                  const fluent::Painter* painter) {
+    const auto frame = LayoutSettingsFrame(vm, window, scale, title_h, status_h, painter);
+    SettingsLayout l;
+    l.body = frame.body;
+    l.nav = frame.nav;
+    l.content = frame.content;
+    l.content_radius = frame.content_radius;
+    l.search_box = frame.search_box;
+    const float nav_width = l.nav.right - l.nav.left;
+    if (!vm.settings_search_query.empty())
+        l.search_clear = D2D1::RectF(l.search_box.right-30*scale, l.search_box.top+4*scale,
+                                     l.search_box.right-4*scale, l.search_box.bottom-4*scale);
     const float nav_top = l.nav.top + 52*scale;
     {
         // 关于 (3) stays at the bottom; 系统右键菜单 (6) has no row of its own: the

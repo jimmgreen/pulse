@@ -273,13 +273,12 @@ void MainRenderer::DrawColumnStrip(const WindowViewModel& vm, const PaneViewMode
         if (pm.hover.Active(motion_now_) || (pm.hover_alpha > 0.0f && pm.hover_alpha < 1.0f)) pm.moving = true;
         if (pm.hover_alpha > 0.0f && !hc) {
             // Under the rows, in the column the pointer is over.
-            D2D1_COLOR_F fill = theme.fill_hover;
-            fill.a *= pm.hover_alpha;
-            MakeBrush(dc, fill, brFillHover_);
             dc->PushAxisAlignedClip(pm.hover_clip, D2D1_ANTIALIAS_MODE_ALIASED);
-            FillRoundedRect(dc, brFillHover_.get(), pm.hover_rect.left, pm.hover_rect.top,
-                            pm.hover_rect.right - pm.hover_rect.left, pm.hover_rect.bottom - pm.hover_rect.top,
-                            theme.radius_control * scale_);
+            if (!glass_style_.Draw(GlassPart::Hover, pm.hover_rect, true, pm.hover_alpha)) {
+                D2D1_COLOR_F fill = theme.fill_hover;
+                fill.a *= pm.hover_alpha;
+                painter_.FillRoundedRect(pm.hover_rect, theme.radius_control * scale_, fill);
+            }
             dc->PopAxisAlignedClip();
         }
     }
@@ -322,9 +321,9 @@ void MainRenderer::DrawColumnStrip(const WindowViewModel& vm, const PaneViewMode
              vm.hover_pane_index == pane_index);
         const float h = (hot ? theme.scrollbar_hover : theme.scrollbar_silent + 1.0f) * scale_;
         const float cy = (track.top + track.bottom) * 0.5f;
-        MakeBrush(dc, theme.scrollbar_thumb, brScrollbar_);
-        FillRoundedRect(dc, brScrollbar_.get(), thumb.left, cy - h * 0.5f,
-                        thumb.right - thumb.left, h, h * 0.5f);
+        const D2D1_RECT_F grip{thumb.left, cy - h * 0.5f, thumb.right, cy + h * 0.5f};
+        if (!glass_style_.Widget(GlassWidget::ScrollThumb, grip, {.hovered = hot}, theme.scrollbar_thumb))
+            painter_.FillRoundedRect(grip, h * 0.5f, theme.scrollbar_thumb);
     }
     if (pm.moving) RequestMotionFrame();
 }
@@ -384,9 +383,8 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
         if (cm.highlight.Active(motion_now_)) pm.moving = true;
         // The path to the folder shown: a neutral ground and semibold names
         // (效果图 v3 .ci.path); the accent stays with the selection in the list.
-        MakeBrush(dc, theme.fill_selected_inactive, brFillSelected_);
-        FillRoundedRect(dc, brFillSelected_.get(), plate.left, plate.top, plate.right - plate.left,
-                        plate.bottom - plate.top, theme.radius_control * scale_);
+        if (!glass_style_.Draw(GlassPart::Hover, plate))
+            painter_.FillRoundedRect(plate, theme.radius_control * scale_, theme.fill_selected_inactive);
     } else {
         cm.highlight.Hide();
     }
@@ -481,9 +479,10 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
         const float thumb_h = std::max(24.0f * scale_, view_h * view_h / content);
         const float thumb_y = list_top + (view_h - thumb_h) * (scroll / max_scroll);
         const float bar_w = theme.scrollbar_silent * scale_;
-        MakeBrush(dc, theme.scrollbar_thumb, brScrollbar_);
-        FillRoundedRect(dc, brScrollbar_.get(), rc.right - bar_w - 3.0f * scale_, thumb_y,
-                        bar_w, thumb_h, bar_w * 0.5f);
+        const float right = rc.right - 3.0f * scale_;
+        const D2D1_RECT_F grip{right - bar_w, thumb_y, right, thumb_y + thumb_h};
+        if (!glass_style_.Widget(GlassWidget::ScrollThumb, grip, {}, theme.scrollbar_thumb))
+            painter_.FillRoundedRect(grip, bar_w * 0.5f, theme.scrollbar_thumb);
     }
     dc->PopAxisAlignedClip();
 }

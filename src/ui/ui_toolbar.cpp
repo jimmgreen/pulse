@@ -674,6 +674,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     } frame_request{this,toolbar_moving};
     const auto draw_plate=[&](const GlidePlate& plate) {
         if (plate.alpha <= 0.0f) return;
+        // Keep live wallpaper's per-zone polarity and the existing spring.
+        if (!tb_glass && glass_style_.Draw(GlassPart::Hover, plate.rect, true, plate.alpha)) return;
         D2D1_COLOR_F fill=theme.fill_hover;
         fill.a*=plate.alpha;
         painter_.FillRoundedRect(plate.rect,plate.radius,fill);
@@ -1114,17 +1116,20 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             const D2D1_RECT_F groove=D2D1::RectF(first.left-pad,first.top-pad,last+pad,first.bottom+pad);
             FillRect(dc,brStrokeDivider_.get(),(layout.create.right+groove.left)*0.5f,groove.top+6*scale_,scale_,
                      groove.bottom-groove.top-12*scale_);
-            MakeBrush(dc,theme.fill_input,brFillHover_);
-            FillRoundedRect(dc,brFillHover_.get(),groove.left,groove.top,groove.right-groove.left,groove.bottom-groove.top,r);
+            const bool native_track = !tb_glass && glass_style_.Widget(GlassWidget::Track, groove, {});
+            if (!native_track) painter_.FillRoundedRect(groove, r, theme.fill_input);
             const bool details=vm.pane.view_mode==ViewMode::Details;
             const bool icons=IsZoomIconMode(vm.pane.view_mode);
             const float inner=(std::max)(r-pad*0.5f,2.0f*scale_);
             const auto segment=[&](const D2D1_RECT_F& rc, HitTestResult::Region region, bool on) {
                 if (rc.right <= rc.left) return;
+                const bool hot = IsHovered(vm,region);
+                if (native_track && (on || hot) && glass_style_.Widget(GlassWidget::Segment, rc,
+                    {.hovered = hot, .selected = on}, theme.accent)) return;
                 if (on) {
                     painter_.FillRoundedRect(rc,inner,theme.surface_card);
                     painter_.StrokeRoundedRect(rc,inner,theme.stroke_card,scale_);
-                } else if (IsHovered(vm,region)) {
+                } else if (hot) {
                     painter_.FillRoundedRect(rc,inner,theme.fill_hover);
                 }
             };
@@ -1132,8 +1137,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             segment(layout.view_icons,HitTestResult::PaneMediumIcons,icons);
             segment(layout.sort,HitTestResult::ToolbarSort,false);
             if (view_pair) {
-                DrawPaneHeaderIcon(layout.view_details,PaneHeaderIcon::View,theme.text);
-                DrawPaneHeaderIcon(layout.view_icons,PaneHeaderIcon::MediumIcons,theme.text);
+                const auto selected_ink = native_track ? fluent::AccentSubtleInk(theme.accent, dark_ui) : theme.text;
+                DrawPaneHeaderIcon(layout.view_details,PaneHeaderIcon::View,details ? selected_ink : theme.text);
+                DrawPaneHeaderIcon(layout.view_icons,PaneHeaderIcon::MediumIcons,icons ? selected_ink : theme.text);
             }
             if (sort_shown)
                 DrawIconText(layout.sort.left,layout.sort.top,layout.sort.right-layout.sort.left,
@@ -1168,7 +1174,10 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             else if (i-from<vm.toolbar_apps.size() && vm.toolbar_drop_app!=static_cast<int>(i-from))
                 consider(layout.pins[i],true,PlateKey(HitTestResult::ToolbarPin,idx),6*scale_);
         }
-        consider(layout.sort,IsHovered(vm,HitTestResult::ToolbarSort),PlateKey(HitTestResult::ToolbarSort,0),rc);
+        // Inline Sort belongs to the view segment above, not the second
+        // animated command plate. Don't composite two hover faces on its icon.
+        if (!InlineCommands() || !glass_style_.Active())
+            consider(layout.sort,IsHovered(vm,HitTestResult::ToolbarSort),PlateKey(HitTestResult::ToolbarSort,0),rc);
         if (!filter_field)
             consider(layout.filter,IsHovered(vm,HitTestResult::FilterBox),PlateKey(HitTestResult::FilterBox,0),rc);
         if (!group_chip)
@@ -1603,9 +1612,12 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         const D2D1_COLOR_F sit_ink = floating ? pal.accent : theme.accent;
         if (sel.label.right > sel.label.left) {
             // The count opens the selection menu: it lights up like a button.
-            if (IsHovered(vm,HitTestResult::ToolbarSelAction,kSelChipLabel))
-                painter_.FillRoundedRect(D2D1::RectF(sel.label.left-6*scale_,sel.label.top+2*scale_,
-                    sel.label.right+4*scale_,sel.label.bottom-2*scale_),5*scale_,hot);
+            if (IsHovered(vm,HitTestResult::ToolbarSelAction,kSelChipLabel)) {
+                const D2D1_RECT_F face{sel.label.left-6*scale_,sel.label.top+2*scale_,
+                                      sel.label.right+4*scale_,sel.label.bottom-2*scale_};
+                if (glass_chip || !glass_style_.Draw(GlassPart::Hover, face, true))
+                    painter_.FillRoundedRect(face,5*scale_,hot);
+            }
             // 已选中 [3] 项 ⌄
             const SelectionChipParts p=SplitSelectionChipLabel(vm.pane.selected_count);
             IDWriteTextFormat* fmt=compositor_->SmallFormat();
@@ -1621,7 +1633,8 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
                 const float cy=(sel.label.top+sel.label.bottom)*0.5f;
                 const D2D1_RECT_F badge=D2D1::RectF(x,cy-10*scale_,x+badge_w,cy+10*scale_);
                 const D2D1_COLOR_F badge_fill=floating ? pal.accent : theme.accent;
-                painter_.FillRoundedRect(badge,10*scale_,badge_fill);
+                if (!glass_style_.Widget(GlassWidget::Badge, badge, {}, badge_fill))
+                    painter_.FillRoundedRect(badge,10*scale_,badge_fill);
                 const float lum=0.2126f*badge_fill.r+0.7152f*badge_fill.g+0.0722f*badge_fill.b;
                 const D2D1_COLOR_F on_badge=lum > 0.55f ? D2D1::ColorF(0.0f,0.0f,0.0f,0.88f) : D2D1::ColorF(1.0f,1.0f,1.0f,1.0f);
                 const D2D1_COLOR_F saved=text_background_;
@@ -1699,8 +1712,11 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
                 // Two bands (v7): icon and name; 删除 in the danger colour.
                 const bool danger=vm.selection_actions[static_cast<size_t>(i)].danger;
                 const D2D1_COLOR_F tone=danger ? theme.danger : pal.text;
-                if (IsHovered(vm,HitTestResult::ToolbarSelAction,i))
-                    painter_.FillRoundedRect(D2D1::RectF(b.left,b.top+1*scale_,b.right,b.bottom-1*scale_),6*scale_,hot);
+                if (IsHovered(vm,HitTestResult::ToolbarSelAction,i)) {
+                    const D2D1_RECT_F face{b.left,b.top+scale_,b.right,b.bottom-scale_};
+                    if (!glass_style_.Widget(GlassWidget::Quiet, face, {.hovered = true}))
+                        painter_.FillRoundedRect(face,6*scale_,hot);
+                }
                 DrawIconText(b.left+7*scale_,b.top,20*scale_,b.bottom-b.top,glyph.c_str(),L"",tone);
                 painter_.DrawText(name,D2D1::RectF(b.left+31*scale_,b.top,b.right-6*scale_,b.bottom),
                                   compositor_->SmallFormat(),tone);
@@ -1729,16 +1745,18 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
             const float oy=drag.out ? std::clamp(drag.dy,-12*scale_,12*scale_) : drag.dy*0.35f;
             const D2D1_RECT_F b=D2D1::RectF(home.left+drag.dx,home.top+oy,home.right+drag.dx,home.bottom+oy);
             const D2D1_RECT_F plate=D2D1::RectF(b.left-2*scale_,b.top-1*scale_,b.right+2*scale_,b.bottom+1*scale_);
-            painter_.FillRoundedRect(D2D1::RectF(plate.left+1*scale_,plate.top+3*scale_,plate.right-1*scale_,plate.bottom+3*scale_),
-                                     8*scale_,D2D1::ColorF(0.0f,0.0f,0.0f,drag.out ? 0.08f : 0.16f));
-            D2D1_COLOR_F plate_fill=theme.surface_flyout;
-            plate_fill.a=drag.out ? 0.6f : 1.0f;
-            painter_.FillRoundedRect(plate,8*scale_,plate_fill);
-            MakeBrush(dc,WithAlpha(theme.text,0.14f),brStrokeCard_);
-            if (brStrokeCard_.get()) {
-                const float h=0.5f*scale_;
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(plate.left+h,plate.top+h,plate.right-h,plate.bottom-h),
-                    8*scale_,8*scale_),brStrokeCard_.get(),scale_);
+            if (!glass_style_.Draw(GlassPart::Flyout, plate, true, drag.out ? 0.60f : 1.0f)) {
+                painter_.FillRoundedRect(D2D1::RectF(plate.left+1*scale_,plate.top+3*scale_,plate.right-1*scale_,plate.bottom+3*scale_),
+                                         8*scale_,D2D1::ColorF(0.0f,0.0f,0.0f,drag.out ? 0.08f : 0.16f));
+                D2D1_COLOR_F plate_fill=theme.surface_flyout;
+                plate_fill.a=drag.out ? 0.6f : 1.0f;
+                painter_.FillRoundedRect(plate,8*scale_,plate_fill);
+                MakeBrush(dc,WithAlpha(theme.text,0.14f),brStrokeCard_);
+                if (brStrokeCard_.get()) {
+                    const float h=0.5f*scale_;
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(plate.left+h,plate.top+h,plate.right-h,plate.bottom-h),
+                        8*scale_,8*scale_),brStrokeCard_.get(),scale_);
+                }
             }
             DrawButton(b,theme,kTransparent,vm.selection_actions[static_cast<size_t>(drag.index)].glyph,L"",
                        WithAlpha(chip_btn_ink,drag.out ? 0.5f : 1.0f),true,true,1.0f);

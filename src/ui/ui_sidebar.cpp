@@ -257,6 +257,13 @@ void MainRenderer::DrawSidebarPeek(const WindowViewModel& vm, const D2D1_RECT_F&
         ApplyZoneSurface(theme, false, 0.0f);
         return;
     }
+    if (glass_style_.Workspace()) {
+        auto surface = theme;
+        if (DrawInFrameFlyout(card, theme.radius_flyout * scale_, surface)) {
+            DrawSidebar(vm, rect, surface);
+            return;
+        }
+    }
     if (!IsHighContrast()) {
         DrawElevationShadow(dc, card, r, 9.0f * scale_, 4.0f * scale_,
                             dark_ui ? D2D1::ColorF(0x000000, 0.34f) : D2D1::ColorF(0x303B50, 0.10f));
@@ -346,12 +353,12 @@ void MainRenderer::DrawSidebar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             L"Pulse.SidebarThumb.Failed", L"Pulse.SidebarThumb.Checks", L"Pulse.SidebarThumb.Checked"})
         RemovePropW(notify_hwnd_, key);
 #endif
-    if (glass_style_.Workspace()) {
+    if (glass_style_.Workspace() && !SidebarPeekVisible(rect.right)) {
         const auto panel = SidebarRect(rect.right, rect.bottom);
-        const float dx = std::min(6.0f * scale_, (panel.right - panel.left) * 0.08f);
-        const float dy = (floating_chrome_ ? 7.0f : 4.0f) * scale_;
-        glass_style_.Draw(GlassPart::Sidebar, {panel.left + dx, panel.top + dy,
-                                               panel.right - dx, panel.bottom - dy});
+        // SidebarRect already reserves the pane gaps. A second vertical inset
+        // clips the rail's first and last lenses and misaligns the bottom edges.
+        const float dx = std::min(4.0f * scale_, (panel.right - panel.left) * 0.065f);
+        glass_style_.Draw(GlassPart::Sidebar, {panel.left + dx, panel.top, panel.right - dx, panel.bottom});
     }
     const bool folding = collapse_anim_ && rect.right / scale_ >= kSidebarRailWindowDip;
     if (!folding) {
@@ -737,7 +744,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         apply_band(sm.hover_rect);
         D2D1_COLOR_F fill = theme.fill_hover;
         fill.a *= sm.hover_alpha;
-        if (!glass_style_.Draw(GlassPart::Command, sm.hover_rect, true, sm.hover_alpha * 0.60f))
+        if (!glass_style_.Draw(GlassPart::Hover, sm.hover_rect, true, sm.hover_alpha))
             painter_.FillRoundedRect(sm.hover_rect, sm.hover_radius, fill);
     }
     if (pill_slot >= 0) {
@@ -1133,7 +1140,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             const bool pill_row = isPillSlot(slot);
             const bool selected = (!pill_row && isSelectedSlot(slot)) || item.tab_active;
             const bool hovered = !pill_row && !plate_live && IsHovered(vm, HitTestResult::SidebarItem, slot.run);
-            if (selected || hovered || slot.run == vm.sidebar_drop_index) {
+            if ((selected || hovered || slot.run == vm.sidebar_drop_index) &&
+                !glass_style_.Draw(selected ? GlassPart::Selected : GlassPart::Hover, slot.rc, hovered)) {
                 MakeBrush(dc, selected ? theme.fill_selected : theme.fill_hover, brFillSelected_);
                 FillRoundedRect(dc, brFillSelected_.get(), slot.rc.left, slot.rc.top,
                     slot.rc.right - slot.rc.left, slot.rc.bottom - slot.rc.top,
@@ -1456,7 +1464,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 painter_.FillRoundedRect(slot.rc, 8.0f * scale_, card_fill);
                 painter_.StrokeRoundedRect(slot.rc, 8.0f * scale_, theme.stroke_card);
                 DrawGlassCapsuleSpecularRim(dc, slot.rc, 8.0f * scale_, scale_, dark_ui, false);
-            } else {
+            } else if (!glass_style_.Widget(GlassWidget::Card, slot.rc, {})) {
                 painter_.StrokeRoundedRect(slot.rc, 8.0f * scale_, theme.stroke_card);
             }
             if (slot.rc.bottom - slot.rc.top >= 60.0f * scale_)   // the compact card has no room for it
@@ -1473,7 +1481,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                            : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.34f)))
                 : (hot ? theme.fill_hover : WithAlpha(theme.accent, 0.08f));
             const D2D1_COLOR_F btn_ink = glass_mode ? theme.text : accent_fg;
-            painter_.FillRoundedRect(button, 6.0f * scale_, btn_fill);
+            if (glass_mode || !glass_style_.Widget(GlassWidget::Button, button, {.hovered = hot}))
+                painter_.FillRoundedRect(button, 6.0f * scale_, btn_fill);
             if (glass_mode) {
                 painter_.StrokeRoundedRect(button, 6.0f * scale_, theme.stroke_card);
                 DrawGlassCapsuleSpecularRim(dc, button, 6.0f * scale_, scale_, dark_ui, hot);
@@ -1488,7 +1497,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         if (item.workspace_child_number > 0 && !compact) {
             const bool held = vm.sidebar_pin_drag_index == slot.run;
             const bool hot = held || IsHovered(vm, HitTestResult::SidebarItem, slot.run);
-            if (hot) painter_.FillRoundedRect(slot.rc, 5.0f * scale_, theme.fill_hover);
+            if (hot && (!glass_style_.Active() || !plate_live || clip.active))
+                painter_.FillRoundedRect(slot.rc, 5.0f * scale_, theme.fill_hover);
             const float left = slot.rc.left + (46.0f - static_cast<float>(item.indent) * 16.0f) * scale_;
             MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
             dc->DrawLine(D2D1::Point2F(left - 9.0f * scale_, slot.rc.top - 2.0f * scale_),
@@ -1586,14 +1596,18 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             // Active tab: raised card with an accent bar, like the top strip's
             // active tab plate.
             state.selected = false;
-            const float r = theme.radius_control * scale_;
-            MakeBrush(dc, glass_mode ? theme.tab_active_bg
-                                     : dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.10f} : HexColor(0xFFFFFF), brFillSelected_);
-            FillRoundedRect(dc, brFillSelected_.get(), slot.rc.left, slot.rc.top,
-                slot.rc.right - slot.rc.left, slot.rc.bottom - slot.rc.top, r);
-            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(slot.rc.left + 0.5f, slot.rc.top + 0.5f,
-                slot.rc.right - 0.5f, slot.rc.bottom - 0.5f), r, r), brStrokeCard_.get(), 1.0f);
+            if (glass_style_.Draw(GlassPart::Tab, slot.rc, row_hot)) {
+                state.hovered = false;
+            } else {
+                const float r = theme.radius_control * scale_;
+                MakeBrush(dc, glass_mode ? theme.tab_active_bg
+                                         : dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.10f} : HexColor(0xFFFFFF), brFillSelected_);
+                FillRoundedRect(dc, brFillSelected_.get(), slot.rc.left, slot.rc.top,
+                    slot.rc.right - slot.rc.left, slot.rc.bottom - slot.rc.top, r);
+                MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(slot.rc.left + 0.5f, slot.rc.top + 0.5f,
+                    slot.rc.right - 0.5f, slot.rc.bottom - 0.5f), r, r), brStrokeCard_.get(), 1.0f);
+            }
             const float barH = (slot.rc.bottom - slot.rc.top) - 16.0f * scale_;
             MakeBrush(dc, item.tag_dot.a > 0.0f ? item.tag_dot : theme.accent, brAccent_);
             FillRoundedRect(dc, brAccent_.get(), slot.rc.left + 1.0f * scale_,
@@ -1898,7 +1912,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 // removable rows (the picker's 常用): the same × on hover.
                 const bool close_hot = IsHovered(vm, HitTestResult::SidebarItemAction, slot.run);
                 if (row_hot || item.tab_active) {
-                    if (close_hot) {
+                    if (close_hot && !glass_style_.Widget(GlassWidget::Quiet, unpin_rc, {.hovered = true})) {
                         MakeBrush(dc, theme.fill_hover, brFillHover_);
                         FillRoundedRect(dc, brFillHover_.get(), unpin_rc.left, unpin_rc.top,
                             unpin_rc.right - unpin_rc.left, unpin_rc.bottom - unpin_rc.top,
@@ -1910,7 +1924,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 }
             } else if (unpin) {
                 const bool unpin_hot = IsHovered(vm, HitTestResult::SidebarItemAction, slot.run);
-                if (unpin_hot) {
+                if (unpin_hot && !glass_style_.Widget(GlassWidget::Quiet, unpin_rc, {.hovered = true})) {
                     MakeBrush(dc, WithAlpha(theme.accent, dark_ui ? 0.22f : 0.16f), brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), unpin_rc.left, unpin_rc.top,
                         unpin_rc.right - unpin_rc.left, unpin_rc.bottom - unpin_rc.top,
@@ -1924,7 +1938,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     // 收藏夹 root: 改成横向收藏栏 (the same switch as Ctrl+Shift+B).
                     const D2D1_RECT_F sw = SidebarBarSwitchRect(slot.rc, scale_);
                     const bool switch_hot = IsHovered(vm, HitTestResult::SidebarBarSwitch, slot.run);
-                    if (switch_hot) {
+                    if (switch_hot && !glass_style_.Widget(GlassWidget::Quiet, sw, {.hovered = true})) {
                         MakeBrush(dc, theme.fill_hover, brFillHover_);
                         FillRoundedRect(dc, brFillHover_.get(), sw.left, sw.top, sw.right - sw.left,
                                         sw.bottom - sw.top, 4.0f * scale_);
@@ -1934,7 +1948,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                                  0.68f);
                 }
                 const bool expand_hot = IsHovered(vm, HitTestResult::SidebarItemExpand, slot.run);
-                if (expand_hot) {
+                if (expand_hot && !glass_style_.Widget(GlassWidget::Quiet, expand_rc, {.hovered = true})) {
                     MakeBrush(dc, theme.fill_hover, brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), expand_rc.left, expand_rc.top,
                         expand_rc.right - expand_rc.left, expand_rc.bottom - expand_rc.top,

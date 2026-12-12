@@ -7,6 +7,7 @@
 #include "host/render/desktop_appearance.h"
 
 #include "../../../../src/common/localization.h"
+#include "../../../../src/ui/high_contrast_state.h"
 
 #include <commctrl.h>
 #include <commoncontrols.h>
@@ -1596,7 +1597,25 @@ void DockBarIconCache::SetOwner(HWND owner) noexcept {
     owner_ = owner;
 }
 
+ui::PulseGlassStyle& DockBarIconCache::BeginGlass(ID2D1DeviceContext* dc, bool light_ink) noexcept {
+#ifdef PULSE_NATIVE_GLASS_UI
+    IconTile(dc);
+    try {
+        // Desktop coordinates are already DIPs. Keep the real sampled wallpaper
+        // under the Dock; only the inner lenses belong to LiquidGlassUI.
+        glass_.BeginControls(dc, light_ink, 1.0f, ui::IsHighContrast());
+    } catch (...) {
+        glass_.Reset();
+    }
+#else
+    (void)dc;
+    (void)light_ink;
+#endif
+    return glass_;
+}
+
 void DockBarIconCache::Clear() noexcept {
+    glass_.Reset();
     if (jobs_) jobs_->Cancel();
     jobs_.reset();
     cache_.clear();
@@ -1900,6 +1919,17 @@ bool LiquidDockBarState::HasActiveBounce(double now_ms) const noexcept {
         if (it.bounce_start_ms > 0.0 && (now_ms - it.bounce_start_ms) < 1150.0) return true;
     }
     return false;
+}
+
+LiquidDockBarState::PillReveal LiquidDockBarState::GlassPillReveal(const FlowPill& pill) const noexcept {
+    // Reveal against the actual moving clip, not a second animation clock.
+    // Reversing an in-flight fold must not restart the visible pills at zero.
+    const float width = std::max(1.0f, pill.rect.right - pill.rect.left);
+    const float exposed = std::clamp((flow_pills_clip.right - pill.rect.left) / width, 0.0f, 1.0f);
+    const auto smooth = [](float t) { return t * t * (3.0f - 2.0f * t); };
+    const float rise = smooth(exposed);
+    const float text = smooth(std::clamp((exposed - 0.42f) / 0.58f, 0.0f, 1.0f));
+    return {rise, 0.92f + 0.08f * rise, text};
 }
 
 float LiquidDockBarState::FlowPillWidth(const std::wstring& title) noexcept {
@@ -4295,6 +4325,7 @@ void DrawDockSysArea(ID2D1Factory* factory,
                      ID2D1SolidColorBrush* br,
                      DockBarIconCache& icon_cache,
                      const LiquidDockBarState& dock,
+                     ui::PulseGlassStyle& glass,
                      bool light_text,
                      float dock_alpha,
                      DockSysSlotKind hovered_kind,
@@ -4331,13 +4362,15 @@ void DrawDockSysArea(ID2D1Factory* factory,
     }
 
     // 2. Quieter unified recessed .dk-sys inner capsule
-    const float cap_rad = vertical ? 11.0f : 13.0f;
-    br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f * dock_alpha)
-                            : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.06f * dock_alpha));
-    dc->FillRoundedRectangle(D2D1::RoundedRect(dock.sys_capsule_rect, cap_rad, cap_rad), br);
-    br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f * dock_alpha)
-                            : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.09f * dock_alpha));
-    dc->DrawRoundedRectangle(D2D1::RoundedRect(dock.sys_capsule_rect, cap_rad, cap_rad), br, 0.85f);
+    if (!glass.Draw(ui::GlassPart::Status, dock.sys_capsule_rect, false, 0.68f * dock_alpha)) {
+        const float cap_rad = vertical ? 11.0f : 13.0f;
+        br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f * dock_alpha)
+                                : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.06f * dock_alpha));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(dock.sys_capsule_rect, cap_rad, cap_rad), br);
+        br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f * dock_alpha)
+                                : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.09f * dock_alpha));
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(dock.sys_capsule_rect, cap_rad, cap_rad), br, 0.85f);
+    }
 
     const uint32_t pri_argb = light_text ? 0xF2FFFFFFu : 0xEB1D1D1Fu;
     const uint32_t muted_argb = light_text ? 0x9EFFFFFFu : 0x961D1D1Fu;
@@ -4363,7 +4396,8 @@ void DrawDockSysArea(ID2D1Factory* factory,
             br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f * dock_alpha)
                                     : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.10f * dock_alpha));
             dc->DrawRoundedRectangle(D2D1::RoundedRect(plate, 10.0f, 10.0f), br, 0.85f);
-        } else if (is_open || is_hot) {
+        } else if ((is_open || is_hot) &&
+                   !glass.Draw(is_open ? ui::GlassPart::File : ui::GlassPart::Hover, slot.rect, is_hot, dock_alpha)) {
             const float op = is_open ? (light_text ? 0.24f : 0.16f) : (light_text ? 0.15f : 0.09f);
             br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, op * dock_alpha)
                                     : D2D1::ColorF(0.0f, 0.0f, 0.0f, op * dock_alpha));
@@ -4634,6 +4668,8 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                            drag->source_index >= 0 &&
                            static_cast<size_t>(drag->source_index) < dock.items.size());
 
+    auto& glass = icon_cache.BeginGlass(dc, dark_ink);
+
     // 1. Subtle inner specular reflection strip across capsule facing edge
     {
         const D2D1_GRADIENT_STOP stops[3] = {
@@ -4691,28 +4727,30 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         const D2D1_RECT_F br_rc = D2D1::RectF(b.x - bw * 0.5f, cy - bh * 0.5f, b.x + bw * 0.5f, cy + bh * 0.5f);
         const float r = std::min(14.0f, bh / 2.6f);
         const float hot = b.hot;
-        // body: brighter on top (light enters the drop from above), fainter below
-        const D2D1_GRADIENT_STOP stops[3] = {
-            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.30f : 0.22f) + 0.10f * hot)},
-            {0.6f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.12f : 0.08f) + 0.05f * hot)},
-            {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.08f : 0.05f) + 0.03f * hot)},
-        };
-        ComPtr<ID2D1GradientStopCollection> sc;
-        ComPtr<ID2D1LinearGradientBrush> lg;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &sc)) && sc &&
-            SUCCEEDED(dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, br_rc.top), D2D1::Point2F(0.0f, br_rc.bottom)),
-                D2D1::BrushProperties(a), sc.Get(), &lg)) && lg) {
-            dc->FillRoundedRectangle(D2D1::RoundedRect(br_rc, r, r), lg.Get());
+        if (!glass.Draw(ui::GlassPart::File, br_rc, false, a * (0.64f + 0.34f * hot))) {
+            // body: brighter on top (light enters the drop from above), fainter below
+            const D2D1_GRADIENT_STOP stops[3] = {
+                {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.30f : 0.22f) + 0.10f * hot)},
+                {0.6f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.12f : 0.08f) + 0.05f * hot)},
+                {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.08f : 0.05f) + 0.03f * hot)},
+            };
+            ComPtr<ID2D1GradientStopCollection> sc;
+            ComPtr<ID2D1LinearGradientBrush> lg;
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &sc)) && sc &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, br_rc.top), D2D1::Point2F(0.0f, br_rc.bottom)),
+                    D2D1::BrushProperties(a), sc.Get(), &lg)) && lg) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(br_rc, r, r), lg.Get());
+            }
+            // rim: a fine inner edge and a bright top lip
+            br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.16f + 0.08f * hot) * a));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(br_rc.left + 0.5f, br_rc.top + 0.5f,
+                                                                   br_rc.right - 0.5f, br_rc.bottom - 0.5f), r, r),
+                                     br.Get(), 1.0f);
+            br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.40f + 0.12f * hot) * a));
+            dc->DrawLine(D2D1::Point2F(br_rc.left + r, br_rc.top + 1.0f), D2D1::Point2F(br_rc.right - r, br_rc.top + 1.0f),
+                         br.Get(), 1.0f);
         }
-        // rim: a fine inner edge and a bright top lip
-        br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.16f + 0.08f * hot) * a));
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(br_rc.left + 0.5f, br_rc.top + 0.5f,
-                                                               br_rc.right - 0.5f, br_rc.bottom - 0.5f), r, r),
-                                 br.Get(), 1.0f);
-        br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.40f + 0.12f * hot) * a));
-        dc->DrawLine(D2D1::Point2F(br_rc.left + r, br_rc.top + 1.0f), D2D1::Point2F(br_rc.right - r, br_rc.top + 1.0f),
-                     br.Get(), 1.0f);
     }
 
     // 2. Render dividers + icons + dynamic contact shadows + notification badges + running dots
@@ -4782,6 +4820,15 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                                  std::clamp(dock.reveal_progress * 2.2f, 0.0f, 1.0f);
         const D2D1_RECT_F icon_rect = D2D1::RectF(it.draw_cx - half, it.draw_cy - half,
                                                   it.draw_cx + half, it.draw_cy + half);
+
+        if (!dock.flow_style && !dragging && !it.is_ghost && drop_target_mode == 0 &&
+            (is_pressed || (tooltip_index == static_cast<int>(i) && tooltip_alpha > 0.0f))) {
+            const float inset = is_pressed ? 2.0f : 3.0f;
+            const D2D1_RECT_F lens{icon_rect.left - inset, icon_rect.top - inset,
+                                   icon_rect.right + inset, icon_rect.bottom + inset};
+            glass.Draw(is_pressed ? ui::GlassPart::File : ui::GlassPart::Hover, lens, true,
+                       item_alpha * (is_pressed ? 1.0f : std::clamp(tooltip_alpha, 0.0f, 1.0f)));
+        }
 
         // Warm red drop halo around Trash when dragging files onto Recycle Bin
         if (drop_target_mode == 2 && it.kind == DockBarItemKind::Trash) {
@@ -4922,8 +4969,11 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         const auto draw_page_arrow = [&](const D2D1_RECT_F& r, float direction, bool enabled) {
             const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
             const float ink = dark_ink ? 1.0f : 0.0f;
-            br->SetColor(D2D1::ColorF(ink, ink, ink, (enabled ? 0.11f : 0.04f) * bar_a));
-            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 11.5f, 11.5f), br.Get());
+            const D2D1_RECT_F lens{cx - 11.5f, cy - 11.5f, cx + 11.5f, cy + 11.5f};
+            if (!glass.Draw(ui::GlassPart::Command, lens, false, (enabled ? 0.85f : 0.30f) * bar_a)) {
+                br->SetColor(D2D1::ColorF(ink, ink, ink, (enabled ? 0.11f : 0.04f) * bar_a));
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 11.5f, 11.5f), br.Get());
+            }
             br->SetColor(D2D1::ColorF(ink, ink, ink, (enabled ? 0.90f : 0.30f) * bar_a));
             const auto point = [&](float along, float cross) {
                 return vertical ? D2D1::Point2F(cx + cross, cy + direction * along)
@@ -4948,7 +4998,7 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         for (size_t i = 0; i < dock.flow_pills.size(); ++i) {
             const auto& p = dock.flow_pills[i];
             float u = 1.0f;
-            if (now_ms > 0.0 && dock.flow_open_target) {
+            if (!glass.Active() && now_ms > 0.0 && dock.flow_open_target) {
                 u = static_cast<float>((now_ms - dock.flow_open_ms - LiquidDockBarState::kFlowPillStaggerMs * static_cast<double>(i)) /
                                        LiquidDockBarState::kFlowPillInMs);
                 u = std::clamp(u, 0.0f, 1.0f);
@@ -4957,8 +5007,12 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             // cubic-bezier(.34,1.36,.5,1)-like: a quick rise with a soft overshoot
             const float c1 = 1.70158f * 0.9f, c3 = c1 + 1.0f, t = u - 1.0f;
             const float e = 1.0f + c3 * t * t * t + c1 * t * t;
-            const float a = std::clamp(u * 2.4f, 0.0f, 1.0f) * bar_a;
-            const float s = 0.7f + 0.3f * e;
+            const auto reveal = glass.Active() ? dock.GlassPillReveal(p)
+                : LiquidDockBarState::PillReveal{std::clamp(u * 2.4f, 0.0f, 1.0f), 0.7f + 0.3f * e,
+                                                 std::clamp(u * 2.4f, 0.0f, 1.0f)};
+            if (reveal.alpha <= 0.0f) continue;
+            const float a = reveal.alpha * bar_a;
+            const float s = reveal.scale;
             const float cx = (p.rect.left + p.rect.right) * 0.5f - 14.0f * (1.0f - e);
             const float cy = (p.rect.top + p.rect.bottom) * 0.5f;
             const float hw = (p.rect.right - p.rect.left) * 0.5f * s, hh = (p.rect.bottom - p.rect.top) * 0.5f * s;
@@ -4970,19 +5024,23 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             const float qcx = (r.left + r.right) * 0.5f, qcy = (r.top + r.bottom) * 0.5f;
             const D2D1_RECT_F rp = D2D1::RectF(qcx - (r.right - r.left) * 0.5f * pk, qcy - (r.bottom - r.top) * 0.5f * pk,
                                                qcx + (r.right - r.left) * 0.5f * pk, qcy + (r.bottom - r.top) * 0.5f * pk);
-            // Quiet glass chips (#ffffff12, hovered #ffffff26, the window in front #ffffff1c with a faint rim);
-            // on a light bar the same steps in dark ink.
-            const float ink = dark_ink ? 1.0f : 0.0f;
-            const float fill_a = hot ? (dark_ink ? 0.15f : 0.11f)
-                                     : (p.focused ? (dark_ink ? 0.11f : 0.085f) : (dark_ink ? 0.07f : 0.055f));
-            br->SetColor(D2D1::ColorF(ink, ink, ink, fill_a * a));
-            dc->FillRoundedRectangle(D2D1::RoundedRect(rp, 7.0f * s * pk, 7.0f * s * pk), br.Get());
-            if (p.focused) {
-                br->SetColor(D2D1::ColorF(ink, ink, ink, (dark_ink ? 0.22f : 0.16f) * a));
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rp.left + 0.5f, rp.top + 0.5f, rp.right - 0.5f, rp.bottom - 0.5f),
-                                                           6.5f * s * pk, 6.5f * s * pk), br.Get(), 1.0f);
+            const auto part = p.focused || pressed ? ui::GlassPart::File : ui::GlassPart::Command;
+            if (!glass.Draw(part, rp, hot, a * (hot || p.focused ? 0.96f : 0.64f))) {
+                // Quiet glass chips (#ffffff12, hovered #ffffff26, the window in front #ffffff1c with a faint rim);
+                // on a light bar the same steps in dark ink.
+                const float ink = dark_ink ? 1.0f : 0.0f;
+                const float fill_a = hot ? (dark_ink ? 0.15f : 0.11f)
+                                         : (p.focused ? (dark_ink ? 0.11f : 0.085f) : (dark_ink ? 0.07f : 0.055f));
+                br->SetColor(D2D1::ColorF(ink, ink, ink, fill_a * a));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(rp, 7.0f * s * pk, 7.0f * s * pk), br.Get());
+                if (p.focused) {
+                    br->SetColor(D2D1::ColorF(ink, ink, ink, (dark_ink ? 0.22f : 0.16f) * a));
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rp.left + 0.5f, rp.top + 0.5f, rp.right - 0.5f, rp.bottom - 0.5f),
+                                                               6.5f * s * pk, 6.5f * s * pk), br.Get(), 1.0f);
+                }
             }
-            if (draw_text && a > 0.05f && !p.title.empty()) {
+            const float label_alpha = reveal.text_alpha * bar_a;
+            if (draw_text && label_alpha > 0.05f && !p.title.empty()) {
                 // Fit the title, ending in "…" when it is longer than the capsule.
                 const float room = (p.rect.right - p.rect.left) - 18.0f;
                 std::wstring label = p.title;
@@ -4992,7 +5050,10 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                     label += L"…";
                 }
                 const uint32_t col = dark_ink ? 0xFFE9EEF7u : 0xFF1D2129u;
-                draw_text(label, D2D1::RectF(rp.left + 6.0f, rp.top, rp.right - 6.0f, rp.bottom), 10.5f * s, p.focused, col, a);
+                // A fixed baseline prevents glyph re-rasterization as the lens settles.
+                const auto& box = glass.Active() ? p.rect : rp;
+                draw_text(label, D2D1::RectF(box.left + 6.0f, box.top, box.right - 6.0f, box.bottom),
+                          glass.Active() ? 10.5f : 10.5f * s, p.focused, col, label_alpha);
             }
         }
         dc->PopAxisAlignedClip();
@@ -5020,7 +5081,7 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
 
     // 2.2. Unified .dk-sys system status & tray area at right/bottom end of Dock
     const float dock_alpha = std::clamp(dock.reveal_progress * 2.2f, 0.0f, 1.0f);
-    DrawDockSysArea(factory, dc, br.Get(), icon_cache, dock, dark_ink, dock_alpha,
+    DrawDockSysArea(factory, dc, br.Get(), icon_cache, dock, glass, dark_ink, dock_alpha,
                     hovered_sys_kind, hovered_sys_tray_idx,
                     open_sys_kind, open_sys_tray_idx,
                     battery_low_pct, draw_text, now_ms);

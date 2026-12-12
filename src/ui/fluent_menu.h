@@ -407,6 +407,15 @@ private:
         RECT plate_key{};
         bool plate_dark = false;
         bool glass_plate_painted = false;
+        D2D1_RECT_F card{};
+        float radius = 0;
+        bool Contains(POINT client) const noexcept;
+        struct Press {
+            int row = -1;
+            int swatch = -1;
+            bool trailing = false;
+        } press;
+        bool Stage(ID2D1DeviceContext* dc, ID2D1Bitmap1* image);
         // Render targets reused across frames (hover glides and the open
         // transition redraw every frame; allocating per frame churned VRAM).
         const void* dc_key = nullptr;
@@ -482,7 +491,7 @@ private:
     bool BarDrag(float y);             // true when the rows moved
     void BarRelease();
     bool TickBar();                    // modal-loop tick; true while it animates
-    void UpdateTooltip(int row);
+    void UpdateTooltip(int row, const FluentMenuModel* source = nullptr);
     bool RenderTip(const std::wstring& text);   // tooltip text -> tip_surf_
     int HitTestSwatch(int row, float client_x) const;
     int HitTestSwatch(const FluentMenuModel& model, int row, float client_x) const;
@@ -657,6 +666,7 @@ private:
     // Motion (see the header comment). motion_ samples SystemAnimationsEnabled
     // once per TrackPopup.
     bool motion_ = true;
+    bool hover_motion_ = true; // DComp keeps the lens still; the row may still glide.
     float open_t_ms_ = -1.0f;      // elapsed of the open transition; <0 = settled
     float close_k_ = 0.0f;         // 0..1 progress of the dismiss
     D2D1_POINT_2F open_origin_{};  // grow/shrink origin in surface px

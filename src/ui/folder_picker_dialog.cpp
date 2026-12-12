@@ -658,6 +658,7 @@ public:
         previous_foreground_ = pulse::CapturePickerFallbackForeground(hwnd_);
         PickerProofPhase("show-window-before");
         ShowWindow(hwnd_, layout_settings_.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+        picker_glass_.NotifyWindowMoved(hwnd_);  // Wake live sampling even if placement did not change.
         layout_shown_ = true;
         if (NotifyEmbedded(PickerDialogEvent::Shown) != S_OK) FailPaintedEdit(ERROR_FUNCTION_FAILED, "notify-shown");
         PickerProofPhase("show-window-after");
@@ -5445,11 +5446,13 @@ private:
         if (PropertySidebar()) {
             painter_.FillRoundedRect(D2D1::RectF(RendererWidth(), kPickerTitleDip * scale_, Width(), chrome_layout_.footer.top),
                 0, theme.surface_sheet);
-            painter_.FillRoundedRect(panel, 8 * scale_, theme.surface_card);
+            if (!painter_.Glass().Widget(GlassWidget::Card, panel, {}))
+                painter_.FillRoundedRect(panel, 8 * scale_, theme.surface_card);
         } else {
             const bool hc = IsHighContrast();
             if (hc || (chrome_.frame_title_alpha >= 1.0f && chrome_.frame_sheet_alpha >= 1.0f)) {
-                painter_.FillRoundedRect(panel, 0, theme.surface_sheet);
+                if (!painter_.Glass().Draw(GlassPart::Shelf, panel))
+                    painter_.FillRoundedRect(panel, 0, theme.surface_sheet);
             } else {
                 painter_.FillRoundedRect(panel, 0, WithAlpha(theme.surface_title, chrome_.frame_title_alpha));
                 painter_.FillRoundedRect(panel, 0, WithAlpha(theme.surface_sheet, chrome_.frame_sheet_alpha));

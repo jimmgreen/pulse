@@ -536,9 +536,12 @@ void QuickPreviewWindow::DrawGalleryFilter(ID2D1DeviceContext* dc) {
     if (!brush.get()) return;
     const D2D1_RECT_F pill = gallery_filter_pill_;
     const float r = (pill.bottom - pill.top) * 0.5f;
-    dc->FillRoundedRectangle(D2D1::RoundedRect(pill, r, r), brush.get());
-    brush->SetColor(White(0.12f));
-    dc->DrawRoundedRectangle(D2D1::RoundedRect(Inflate(pill, -0.5f), r, r), brush.get(), 1.0f);
+    auto& glass = find_painter_.Glass();
+    if (!glass.Widget(GlassWidget::Track, pill, {})) {
+        dc->FillRoundedRectangle(D2D1::RoundedRect(pill, r, r), brush.get());
+        brush->SetColor(White(0.12f));
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(Inflate(pill, -0.5f), r, r), brush.get(), 1.0f);
+    }
     IDWriteTextFormat* format = compositor_.SmallFormat();
     using pulse::l10n::StringId;
     static constexpr StringId kLabels[] = {StringId::QuickLookFilterAll, StringId::QuickLookFilterPhotos,
@@ -548,7 +551,7 @@ void QuickPreviewWindow::DrawGalleryFilter(ID2D1DeviceContext* dc) {
         const bool selected = gallery_filter_ids_[i] == gallery_filter_;
         const bool hot = gallery_hover_ == kHitFilter + i;
         const float sr = (seg.bottom - seg.top) * 0.5f;
-        if (selected || hot) {
+        if ((selected || hot) && !glass.Widget(GlassWidget::Segment, seg, {.hovered = hot, .selected = selected})) {
             brush->SetColor(White(selected ? 0.20f : 0.08f));
             dc->FillRoundedRectangle(D2D1::RoundedRect(seg, sr, sr), brush.get());
         }
@@ -564,7 +567,8 @@ void QuickPreviewWindow::DrawGalleryFilter(ID2D1DeviceContext* dc) {
                                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
         };
         text(label, x, lw, White(selected ? 0.98f : 0.78f));
-        text(count, x + lw + 5.0f * s, cw, White(selected ? 0.70f : 0.48f));
+        const float opacity = glass.Active() ? (selected || hot ? 0.92f : 0.72f) : (selected ? 0.70f : 0.48f);
+        text(count, x + lw + 5.0f * s, cw, White(opacity));
     }
 }
 
@@ -607,8 +611,12 @@ void QuickPreviewWindow::DrawImmersiveChrome(ID2D1DeviceContext* dc) {
             const D2D1_ELLIPSE circle = D2D1::Ellipse(D2D1::Point2F((rect.left + rect.right) * 0.5f, cy), d * 0.5f, d * 0.5f);
             brush->SetColor(Black((hot ? 0.52f : 0.34f) * alpha));
             dc->FillEllipse(circle, brush.get());
-            brush->SetColor(White((hot ? 0.22f : 0.13f) * alpha));
-            dc->DrawEllipse(D2D1::Ellipse(circle.point, circle.radiusX - 0.5f, circle.radiusY - 0.5f), brush.get(), 1.0f);
+            // Keep the existing media fade and dark veil, including over white
+            // frames. Full screen never initializes the header's glass host.
+            if (fullscreen_ || !find_painter_.Glass().Draw(GlassPart::Command, rect, hot, alpha)) {
+                brush->SetColor(White((hot ? 0.22f : 0.13f) * alpha));
+                dc->DrawEllipse(D2D1::Ellipse(circle.point, circle.radiusX - 0.5f, circle.radiusY - 0.5f), brush.get(), 1.0f);
+            }
             brush->SetColor(White(0.94f * alpha));
             const wchar_t* glyph = side ? L"\xE76C" : L"\xE76B";
             if (!command_icons::DrawGlyph(dc, brush.get(), glyph, rect, 14.0f * s))

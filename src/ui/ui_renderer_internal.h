@@ -2437,13 +2437,15 @@ constexpr float kUndoHistoryRowHeight = 44.0f;
 bool UndoHistoryUndoneSection(const WindowViewModel& vm) {
     return vm.status.history_offset == 0 && !vm.status.history.empty() && vm.status.history.front().undone;
 }
-D2D1_RECT_F UndoHistoryBounds(const WindowViewModel& vm, const D2D1_RECT_F& full, float scale) {
+D2D1_RECT_F UndoHistoryBounds(const WindowViewModel& vm, const D2D1_RECT_F& full, float scale,
+                             float status_height = 0.0f) {
     const bool section = !vm.status.history.empty() && vm.status.history.front().undone;
     const float height = (114.0f + (section ? 24.0f : 0.0f) +
                           46.0f * static_cast<float>(std::min<size_t>(vm.status.history.size(), 7))) * scale;
-    return D2D1::RectF(full.left + 12 * scale, std::max(full.top + 60 * scale, full.bottom - 36 * scale - height),
+    const float bottom = full.bottom - std::max(28.0f * scale, status_height) - 8.0f * scale;
+    return D2D1::RectF(full.left + 12 * scale, std::max(full.top + 60 * scale, bottom - height),
         // drag_undo_mockup .hist: 440 DIP wide.
-        std::min(full.right - 12 * scale, full.left + 452 * scale), full.bottom - 36 * scale);
+        std::min(full.right - 12 * scale, full.left + 452 * scale), bottom);
 }
 
 float UndoHistoryRowTop(const WindowViewModel& vm, const D2D1_RECT_F& card, size_t index, float scale) {

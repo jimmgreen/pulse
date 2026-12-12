@@ -118,18 +118,13 @@ inline void ConfigureMaterial(FluentMenu& menu, Compositor& source, bool complet
             if (cache->levels.size() <= level) cache->levels.resize(level + 1);
             auto& mat = cache->levels[level];
             if (!mat) mat = std::make_unique<MenuFlyoutGlass>();
-            bool light{};
-            GlassBackdropZoneMetrics bands[FluentMenu::kPopupInkBands]{};
-            if (!mat->Draw(dc, source.GlassSourceDevice(), source.FrameCopy(), source.FrameCopySerial(),
-                           origin, popup, card, radius, menu.Scale(), dark, popup_settings, light, 1.0f, bands)) return false;
-            FluentMenu::PopupBandInk out_bands[FluentMenu::kPopupInkBands]{};
-            for (size_t b = 0; b < FluentMenu::kPopupInkBands; ++b) {
-                out_bands[b] = {bands[b].valid, bands[b].light_ink, bands[b].recommended_veil_alpha};
-            }
-            menu.SetMaterialInk(light);
-            menu.SetMaterialInkBands(out_bands);
-            if (mat->NeedsSettle()) menu.RequestMaterialRefresh();
-            return true;
+            // Frosted context menus use one theme ink through every cascade.
+            // Their lens still samples the corresponding host rectangle, but
+            // no readback, settle timer or per-row polarity switch is needed.
+            bool unused_ink{};
+            return mat->Draw(dc, source.GlassSourceDevice(), source.FrameCopy(), source.FrameCopySerial(),
+                             origin, popup, card, radius, menu.Scale(), dark, popup_settings,
+                             unused_ink, 1.0f, nullptr, /*sample_ink=*/false);
         });
     });
 }

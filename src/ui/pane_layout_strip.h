@@ -72,9 +72,15 @@ inline float PaneLayoutStripWidth(const WindowViewModel& vm, float width, float 
     // 1 + 12 + 1 + 26 + 1 DIP; the leading divider sits outside the strip.
     return (width >= text_budget+ai_budget+history_budget+task_budget+260*scale?200.0f:42.0f)*scale;
 }
-inline D2D1_RECT_F PaneLayoutStripBounds(const WindowViewModel& vm, D2D1_RECT_F full, float scale, IDWriteFactory* factory=nullptr, IDWriteTextFormat* format=nullptr) {
-    return D2D1::RectF(full.right-8*scale-PaneLayoutStripWidth(vm,full.right-full.left,scale,factory,format), full.bottom-25*scale,
-        full.right-8*scale,full.bottom-3*scale);
+inline D2D1_RECT_F PaneLayoutStripBounds(const WindowViewModel& vm, D2D1_RECT_F full, float scale,
+                                       IDWriteFactory* factory = nullptr, IDWriteTextFormat* format = nullptr,
+                                       float status_height = 0.0f) {
+    // Hit testing, the zoom animation and the tray must use the same centre
+    // as the status labels, including the taller floating workspace.
+    const float cy = full.bottom - (status_height > 0 ? status_height * 0.5f : 14 * scale);
+    const float right = full.right - 8 * scale;
+    return {right - PaneLayoutStripWidth(vm, full.right - full.left, scale, factory, format),
+            cy - 11 * scale, right, cy + 11 * scale};
 }
 inline D2D1_RECT_F PaneLayoutMiniBounds(D2D1_RECT_F strip,float scale) {
     const float center=(strip.top+strip.bottom)*.5f;
@@ -89,22 +95,23 @@ inline std::vector<D2D1_RECT_F> PaneLayoutCells(int preset, D2D1_RECT_F r, float
     if(preset==4) return {{r.left,r.top,mx-gap*.5f,my-gap*.5f},{mx+gap*.5f,r.top,r.right,my-gap*.5f},{r.left,my+gap*.5f,mx-gap*.5f,r.bottom},{mx+gap*.5f,my+gap*.5f,r.right,r.bottom}};
     return {r};
 }
-inline D2D1_RECT_F PaneLayoutTrayBounds(const WindowViewModel& vm,D2D1_RECT_F full,float scale,IDWriteFactory* factory=nullptr,IDWriteTextFormat* format=nullptr) {
-    const auto strip=PaneLayoutStripBounds(vm,full,scale,factory,format);
+inline D2D1_RECT_F PaneLayoutTrayBounds(D2D1_RECT_F strip, D2D1_RECT_F full, float scale) {
     return {std::max(full.left+8*scale,strip.right-200*scale),strip.top-2*scale,strip.right,strip.bottom+2*scale};
 }
-inline D2D1_RECT_F PaneLayoutPeekBounds(const WindowViewModel& vm,D2D1_RECT_F full,float scale,IDWriteFactory* factory=nullptr,IDWriteTextFormat* format=nullptr) {
-    const auto strip=PaneLayoutStripBounds(vm,full,scale,factory,format);
+inline D2D1_RECT_F PaneLayoutPeekBounds(D2D1_RECT_F strip, D2D1_RECT_F full, float scale) {
     return {std::max(full.left+8*scale,strip.right-304*scale),std::max(full.top+55*scale,strip.top-282*scale),strip.right,strip.top-8*scale};
 }
-inline HitTestResult PaneLayoutHit(const WindowViewModel& vm,D2D1_RECT_F full,float x,float y,float scale,IDWriteFactory* factory=nullptr,IDWriteTextFormat* format=nullptr) {
+inline HitTestResult PaneLayoutHit(const WindowViewModel& vm, D2D1_RECT_F full, float x, float y, float scale,
+                                   IDWriteFactory* factory = nullptr, IDWriteTextFormat* format = nullptr,
+                                   float status_height = 0.0f) {
     HitTestResult hit;
     const auto& c=vm.layout_controls;
     if(!c.visible) return hit;
     const auto contains=[&](D2D1_RECT_F r){return x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;};
-    if(c.peek_index>=0&&contains(PaneLayoutPeekBounds(vm,full,scale,factory,format))) {hit.region=HitTestResult::PaneLayoutPeek;hit.index=c.peek_index;hit.sub_index=1;return hit;}
-    auto strip=PaneLayoutStripBounds(vm,full,scale,factory,format);
-    const bool tray=c.tray_open&&c.zoom_index<0&&contains(PaneLayoutTrayBounds(vm,full,scale,factory,format));
+    auto strip = PaneLayoutStripBounds(vm, full, scale, factory, format, status_height);
+    if(c.peek_index>=0&&contains(PaneLayoutPeekBounds(strip,full,scale))) {hit.region=HitTestResult::PaneLayoutPeek;hit.index=c.peek_index;hit.sub_index=1;return hit;}
+    const auto tray_bounds = PaneLayoutTrayBounds(strip, full, scale);
+    const bool tray=c.tray_open&&c.zoom_index<0&&contains(tray_bounds);
     if(!tray&&!contains(strip))return hit;
     if(c.zoom_index>=0) {
         if(x>=strip.right-29*scale){hit.region=HitTestResult::PaneLayoutRestore;return hit;}
@@ -113,7 +120,7 @@ inline HitTestResult PaneLayoutHit(const WindowViewModel& vm,D2D1_RECT_F full,fl
         hit.region=HitTestResult::PaneLayoutTray;return hit;
     }
     if(!tray&&PaneLayoutCollapsed(vm,strip,scale)){hit.region=HitTestResult::PaneLayoutTray;return hit;}
-    if(tray)strip=PaneLayoutTrayBounds(vm,full,scale,factory,format);
+    if(tray)strip=tray_bounds;
     for(int index=0;index<7;++index) {
         if(!contains(PaneLayoutButtonBounds(strip,index,scale)))continue;
         hit.region=index<5?HitTestResult::PaneLayoutPreset:index==5?HitTestResult::PaneLayoutCompare:HitTestResult::PaneLayoutZoom;

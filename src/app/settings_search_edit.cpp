@@ -32,13 +32,10 @@ static LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UI
             const int count = static_cast<int>(vm.settings_search_results.size());
             if (count) {
                 s.settingsSearchSelected = (s.settingsSearchSelected + (wp == VK_UP ? count-1 : 1)) % count;
-                const float top = (76+72*s.settingsSearchSelected)*s.scale;
-                const float bottom = top+64*s.scale;
-                const float viewport = static_cast<float>(s.compositor.Height())-s.renderer.TitleBarHeight()-32*s.scale;
-                float scroll = s.settings.scroll();
-                if (top < scroll) scroll = top;
-                if (bottom > scroll+viewport) scroll = bottom-viewport;
-                s.settings.SetScroll(scroll, s.renderer.SettingsMaxScroll(vm, static_cast<float>(s.compositor.Width()), static_cast<float>(s.compositor.Height())));
+                float maximum = 0;
+                const float scroll = s.renderer.SettingsSearchScroll(vm, s.settingsSearchSelected,
+                    static_cast<float>(s.compositor.Width()), static_cast<float>(s.compositor.Height()), maximum);
+                s.settings.SetScroll(scroll, maximum);
             }
             InvalidateRect(s.hwnd, nullptr, FALSE); return 0;
         }
@@ -53,13 +50,12 @@ void LayoutSettingsSearch(AppState& s) {
     if (!IsSettingsTab(ActiveTab(s))) { ShowWindow(s.hwndSettingsSearchEdit, SW_HIDE); return; }
     if (!IsWindowVisible(s.hwndSettingsSearchEdit)) return;
     auto vm = BuildVm(s, false);
-    const float left = vm.settings_inset_left;
-    const float width = static_cast<float>(s.compositor.Width()) - left - vm.settings_inset_right;
-    const float nav = (width < 760*s.scale ? 260.0f : width < 1000*s.scale ? 200.0f : 220.0f)*s.scale;
+    const auto bounds = s.renderer.SettingsSearchEditRect(vm, static_cast<float>(s.compositor.Width()),
+                                                          static_cast<float>(s.compositor.Height()));
     EnsureEditVisuals(s);
     if (reinterpret_cast<HFONT>(SendMessageW(s.hwndSettingsSearchEdit, WM_GETFONT, 0, 0)) != s.editFont)
         SendMessageW(s.hwndSettingsSearchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(s.editFont), FALSE);
-    PlaceHostedEdit(s.hwndSettingsSearchEdit, s.hwnd, D2D1::RectF(left+42*s.scale, s.renderer.TitleBarHeight()+10*s.scale, (std::min)(left+nav-36*s.scale, static_cast<float>(s.compositor.Width())-36*s.scale), s.renderer.TitleBarHeight()+46*s.scale), s.scale, 2, 2);
+    PlaceHostedEdit(s.hwndSettingsSearchEdit, s.hwnd, bounds, s.scale, 2, 2);
 }
 void StartSettingsSearch(AppState& s) {
     if (!IsSettingsTab(ActiveTab(s))) return;

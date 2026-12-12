@@ -69,6 +69,8 @@ public:
         if (!hwnd_) return result_;
         pulse::ui::CenterOwnedWindow(hwnd_, owner_, width, height);
         if (owner_) EnableWindow(owner_, FALSE);
+        LayoutEdit();
+        Render();
         ShowWindow(hwnd_, SW_SHOW);
         LayoutEdit();
         SetForegroundWindow(hwnd_);
@@ -290,8 +292,11 @@ private:
             for (int i = 0; i < static_cast<int>(suggestions_.size()); ++i) {
                 const auto row = SuggestRow(i);
                 const auto& item = suggestions_[static_cast<size_t>(i)];
-                if (selected_ == i || hover_ == kHitSuggestion + i)
-                    painter_.FillRoundedRect(row, 4.0f * scale_, selected_ == i ? theme.fill_input_hover : theme.fill_hover);
+                const fluent::ControlState state{.hovered = hover_ == kHitSuggestion + i,
+                    .pressed = pressed_ == kHitSuggestion + i, .selected = selected_ == i};
+                if ((state.selected || state.hovered) && !painter_.Glass().Widget(
+                        GlassWidget::MenuItem, row, state, state.selected ? theme.accent : D2D1_COLOR_F{}))
+                    painter_.FillRoundedRect(row, 4.0f * scale_, state.selected ? theme.fill_input_hover : theme.fill_hover);
                 painter_.DrawText(item.path, D2D1::RectF(row.left + 8 * scale_, row.top, row.right - 150 * scale_, row.bottom),
                                   compositor_.SmallFormat(), theme.text);
                 painter_.DrawText(item.hint, D2D1::RectF(row.right - 150 * scale_, row.top, row.right - 8 * scale_, row.bottom),
@@ -335,13 +340,10 @@ private:
         cancel.hovered = hover_ == kHitCancel;
         cancel.pressed = pressed_ == kHitCancel;
         painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, fluent::ButtonKind::Transparent, cancel });
-        const bool can = CanConfirm();
-        const auto confirm = ConfirmRect();
-        const D2D1_COLOR_F fill = !can ? theme.fill_input
-            : (hover_ == kHitConfirm || pressed_ == kHitConfirm ? theme.accent_hover : theme.accent);
-        painter_.FillRoundedRect(confirm, theme.radius_control * scale_, fill);
-        painter_.DrawText(spec_.confirm_text, confirm, compositor_.SmallFormat(),
-                          can ? theme.accent_text : theme.text_secondary, fluent::HorizontalAlignment::Center);
+        fluent::ButtonSpec confirm{ConfirmRect(), spec_.confirm_text, {}, fluent::ButtonKind::Primary,
+            {CanConfirm(), hover_ == kHitConfirm, pressed_ == kHitConfirm}};
+        confirm.text_format = compositor_.SmallFormat();
+        painter_.DrawButton(confirm);
 
         dialog_field::Draw(compositor_, edit_, compositor_.TextFormat(), theme.text);
         pulse::ui::EndSurface(compositor_);

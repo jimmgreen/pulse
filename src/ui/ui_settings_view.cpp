@@ -3,6 +3,7 @@
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "settings_page_ids.h"
+#include "settings_glass_controls.h"
 #include "window_glass_theme.h"
 #include "store_icons.h"
 #include "ui_layout_icons.h"
@@ -45,9 +46,15 @@ public:
             fallback_ = true;
         }
     }
-    ~SettingsContentClip() {
-        if (geometry_.get()) dc_->PopLayer();
-        else if (fallback_) dc_->PopAxisAlignedClip();
+    ~SettingsContentClip() { Pop(); }
+    void Pop() {
+        if (geometry_.get()) {
+            dc_->PopLayer();
+            geometry_.reset();
+        } else if (fallback_) {
+            dc_->PopAxisAlignedClip();
+            fallback_ = false;
+        }
     }
     SettingsContentClip(const SettingsContentClip&) = delete;
     SettingsContentClip& operator=(const SettingsContentClip&) = delete;
@@ -169,30 +176,35 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     };
 
     const bool compact_nav = lay.nav.right - lay.nav.left < 100*scale_;
-    apply_nav_band(lay.search_box);
-    const auto search_hint = l10n::Get(l10n::StringId::SettingsFind);
-    fluent::TextFieldSpec search;
-    search.bounds = lay.search_box;
-    search.leading_glyph = kIconSearch;
-    search.compact_leading_glyph = true;
-    search.text = vm.settings_search_query;
-    search.placeholder = search_hint;
-    search.suppress_text = compact_nav || vm.settings_search_edit_visible;
-    search.hosted_edit = vm.settings_search_edit_visible && !painter_.GlassMode();
-    search.state.focused = vm.settings_search_edit_visible;
-    search.state.hovered = IsHovered(vm, HitTestResult::SettingsFind);
-    if (lay.search_clear.right > lay.search_clear.left) search.trailing_width = 30.0f;
-    else if (!compact_nav && !vm.settings_search_edit_visible) search.trailing_keycap = L"Ctrl+F";
-    painter_.DrawTextField(search);
-    if (lay.search_clear.right > lay.search_clear.left) {
-        DrawButton(lay.search_clear, theme,
-            IsHovered(vm, HitTestResult::SettingsSearchClear) ? theme.fill_hover : kTransparent,
-            L"\xE711", L"", theme.text_secondary, true, true, 0.65f);
-    }
-    if (compact_nav && !vm.settings_search_edit_visible && !vm.settings_search_query.empty()) {
-        MakeBrush(dc, theme.accent, brAccent_);
-        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(lay.search_box.right-7*scale_, lay.search_box.top+7*scale_), 3*scale_, 3*scale_), brAccent_.get());
-    }
+    const SettingsGlassControls controls{painter_, vm, settings_segment_motion_, motion_frame_, motion_now_, motion_frame_wanted_};
+    // Before the first keystroke the compact editor floats over the current
+    // page. Draw it last, outside the page clip, so titles cannot cover it.
+    const bool floating_search = compact_nav && vm.settings_search_edit_visible && vm.settings_search_query.empty();
+    const auto draw_search = [&] {
+        apply_nav_band(lay.search_box);
+        const auto search_hint = l10n::Get(l10n::StringId::SettingsFind);
+        fluent::TextFieldSpec search;
+        search.bounds = lay.search_box;
+        search.leading_glyph = kIconSearch;
+        search.compact_leading_glyph = true;
+        search.text = vm.settings_search_query;
+        search.placeholder = search_hint;
+        search.suppress_text = (compact_nav && vm.settings_search_query.empty()) || vm.settings_search_edit_visible;
+        search.hosted_edit = vm.settings_search_edit_visible && !painter_.GlassMode();
+        search.state.focused = vm.settings_search_edit_visible;
+        search.state.hovered = IsHovered(vm, HitTestResult::SettingsFind);
+        if (lay.search_clear.right > lay.search_clear.left) search.trailing_width = 30.0f;
+        else if (!compact_nav && !vm.settings_search_edit_visible) search.trailing_keycap = L"Ctrl+F";
+        if (floating_search)
+            painter_.FillRoundedRect(search.bounds, 18*scale_, WithAlpha(theme.surface_sheet, 1.0f));
+        painter_.DrawTextField(search);
+        if (lay.search_clear.right > lay.search_clear.left) {
+            DrawButton(lay.search_clear, theme,
+                IsHovered(vm, HitTestResult::SettingsSearchClear) ? theme.fill_hover : kTransparent,
+                L"\xE711", L"", theme.text_secondary, true, true, 0.65f);
+        }
+    };
+    if (!floating_search) draw_search();
     apply_nav_band(lay.nav_row[3]);
     MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
     FillRect(dc, brStrokeDivider_.get(), lay.nav.left+16*scale_, lay.nav_row[3].top-12*scale_,
@@ -279,6 +291,9 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     // accent bar travels with the pill.
     {
         const uint64_t now = motion_now_;
+        // A resized or redocked rail is a new motion surface. Glide between
+        // rows, never from the previous rail's width or DPI into the page.
+        const auto rail = GlassCacheHashRect(GlassCacheHashFloat(1, scale_), lay.nav);
         int hovered_row = -1;
         for (int i = 0; i < kSettingsNavCount; ++i) {
             const auto& r = lay.nav_row[i];
@@ -287,16 +302,18 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
         if (hovered_row >= 0) {
             const D2D1_RECT_F rc = settings_nav_hover_.Update(
-                1, hovered_row, lay.nav_row[hovered_row], motion_frame_, now, 120);
+                rail, hovered_row, lay.nav_row[hovered_row], motion_frame_, now, 120);
             apply_nav_band(rc);
-            MakeBrush(dc, theme.fill_hover, brFillSelected_);
-            FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
-                            rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
+            if (!glass_style_.Draw(GlassPart::Hover, rc, vm.button_pressed)) {
+                MakeBrush(dc, theme.fill_hover, brFillSelected_);
+                FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
+                                rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
+            }
         }
         if (nav_page >= 0 && nav_page < kSettingsNavCount &&
             lay.nav_row[nav_page].bottom > lay.nav_row[nav_page].top) {
             const D2D1_RECT_F rc = settings_nav_pill_.Update(
-                1, nav_page, lay.nav_row[nav_page], motion_frame_, now, 200);
+                rail, nav_page, lay.nav_row[nav_page], motion_frame_, now, 200);
             apply_nav_band(rc);
             if (!glass_style_.Draw(GlassPart::Selected, rc)) {
                 MakeBrush(dc, theme.fill_selected, brFillSelected_);
@@ -360,7 +377,10 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 const int mapped = result.page == 6 ? 2 : (result.page == kSettingsPageAi || result.page == kSettingsPageNativeExtensions) ? 8 : result.page;
                 return mapped == i;
             });
-            if (count > 0) painter_.DrawText(std::to_wstring(count),
+            if (compact_nav && count > 0) {
+                painter_.FillRoundedRect({rc.right-8*scale_, rc.top+4*scale_, rc.right-3*scale_, rc.top+9*scale_},
+                                         2.5f*scale_, theme.accent);
+            } else if (count > 0) painter_.DrawText(std::to_wstring(count),
                 D2D1::RectF(rc.right-26*scale_, rc.top, rc.right-4*scale_, rc.bottom), compositor_->SmallFormat(), theme.accent);
             continue;
         }
@@ -411,12 +431,24 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             clear.state.hovered = IsHovered(vm, HitTestResult::SettingsSearchClear);
             painter_.DrawButton(clear);
         }
+        // An accent picked for fills may be nearly as dark as a result card.
+        // Adapt the matching glyphs once per pane, leaving the glass untouched.
+        const auto match_ink = glass_mode || glass_style_.Active()
+            ? GlassAccentInk(theme.accent, dark_ui, GlassLinearLuminance(theme.bg)) : theme.accent;
         for (size_t i = 0; i < lay.search_results.size(); ++i) {
             const auto& bounds = lay.search_results[i];
             const auto& result = vm.settings_search_results[i];
             if (bounds.bottom < lay.content.top || bounds.top > lay.content.bottom) continue;
-            MakeBrush(dc, static_cast<int>(i) == vm.settings_search_selected ? WithAlpha(theme.accent, 0.14f) : theme.surface_card, brFillInput_);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, 8*scale_, 8*scale_), brFillInput_.get());
+            const bool selected = static_cast<int>(i) == vm.settings_search_selected;
+            const bool hot = IsHovered(vm, HitTestResult::SettingsSearchResult, static_cast<int>(i));
+            const bool pressed = hot && vm.button_pressed;
+            if (!glass_style_.Widget(GlassWidget::Card, bounds, {}))
+                painter_.FillRoundedRect(bounds, 8*scale_, theme.surface_card);
+            if (selected || hot) {
+                const auto tint = selected || pressed ? theme.accent : theme.text;
+                painter_.FillRoundedRect(bounds, 9*scale_, WithAlpha(tint, pressed ? 0.22f : selected ? 0.14f : 0.05f));
+            }
+            if (selected && vm.settings_search_edit_visible) painter_.DrawFocusRing(bounds, 10*scale_);
             ComPtr<IDWriteTextLayout> matched_title;
             const float text_width = (std::max)(1.0f, bounds.right-bounds.left-28*scale_);
             if (SUCCEEDED(compositor_->DwriteFactory()->CreateTextLayout(result.title.c_str(), static_cast<UINT32>(result.title.size()),
@@ -425,7 +457,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 std::wstring folded = result.title, query = vm.settings_search_query;
                 std::transform(folded.begin(), folded.end(), folded.begin(), towlower);
                 std::transform(query.begin(), query.end(), query.begin(), towlower);
-                MakeBrush(dc, theme.accent, brAccent_);
+                MakeBrush(dc, match_ink, brAccent_);
                 for (size_t start = 0; start < query.size();) {
                     while (start < query.size() && iswspace(query[start])) ++start;
                     size_t end = start;
@@ -518,17 +550,15 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             compositor_->SmallFormat(),theme.text_secondary);
 
 
+    auto draw_card = [&](const D2D1_RECT_F& card) {
+        if (!VisibleInContent(card, lay.content) || card.right <= card.left || card.bottom <= card.top) return;
+        if (glass_style_.Widget(GlassWidget::Card, card, {})) return;
+        painter_.FillRoundedRect(card, 8*scale_, theme.fill_input);
+        painter_.StrokeRoundedRect(card, 8*scale_, theme.stroke_card);
+    };
     if (IsGeneralSettingsPage(vm.settings_page)) {
         DrawSettingsCore(vm, rect, theme);
     } else if (vm.settings_page == 1) {
-        auto draw_card = [&](const D2D1_RECT_F& card) {
-            MakeBrush(dc, theme.fill_input, brFillInput_);
-            FillRoundedRect(dc, brFillInput_.get(), card.left, card.top,
-                            card.right - card.left, card.bottom - card.top, 8.0f * scale_);
-            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(card, 8.0f * scale_, 8.0f * scale_),
-                                     brStrokeCard_.get(), 1.0f);
-        };
         DrawSettingsCore(vm, rect, theme);
         if (vm.settings_expanded & 2u) {
         fluent::InfoBarSpec info;
@@ -701,6 +731,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             sw.checked = on;
             sw.enabled = service;
             sw.hovered = service && IsHovered(vm, HitTestResult::SettingsIndexExcludeAction, 1);
+            controls.Switch(sw, SettingsGlassControls::Group::Index, 1);
             painter_.DrawSwitch(D2D1::RectF(row.right - 16.0f * scale_ - switch_w,
                                             row.top + 30.0f * scale_ - switch_h * 0.5f,
                                             row.right - 16.0f * scale_,
@@ -891,14 +922,6 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     } else if (vm.settings_page == 2) {
         DrawSettingsContext(vm,rect,theme);
     } else if (vm.settings_page == 3) {
-        auto draw_card = [&](const D2D1_RECT_F& card) {
-            MakeBrush(dc, theme.fill_input, brFillInput_);
-            FillRoundedRect(dc, brFillInput_.get(), card.left, card.top,
-                            card.right - card.left, card.bottom - card.top, 8.0f * scale_);
-            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(card, 8.0f * scale_, 8.0f * scale_),
-                                     brStrokeCard_.get(), 1.0f);
-        };
 
         draw_card(lay.about_card);
         {
@@ -1043,6 +1066,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             fluent::ControlState st{};
             st.checked = vm.settings_show_performance;
             st.hovered = IsHovered(vm, HitTestResult::SettingsToggle, 4);
+            controls.Switch(st, SettingsGlassControls::Group::Toggle, 4);
             painter_.DrawSwitch(D2D1::RectF(row.right - 16.0f * scale_ - switch_w,
                                             row.top + (56.0f * scale_ - switch_h) * 0.5f,
                                             row.right - 16.0f * scale_,
@@ -1146,6 +1170,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             fluent::ControlState st{};
             st.checked = vm.settings_show_hints;
             st.hovered = IsHovered(vm, HitTestResult::SettingsToggle, 24);
+            controls.Switch(st, SettingsGlassControls::Group::Toggle, 24);
             const float mid = (hints.top + hints.bottom) * 0.5f;
             painter_.DrawSwitch(D2D1::RectF(sw_right - switch_w, mid - switch_h * 0.5f, sw_right, mid + switch_h * 0.5f), L"", st);
             const D2D1_RECT_F& reset = lay.hints_reset_row;
@@ -1232,6 +1257,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             fluent::ControlState st{};
             st.checked = vm.settings_update_auto;
             st.hovered = hovered;
+            controls.Switch(st, SettingsGlassControls::Group::Toggle, 31);
             painter_.DrawSwitch(D2D1::RectF(row.right - 16.0f * scale_ - switch_w,
                                             row.top + (56.0f * scale_ - switch_h) * 0.5f,
                                             row.right - 16.0f * scale_,
@@ -1384,15 +1410,6 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     } else if (vm.settings_page == kSettingsPageAssistant) {
         DrawSettingsAssistant(vm, rect, theme);
     } else if (vm.settings_page == 4) {
-        auto draw_card = [&](const D2D1_RECT_F& card) {
-            if (card.right <= card.left || card.bottom <= card.top) return;
-            MakeBrush(dc, theme.fill_input, brFillInput_);
-            FillRoundedRect(dc, brFillInput_.get(), card.left, card.top,
-                            card.right - card.left, card.bottom - card.top, 8.0f * scale_);
-            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(card, 8.0f * scale_, 8.0f * scale_),
-                                     brStrokeCard_.get(), 1.0f);
-        };
         draw_card(lay.duplicate_options);
         MakeBrush(dc, theme.text_secondary, brTextSecondary_);
         DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(), vm.dup_hint,
@@ -1588,6 +1605,15 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         fluent::ScrollbarSpec bar = SettingsScrollbar(lay, scale_, vm);
         bar.offset = vm.settings_scroll;
         painter_.DrawScrollbar(bar);
+    }
+    if (floating_search) {
+        content_clip.Pop();
+        theme = nav_theme;
+        if (glass_mode) {
+            active_nav_band = -1;
+            ApplyZoneSurface(theme, true, nav_veil);
+        }
+        draw_search();
     }
 }
 

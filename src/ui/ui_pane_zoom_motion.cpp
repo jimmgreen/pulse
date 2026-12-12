@@ -63,7 +63,7 @@ void MainRenderer::BeginPaneZoomMotion(const WindowViewModel& vm) {
 void MainRenderer::DrawPaneZoomMotion(const WindowViewModel& vm,const D2D1_RECT_F& full) {
     auto& m=pane_zoom_motion_;if(!m.start||!m.snapshot.get())return;
     const float t=std::clamp(float(motion_now_-m.start)/280.0f,0.0f,1.0f),p=ZoomEase(t);
-    auto map=PaneLayoutStripBounds(vm,full,scale_,compositor_->DwriteFactory(),compositor_->SmallFormat());
+    auto map=PaneLayoutStripBounds(vm,full,scale_,compositor_->DwriteFactory(),compositor_->SmallFormat(),status_height_);
     map=PaneLayoutMiniBounds(map,scale_);
     const auto cells=PaneLayoutCells(m.preset,map,2*scale_);
     auto* dc=compositor_->Dc();

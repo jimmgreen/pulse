@@ -177,6 +177,18 @@ private:
     float x_ = 96, y_ = 96;
 };
 
+bool SubmitLayered(HWND hwnd, const auto& surface, POINT dst, BYTE alpha) {
+    if (!hwnd || !surface.mem_dc || !surface.bits || !surface.dib) return false;
+    HGDIOBJ old = SelectObject(surface.mem_dc, surface.dib);
+    if (!old || old == HGDI_ERROR) return false;
+    POINT src{};
+    SIZE size{surface.w, surface.h};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+    const BOOL submitted = UpdateLayeredWindow(hwnd, nullptr, &dst, &size, surface.mem_dc, &src, 0, &blend, ULW_ALPHA);
+    SelectObject(surface.mem_dc, old);
+    return submitted != FALSE;
+}
+
 float MeasureWidth(IDWriteFactory2* dwrite, IDWriteTextFormat* format,
                    const std::wstring& text) {
     if (!dwrite || !format || text.empty()) return 0.0f;
@@ -782,8 +794,12 @@ bool FluentMenu::EnsurePresentationWindow(bool native) {
         surface->bits = nullptr;
         surface->w = surface->h = 0;
     }
+    // The old popup owns both windows. Keep neither HWND after switching
+    // layered/DComp modes, even if Windows reuses its handle immediately.
+    UpdateTooltip(-1);
     if (hwnd_) DestroyWindow(hwnd_);
-    hwnd_ = nullptr;
+    hwnd_ = tooltip_ = edit_ = nullptr;
+    filter_parent_painted_ = false;
     const bool requested = native_acrylic_requested_;
     native_acrylic_requested_ = native;
     const bool created = EnsureWindow();
@@ -835,7 +851,13 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         }
     }
 #endif
+    Surface& surface = is_sub ? self->sub_->surf : self->surf_;
     switch (msg) {
+    case WM_NCHITTEST: {
+        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        if (ScreenToClient(hwnd, &pt) && !surface.Contains(pt)) return HTTRANSPARENT;
+        break;
+    }
     case WM_NCDESTROY:
         if (!is_sub) self->material_retry_pending_ = false;
         break;
@@ -946,6 +968,8 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         return 0;
     }
     case WM_MOUSELEAVE:
+        surface.press = {};
+        self->UpdateTooltip(-1);
         if (is_sub) {
             if (self->sub_->hover != -1 || (self->sub_->bar_hot && !self->sub_->bar_drag)) {
                 self->sub_->hover = -1;
@@ -959,7 +983,9 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             self->UpdateHover(-1);
         }
         return 0;
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: {
+        const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        if (!surface.Contains(point)) return 0;
         if (is_sub && self->SubBarPress(static_cast<float>(GET_X_LPARAM(lParam)),
                                       static_cast<float>(GET_Y_LPARAM(lParam)))) {
             SetCapture(hwnd);
@@ -978,11 +1004,29 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 if (self->Render()) self->Present(self->present_alpha_, self->present_offset_);
             }
         }
-        return 0; // press visual is skipped; invoke happens on release
+        if (!self->open_ || self->animating_out_ || !self->painter_.Glass().Active() ||
+            (is_sub ? self->sub_->bar_drag : self->bar_drag_)) return 0;
+        if (is_sub) self->OnSubMouse(point, false);
+        const auto& rows = is_sub ? self->sub_->model : self->model_;
+        const int row = is_sub ? self->sub_->hover : self->hover_row_;
+        const auto* item = rows.At(row);
+        if (item && item->enabled) {
+            self->UpdateTooltip(-1);
+            const float x = static_cast<float>(point.x);
+            const float edge = static_cast<float>(self->ShadowMargin() + rows.WidthPx());
+            surface.press = {row, self->HitTestSwatch(rows, row, x),
+                             TrailingCommandAt(item, x, edge, self->scale_) != 0};
+            if (is_sub) {
+                if (self->RenderSub()) self->PresentSub(255);
+            } else if (self->Render()) self->Present(self->present_alpha_, self->present_offset_);
+        }
+        return 0; // Draw only. As before, the release decides which command to invoke.
+    }
     case WM_RBUTTONUP: {
         // 右键一行: the owner's row popover (固定 / 隐藏 / 在设置中查看).
         if (!self->row_menu_fn_ || !self->open_ || self->animating_out_) return 0;
         POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        if (!surface.Contains(pt)) return 0;
         int context = 0;
         if (is_sub) {
             const float y = static_cast<float>(pt.y) - static_cast<float>(self->ShadowMargin());
@@ -1008,6 +1052,7 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         return 0;
     }
     case WM_CAPTURECHANGED:
+        surface.press = {};
         if (!is_sub && self->reorder_fn_ && reinterpret_cast<HWND>(lParam) != hwnd) {
             self->drag_row_ = -1;
             self->reordering_ = false;
@@ -1016,6 +1061,8 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         if (!is_sub && self->bar_drag_ && reinterpret_cast<HWND>(lParam) != hwnd) self->BarRelease();
         break;
     case WM_LBUTTONUP: {
+        const bool pressed = surface.press.row >= 0;
+        surface.press = {};
         if (is_sub && self->sub_->bar_drag) {
             self->sub_->bar_drag = false;
             if (GetCapture() == hwnd) ReleaseCapture();
@@ -1044,8 +1091,18 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (GetCapture() == hwnd) ReleaseCapture();
             return 0;
         }
-        if (is_sub) self->OnSubMouse(pt, true);
-        else self->OnMouse(pt, true);
+        auto* const pressed_level = self->sub_;
+        if (surface.Contains(pt)) {
+            if (is_sub) self->OnSubMouse(pt, true);
+            else self->OnMouse(pt, true);
+        }
+        if (pressed && self->open_ && !self->animating_out_) {
+            // A pin can keep this same level open after handling the click.
+            if (is_sub) {
+                self->sub_ = pressed_level;
+                if (pressed_level->parent_row >= 0 && self->RenderSub()) self->PresentSub(255);
+            } else if (self->Render()) self->Present(self->present_alpha_, self->present_offset_);
+        }
         return 0;
     }
     case WM_MOUSEACTIVATE:
@@ -1442,6 +1499,17 @@ ID2D1Bitmap* FluentMenu::IconBitmapFor(const common::MenuIconRef& pixels,
     return icon_bitmaps_.back().bitmap.get();
 }
 
+bool FluentMenu::Surface::Contains(POINT client) const noexcept {
+    if (card.right <= card.left || card.bottom <= card.top) return true; // not rendered yet
+    const float x = static_cast<float>(client.x) + 0.5f;
+    const float y = static_cast<float>(client.y) + 0.5f;
+    if (x < card.left || x >= card.right || y < card.top || y >= card.bottom) return false;
+    const float r = (std::min)({radius, (card.right - card.left) * 0.5f, (card.bottom - card.top) * 0.5f});
+    const float dx = x - std::clamp(x, card.left + r, card.right - r);
+    const float dy = y - std::clamp(y, card.top + r, card.bottom - r);
+    return dx * dx + dy * dy <= r * r;
+}
+
 bool FluentMenu::Render() {
     // While the flyout is open its header row stays visually active even if
     // the pointer moved into the flyout window.
@@ -1480,7 +1548,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     const int w = cw + ShadowMargin() * 2;
     const int h = ch + ShadowMargin() * 2;
 
-    D2D1_SIZE_U size{ (UINT32)w, (UINT32)h };
+    const D2D1_SIZE_U target_size{static_cast<UINT32>(w), static_cast<UINT32>(h)};
     auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
         96.0f, 96.0f);
@@ -1492,7 +1560,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         s.tw = w;
         s.th = h;
     }
-    if (!s.target.get() && FAILED(dc->CreateBitmap(size, nullptr, 0, props, &s.target))) return false;
+    if (!s.target.get() && FAILED(dc->CreateBitmap(target_size, nullptr, 0, props, &s.target))) return false;
     ID2D1Bitmap1* bmp = s.target.get();
 
     // Open / close transition of the main card (pulse_motion_v2 tokens).
@@ -1532,19 +1600,6 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         ? D2D1::RectF(card.left, card.top + (float)header, card.right, card.bottom)
         : card;
     Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-    if (glass_surface_ && !high_contrast) {
-        // Translucent desktop glass/acrylic menus use neutral high-contrast inks (like WacOS / Win11)
-        // instead of Pulse's cool slate-blue solid-surface tokens, preventing color clash on warm glass.
-        if (dark_) {
-            theme.text = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.94f);
-            theme.text_secondary = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.62f);
-            theme.text_disabled = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.36f);
-        } else {
-            theme.text = D2D1::ColorF(0.06f, 0.07f, 0.09f, 0.92f);
-            theme.text_secondary = D2D1::ColorF(0.10f, 0.11f, 0.14f, 0.62f);
-            theme.text_disabled = D2D1::ColorF(0.10f, 0.11f, 0.14f, 0.36f);
-        }
-    }
     const float radius = (corner_radius_dip_ > 0.0f ? corner_radius_dip_ : theme.radius_flyout) * scale_;
 
     const POINT material_origin = main ? POINT{base_x_, base_y_} : POINT{sub_->x, sub_->y};
@@ -1582,18 +1637,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     // Static menus may receive no more owner paints once the owner settles.
     // Retry a missing sample on our bounded timer, not on the next mouse move.
     if (supplied_material && !plate && open_) RequestMaterialRefresh();
-    // A missed host sample is not a change of material. Leave a tinted glass
-    // base instead of an opaque theme fill; the very next valid frame can
-    // restore the blur at any menu level, without reopening the menu.
-    bool glass_pending = false;
-    if (supplied_material && !plate && drop.right > drop.left && drop.bottom > drop.top) {
-        const auto tint = dark_ ? D2D1::ColorF(0x252932, 0.62f) : D2D1::ColorF(0xE3E8EF, 0.50f);
-        ComPtr<ID2D1SolidColorBrush> underlay;
-        if (SUCCEEDED(dc->CreateSolidColorBrush(tint, &underlay))) {
-            dc->FillRoundedRectangle(D2D1::RoundedRect(drop, radius, radius), underlay.get());
-            glass_pending = true;
-        }
-    }
+    // The host may not yet have a valid frame on the first open. Use the
+    // same readable overlay before and after it arrives, not a white card.
+    const bool glass_pending = supplied_material && !plate;
+    const auto tint = dark_ ? D2D1::ColorF(0x111B2C, 0.70f) : D2D1::ColorF(0xF2F7FF, 0.64f);
 
     // Query real-time screen-space per-band ink polarity whenever native glass / live
     // popup backdrop is active (or material_painter_ didn't populate bands already).
@@ -1615,7 +1662,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     const bool sampled_ink = !high_contrast && (material_bands_valid_ || (plate && material_light_ink_ >= 0));
     const bool use_glass_rows = !high_contrast && (sampled_ink || native_acrylic_active_ || glass_surface_ || s.glass_plate_painted || glass_pending);
     auto make_glass_row_theme = [&](bool light_ink) -> Theme {
-        Theme rt = MakeTheme(light_ink, accent_);
+        Theme rt = light_ink == dark_ ? theme : MakeTheme(light_ink, accent_);
         if (light_ink) {
             rt.text = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f);
             rt.text_secondary = D2D1::ColorF(0.95f, 0.96f, 0.99f, 0.88f);
@@ -1627,8 +1674,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         }
         return rt;
     };
-    const Theme light_row_theme = use_glass_rows ? make_glass_row_theme(true) : theme;
-    const Theme dark_row_theme = use_glass_rows ? make_glass_row_theme(false) : theme;
+    // Fixed-ink frost takes one theme, without rebinding every brush per row.
+    if (use_glass_rows && !sampled_ink) theme = make_glass_row_theme(dark_);
+    const Theme light_row_theme = sampled_ink ? make_glass_row_theme(true) : theme;
+    const Theme dark_row_theme = sampled_ink ? make_glass_row_theme(false) : theme;
     const float drop_h = (std::max)(1.0f, drop.bottom - drop.top);
     auto band_for_y = [&](float mid_y) noexcept -> PopupBandInk {
         if (material_bands_valid_) {
@@ -1637,18 +1686,25 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             if (material_bands_[idx].valid) return material_bands_[idx];
         }
         if (material_light_ink_ >= 0) return {true, material_light_ink_ != 0, 0.0f};
-        return {true, dark_, 0.0f};
+        return {true, dark_, tint.a};
     };
     const PopupBandInk base_band = band_for_y((drop.top + drop.bottom) * 0.5f);
-    if (use_glass_rows) {
+    if (sampled_ink) {
         theme = base_band.light_ink ? light_row_theme : dark_row_theme;
     }
     if (painter_.BeginFrame(theme, high_contrast)) {
         if (use_glass_rows) painter_.SetGlassMode(true, base_band.veil_alpha);
-        if (drop.right > drop.left && drop.bottom > drop.top)
-            painter_.DrawMenuSurface(drop, plate || glass_pending);
+        if (drop.right > drop.left && drop.bottom > drop.top) {
+            // For both native and owner-frame frost, let the original lens
+            // supply pixels. LG adds only the tint, edge and inner light.
+            const bool overlay = plate || glass_pending;
+            if (!painter_.Glass().Widget(GlassWidget::Menu, drop, {.selected = overlay}, tint, radius)) {
+                if (glass_pending) painter_.FillRoundedRect(drop, radius, tint);
+                painter_.DrawMenuSurface(drop, overlay);
+            }
+        }
         if (anchor_to_rect_ && header > 0) {
-            if (use_glass_rows) {
+            if (sampled_ink) {
                 const PopupBandInk hb = band_for_y(card.top + (float)header * 0.5f);
                 painter_.SetGlassRowTheme(hb.light_ink ? light_row_theme : dark_row_theme, hb.veil_alpha);
             }
@@ -1661,7 +1717,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         bool input_light_ink = dark_;
         float y = (float)ShadowMargin() + card_drop;
         if (header > 0 && draw_filter_field && !anchor_to_rect_) {
-            if (use_glass_rows) {
+            if (sampled_ink) {
                 const PopupBandInk hb = band_for_y(card.top + (float)header * 0.5f);
                 input_light_ink = hb.light_ink;
                 painter_.SetGlassRowTheme(hb.light_ink ? light_row_theme : dark_row_theme, hb.veil_alpha);
@@ -1748,7 +1804,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     ? (hover_light ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.09f))
                     : (dark_ ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 9.0f / 255.0f));
                 fill.a *= (std::max)(0.0f, row_alpha(plate_row));
-                if (!painter_.Glass().Widget(GlassWidget::MenuItem, r, {true, true}, {}))
+                const bool pressed = s.press.row == plate_row && !s.press.trailing;
+                if (!painter_.Glass().Widget(GlassWidget::MenuItem, pressed ? target : r, {true, true, pressed}))
                     painter_.FillRoundedRect(r, plate_radius_dip_ * scale_, fill);
             } else {
                 pf += 2;
@@ -1801,7 +1858,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     D2D1_ANTIALIAS_MODE_ALIASED);
             const float row_h = model.RowHeightPx(i);
             const Theme* active_row_theme = &theme;
-            if (use_glass_rows) {
+            if (sampled_ink) {
                 const PopupBandInk rb = band_for_y(y + row_h * 0.5f);
                 active_row_theme = rb.light_ink ? &light_row_theme : &dark_row_theme;
                 painter_.SetGlassRowTheme(*active_row_theme, rb.veil_alpha);
@@ -1912,7 +1969,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 24.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
-                if (hot && !painter_.Glass().Widget(GlassWidget::Quiet, button, {true, true}))
+                if (hot && !painter_.Glass().Widget(GlassWidget::Quiet, button,
+                        {true, true, s.press.row == i && s.press.trailing}))
                     painter_.FillRoundedRect(button, 5.0f * scale_, active_row_theme->fill_hover);
                 const auto ink = !it->enabled ? active_row_theme->text_disabled : hot ? active_row_theme->accent : active_row_theme->text_secondary;
                 const auto icon = D2D1::RectF(button.left + 4*scale_, top + 3*scale_, right - 4*scale_, top + 19*scale_);
@@ -1923,7 +1981,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 26.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
-                if (hot && !painter_.Glass().Widget(GlassWidget::Quiet, button, {true, true}))
+                if (hot && !painter_.Glass().Widget(GlassWidget::Quiet, button,
+                        {true, true, s.press.row == i && s.press.trailing}))
                     painter_.FillRoundedRect(button, 5.0f * scale_, theme.fill_hover);
                 auto ink = !it->enabled ? theme.text_disabled : it->trailing_lit ? theme.accent : theme.text_secondary;
                 // A column of 📌 reads as noise: idle pins stay faint until
@@ -1954,8 +2013,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 for (size_t swatch_index = 0; swatch_index < it->quick_swatches.size(); ++swatch_index) {
                     const auto& swatch = it->quick_swatches[swatch_index];
                     const float center_x = strip.Center(swatch_index);
-                    const bool hovered = i == hover_row &&
+                    const bool hovered = it->enabled && i == hover_row &&
                                          static_cast<int>(swatch_index) == hover_swatch;
+                    fluent::ControlState action{it->enabled, hovered,
+                        hovered && s.press.row == i && s.press.swatch == hover_swatch};
                     if (swatch.button_style == SwatchButtonStyle::Segment) {
                         const float half = strip.step * .5f - 2 * scale_;
                         const auto pill = D2D1::RectF(center_x - half, center_y - 14 * scale_,
@@ -1964,7 +2025,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         if (swatch.checked || hovered) {
                             auto fill = swatch.checked ? active_row_theme->accent : active_row_theme->fill_hover;
                             if (swatch.checked) fill.a = hovered ? .21f : .13f;
-                            painter_.FillRoundedRect(pill, 6 * scale_, fill);
+                            action.selected = swatch.checked;
+                            if (!painter_.Glass().Widget(GlassWidget::MenuItem, pill, action,
+                                    swatch.checked ? active_row_theme->accent : D2D1_COLOR_F{}))
+                                painter_.FillRoundedRect(pill, 6 * scale_, fill);
                         }
                         painter_.DrawText(swatch.label, pill, painter_.RampFormat(fluent::Painter::TextRamp::Caption),
                                           ink, fluent::HorizontalAlignment::Center);
@@ -1979,7 +2043,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         const float pad = (narrow ? 1.0f : 2.0f) * scale_;
                         const auto tile = D2D1::RectF(center_x - half_w, center_y - 28*scale_,
                                                       center_x + half_w, center_y + 28*scale_);
-                        if (hovered && it->enabled)
+                        if (hovered && !painter_.Glass().Widget(GlassWidget::MenuItem, tile, action))
                             painter_.FillRoundedRect(tile, 6*scale_, active_row_theme->fill_hover);
                         const auto ink = it->enabled ? active_row_theme->text : active_row_theme->text_disabled;
                         if (!swatch.glyph.empty())
@@ -1994,7 +2058,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     } else if (!swatch.label.empty()) {
                         const float half_w = (std::min)(43.0f * scale_, strip.radius);
                         const auto tile = D2D1::RectF(center_x - half_w, center_y - 32*scale_, center_x + half_w, center_y + 32*scale_);
-                        if (hovered) {
+                        if (hovered && !painter_.Glass().Widget(GlassWidget::MenuItem, tile, action)) {
                             painter_.FillRoundedRect(tile, 7*scale_, active_row_theme->fill_hover);
                             painter_.StrokeRoundedRect(tile, 7*scale_, active_row_theme->stroke_card);
                         }
@@ -2015,7 +2079,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         const D2D1_RECT_F pill = D2D1::RectF(
                             center_x - half_w, center_y - half_h,
                             center_x + half_w, center_y + half_h);
-                        if (hovered && it->enabled)
+                        if (hovered && !painter_.Glass().Widget(GlassWidget::MenuItem, pill, action))
                             painter_.FillRoundedRect(pill, 4.0f * scale_, active_row_theme->fill_hover);
                         const float g = 8.0f * scale_;
                         painter_.DrawGlyph(swatch.glyph,
@@ -2062,7 +2126,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         }
         dc->PopAxisAlignedClip();
         // The shared scrollbar, thin at rest, full width under the pointer.
-        if (use_glass_rows) painter_.SetGlassRowTheme(theme, base_band.veil_alpha);
+        if (sampled_ink) painter_.SetGlassRowTheme(theme, base_band.veil_alpha);
         if (main && Scrollable()) painter_.DrawScrollbar(BarSpec());
         if (!main && SubMaxScrollPx() > 0) painter_.DrawScrollbar(SubBarSpec());
     }
@@ -2082,7 +2146,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     // second pass, so painter code never sees a transform.
     ID2D1Bitmap1* src_bmp = bmp;
     if (morphing && morph_p < 0.999f) {
-        if (!s.scaled.get() && FAILED(dc->CreateBitmap(size, nullptr, 0, props, &s.scaled))) s.scaled.reset();
+        if (!s.scaled.get() && FAILED(dc->CreateBitmap(target_size, nullptr, 0, props, &s.scaled))) s.scaled.reset();
         ComPtr<ID2D1Factory> factory;
         dc->GetFactory(&factory);
         if (s.scaled.get() && factory.get()) {
@@ -2110,7 +2174,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             }
         }
     } else if (std::abs(card_scale - 1.0f) > 0.0005f) {
-        if (!s.scaled.get() && FAILED(dc->CreateBitmap(size, nullptr, 0, props, &s.scaled))) s.scaled.reset();
+        if (!s.scaled.get() && FAILED(dc->CreateBitmap(target_size, nullptr, 0, props, &s.scaled))) s.scaled.reset();
         if (s.scaled.get()) {
             D2D1_MATRIX_3X2_F old_tf{};
             dc->GetTransform(&old_tf);
@@ -2126,51 +2190,55 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         }
     }
 
+    // Hit testing tracks the final card, never its shadow, previous content
+    // or animated pixels. In native mode transparent corners still get input.
+    s.card = card;
+    s.radius = radius;
     if (native_acrylic_active_) {
         s.w = w;
         s.h = h;
         return true;
     }
+    return s.Stage(dc, src_bmp);
+}
 
-    // GPU -> CPU readback.
+bool FluentMenu::Surface::Stage(ID2D1DeviceContext* dc, ID2D1Bitmap1* image) {
+    const auto size = image->GetPixelSize();
+    const int width = static_cast<int>(size.width), height = static_cast<int>(size.height);
+    // Reuse one readback and top-down DIB per menu, submenu or tooltip.
     auto cpu_props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
         96.0f, 96.0f);
-    if (!s.readback.get() && FAILED(dc->CreateBitmap(size, nullptr, 0, cpu_props, &s.readback))) return false;
-    ID2D1Bitmap1* cpu = s.readback.get();
-    if (FAILED(cpu->CopyFromBitmap(nullptr, src_bmp, nullptr))) return false;
-    D2D1_MAPPED_RECT mapped{};
-    if (FAILED(cpu->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return false;
-
-    // (Re)create the staging DIB.
-    if (!s.mem_dc) s.mem_dc = CreateCompatibleDC(nullptr);
-    if (s.dib && (s.w != w || s.h != h)) {
-        DeleteObject(s.dib);
-        s.dib = nullptr;
-    }
-    if (!s.dib) {
+    if (!readback.get() && FAILED(dc->CreateBitmap(size, nullptr, 0, cpu_props, &readback))) return false;
+    if (FAILED(readback->CopyFromBitmap(nullptr, image, nullptr))) return false;
+    if (!mem_dc) mem_dc = CreateCompatibleDC(nullptr);
+    if (!mem_dc) return false;
+    if (!dib || w != width || h != height) {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h; // top-down
+        bmi.bmiHeader.biWidth = width;
+        bmi.bmiHeader.biHeight = -height;
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
-        s.dib = CreateDIBSection(s.mem_dc, &bmi, DIB_RGB_COLORS, &s.bits, nullptr, 0);
-        if (!s.dib) {
-            cpu->Unmap();
-            return false;
-        }
-        s.w = w;
-        s.h = h;
+        void* next_bits = nullptr;
+        HBITMAP next = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &next_bits, nullptr, 0);
+        if (!next) return false;
+        if (dib) DeleteObject(dib);
+        dib = next;
+        bits = next_bits;
+        w = width;
+        h = height;
     }
-    for (int row = 0; row < h; ++row) {
-        std::memcpy(static_cast<uint8_t*>(s.bits) + (size_t)row * w * 4,
-                    static_cast<const uint8_t*>(mapped.bits) + (size_t)row * mapped.pitch,
-                    (size_t)w * 4);
+    D2D1_MAPPED_RECT mapped{};
+    if (FAILED(readback->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return false;
+    const size_t stride = static_cast<size_t>(width) * 4;
+    for (int row = 0; row < height; ++row) {
+        std::memcpy(static_cast<uint8_t*>(bits) + static_cast<size_t>(row) * stride,
+                    mapped.bits + static_cast<size_t>(row) * mapped.pitch, stride);
     }
-    cpu->Unmap();
+    readback->Unmap();
     return true;
 }
 
@@ -2198,14 +2266,13 @@ void FluentMenu::Present(BYTE alpha, int y_offset_px) {
         if (filter_fn_ && edit_ && open_ && !animating_out_) PlaceFilterEdit(0);
         return;
     }
-    if (!surf_.dib || !surf_.bits) return;
-    HGDIOBJ old = SelectObject(surf_.mem_dc, surf_.dib);
-    POINT dst{ base_x_, base_y_ + y_offset_px };
-    POINT src{ 0, 0 };
-    SIZE sz{ surf_.w, surf_.h };
-    BLENDFUNCTION blend{ AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
-    UpdateLayeredWindow(hwnd_, nullptr, &dst, &sz, surf_.mem_dc, &src, 0, &blend, ULW_ALPHA);
-    SelectObject(surf_.mem_dc, old);
+    if (!SubmitLayered(hwnd_, surf_, {base_x_, base_y_ + y_offset_px}, alpha)) {
+        // Never reveal the DIB from the previous invocation after a failed upload.
+        result_ = 0;
+        open_ = false;
+        HideRootWindow();
+        return;
+    }
     present_offset_ = y_offset_px;
     present_alpha_ = alpha;
     if (alpha > 0) ReportRequestFirstFrame(hwnd_);
@@ -2219,16 +2286,9 @@ void FluentMenu::PresentSub(BYTE alpha) {
         if (FAILED(hr)) { LogWindowMaterial("menu native sub Present hr=0x%08X", static_cast<unsigned>(hr)); AbortNativePresentation(); }
         return;
     }
-    if (!sub_->hwnd || !sub_->surf.dib || !sub_->surf.bits) return;
-    alpha = (std::min)(alpha, sub_->alpha);
-    HGDIOBJ old = SelectObject(sub_->surf.mem_dc, sub_->surf.dib);
-    POINT dst{ sub_->x + sub_->dx, sub_->y + sub_->dy };
-    POINT src{ 0, 0 };
-    SIZE sz{ sub_->surf.w, sub_->surf.h };
-    BLENDFUNCTION blend{ AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
-    UpdateLayeredWindow(sub_->hwnd, nullptr, &dst, &sz, sub_->surf.mem_dc, &src, 0,
-                        &blend, ULW_ALPHA);
-    SelectObject(sub_->surf.mem_dc, old);
+    const POINT dst{sub_->x + sub_->dx, sub_->y + sub_->dy};
+    if (!SubmitLayered(sub_->hwnd, sub_->surf, dst, (std::min)(alpha, sub_->alpha)))
+        CloseSubmenusFrom(SubmenuDepth());
 }
 
 bool FluentMenu::EnsureSubWindow() {
@@ -2276,6 +2336,7 @@ void FluentMenu::CloseSubmenusFrom(size_t depth) {
         state->animating = false;
         state->dx = state->dy = 0;
         state->alpha = 255;
+        state->surf.press = {};
         state->plate.Hide();
         if (state->hwnd) ShowWindow(state->hwnd, SW_HIDE);
     }
@@ -2312,7 +2373,9 @@ HWND FluentMenu::SubmenuWheelTarget(POINT screen_pt) const {
         if (state.parent_row < 0 || !IsWindowVisible(state.hwnd) || !GetWindowRect(state.hwnd, &r))
             return nullptr;
         InflateRect(&r, -ShadowMargin(), -ShadowMargin());
-        return PtInRect(&r, screen_pt) ? state.hwnd : nullptr;
+        POINT client = screen_pt;
+        return PtInRect(&r, screen_pt) && ScreenToClient(state.hwnd, &client) && state.surf.Contains(client)
+            ? state.hwnd : nullptr;
     };
     for (auto it = deeper_subs_.rbegin(); it != deeper_subs_.rend(); ++it)
         if (const HWND hwnd = hit(**it)) return hwnd;
@@ -2327,6 +2390,7 @@ bool FluentMenu::ScrollSubTo(float offset, bool keep_hover) {
     offset = std::clamp(offset, 0.0f, SubMaxScrollPx());
     if (std::abs(offset - sub_->scroll_y) < 0.01f) return false;
     sub_->scroll_y = offset;
+    UpdateTooltip(-1);
     CloseSubmenusFrom(SubmenuDepth() + 1);
     sub_->pending_row = -1;
     if (!keep_hover) sub_->hover = sub_->hover_swatch = -1;
@@ -2409,15 +2473,17 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
     sub_ = SubmenuAt(depth);
     if (row == sub_->parent_row && !refreshing_sub_) return; // already showing this row's children
     if (!EnsureSubWindow()) return;
+    UpdateTooltip(-1);
     if (GetEnvironmentVariableW(L"PULSE_MENU_LATENCY", nullptr, 0))
         LogWindowMaterial("menu cascade depth=%zu row=%d more=%d root_plate=%d", depth, row,
             it->placement_key == L"pulse:context-more", surf_.glass_plate_painted);
     ResetMaterialRefresh();
     CloseSubmenusFrom(depth + 1);
     sub_->model.SetRowHeightDip(model_.RowHeightPx() / scale_);
-    sub_->plate.SetAnimationsEnabled(motion_);
+    sub_->plate.SetAnimationsEnabled(hover_motion_);
     const bool was_shown = sub_->parent_row >= 0 && IsWindowVisible(sub_->hwnd);
     const int shown_y = sub_->y + sub_->dy;
+    sub_->surf.press = {};
     sub_->model.SetItems(it->children);
     sub_->model.Layout(compositor_->DwriteFactory(), scale_);
     sub_->parent_row = row;
@@ -2505,11 +2571,13 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
         }
     }
     if (!RenderSub()) {
-        if (!was_shown) sub_->parent_row = -1;
+        // A sibling reused the HWND, but its old pixels no longer describe
+        // these commands. Do not leave the stale card actionable.
+        CloseSubmenusFrom(depth);
         return;
     }
     PresentSub(255);
-    if (!open_) return;
+    if (!open_ || sub_->parent_row < 0) return;
     SetWindowPos(sub_->hwnd, topmost_ ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     first_frame.Visible();
@@ -2523,6 +2591,7 @@ void FluentMenu::CloseSubmenu() {
     const bool was_open = sub_->parent_row >= 0;
     const size_t depth = SubmenuDepth();
     const int parent_row = sub_->parent_row;
+    UpdateTooltip(-1);
     CloseSubmenusFrom(depth);
     sub_ = SubmenuAt(depth > 0 ? depth - 1 : 0);
     if (depth > 0) {
@@ -2603,6 +2672,7 @@ void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
             sub_->close_delay_ms = aiming ? 300.0 : 160.0;
         }
     }
+    UpdateTooltip(row, &sub_->model);
     const int swatch = HitTestSwatch(sub_->model, row, static_cast<float>(client_pt.x));
     if (row != sub_->hover || swatch != sub_->hover_swatch) {
         sub_->hover = row;
@@ -2720,14 +2790,13 @@ void FluentMenu::RefreshFirstSubmenu() {
     if (RenderSub()) PresentSub(255);
 }
 
-void FluentMenu::UpdateTooltip(int row) {
-    // Drawn like the main window's tooltip (flyout fill, card stroke, 4 dip
-    // radius, small text) instead of the system tooltip control.
-    const auto* item = model_.At(row);
+void FluentMenu::UpdateTooltip(int row, const FluentMenuModel* source) {
+    const auto& rows = source ? *source : model_;
+    const auto* item = rows.At(row);
     // Ellipsized labels (long Explorer verbs) show their full text.
     const std::wstring text = !item ? std::wstring{}
         : !item->tooltip.empty() ? item->tooltip
-        : model_.Truncated(row) ? item->text : std::wstring{};
+        : rows.Truncated(row) ? item->text : std::wstring{};
     if (text == tooltip_text_) return;
     tooltip_text_ = text;
     if (text.empty()) {
@@ -2741,7 +2810,11 @@ void FluentMenu::UpdateTooltip(int row) {
                                    kMenuClass, L"PulseMenuTip", WS_POPUP, 0, 0, 1, 1, hwnd_,
                                    nullptr, GetModuleHandleW(nullptr), nullptr);
     }
-    if (!tooltip_ || !RenderTip(text)) return;
+    if (!tooltip_ || !RenderTip(text)) {
+        if (tooltip_) ShowWindow(tooltip_, SW_HIDE);
+        tooltip_text_.clear();
+        return;
+    }
     POINT pt{};
     GetCursorPos(&pt);
     HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
@@ -2752,13 +2825,12 @@ void FluentMenu::UpdateTooltip(int row) {
     x = (std::min)(x, static_cast<int>(mi.rcWork.right) - tip_surf_.w);
     if (y + tip_surf_.h > mi.rcWork.bottom) y = pt.y - tip_surf_.h - static_cast<int>(8.0f * scale_);
     x = (std::max)(x, static_cast<int>(mi.rcWork.left));
-    HGDIOBJ old = SelectObject(tip_surf_.mem_dc, tip_surf_.dib);
-    POINT dst{x, y};
-    POINT src{0, 0};
-    SIZE sz{tip_surf_.w, tip_surf_.h};
-    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(tooltip_, nullptr, &dst, &sz, tip_surf_.mem_dc, &src, 0, &blend, ULW_ALPHA);
-    SelectObject(tip_surf_.mem_dc, old);
+    y = (std::max)(y, static_cast<int>(mi.rcWork.top));
+    if (!SubmitLayered(tooltip_, tip_surf_, {x, y}, 255)) {
+        ShowWindow(tooltip_, SW_HIDE);
+        tooltip_text_.clear();
+        return;
+    }
     SetWindowPos(tooltip_, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
@@ -2790,11 +2862,18 @@ bool FluentMenu::RenderTip(const std::wstring& text) {
     D2D1_SIZE_U size{static_cast<UINT32>(w), static_cast<UINT32>(h)};
     auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-    ComPtr<ID2D1Bitmap1> bmp;
-    if (FAILED(dc->CreateBitmap(size, nullptr, 0, props, &bmp))) return false;
+    auto& tip = tip_surf_;
+    if (tip.dc_key != dc || tip.tw != w || tip.th != h) {
+        tip.target.reset();
+        tip.readback.reset();
+        tip.dc_key = dc;
+        tip.tw = w;
+        tip.th = h;
+    }
+    if (!tip.target.get() && FAILED(dc->CreateBitmap(size, nullptr, 0, props, &tip.target))) return false;
     ComPtr<ID2D1Image> old_target;
     dc->GetTarget(&old_target);
-    dc->SetTarget(bmp.get());
+    dc->SetTarget(tip.target.get());
     const D2D1_TEXT_ANTIALIAS_MODE old_text_aa = dc->GetTextAntialiasMode();
     dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     const bool high_contrast = IsHighContrast();
@@ -2812,9 +2891,12 @@ bool FluentMenu::RenderTip(const std::wstring& text) {
     ComPtr<ID2D1SolidColorBrush> brush;
     dc->CreateSolidColorBrush(fill, &brush);
     if (brush.get()) {
-        dc->FillRoundedRectangle(D2D1::RoundedRect(card, r, r), brush.get());
-        brush->SetColor(theme.stroke_card);
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(card, r, r), brush.get(), 1.0f);
+        if (!painter_.BeginFrame(theme, high_contrast) ||
+            !painter_.Glass().Widget(GlassWidget::Tooltip, card, {}, {}, 8.0f * scale_)) {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(card, r, r), brush.get());
+            brush->SetColor(theme.stroke_card);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(card, r, r), brush.get(), 1.0f);
+        }
         brush->SetColor(theme.text);
         for (size_t i = 0; i < lines.size(); ++i) {
             const float top = multi ? 5.0f * scale_ + line_h * i : 0.0f;
@@ -2831,44 +2913,12 @@ bool FluentMenu::RenderTip(const std::wstring& text) {
     const HRESULT hr = dc->EndDraw();
     dc->SetTextAntialiasMode(old_text_aa);
     dc->SetTarget(old_target.get());
-    if (FAILED(hr)) return false;
-
-    auto cpu_props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-    ComPtr<ID2D1Bitmap1> cpu;
-    if (FAILED(dc->CreateBitmap(size, nullptr, 0, cpu_props, &cpu))) return false;
-    if (FAILED(cpu->CopyFromBitmap(nullptr, bmp.get(), nullptr))) return false;
-    D2D1_MAPPED_RECT mapped{};
-    if (FAILED(cpu->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return false;
-    Surface& s = tip_surf_;
-    if (!s.mem_dc) s.mem_dc = CreateCompatibleDC(nullptr);
-    if (s.dib && (s.w != w || s.h != h)) {
-        DeleteObject(s.dib);
-        s.dib = nullptr;
+    if (FAILED(hr) || !brush.get()) {
+        tip.target.reset();
+        tip.readback.reset();
+        return false;
     }
-    if (!s.dib) {
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        s.dib = CreateDIBSection(s.mem_dc, &bmi, DIB_RGB_COLORS, &s.bits, nullptr, 0);
-        if (!s.dib) {
-            cpu->Unmap();
-            return false;
-        }
-        s.w = w;
-        s.h = h;
-    }
-    for (int y = 0; y < h; ++y) {
-        std::memcpy(static_cast<uint8_t*>(s.bits) + static_cast<size_t>(y) * w * 4,
-                    static_cast<const uint8_t*>(mapped.bits) + static_cast<size_t>(y) * mapped.pitch,
-                    static_cast<size_t>(w) * 4);
-    }
-    cpu->Unmap();
-    return true;
+    return tip.Stage(dc, tip.target.get());
 }
 
 void FluentMenu::UpdateHover(int row, int swatch) {
@@ -3508,8 +3558,11 @@ int FluentMenu::RunModalLoop() {
         // (smooth only while the pointer moved).
         // MWMO_INPUTAVAILABLE also wakes for messages a bounded drain below
         // left queued, not only for ones that arrived since the last peek.
-        if (!animating || FAILED(DwmFlush()))
-            MsgWaitForMultipleObjectsEx(0, nullptr, animating ? 1 : 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        // A native backdrop stays still. Never hold its input queue inside
+        // DwmFlush just to advance a row highlight.
+        if (!animating || native_acrylic_active_ || FAILED(DwmFlush()))
+            MsgWaitForMultipleObjectsEx(0, nullptr, animating && !native_acrylic_active_ ? 1 : 16,
+                                        QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (topmost_ && open_ && !animating_out_ &&
             ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000)) {
             // A press over the foreign overlay never reaches this thread's
@@ -3552,6 +3605,7 @@ int FluentMenu::RunModalLoop() {
                 case WM_KEYDOWN:
                 case WM_SYSKEYDOWN:
                     keyboard_targeted_ = true;
+                    UpdateTooltip(-1);
                     SelectDeepestSubmenu();
                     if (HandleFilterKey(msg.message, msg.wParam)) {
                         swallow = true;
@@ -3782,9 +3836,11 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
         const float bottom = model_.RowTopPx(selected_row) + model_.RowHeightPx(selected_row);
         scroll_y_ = std::clamp(bottom - ViewportPx(), 0.0f, MaxScrollPx());
     }
-    motion_ = !native_acrylic_active_ && ::pulse::ui::motion::SystemAnimationsEnabled();
-    plate_.SetAnimationsEnabled(motion_);
-    sub_->plate.SetAnimationsEnabled(motion_);
+    hover_motion_ = ::pulse::ui::motion::SystemAnimationsEnabled();
+    motion_ = !native_acrylic_active_ && hover_motion_;
+    surf_.press = {};
+    plate_.SetAnimationsEnabled(hover_motion_);
+    sub_->plate.SetAnimationsEnabled(hover_motion_);
     plate_.Hide();
     sub_->plate.Hide();
     ++plate_context_;
@@ -3828,7 +3884,7 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
         ApplyFilterLead();
         SetWindowTextW(edit_, filter_query_.c_str());
     }
-    const bool first_ready = Render();
+    bool first_ready = Render();
     const bool trace_reveal = GetEnvironmentVariableW(L"PULSE_MENU_LATENCY", nullptr, 0) != 0;
     if (trace_reveal) LogWindowMaterial("menu reveal native=%d callback=%d glass=%d painted=%d dib=%d",
         native_acrylic_active_, !!material_painter_, glass_surface_, surf_.glass_plate_painted, surf_.bits != nullptr);
@@ -3837,12 +3893,12 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
         // The owner copy or the popup's final z-order may not be established on
         // the first cold open. Give it one preparation paint at its true z-order
         // with zero window alpha: no flash and no focus or input during warm-up.
-        Present(0, 0);
-        if (SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
+        if (SubmitLayered(hwnd_, surf_, {base_x_, base_y_}, 0) &&
+            SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE)) {
             if (owner_) RedrawWindow(owner_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
             open_t_ms_ = -1.0f;
-            Render();
+            first_ready = Render();
             if (trace_reveal) LogWindowMaterial("menu reveal warmup painted=%d", surf_.glass_plate_painted);
         }
     }

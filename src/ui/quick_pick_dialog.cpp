@@ -181,6 +181,8 @@ public:
 
         RebuildFilter(spec.initial_query, true);
         CenterOwnedWindow(hwnd_, owner_, width_px, height_px);
+        LayoutEdit();
+        Render();
         ShowWindow(hwnd_, SW_SHOW);
         LayoutEdit();
         SetForegroundWindow(hwnd_);
@@ -513,8 +515,9 @@ private:
                 if (is_sel || is_hov) {
                     const D2D1_RECT_F plate{row_bounds.left, row_bounds.top + 1.0f * scale_,
                                             row_bounds.right, row_bounds.bottom - 1.0f * scale_};
-                    painter_.FillRoundedRect(plate, 6.0f * scale_,
-                                             is_sel ? theme.fill_input_hover : theme.fill_hover);
+                    if (!painter_.Glass().Widget(GlassWidget::MenuItem, plate, {.hovered = is_hov, .selected = is_sel},
+                                                 is_sel ? theme.accent : D2D1_COLOR_F{}))
+                        painter_.FillRoundedRect(plate, 6.0f * scale_, is_sel ? theme.fill_input_hover : theme.fill_hover);
                     if (is_sel) {
                         const float pill_h = 16.0f * scale_;
                         const float cy = (plate.top + plate.bottom) * 0.5f;

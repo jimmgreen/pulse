@@ -341,8 +341,7 @@ private:
     void LayoutFindEdit();
     void SyncFindFromEdit();
     void DestroyFindEdit();
-    void PaintFindEditLuma(HWND hwnd, HDC hdc);
-    LRESULT ForwardFindEditKeepLuma(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+    IDWriteTextFormat* FindEditFormat() const;
     void ShowContextMenu(POINT screen);
     // Window size presets (Settings > 快速预览 > 预览窗口, the header's size
     // button, Ctrl+1/2/3, F).
@@ -716,6 +715,10 @@ private:
     std::vector<D2D1_RECT_F> icon_pill_rects_;
     bool& ToggleSecond() noexcept;  // the flag the title-bar pill switches
     void SetToggleSecond(bool second);
+    uint64_t toggle_start_ = 0;
+    uint64_t toggle_generation_ = 0;
+    float toggle_from_ = 0.0f;
+    float TogglePosition(uint64_t now);
     bool panning_ = false;
     POINT pan_anchor_{};
     float pan_start_x_ = 0.0f;

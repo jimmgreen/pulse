@@ -105,9 +105,12 @@ public:
         {
             std::lock_guard lk(req_mtx_);
             if (target_hwnd_ != hwnd) return;
-            if (EqualRect(&client_screen_, &rc)) return;
-            client_screen_ = rc;
-            dirty_ = true;
+            // The hidden first frame already had the final bounds. A show or
+            // restore at those same coordinates must still wake the sampler.
+            if (!EqualRect(&client_screen_, &rc)) {
+                client_screen_ = rc;
+                dirty_ = true;
+            }
         }
         if (wake_) SetEvent(wake_);
     }
@@ -154,6 +157,7 @@ private:
         if (thread_.joinable()) return;
         stop_.store(false, std::memory_order_release);
         if (!wake_) wake_ = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+        if (!wake_) return;
         try {
             thread_ = std::thread([this] { ThreadMain(); });
         } catch (...) {}
@@ -225,8 +229,11 @@ private:
         uint64_t pub_gen = 0;
         uint64_t last_underlay_gen = 0;
 
-        while (!stop_.load(std::memory_order_acquire)) {
-            if (wake_) ResetEvent(wake_);
+        for (;;) {
+            // Stop signals the event after storing its flag. Check *after*
+            // resetting so a racing stop cannot be lost before a hidden wait.
+            ResetEvent(wake_);
+            if (stop_.load(std::memory_order_acquire)) break;
             HWND hwnd = nullptr;
             RECT client_screen{};
             int rate = -1;
@@ -374,7 +381,6 @@ struct PickerWindowGlass::Impl {
     PickerWindowGlass::SampledLuma static_luma{};
     std::wstring wallpaper;
     Mode mode = Mode::Solid;
-    UINT luma_msg = 0;
     uint16_t static_band_mask = 0;
     bool static_has_bands = false;
     bool static_prev_light = false;
@@ -404,9 +410,8 @@ void PickerWindowGlass::Reset(Compositor& c) {
     impl_.reset();
 }
 void PickerWindowGlass::SetLumaReadyMessage(UINT msg) noexcept {
-    if (!impl_) impl_ = std::make_unique<Impl>();
-    impl_->luma_msg = msg;
-    impl_->worker.SetLumaReadyMessage(msg);
+    luma_ready_message_ = msg;
+    if (impl_) impl_->worker.SetLumaReadyMessage(msg);
 }
 void PickerWindowGlass::LumaNotificationConsumed() noexcept {
     if (impl_) impl_->worker.LumaNotificationConsumed();
@@ -451,7 +456,7 @@ PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlass
         p.ReleaseOther(c, Mode::Live);
         if (now < p.retry_live_at) return p.mode = Mode::Solid;
         if (c.Hwnd() && client_screen.right > client_screen.left && client_screen.bottom > client_screen.top) {
-            p.worker.SetLumaReadyMessage(p.luma_msg);
+            p.worker.SetLumaReadyMessage(luma_ready_message_);
             p.worker.UpdateTarget(c.Hwnd(), client_screen, popup_s.rate, dark, popup_s);
         }
         SampledLuma live_luma{};

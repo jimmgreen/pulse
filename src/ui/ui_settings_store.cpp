@@ -3,6 +3,9 @@
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "ui_settings_store_status.h"
+#include "settings_glass_controls.h"
+#include "window_glass_theme.h"
+#include <functional>
 #include "store_icons.h"
 #include <algorithm>
 #include <cmath>
@@ -20,6 +23,8 @@ struct StorePainter {
     const Theme& t;
     const WindowViewModel& vm;
     float s;
+    SettingsGlassControls controls;
+    D2D1_RECT_F viewport;
     bool Hot(A a) const { return IsHovered(vm, HitTestResult::SettingsPackAction, static_cast<int>(a)); }
     void Text(std::wstring_view v,D2D1_RECT_F r,bool small_text=false,D2D1_COLOR_F* color=nullptr) {
         if (Present(r)) p.DrawText(v,r,small_text?comp->SmallFormat():comp->TextFormat(),color?*color:small_text?t.text_secondary:t.text);
@@ -64,7 +69,8 @@ struct StorePainter {
         dc->PopAxisAlignedClip();
     }
     void Card(D2D1_RECT_F r,float radius=10) {
-        if (!Present(r)) return;
+        if (!Present(r) || !VisibleInContent(r, viewport, 8*s)) return;
+        if (p.Glass().Widget(GlassWidget::Card, r, {})) return;
         p.FillRoundedRect(r,radius*s,t.surface_card);p.StrokeRoundedRect(r,radius*s,t.stroke_card);
     }
     void Line(float left,float right,float y,D2D1_COLOR_F color) { if(right>left) p.FillRoundedRect({left,y,right,y+s},0,color); }
@@ -85,11 +91,17 @@ struct StorePainter {
     void Button(D2D1_RECT_F r,std::wstring_view v,A a,bool primary=false,bool enabled=true) {
         if(!Present(r)||v.empty())return;
         fluent::ControlState state{};state.enabled=enabled;state.hovered=enabled&&Hot(a);
+        state.pressed = state.hovered && vm.button_pressed;
         p.DrawButton({r,v,{},primary?fluent::ButtonKind::Primary:fluent::ButtonKind::Standard,state});
     }
-    void Switch(D2D1_RECT_F r,bool checked,A a,bool enabled=true) {
-        if(!Present(r))return;
-        fluent::ControlState state{};state.checked=checked;state.enabled=enabled;state.hovered=enabled&&Hot(a);p.DrawSwitch(r,L"",state);
+    void Switch(D2D1_RECT_F r, bool checked, A a, bool enabled, uint64_t identity) {
+        if (!Present(r) || !VisibleInContent(r, viewport, 8*s)) return;
+        fluent::ControlState state{};
+        state.checked = checked;
+        state.enabled = enabled;
+        state.hovered = enabled && Hot(a);
+        controls.Switch(state, SettingsGlassControls::Group::Store, static_cast<int>(a), identity);
+        p.DrawSwitch(r, L"", state);
     }
     void Pill(D2D1_RECT_F r,std::wstring_view value,D2D1_COLOR_F color,bool selected=false,bool dot=false) {
         if(!Present(r))return;
@@ -103,14 +115,13 @@ struct StorePainter {
             p.DrawText(value,r,comp->SmallFormat(),color,fluent::HorizontalAlignment::Center);
         }
     }
-    void Input(D2D1_RECT_F r) {
+    void Combo(D2D1_RECT_F r,std::wstring_view label,A a,bool enabled=true) {
         if(!Present(r))return;
         fluent::ControlState state{};
+        state.enabled = enabled;
+        state.hovered = enabled && Hot(a);
+        state.pressed = state.hovered && vm.button_pressed;
         p.DrawTextFieldFrame(r, state, true);
-    }
-    void Combo(D2D1_RECT_F r,std::wstring_view label,A a,bool enabled=true) {
-        Input(r);if(!Present(r))return;
-        if(Hot(a)&&enabled)p.FillRoundedRect(r,7*s,t.fill_hover);
         auto color=enabled?t.text:t.text_disabled;
         Text(label,{r.left+10*s,r.top,r.right-27*s,r.bottom},true,&color);
         Icon(StoreIcon::ChevronDown,{r.right-22*s,(r.top+r.bottom)/2-7*s,r.right-8*s,(r.top+r.bottom)/2+7*s},color);
@@ -241,7 +252,7 @@ void DrawExtensionDetailHeader(StorePainter& p, const SettingsLayout::DetailHead
     if(!h.action_label.empty()) p.Button(d.install_button,h.action_label,A::StoreDetailInstall,true,h.action_enabled);
     if(h.installed) {
         p.Text(l10n::Get(h.enabled ? I::StoreExtensionEnabled : I::StoreExtensionDisabled),d.enable_label,true);
-        p.Switch(d.enable,h.enabled,A::StoreDetailEnable);
+        p.Switch(d.enable, h.enabled, A::StoreDetailEnable, true, std::hash<std::wstring>{}(h.name));
         p.Button(d.more,L" ",A::StoreDetailMore);p.Icon(StoreIcon::More,Inset(d.more,8*s,8*s),p.t.text_secondary);
     }
 }
@@ -366,18 +377,25 @@ void DrawShowcaseFeatures(StorePainter& p, D2D1_RECT_F r, const ExtensionStoreIt
 }
 void DrawExtensionDetailTabs(StorePainter& p, const SettingsLayout::DetailHeader& d, int count, int selected, A action) {
     if (count <= 0) return;
+    count = (std::min)(count, SettingsLayout::DetailHeader::kMaxTabs);
     selected = (std::clamp)(selected, 0, count - 1);
+    const auto rail = action == A::NativeTabBase ? SettingsGlassControls::Rail::Native : SettingsGlassControls::Rail::Detail;
+    const bool glass_tabs = p.controls.Tabs(rail, d.tabs, count, selected);
     const float s = p.s;
     constexpr I tabs[]={I::SzTabSettings,I::SzTabMenu,I::SzTabFormats,I::SzTabAbout};
     for(int i=0;i<count&&i<SettingsLayout::DetailHeader::kMaxTabs;++i) {
-        auto r=d.tabs[i];p.Line(r.left,r.right,r.bottom-s,p.t.stroke_divider);
+        auto r=d.tabs[i];
+        if (!glass_tabs) p.Line(r.left,r.right,r.bottom-s,p.t.stroke_divider);
         const A tab_action = d.tab_count > i ? static_cast<A>(d.tab_actions[i]) : Offset(action,i);
         const std::wstring& title = (d.tab_count > i && !d.tab_titles[i].empty())
             ? d.tab_titles[i]
             : l10n::Get(d.tab_count > i ? d.tab_labels[i] : tabs[i]);
-        if(p.Hot(tab_action))p.p.FillRoundedRect(Inset(r,0,4*s),6*s,p.t.fill_hover);
+        if(p.Hot(tab_action)) {
+            if (!glass_tabs) p.p.FillRoundedRect(Inset(r,0,4*s),6*s,p.t.fill_hover);
+            else if (i != selected) p.controls.HoverTab(r);
+        }
         p.p.DrawText(title,r,i==selected?p.comp->HeaderFormat():p.comp->TextFormat(),i==selected?p.t.text:p.t.text_secondary,fluent::HorizontalAlignment::Center);
-        if(i==selected)p.p.FillRoundedRect({r.left+12*s,r.bottom-3*s,r.right-12*s,r.bottom},1.5f*s,p.t.accent);
+        if(!glass_tabs && i==selected)p.p.FillRoundedRect({r.left+12*s,r.bottom-3*s,r.right-12*s,r.bottom},1.5f*s,p.t.accent);
     }
 }
 }
@@ -416,7 +434,8 @@ void MainRenderer::DrawNativeSettingsHeader(const WindowViewModel& vm,const D2D1
     const auto l=MakeSettingsLayout(vm,rect,scale_,title_bar_height_,status_height_,&painter_);
     const auto& d=l.native_head;
     if(!d.on)return;
-    StorePainter p{painter_,compositor_->Dc(),compositor_,theme,vm,scale_};
+    StorePainter p{painter_, compositor_->Dc(), compositor_, theme, vm, scale_,
+                   {painter_, vm, settings_segment_motion_, motion_frame_, motion_now_, motion_frame_wanted_}, l.content};
     const auto& h=vm.native_settings_header;
     settings_store_fields_[5] = d.more;
     DrawExtensionDetailHeader(p, d, h, A::StoreBrowse);
@@ -437,16 +456,22 @@ void MainRenderer::DrawNativeSettingsHeader(const WindowViewModel& vm,const D2D1
 
 void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F& rect,const Theme& theme) {
     const auto l=MakeSettingsLayout(vm,rect,scale_,title_bar_height_,status_height_,&painter_);
-    StorePainter p{painter_,compositor_->Dc(),compositor_,theme,vm,scale_};
+    StorePainter p{painter_, compositor_->Dc(), compositor_, theme, vm, scale_,
+                   {painter_, vm, settings_segment_motion_, motion_frame_, motion_now_, motion_frame_wanted_}, l.content};
     const float s=scale_;const auto& v=vm.settings_store_view;
     auto green=painter_.StatusToneColor(fluent::InfoBarKind::Success);
     DrawStoreSearchFrame(l.store_search, theme);
     p.Icon(StoreIcon::Search,{l.store_search.left+10*s,l.store_search.top+9*s,l.store_search.left+26*s,l.store_search.top+25*s},theme.text_secondary);
     constexpr StoreIcon chip_icons[ExtensionStoreView::kCategoryCount]={StoreIcon::None,StoreIcon::Box,StoreIcon::Image,
         StoreIcon::TextSearch,StoreIcon::Sparkle,StoreIcon::Palette};
+    const bool glass_chips = p.controls.Tabs(SettingsGlassControls::Rail::Categories, l.store_chips,
+                                              ExtensionStoreView::kCategoryCount, v.category);
+    const auto chip_ink = glass_chips ? fluent::AccentSubtleInk(theme.accent, ThemeIsDark(theme)) : theme.accent;
     for(int i=0;i<ExtensionStoreView::kCategoryCount;++i) {
         auto r=l.store_chips[i];const bool active=v.category==i;
-        if(active) {
+        if (glass_chips) {
+            if (!active && p.Hot(Offset(A::StoreChipBase,i))) p.controls.HoverTab(r);
+        } else if(active) {
             painter_.FillRoundedRect(r,(r.bottom-r.top)/2,WithAlpha(theme.accent,.11f));
             painter_.StrokeRoundedRect(r,(r.bottom-r.top)/2,WithAlpha(theme.accent,.42f));
         } else {
@@ -457,10 +482,10 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
         auto tr=r;
         if(chip_icons[i]!=StoreIcon::None&&(r.right-r.left)>38*s) {
             const float cy=(r.top+r.bottom)/2;
-            p.Icon(chip_icons[i],{r.left+11*s,cy-6.5f*s,r.left+24*s,cy+6.5f*s},active?theme.accent:theme.text_secondary);
+            p.Icon(chip_icons[i],{r.left+11*s,cy-6.5f*s,r.left+24*s,cy+6.5f*s},active?chip_ink:theme.text_secondary);
             tr.left+=15*s;
         }
-        painter_.DrawText(store_view::Chip(i),tr,compositor_->SmallFormat(),active?theme.accent:theme.text_secondary,fluent::HorizontalAlignment::Center);
+        painter_.DrawText(store_view::Chip(i),tr,compositor_->SmallFormat(),active?chip_ink:theme.text_secondary,fluent::HorizontalAlignment::Center);
     }
     const bool failed=v.state==ExtensionStoreView::State::Failed;
     p.Button(l.store_refresh,l10n::Get(failed?I::RecoveryRetry:I::Refresh),failed?A::StoreRetry:A::StoreRefresh,failed,store_text::CanRefresh(v));
@@ -492,8 +517,11 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
     // A catalog card in two parts: its surface, then what is on it (精选 moves only the latter).
     auto draw_card_surface = [&](const SettingsLayout::StoreCard& c,size_t i) {
         p.Card(c.bounds,12);
-        if(!c.feature&&p.Hot(Offset(A::StoreItemDetailBase,i)))
-            painter_.StrokeRoundedRect(c.bounds,12*s,WithAlpha(theme.accent,.48f));
+        if(!c.feature&&p.Hot(Offset(A::StoreItemDetailBase,i))) {
+            const float radius = (glass_style_.Active() ? 10 : 12) * s;
+            if (vm.button_pressed) painter_.FillRoundedRect(c.bounds, radius, WithAlpha(theme.accent, .10f));
+            painter_.StrokeRoundedRect(c.bounds, radius, WithAlpha(theme.accent, .48f));
+        }
         if(c.feature) {
             const D2D1_GRADIENT_STOP stops[]={{0,WithAlpha(theme.accent,.10f)},{1,WithAlpha(theme.accent,0)}};
             ComPtr<ID2D1GradientStopCollection> collection;ComPtr<ID2D1LinearGradientBrush> brush;
@@ -527,7 +555,7 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
         } else p.Button(c.settings,l10n::Get(I::Settings),Offset(A::StoreItemSettingsBase,i));
     };
     auto draw_catalog_card = [&](const SettingsLayout::StoreCard& c,size_t i) {
-        if(i>=v.items.size()||!Present(c.bounds))return;
+        if(i>=v.items.size()||!Present(c.bounds)||!VisibleInContent(c.bounds,l.content,8*s))return;
         draw_card_surface(c,i);
         draw_card_content(c,i);
     };
@@ -611,7 +639,8 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
                 for(const auto& rv:qc.rows) {
                     for(const auto& cv:rv.controls) {
                         if(cv.action!=cr.action)continue;
-                        if(cv.kind==0)p.Switch(cr.bounds,cv.checked,static_cast<A>(cr.action),!cv.disabled);
+                        if(cv.kind==0)p.Switch(cr.bounds, cv.checked, static_cast<A>(cr.action), !cv.disabled,
+                                              std::hash<std::string>{}(item.id));
                         else if(cv.kind==1)p.Combo(cr.bounds,cv.label,static_cast<A>(cr.action),!cv.disabled);
                         else if(cv.kind==2)p.Button(cr.bounds,cv.label,static_cast<A>(cr.action),false,!cv.disabled);
                     }
@@ -678,8 +707,10 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
         auto arrow=[&](D2D1_RECT_F r,StoreIcon icon,A a) {
             if(!Present(r))return;
             const bool hot=p.Hot(a);
-            painter_.FillRoundedRect(r,(r.bottom-r.top)/2,hot?theme.fill_hover:theme.surface_card);
-            painter_.StrokeRoundedRect(r,(r.bottom-r.top)/2,theme.stroke_card);
+            if (!glass_style_.Widget(GlassWidget::Button, r, {.hovered = hot, .pressed = hot && vm.button_pressed})) {
+                painter_.FillRoundedRect(r,(r.bottom-r.top)/2,hot?theme.fill_hover:theme.surface_card);
+                painter_.StrokeRoundedRect(r,(r.bottom-r.top)/2,theme.stroke_card);
+            }
             const float c=(r.left+r.right)/2,m=(r.top+r.bottom)/2;
             p.Icon(icon,{c-6*s,m-6*s,c+6*s,m+6*s},hot?theme.text:theme.text_secondary);
         };
@@ -707,7 +738,8 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
             p.Text(data.state,state,true,&color);
         } else p.Text(data.meta,c.meta,true);
         p.Button(c.button,data.button,data.action,true,data.action_enabled);p.Button(c.secondary,data.secondary,data.secondary_action);
-        if(data.progress>=0&&Present(c.progress)){painter_.FillRoundedRect(c.progress,1.5f*s,theme.fill_hover);auto r=c.progress;r.right=r.left+(r.right-r.left)*std::clamp(data.progress,0.f,1.f);painter_.FillRoundedRect(r,1.5f*s,theme.accent);}
+        if (data.progress >= 0 && Present(c.progress))
+            painter_.DrawProgressBar({c.progress, std::clamp(data.progress, 0.f, 1.f)});
     }
     if(Present(l.store_community_card)) {
         auto r=l.store_community_card;
@@ -723,7 +755,8 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
 }
 void MainRenderer::DrawExtensionDetail(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
     const auto l = MakeSettingsLayout(vm, rect, scale_, title_bar_height_, status_height_, &painter_);
-    StorePainter p{painter_, compositor_->Dc(), compositor_, theme, vm, scale_};
+    StorePainter p{painter_, compositor_->Dc(), compositor_, theme, vm, scale_,
+                   {painter_, vm, settings_segment_motion_, motion_frame_, motion_now_, motion_frame_wanted_}, l.content};
     const auto& d = l.ext_detail;
     const auto& v = vm.settings_store_view;
     const float s = scale_;

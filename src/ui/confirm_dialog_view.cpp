@@ -335,11 +335,13 @@ void DrawDialogParagraph(Compositor& compositor, IDWriteTextFormat* format,
 void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const Theme& theme,
                        const ConfirmDialogSpec& spec, const ConfirmDialogLayout& l,
                        const ConfirmDialogFormats& formats, const ConfirmDialogVisual& visual,
-                       bool dark, bool high_contrast) {
+                       bool dark, bool high_contrast, bool prepared_surface) {
     const float scale = painter.Scale();
     auto& glass = painter.Glass();
-    const bool plate = !high_contrast &&
-        glass.Widget(GlassWidget::Menu, D2D1::RectF(0, 0, l.width, l.height), {});
+    // Hosted dialogs have already painted the surface in BeginSurface. The
+    // offscreen gallery draws this view directly and still needs its plate.
+    const bool plate = !high_contrast && (prepared_surface ? glass.Active() :
+        glass.Widget(GlassWidget::Menu, D2D1::RectF(0, 0, l.width, l.height), {}, {}, 8.0f));
 
     fluent::ControlState close_state{};
     close_state.hovered = visual.hover == kConfirmClose;
@@ -381,15 +383,16 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
             const bool more_row = truncated && i + 1 == rows.size();
             const int row_id = kConfirmRowBase + static_cast<int>(i);
             if (l.checkable) {
-                if (visual.hover == row_id && !high_contrast) {
-                    painter.FillRoundedRect(D2D1::RectF(row.left + Dip(scale, 4.0f), row.top + Dip(scale, 3.0f),
-                                                        row.right - Dip(scale, 4.0f), row.bottom - Dip(scale, 3.0f)),
-                                            Dip(scale, 4.0f), theme.fill_hover);
-                }
                 fluent::ControlState check{};
                 check.checked = ConfirmRowChecked(spec, i);
                 check.hovered = visual.hover == row_id;
-                check.pressed = visual.pressed == row_id && visual.hover == row_id;
+                check.pressed = visual.pressed == row_id && check.hovered;
+                if (check.hovered && !high_contrast) {
+                    const auto face = D2D1::RectF(row.left + Dip(scale, 4.0f), row.top + Dip(scale, 3.0f),
+                                                   row.right - Dip(scale, 4.0f), row.bottom - Dip(scale, 3.0f));
+                    if (!glass.Widget(GlassWidget::MenuItem, face, check, check.pressed ? theme.accent : D2D1_COLOR_F{}))
+                        painter.FillRoundedRect(face, Dip(scale, 4.0f), theme.fill_hover);
+                }
                 painter.DrawCheckBox(D2D1::RectF(row.left + Dip(scale, 11.0f), row.top,
                                                  row.left + Dip(scale, 31.0f), row.bottom),
                                      L"", check);

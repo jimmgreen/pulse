@@ -7,6 +7,7 @@
 #include <lg/Checkbox.h>
 #include <lg/ColorPicker.h>
 #include <lg/Input.h>
+#include <lg/FrostedOverlay.h>
 #include <lg/Progress.h>
 #include <lg/RadioGroup.h>
 #include <lg/Segmented.h>
@@ -285,19 +286,29 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     case GlassWidget::MenuItem: {
         if (kind == GlassWidget::MenuItem && !active && !state.selected && !state.checked) return true;
         const bool panel = kind == GlassWidget::Menu || kind == GlassWidget::Tooltip;
-        const float r = std::min(radius, panel ? 14.0f : 10.0f);
+        const float r = std::min(radius, panel ? (position > 0 ? position :
+            kind == GlassWidget::Tooltip ? 8.0f : 14.0f) : 10.0f);
         const bool item = kind == GlassWidget::MenuItem;
         const bool toned = kind == GlassWidget::Card && color.a > 0;
         const auto tint = (item || toned) && color.a > 0 ? color : neutral;
         if (panel) {
-            lg::GlassPaint glass;
-            glass.material = lg::Material::Frosted();
-            glass.shape = {rect, r};
-            glass.dark = dark;
-            glass.alpha = 0.93f;
-            lg::PaintGlass(painter, c.root, glass);
+            const bool composited = kind == GlassWidget::Menu && state.selected;
+            if (!composited) {
+                lg::GlassPaint glass;
+                glass.material = lg::Material::Frosted();
+                glass.shape = {rect, r};
+                glass.dark = dark;
+                glass.alpha = 0.93f;
+                lg::PaintGlass(painter, c.root, glass);
+            }
+            // A compositor-provided scene is already frosted; paint its readable
+            // overlay directly instead of replacing the backdrop with a second lens.
+            lg::PaintFrostedOverlay(painter, {rect, r}, dark,
+                composited && color.a > 0 ? color : lg::DefaultFrostedTint(dark));
+            return true;
         }
-        const float strength = panel ? 0.72f : toned ? 0.87f : item ? (state.selected ? 0.24f : 0.41f) : 0.32f;
+        const float strength = toned ? 0.87f : item
+            ? (state.pressed ? 0.60f : state.hovered ? 0.41f : 0.24f) : 0.32f;
         painter.FillRoundedRectLinear(rect, r, Opacity(tint, strength), Opacity(tint, strength * 0.88f));
         painter.StrokeRoundedRect(rect, r, Opacity(white, dark ? 0.18f : 0.68f), 1.0f);
         painter.DrawInnerLight(rect, r, Opacity(white, dark ? 0.21f : 0.5f), Opacity(ink, 0.09f));

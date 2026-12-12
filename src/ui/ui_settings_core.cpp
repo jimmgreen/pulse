@@ -1,6 +1,7 @@
 #include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "settings_glass_controls.h"
 #include "window_glass_theme.h"
 #include "tab_shape.h"
 #include "window_helpers.h"
@@ -16,7 +17,7 @@
 namespace pulse::ui {
 void MainRenderer::DrawSettingsSegmentPlate(int key, int selected, D2D1_RECT_F bounds, bool enabled) {
     auto& transition = settings_segment_motion_[key];
-    if (!enabled || !motion::SystemAnimationsEnabled()) transition = {};
+    if (!enabled) transition = {};  // RectMotion checks reduced motion only when the key changes.
     fluent::SegmentedItemSpec plate{};
     plate.bounds = transition.Update(static_cast<uint64_t>(key), selected, bounds,
         motion_frame_, motion_now_, 200);
@@ -105,9 +106,11 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     // instead of a flat white slab (chrome_surfaces_mockup.html, E); dark is soft already.
     const bool dark_ui = ThemeIsDark(theme);
     const bool glass_mode = painter_.GlassMode();
+    const SettingsGlassControls controls{painter_, vm, settings_segment_motion_, motion_frame_, motion_now_, motion_frame_wanted_};
+    using Group = SettingsGlassControls::Group;
     const float card_soft=IsGeneralSettingsPage(vm.settings_page) && !dark_ui && !IsHighContrast() ? 0.55f : 1.0f;
     auto draw_card=[&](D2D1_RECT_F r) {
-        if(r.bottom<=r.top) return;
+        if(r.bottom<=r.top || !VisibleInContent(r, lay.content, 8 * scale_)) return;
         if (glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
         if (glass_mode) {
             const float op_scale = std::clamp(
@@ -198,7 +201,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     auto toggle=[&](D2D1_RECT_F r,I title,I desc,const wchar_t* icon,bool on,int hit,float text_right=0.0f) {
         if(r.bottom<=r.top) return;
         if (IsHovered(vm, H::SettingsToggle, hit) &&
-            !glass_style_.Widget(GlassWidget::MenuItem, r, {.hovered = true})) {
+            !glass_style_.Widget(GlassWidget::MenuItem, r, {.hovered = true, .pressed = vm.button_pressed})) {
             MakeBrush(dc,theme.fill_hover,brFillHover_);
             FillRoundedRect(dc,brFillHover_.get(),r.left+2*scale_,r.top+2*scale_,r.right-r.left-4*scale_,r.bottom-r.top-4*scale_,6*scale_);
         }
@@ -210,16 +213,19 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             painter_.DrawWrappedCaption(l10n::Get(desc),D2D1::Point2F(r.left+54*scale_,r.top+18*scale_+title_h),width,theme.text_secondary);
         } else label(r,l10n::Get(title),l10n::Get(desc),icon,text_right,hit==15 ? 43.0f : 21.0f);
         fluent::ControlState state{}; state.checked=on; state.hovered=IsHovered(vm,H::SettingsToggle,hit);
+        controls.Switch(state, Group::Toggle, hit);
         painter_.DrawSwitch(D2D1::RectF(r.right-60*scale_,r.top+16*scale_,r.right-16*scale_,r.top+48*scale_),L"",state);
     };
     auto button=[&](D2D1_RECT_F r,const std::wstring& value,H::Region region,int index,bool primary=false,bool enabled=true,const wchar_t* glyph=L"") {
         if(r.bottom<=r.top) return;
         fluent::ControlState st{}; st.enabled=enabled; st.hovered=enabled && IsHovered(vm,region,index);
+        st.pressed = st.hovered && vm.button_pressed;
         painter_.DrawButton({r,value,glyph,primary ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard,st});
     };
     auto disclosure=[&](D2D1_RECT_F r,I title,I desc,const wchar_t* icon,int id,bool own_card) {
         if(own_card) draw_card(r);
-        if(IsHovered(vm,H::SettingsDisclosure,id)) {
+        if(IsHovered(vm,H::SettingsDisclosure,id) &&
+           !glass_style_.Widget(GlassWidget::MenuItem, r, {.hovered = true, .pressed = vm.button_pressed})) {
             MakeBrush(dc,theme.fill_hover,brFillHover_);
             FillRoundedRect(dc,brFillHover_.get(),r.left+2*scale_,r.top+2*scale_,r.right-r.left-4*scale_,r.bottom-r.top-4*scale_,6*scale_);
         }
@@ -238,13 +244,16 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 choices[row+columns-1].right,choices[row+columns-1].bottom));
         for (int i = 0; i < count; ++i) {
             if (current != values[i]) continue;
-            DrawSettingsSegmentPlate(static_cast<int>(hit), current, choices[i]);
+            // A wrapped rate selector has two separate tracks.
+            const int key = columns == count ? static_cast<int>(hit) : 130100 + i / columns;
+            DrawSettingsSegmentPlate(key, current, choices[i], (disabled & (1u << i)) == 0);
         }
         for(int i=0;i<count;++i) {
             fluent::SegmentedItemSpec item{};item.bounds=choices[i];item.text=l10n::Get(labels[i]);
             item.suppress_plate = current == values[i];
             item.state.enabled = (disabled & (1u << i)) == 0;
             item.state.checked=current==values[i];item.state.hovered=item.state.enabled && IsHovered(vm,hit,hit==H::SettingsToggle ? values[i] : i);
+            item.state.pressed = item.state.hovered && vm.button_pressed;
             item.shared_track=true; item.position=i%columns==0 ? fluent::SegmentPosition::First : i%columns==columns-1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
             painter_.DrawSegmentedItem(item);
         }
@@ -442,9 +451,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     half(i == 1);
                 }
                 const bool hot = IsHovered(vm, H::SettingsTheme, theme_values[i]);
+                const float emphasis = controls.Fraction(Group::Appearance, i, selected);
                 painter_.StrokeRoundedRect(preview, 10 * scale_,
-                    selected ? theme.accent : hot ? theme.text_secondary : theme.stroke_card,
-                    selected ? 2 * scale_ : 1.0f);
+                    SettingsGlassControls::Edge(hot ? theme.text_secondary : theme.stroke_card, theme.accent, emphasis),
+                    (1.0f + emphasis + (hot && vm.button_pressed ? 0.5f : 0.0f)) * scale_);
                 if (selected) glass_style_.Widget(GlassWidget::Check,
                     {preview.right - 21 * scale_, preview.top + 3 * scale_,
                      preview.right - 3 * scale_, preview.top + 21 * scale_}, {.checked = true}, theme.accent);
@@ -568,6 +578,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             fluent::ButtonSpec control{};
             control.bounds=c; control.text=value; control.drop_down=true;
             control.state.hovered=IsHovered(vm,H::SettingsDropdown,id);
+            control.state.pressed = control.state.hovered && vm.button_pressed;
             painter_.DrawButton(control);
         };
         dropdown(lay.theme_pack_card,lay.theme_pack_choice,I::SettingsThemePack,I::SettingsThemePackDesc,vm.settings_theme_pack_label,14);
@@ -587,11 +598,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 dc->FillRoundedRectangle(D2D1::RoundedRect(preview, thumb_r, thumb_r), brFillHover_.get());
             }
             const D2D1_COLOR_F accent_label = glass_mode ? GlassAccentInk(theme.accent, dark_ui) : theme.accent;
-            const D2D1_COLOR_F ring_col = selected ? accent_label
-                : hovered ? theme.text_secondary
+            const float emphasis = controls.Fraction(Group::Effects, i, selected, enabled);
+            const auto normal = hovered ? theme.text_secondary
                 : (dark_ui ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f) : theme.stroke_card);
-            const float ring_w = selected ? 2.0f * scale_ : hovered ? 1.25f * scale_ : scale_;
-            const float ring_in = selected ? 1.0f * scale_ : 0.5f * scale_;
+            const auto ring_col = SettingsGlassControls::Edge(normal, accent_label, emphasis);
+            const float ring_w = (1.0f + (std::max)(emphasis, hovered ? 0.25f : 0.0f)) * scale_;
+            const float ring_in = ring_w * 0.5f;
             const D2D1_RECT_F ring_rc = D2D1::RectF(
                 preview.left + ring_in, preview.top + ring_in,
                 preview.right - ring_in, preview.bottom - ring_in);
@@ -653,16 +665,20 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     ? (dark_ui ? D2D1::ColorF(0.08f, 0.10f, 0.16f, hovered ? 0.56f : 0.42f)
                                : D2D1::ColorF(1.00f, 1.00f, 1.00f, hovered ? 0.72f : 0.56f))
                     : (hovered ? BlendOver(theme.fill_hover, theme.surface_card) : theme.surface_card);
-                if (selected) {
-                    card_fill = BlendOver(WithAlpha(raw_accent, dark_ui ? 0.14f : 0.08f), card_fill);
-                }
-                MakeBrush(dc, card_fill, brFillInput_);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(tile, card_r, card_r), brFillInput_.get());
+                const float emphasis = controls.Fraction(Group::Presets, i, selected);
+                if (!glass_style_.Widget(GlassWidget::Card, tile, {}))
+                    painter_.FillRoundedRect(tile, card_r, card_fill);
+                else if (hovered)
+                    painter_.FillRoundedRect(tile, card_r, theme.fill_hover);
+                if (emphasis > 0)
+                    painter_.FillRoundedRect(tile, card_r, WithAlpha(raw_accent, emphasis * (dark_ui ? 0.18f : 0.10f)));
                 if (!DrawLiquidGlassStyleThumb(preview, i, vm.dark, 7.0f)) {
                     MakeBrush(dc, theme.surface_title, brFillHover_);
                     dc->FillRoundedRectangle(D2D1::RoundedRect(preview, 7.0f * scale_, 7.0f * scale_), brFillHover_.get());
                 }
-                if (selected) {
+                if (selected && !glass_style_.Widget(GlassWidget::Check,
+                    {preview.right - 21*scale_, preview.bottom - 21*scale_, preview.right - 3*scale_, preview.bottom - 3*scale_},
+                    {.checked = true}, raw_accent)) {
                     const auto center = D2D1::Point2F(preview.right - 9.0f * scale_, preview.bottom - 9.0f * scale_);
                     MakeBrush(dc, vm.dark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f), brFillInput_);
                     dc->FillEllipse(D2D1::Ellipse(center, 7.8f * scale_, 7.8f * scale_), brFillInput_.get());
@@ -672,14 +688,14 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                         L"\xE73E", L"", raw_accent_text, 0.56f);
                 }
                 const D2D1_COLOR_F accent_label = glass_mode ? GlassAccentInk(theme.accent, dark_ui) : theme.accent;
-                const float stroke_w = selected ? 2.0f * scale_ : hovered ? 1.25f * scale_ : scale_;
-                const float stroke_in = selected ? 1.0f * scale_ : 0.5f * scale_;
+                const float stroke_w = (1.0f + (std::max)(emphasis, hovered ? 0.25f : 0.0f)) * scale_;
+                const float stroke_in = stroke_w * 0.5f;
                 const D2D1_RECT_F card_stroke_rc = D2D1::RectF(
                     tile.left + stroke_in, tile.top + stroke_in,
                     tile.right - stroke_in, tile.bottom - stroke_in);
-                const D2D1_COLOR_F stroke_col = selected ? accent_label
-                    : hovered ? theme.text_secondary
+                const D2D1_COLOR_F normal = hovered ? theme.text_secondary
                     : (dark_ui ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : theme.stroke_card);
+                const auto stroke_col = SettingsGlassControls::Edge(normal, accent_label, emphasis);
                 MakeBrush(dc, stroke_col, brStrokeCard_);
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(card_stroke_rc, (std::max)(0.0f, card_r - stroke_in), (std::max)(0.0f, card_r - stroke_in)),
                     brStrokeCard_.get(), stroke_w);
@@ -797,6 +813,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 const auto r=lay.default_manager_row;
                 fluent::ControlState state{};
                 state.checked=master_on;state.hovered=IsHovered(vm,H::SettingsIntegration,0);
+                controls.Switch(state, Group::Integration, 0);
                 if(state.hovered) hover_fill(r);
                 label(r,l10n::Get(I::IntegrationMaster),L"",L"\xEC50",lay.integration_text_right);
                 painter_.DrawWrappedCaption(l10n::Get(I::IntegrationMasterDesc),D2D1::Point2F(r.left+54*scale_,r.top+35*scale_),
@@ -875,6 +892,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 fluent::ControlState state{};
                 state.checked=on;state.enabled=master_on;
                 state.hovered=master_on && IsHovered(vm,H::SettingsIntegration,action);
+                controls.Switch(state, Group::Integration, action);
                 if(state.hovered) hover_fill(D2D1::RectF(r.left+40*scale_,r.top,r.right-6*scale_,r.bottom));
                 const bool extra=action==4 || action==9;
                 const float x=r.left+54*scale_, text_left=r.left+(extra?54.0f:84.0f)*scale_;
@@ -927,6 +945,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             painter_.DrawWrappedCaption(l10n::Get(I::StartupDialogsDesc),D2D1::Point2F(r.left+54*scale_,r.top+18*scale_+title_h),title_width,theme.text_secondary);
             fluent::ControlState state{};state.enabled=available;state.checked=vm.settings_dialog_enabled;
             state.hovered=available && IsHovered(vm,H::SettingsDialogManagement,10);
+            controls.Switch(state, Group::Dialog, 10);
             painter_.DrawSwitch(D2D1::RectF(r.right-60*scale_,r.top+16*scale_,r.right-16*scale_,r.top+48*scale_),L"",state);
             fluent::BadgeSpec dialog_badge{};dialog_badge.bounds=lay.dialog_badge;
             const auto dialog_badge_text=l10n::Get(vm.settings_dialog_conflict || vm.settings_dialog_failed ? I::StartupNeedsAttention : vm.settings_dialog_enabled ? I::StartupLaunchOn : I::StartupLaunchOff);
@@ -1095,6 +1114,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const auto r=lay.shell_tags_row;
             label(r,l10n::Get(I::SettingsShellTags),l10n::Get(I::SettingsShellTagsDesc),L"\xE8EC",r.right-72*scale_,(r.bottom-r.top)/scale_-47);
             fluent::ControlState state{};state.checked=vm.settings_shell_tags;state.hovered=IsHovered(vm,H::SettingsToggle,21);
+            controls.Switch(state, Group::Toggle, 21);
             painter_.DrawSwitch(D2D1::RectF(r.right-60*scale_,r.top+16*scale_,r.right-16*scale_,r.top+48*scale_),L"",state);
         }
         label(lay.startup_restore_row,l10n::Get(I::StartupRestoreTitle),L"",L"\xE7A7",(lay.startup_restore_button.top>lay.startup_restore_row.top+40*scale_ ? lay.startup_restore_row.right-16*scale_ : lay.startup_restore_button.left-20*scale_));
@@ -1534,10 +1554,14 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 const auto c=lay.uil_card[i];
                 if(c.right<=c.left) continue;
                 const bool current=i==mode, hot=IsHovered(vm,H::SettingsUiLayout,i);
-                if(current) painter_.FillRoundedRect(c,8*scale_,WithAlpha(theme.accent,dark_ui ? 0.14f : 0.07f));
-                else if(hot) painter_.FillRoundedRect(c,8*scale_,theme.fill_hover);
-                if(current) painter_.StrokeRoundedRect(D2D1::RectF(c.left+1,c.top+1,c.right-1,c.bottom-1),8*scale_,WithAlpha(theme.accent,changed ? 0.5f : 1.0f),2.0f);
-                else painter_.StrokeRoundedRect(c,8*scale_,theme.stroke_card);
+                const bool glass_card = glass_style_.Widget(GlassWidget::Card, c, {});
+                const float radius = (glass_card ? 10.0f : 8.0f) * scale_;
+                const float emphasis = controls.Fraction(Group::Layout, i, current);
+                if (hot) painter_.FillRoundedRect(c, radius, vm.button_pressed ? theme.fill_selected : theme.fill_hover);
+                if (emphasis > 0)
+                    painter_.FillRoundedRect(c, radius, WithAlpha(theme.accent, emphasis * (dark_ui ? 0.16f : 0.09f)));
+                painter_.StrokeRoundedRect(c, radius, SettingsGlassControls::Edge(theme.stroke_card,
+                    WithAlpha(theme.accent, changed ? 0.5f : 1.0f), emphasis), (1.0f + emphasis) * scale_);
                 MakeBrush(dc,theme.accent,brFillHover_);
                 DrawLayoutMiniPreview(dc,brFillHover_.get(),lay.uil_preview[i],i,theme,dark_ui,scale_);
                 const auto pv=lay.uil_preview[i];
@@ -1550,17 +1574,29 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     static constexpr wchar_t kCardIcon[]={static_cast<wchar_t>(0x100+static_cast<int>(command_icons::Icon::ModeZen)),static_cast<wchar_t>(0x100+static_cast<int>(command_icons::Icon::ModeStandard)),
                         static_cast<wchar_t>(0x100+static_cast<int>(command_icons::Icon::ModePro))};
                     DrawUilIcon(kCardIcon[i],D2D1::RectF(tl,tt+3*scale_,tl+16*scale_,tt+19*scale_),current ? accent_fg : theme.text,current ? accent_fg : theme.text);
-                    painter_.DrawText(l10n::Get(kModeNames[i]),D2D1::RectF(tl+22*scale_,tt,tr-30*scale_,tt+24*scale_),compositor_->TextFormat(),theme.text);
-                    const float kw=MeasureTextWidth(compositor_->DwriteFactory(),compositor_->SmallFormat(),kModeKeys[i])+12*scale_;
-                    const float kr=tr-(current ? 28*scale_ : 0.0f);
-                    const auto k=D2D1::RectF(kr-kw,tt+2*scale_,kr,tt+22*scale_);
-                    painter_.FillRoundedRect(k,4*scale_,theme.fill_input);
-                    painter_.StrokeRoundedRect(k,4*scale_,theme.stroke_card);
-                    painter_.DrawText(kModeKeys[i],k,compositor_->SmallFormat(),theme.text_secondary,fluent::HorizontalAlignment::Center);
+                    const auto& name = l10n::Get(kModeNames[i]);
+                    const float name_left = tl + 22*scale_;
+                    const float name_right = tr - (current ? 28*scale_ : 0);
+                    const float kw = MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), kModeKeys[i]) + 12*scale_;
+                    const float name_width = MeasureTextWidth(compositor_->DwriteFactory(), compositor_->TextFormat(), name);
+                    // Reserve the check slot and keep the localized mode legible
+                    // rather than drawing a shortcut on top of the mode name.
+                    const bool show_key = name_left + name_width + 8*scale_ + kw <= name_right;
+                    painter_.DrawText(name, {name_left, tt, name_right - (show_key ? kw + 8*scale_ : 0), tt + 24*scale_},
+                                      compositor_->TextFormat(), theme.text);
+                    if (show_key) {
+                        const auto k = D2D1::RectF(name_right-kw, tt+2*scale_, name_right, tt+22*scale_);
+                        if (!glass_style_.Widget(GlassWidget::Track, k, {})) {
+                            painter_.FillRoundedRect(k,4*scale_,theme.fill_input);
+                            painter_.StrokeRoundedRect(k,4*scale_,theme.stroke_card);
+                        }
+                        painter_.DrawText(kModeKeys[i],k,compositor_->SmallFormat(),theme.text_secondary,fluent::HorizontalAlignment::Center);
+                    }
                 }
                 painter_.DrawWrappedCaption(l10n::Get(kModeLines[i]),D2D1::Point2F(tl,tt+26*scale_),tr-tl,theme.text_secondary);
                 if(current) {
                     const auto mark=D2D1::RectF(tr-20*scale_,tt+2*scale_,tr,tt+22*scale_);
+                    if (!changed && glass_style_.Widget(GlassWidget::Check, mark, {.checked = true}, theme.accent)) continue;
                     if(changed) painter_.StrokeRoundedRect(mark,10*scale_,accent_fg,1.5f);
                     else painter_.FillRoundedRect(mark,10*scale_,theme.accent);
                     painter_.DrawGlyph(L"\xE73E",D2D1::RectF(mark.left+4*scale_,mark.top+4*scale_,mark.right-4*scale_,mark.bottom-4*scale_),changed ? accent_fg : theme.accent_text);
@@ -1792,6 +1828,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 painter_.DrawText(l10n::Get(kTbNames[k]),D2D1::RectF(r.left+64*scale_,r.top+5*scale_,right,r.top+25*scale_),compositor_->TextFormat(),ink);
                 painter_.DrawText(l10n::Get(kTbDescs[k]),D2D1::RectF(r.left+64*scale_,r.top+25*scale_,right,r.top+43*scale_),compositor_->SmallFormat(),theme.text_secondary);
                 fluent::ControlState st{};st.checked=shown;st.hovered=!tb_drag.active && IsHovered(vm,H::SettingsUiLayout,base);
+                controls.Switch(st, Group::Title, base, static_cast<uint64_t>(kind));
                 painter_.DrawSwitch(sw,L"",st);
             };
             const int tb_rows=(std::min)(lay.uil_tb_count,static_cast<int>(vm.settings_uil_title.size()));

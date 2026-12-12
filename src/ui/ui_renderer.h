@@ -1202,6 +1202,9 @@ public:
     // True when the current frame updated the embedded GPU backdrop (or cleared it), so the
     // host can push the fresh EmbeddedPageSurface() to the active visible panel immediately.
     bool EmbeddedBackdropUpdatedThisFrame() const noexcept { return embedded_backdrop_updated_this_frame_; }
+    D2D1_RECT_F SettingsSearchEditRect(const WindowViewModel& vm, float window_w, float window_h) const;
+    float SettingsSearchScroll(const WindowViewModel& vm, int index, float window_w, float window_h,
+                               float& maximum) const;
     float SettingsMaxScroll(const WindowViewModel& vm, float window_w, float window_h) const;
     // The settings page's scrollbar as drawn (false: the page fits, no bar).
     bool SettingsScrollbarGeometry(const WindowViewModel& vm, float window_w, float window_h,

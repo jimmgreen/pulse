@@ -3,6 +3,7 @@
 #ifdef PULSE_NATIVE_GLASS_UI
 #include "ui_view_model.h"
 #include "pulse_glass_controls.h"
+#include "fluent_components.h"
 #include "FluentTokens.h"
 #include <d2d1_3.h>
 #include <wrl/client.h>
@@ -99,6 +100,7 @@ Surface SurfaceFor(GlassPart part) {
     case GlassPart::Sidebar:    return {26, 0.43f, 0.57f, true};
     case GlassPart::Toolbar:    return {28, 0.38f, 0.51f, true};
     case GlassPart::File:       return {17, 0.46f, 0.36f, false};
+    case GlassPart::Hover:      return {17, 0.29f, 0.14f, false};
     }
     return {};
 }
@@ -156,6 +158,7 @@ struct PulseGlassStyle::State {
     bool existing_glass = false;
     bool controls_ready = false;
     lg::Material material;
+    lg::Color accent = lg::Color::Hex(0x237ff4);
 };
 
 void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, Theme& theme,
@@ -163,6 +166,7 @@ void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, T
     BeginControls(dc, vm.dark, scale, embedded || high_contrast || vm.safe_mode);
     if (!state_) return;
     auto& s = *state_;
+    s.accent = {theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a};
     s.existing_glass = vm.window_effect == WindowEffect::LiquidGlass;
     // Keep existing wallpaper and live desktop sources in charge of their frames.
     s.workspace = vm.background_image.empty() &&
@@ -226,9 +230,11 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     if (kind == GlassWidget::Progress || kind == GlassWidget::Activity) scale = std::min(scale, h / 6.0f);
     if (kind == GlassWidget::Spinner) scale = h / 34.0f;
     if (scale <= 0.0f) return false;
-    const auto target_size = !s.painted && !s.controls_ready ? s.dc->GetSize() : D2D1_SIZE_F{};
+    const bool use_host = kind != GlassWidget::Menu || !state.selected;
+    const bool prepare_host = use_host && !s.painted && !s.controls_ready;
+    const auto target_size = prepare_host ? s.dc->GetSize() : D2D1_SIZE_F{};
     PaintScope scope(s.painter, s.dc.Get(), scale);
-    if (!s.painted && !s.controls_ready) {
+    if (prepare_host) {
         // Detached popup and live desktop targets already have their own
         // pixels. Initialise the host's sampling source without covering them.
         const auto size = target_size;
@@ -238,6 +244,7 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
         s.dc->PopAxisAlignedClip();
         s.controls_ready = true;
     }
+    if (kind == GlassWidget::Menu || kind == GlassWidget::Tooltip) position /= scale;
     return s.controls->Paint(s.painter, s.theme, s.material, kind, ToDip(rect, scale), state,
                              {color.r, color.g, color.b, color.a}, position, stops);
 }
@@ -274,7 +281,7 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
                                                    (hot ? 0.10f : 0.0f), 0.0f, 0.98f);
     using C = lg::Color;
     PaintScope scope(s.painter, s.dc.Get(), s.scale);
-    if (!trim && part != GlassPart::File) {
+    if (!trim && part != GlassPart::File && part != GlassPart::Hover) {
         const lg::Rect shadow{box.x, box.y + 1.5f, box.w, box.h};
         s.painter.FillRoundedRect(shadow, r, C::Hex(0x102b51, amount * (dark ? 0.15f : 0.07f)));
     }
@@ -297,17 +304,32 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
         if (lg::PaintGlass(s.painter, s.owner, glass)) s.refracting = true;
     }
     if (!trim) {
-        const auto top = selected ? (dark ? 0x68b3ffu : 0xf3fcffu) : (dark ? 0x243244u : 0xffffffu);
-        const auto bottom = selected ? (dark ? 0x227bdfu : 0x79c0ffu) : (dark ? 0x101926u : 0xf4f9ffu);
+        auto top = C::Hex(dark ? 0x243244u : 0xffffffu);
+        auto bottom = C::Hex(dark ? 0x101926u : 0xf4f9ffu);
         const float a = s.painted && style.lens ? color_alpha * 0.83f : color_alpha;
-        s.painter.FillRoundedRectLinear(box, r, C::Hex(top, a), C::Hex(bottom, a * (panel ? 0.96f : 0.81f)));
+        if (part == GlassPart::Hover && dark) {
+            top = C::Hex(0xadcfff);
+            bottom = C::Hex(0x639bde);
+        }
+        if (selected) {
+            const float highlight = dark ? 0.24f : 0.68f;
+            top = {std::lerp(s.accent.r, 1.0f, highlight), std::lerp(s.accent.g, 1.0f, highlight),
+                   std::lerp(s.accent.b, 1.0f, highlight), 1.0f};
+            bottom = s.accent;
+        }
+        top.a = a;
+        bottom.a = a * (panel ? 0.96f : 0.81f);
+        s.painter.FillRoundedRectLinear(box, r, top, bottom);
     }
     const float line = 1.0f / s.scale;
     const lg::Rect inset{box.x + line * 0.5f, box.y + line * 0.5f, box.w - line, box.h - line};
-    s.painter.StrokeRoundedRect(inset, r - line * 0.5f,
-        C::Hex(0xffffff, amount * (dark ? 0.20f : 0.70f)), line);
-    s.painter.DrawInnerLight(box, r, C::Hex(0xffffff, amount * (dark ? 0.21f : 0.74f)),
-                             C::Hex(0x284f8e, amount * (dark ? 0.19f : 0.12f)));
+    const float rim = part == GlassPart::Hover ? amount * 0.42f : amount;
+    s.painter.StrokeRoundedRect(inset, std::max(0.0f, r - line * 0.5f),
+        C::Hex(0xffffff, rim * (dark ? 0.20f : 0.70f)), line);
+    if (part != GlassPart::Hover) {
+        s.painter.DrawInnerLight(box, r, C::Hex(0xffffff, amount * (dark ? 0.21f : 0.74f)),
+                                 C::Hex(0x284f8e, amount * (dark ? 0.19f : 0.12f)));
+    }
     return true;
 }
 

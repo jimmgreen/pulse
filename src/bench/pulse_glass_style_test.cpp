@@ -8,6 +8,8 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdio>
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 namespace {
@@ -35,6 +37,57 @@ bool HasCanvas(ID2D1DeviceContext* dc, ID2D1Bitmap1* target, bool dark) {
     const bool ok = top[3] == 255 && bottom[3] == 255 && (top[1] < 128) == dark &&
         (top[0] != bottom[0] || top[1] != bottom[1] || top[2] != bottom[2]);
     return SUCCEEDED(copy->Unmap()) && ok;
+}
+
+float Linear(float s) {
+    return s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
+}
+
+float PixelLuminance(const BYTE* pixel) {
+    return 0.2126f * Linear(pixel[2] / 255.0f) + 0.7152f * Linear(pixel[1] / 255.0f) +
+           0.0722f * Linear(pixel[0] / 255.0f);
+}
+
+void VerifyFrostedOverlay(ID2D1DeviceContext* dc, ID2D1Bitmap1* target, bool dark) {
+    ComPtr<ID2D1SolidColorBrush> bright;
+    if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &bright))) {
+        Check(false, "frosted backdrop fixture");
+        return;
+    }
+    PulseGlassStyle popup;
+    popup.BeginControls(dc, dark, 1, false);
+    dc->BeginDraw();
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc->Clear(D2D1::ColorF(0, 0, 0));
+    dc->FillRectangle(D2D1::RectF(300, 0, 600, 420), bright.Get());
+    Check(popup.Widget(GlassWidget::Menu, {40, 40, 560, 380}, {.selected = true}, {}, 14),
+          "frosted overlay accepts an already composed backdrop");
+    if (FAILED(dc->EndDraw())) { Check(false, "overlay draw submitted"); return; }
+
+    ComPtr<ID2D1Bitmap1> copy;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, target->GetPixelFormat());
+    if (FAILED(dc->CreateBitmap(target->GetPixelSize(), nullptr, 0, props, &copy)) ||
+        FAILED(copy->CopyFromBitmap(nullptr, target, nullptr))) {
+        Check(false, "overlay pixels available for readback");
+        return;
+    }
+    D2D1_MAPPED_RECT data{};
+    if (FAILED(copy->Map(D2D1_MAP_OPTIONS_READ, &data))) { Check(false, "map frosted overlay"); return; }
+    const auto pixel = [&](int x, int y) { return data.bits + y * data.pitch + 4 * x; };
+    const float black = PixelLuminance(pixel(100, 204));
+    const float white = PixelLuminance(pixel(500, 204));
+    const BYTE light_ink[] = {255, 247, 242};
+    const BYTE dark_ink[] = {61, 36, 18};
+    const float foreground = PixelLuminance(dark ? light_ink : dark_ink);
+    const auto contrast = [foreground](float bg) {
+        return (std::max(foreground, bg) + 0.05f) / (std::min(foreground, bg) + 0.05f);
+    };
+    Check(white > black + 0.022f, "frosted overlay preserves the real backdrop");
+    Check(std::min(contrast(black), contrast(white)) >= 4.5f, "fixed text contrasts with both backdrop extremes");
+    Check(pixel(20, 204)[0] == 0 && pixel(580, 204)[0] == 255 &&
+          pixel(40, 40)[0] < 8, "plate bounds and corner remain clipped");
+    Check(SUCCEEDED(copy->Unmap()), "frosted readback released");
 }
 
 void ExerciseColorPicker(ID2D1DeviceContext* dc, bool dark, float scale) {
@@ -234,6 +287,8 @@ bool Run() {
     Check(popup.Widget(GlassWidget::Menu, full, {}), "detached menu surface");
     ExerciseWidgets(popup, 1.0f);
     Check(SUCCEEDED(dc->EndDraw()), "detached control host submitted");
+    VerifyFrostedOverlay(dc.Get(), bitmap.Get(), false);
+    VerifyFrostedOverlay(dc.Get(), bitmap.Get(), true);
     vm->background_image = L"user-wallpaper";
     style.Begin(dc.Get(), *vm, theme, 1.0f, false, false);
     Check(!style.DrawBackdrop(full), "wallpaper remains owned by Pulse");

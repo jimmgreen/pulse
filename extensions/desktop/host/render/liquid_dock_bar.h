@@ -22,6 +22,7 @@
 
 #include "host/live/dock_system_provider.h"
 #include "host/render/dock_icon_tile.h"
+#include "../../../../src/ui/pulse_glass_style.h"
 #include "host/model/desktop_model.h"
 
 #include <cstdint>
@@ -294,6 +295,12 @@ struct LiquidDockBarState {
     static constexpr size_t kFlowMaxPills = 6;
     static constexpr double kFlowPillStaggerMs = 22.0;
     static constexpr double kFlowPillInMs = 440.0;
+    struct PillReveal {
+        float alpha;
+        float scale;
+        float text_alpha;
+    };
+    PillReveal GlassPillReveal(const FlowPill& pill) const noexcept;
     static float FlowPillWidth(const std::wstring& title) noexcept;
     void OpenFlowPills(const std::wstring& key, std::vector<FlowPill> pills, double now_ms) noexcept;
     void CloseFlowPills() noexcept { flow_open_target = false; flow_hot_pill = -1; }
@@ -424,6 +431,8 @@ public:
         }
         return tile_;
     }
+    // Keep the paint resources with the Dock's existing per-context cache.
+    ui::PulseGlassStyle& BeginGlass(ID2D1DeviceContext* dc, bool light_ink) noexcept;
     DockBarIconCache(const DockBarIconCache&) = delete;
     DockBarIconCache& operator=(const DockBarIconCache&) = delete;
 
@@ -451,6 +460,7 @@ private:
     ID2D1Bitmap* FindOrRequest(ID2D1DeviceContext* dc, const std::wstring& key, const DockBarItem& item);
     std::unordered_map<std::wstring, Entry> cache_;
     DockIconTile tile_;
+    ui::PulseGlassStyle glass_;
     std::shared_ptr<DockIconJobs> jobs_;
     HWND owner_ = nullptr;
     uint64_t serial_ = 0;

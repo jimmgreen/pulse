@@ -1,6 +1,7 @@
 // The widget detail card: clicking 天气 / 日历 / 系统 opens a larger card beside the tile with what the tile
 // has no room for, and a few actions — the "open the app" of a phone widget, kept on the desktop.
 #include "host/overlays/desktop_overlays.h"
+#include "host/overlays/desktop_glass_controls.h"
 #include "host/overlays/lunar_calendar.h"
 #include "host/render/vector_glyphs.h"
 #include "host/render/widget_painters.h"
@@ -131,6 +132,17 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
     const uint32_t sec = dark_mode_ ? 0x9EFFFFFFu : 0x9A303846u;
     const uint32_t line = dark_mode_ ? 0x1CFFFFFFu : 0x14000000u;
     const uint32_t track = dark_mode_ ? 0x1FFFFFFFu : 0x14000000u;
+    auto& glass = BeginDesktopControls(ui_painter_, dc, dark_mode_);
+    const auto meter = [&](float left, float top, float right, float value, uint32_t color) {
+        const D2D1_RECT_F bounds{left, top, right, top + 6.0f};
+        if (DesktopMeter(glass, bounds, color, value)) return;
+        dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, 3.0f, 3.0f), Brush(dc, track));
+        const float fill = left + (right - left) * std::clamp(value, 0.0f, 1.0f);
+        if (fill > left + 1.0f) {
+            const D2D1_RECT_F level{left, top, std::max(left + 6.0f, fill), top + 6.0f};
+            dc->FillRoundedRectangle(D2D1::RoundedRect(level, 3.0f, 3.0f), Brush(dc, color));
+        }
+    };
     ComPtr<ID2D1Factory> fac;
     dc->GetFactory(&fac);
     ComPtr<ID2D1StrokeStyle> round;
@@ -269,7 +281,8 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
         click_regions_.push_back({"wd:month-today", RECT{16, 12, 150, 42}});
         if (!this_month || title_hot) {
             const D2D1_RECT_F chip = D2D1::RectF(ox + w - 146.0f, oy + 15.0f, ox + w - 94.0f, oy + 39.0f);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(chip, 12.0f, 12.0f), Brush(dc, accent_argb_, title_hot ? 0.28f : 0.18f));
+            if (!glass.Draw(ui::GlassPart::Command, chip, title_hot))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(chip, 12.0f, 12.0f), Brush(dc, accent_argb_, title_hot ? 0.28f : 0.18f));
             centered(L"回到今天", fmt_small_.Get(), w - 160.0f, 18.0f, w - 80.0f, 36.0f, pri);
             click_regions_.push_back({"wd:month-today", RECT{static_cast<LONG>(w - 146.0f), 15, static_cast<LONG>(w - 94.0f), 39}});
         }
@@ -309,7 +322,8 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
             if (off_day && !today) dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, dark_mode_ ? 0x2234C759u : 0x1A34C759u));
             if (today) dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, red));
             else if (chosen) dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, accent_argb_, 0.22f));
-            else if (hot) dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, dark_mode_ ? 0x14FFFFFFu : 0x0C000000u));
+            else if (hot && !DesktopRow(glass, plate, true))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, dark_mode_ ? 0x14FFFFFFu : 0x0C000000u));
             if (chosen) StrokeCrispRoundedRect(dc, plate, 9.0f, Brush(dc, accent_argb_, 0.85f), 1.0f);
             const uint32_t num_ink = today ? 0xFFFFFFFFu : ((weekend && !work_day) || off_day) ? red : pri;
             centered(std::to_wstring(d), today || chosen ? fmt_body_semi_.Get() : fmt_body_.Get(), cl, ct + 4.0f, cl + cw, ct + 24.0f, num_ink);
@@ -371,8 +385,9 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
             const auto& td = detail_.todos[i];
             const std::string act = "wd:todo-toggle:" + std::to_string(i);
             const bool hot = hovered_action_id_ == act;
-            if (hot) dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 12.0f, oy + ty - 2.0f, ox + w - 12.0f, oy + ty + 24.0f), 6.0f, 6.0f),
-                                              Brush(dc, dark_mode_ ? 0x14FFFFFFu : 0x0A000000u));
+            const D2D1_RECT_F row{ox + 12.0f, oy + ty - 2.0f, ox + w - 12.0f, oy + ty + 24.0f};
+            if (hot && !DesktopRow(glass, row, true))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(row, 6.0f, 6.0f), Brush(dc, dark_mode_ ? 0x14FFFFFFu : 0x0A000000u));
             const float cx = ox + 28.0f, cy = oy + ty + 11.0f;
             if (td.done) {
                 dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 7.5f, 7.5f), Brush(dc, 0xFF30A46Cu));
@@ -487,12 +502,7 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
             if (root.size() > 2 && root.back() == L'\\') root.pop_back();
             text(root, fmt_body_semi_.Get(), 18.0f, ry, 100.0f, ry + 20.0f, pri);
             text(L"可用 " + Bytes(d.free_bytes) + L" · 共 " + Bytes(d.total_bytes), fmt_small_right_.Get(), 100.0f, ry + 1.0f, w - 18.0f, ry + 19.0f, sec);
-            const float bx0 = ox + 18.0f, bx1 = ox + w - 18.0f;
-            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 26.0f, bx1, oy + ry + 32.0f), 3.0f, 3.0f), Brush(dc, track));
-            const float fill = bx0 + (bx1 - bx0) * static_cast<float>(std::clamp(pct, 0, 100)) / 100.0f;
-            if (fill > bx0 + 1.0f)
-                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 26.0f, std::max(bx0 + 6.0f, fill), oy + ry + 32.0f), 3.0f, 3.0f),
-                                         Brush(dc, color));
+            meter(ox + 18.0f, oy + ry + 26.0f, ox + w - 18.0f, static_cast<float>(pct) / 100.0f, color);
             ry += 54.0f;
         }
         if (detail_.drives.empty()) text(L"没有读到磁盘信息", fmt_body_.Get(), 18.0f, 56.0f, w - 18.0f, 78.0f, sec);
@@ -530,13 +540,7 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
             std::swprintf(pb, ARRAYSIZE(pb), L"%.1f%%", pr.pct);
             text(pr.label, fmt_small_.Get(), 20.0f, ry, 130.0f, ry + 18.0f, pri);
             text(pb, fmt_small_right_.Get(), 130.0f, ry, w - 20.0f, ry + 18.0f, sec);
-            const float bx0 = ox + 20.0f, bx1 = ox + w - 20.0f;
-            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 22.0f, bx1, oy + ry + 28.0f), 3.0f, 3.0f), Brush(dc, track));
-            const float fill = bx0 + (bx1 - bx0) * std::clamp(pr.pct / 100.0f, 0.0f, 1.0f);
-            if (fill > bx0 + 1.0f) {
-                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 22.0f, std::max(bx0 + 6.0f, fill), oy + ry + 28.0f), 3.0f, 3.0f),
-                                         Brush(dc, pr.col));
-            }
+            meter(ox + 20.0f, oy + ry + 22.0f, ox + w - 20.0f, pr.pct / 100.0f, pr.col);
             ry += 40.0f;
         }
         button(18.0f, h - 46.0f, 120.0f, L"改名称…", "wd:countdown-edit-title", false);
@@ -584,13 +588,7 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
                 const uint32_t dc_col = d.percent < 20 ? col_low : (d.percent < 35 ? col_warn : col_ok);
                 text(d.name, fmt_body_.Get(), 20.0f, ry, w - 76.0f, ry + 20.0f, pri);
                 text(std::to_wstring(d.percent) + L"%", fmt_small_right_.Get(), w - 74.0f, ry + 1.0f, w - 20.0f, ry + 19.0f, dc_col);
-                const float bx0 = ox + 20.0f, bx1 = ox + w - 20.0f;
-                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 24.0f, bx1, oy + ry + 30.0f), 3.0f, 3.0f), Brush(dc, track));
-                const float fill = bx0 + (bx1 - bx0) * std::clamp(static_cast<float>(d.percent) / 100.0f, 0.0f, 1.0f);
-                if (fill > bx0 + 1.0f) {
-                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 24.0f, std::max(bx0 + 6.0f, fill), oy + ry + 30.0f), 3.0f, 3.0f),
-                                             Brush(dc, dc_col));
-                }
+                meter(ox + 20.0f, oy + ry + 24.0f, ox + w - 20.0f, static_cast<float>(d.percent) / 100.0f, dc_col);
                 ry += 44.0f;
             }
         }
@@ -635,12 +633,7 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
         for (const auto& r : rows) {
             text(r.label, fmt_body_.Get(), 18.0f, ry, 172.0f, ry + 20.0f, pri);
             text(r.value, fmt_small_right_.Get(), 130.0f, ry + 1.0f, w - 18.0f, ry + 19.0f, sec);
-            const float bx0 = ox + 18.0f, bx1 = ox + w - 18.0f;
-            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 24.0f, bx1, oy + ry + 30.0f), 3.0f, 3.0f), Brush(dc, track));
-            const float fill = bx0 + (bx1 - bx0) * static_cast<float>(std::clamp(r.pct, 0, 100)) / 100.0f;
-            if (fill > bx0 + 1.0f)
-                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, oy + ry + 24.0f, std::max(bx0 + 6.0f, fill), oy + ry + 30.0f), 3.0f, 3.0f),
-                                         Brush(dc, r.color));
+            meter(ox + 18.0f, oy + ry + 24.0f, ox + w - 18.0f, static_cast<float>(r.pct) / 100.0f, r.color);
             ry += step_y;
         }
 

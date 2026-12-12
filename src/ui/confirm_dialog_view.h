@@ -102,7 +102,7 @@ int HitTestConfirmDialog(const ConfirmDialogLayout& layout, bool has_secondary,
 void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const Theme& theme,
                        const ConfirmDialogSpec& spec, const ConfirmDialogLayout& layout,
                        const ConfirmDialogFormats& formats, const ConfirmDialogVisual& visual,
-                       bool dark, bool high_contrast);
+                       bool dark, bool high_contrast, bool prepared_surface = false);
 
 // Shared by Pulse dialogs: a top-aligned word-wrapped paragraph.
 void DrawDialogParagraph(Compositor& compositor, IDWriteTextFormat* format,

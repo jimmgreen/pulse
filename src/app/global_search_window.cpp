@@ -2,6 +2,7 @@
 #include "global_search_window.h"
 #include "global_search_drag.h"
 #include "../ui/dialog_glass_link.h"
+#include "../ui/dialog_edit_surface.h"
 #include "../ui/drag_drop.h"
 #include "../ui/glass_adaptive_ink.h"
 #include "global_search_foreground_policy.h"
@@ -267,6 +268,7 @@ struct GlobalSearchWindow::Impl {
     ID2D1RenderTarget* empty_art_target = nullptr;
     float empty_art_scale = 0;
     ui::Compositor compositor;
+    ui::PulseGlassStyle search_glass;
     ui::fluent::Painter painter;
     ui::FluentMenu result_menu;
     bool result_menu_open = false;
@@ -346,7 +348,7 @@ struct GlobalSearchWindow::Impl {
     float content_height = 0, scroll = 0, scroll_target = 0, recent_block = 0;
     uint64_t frame = 0, appear_start = 0, toast_until = 0, last_tick = 0;
     std::wstring toast;
-    ui::motion::SpringRectMotion plate_motion, scope_motion;
+    ui::motion::SpringRectMotion plate_motion, scope_motion, view_motion;
     uint64_t layout_epoch = 1;
     enum Hot { HotNone, HotRow, HotScope, HotAddPlace, HotKind, HotDate, HotMode, HotEsc, HotHandoff, HotPreviewOpen,
                HotPreviewLocation, HotPreviewCopy, HotRecentQuery, HotClearFilters, HotSearchContent,
@@ -671,6 +673,7 @@ struct GlobalSearchWindow::Impl {
         HideScopeTooltip();
         handoff_hover = false;
         hover_kind = HotNone; hover_index = -1;
+        view_motion.Hide();
         if (hwnd) { KillTimer(hwnd, kAnimationTimer); ShowWindow(hwnd, SW_HIDE); }
         grid_thumbnails.TrimToBytes(0);
     }
@@ -2199,8 +2202,8 @@ struct GlobalSearchWindow::Impl {
             FillC(rect, fallback, radius);
     }
     void RowSurface(D2D1_RECT_F rect, const Palette& p, bool selected_row, float radius) {
-        if (selected_row && !adaptive_glass_active && target.Get() == compositor.Dc() &&
-            painter.Glass().Draw(ui::GlassPart::Selected, rect)) return;
+        if (!adaptive_glass_active && target.Get() == compositor.Dc() &&
+            painter.Glass().Draw(selected_row ? ui::GlassPart::Selected : ui::GlassPart::Hover, rect)) return;
         if (!GlassControl(ui::GlassWidget::MenuItem, rect,
                           {.hovered = !selected_row, .selected = selected_row},
                           selected_row ? p.accent : D2D1_COLOR_F{}))
@@ -2269,10 +2272,12 @@ struct GlobalSearchWindow::Impl {
             LabelC(L"Esc", esc, 11, p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
         if (busy) {
-            // Thin sweep under the header while providers work.
-            const float t = static_cast<float>(ui::motion::NowMs() % 1100) / 1100.0f;
-            const float w = width * 0.28f, x = -w + (width + w) * t;
-            FillC({std::max(0.0f, x), Header() - 1, std::min(width, x + w), Header() + 1}, WithAlpha(p.accent_text, 0.9f));
+            const float t = animations ? static_cast<float>(last_tick % 1100) / 1100.0f : 0.5f;
+            const D2D1_RECT_F rail{20, Header() - 4, width - 20, Header() - 1};
+            if (!GlassControl(ui::GlassWidget::Activity, rail, {}, p.accent, t)) {
+                const float w = width * 0.28f, x = -w + (width + w) * t;
+                FillC({std::max(0.0f, x), Header() - 1, std::min(width, x + w), Header() + 1}, WithAlpha(p.accent_text, 0.9f));
+            }
         }
         if (!painter.Glass().Refracting()) FillC({0, Header(), width, Header() + 1}, p.line);
     }
@@ -2671,28 +2676,44 @@ struct GlobalSearchWindow::Impl {
             }
         }
         const D2D1_RECT_F seg_rect{r - segment, y, r, y + 28};
+        const auto view_rect = [&](int index) {
+            return D2D1_RECT_F{r - segment + index * segment / 2 + 3, y + 3,
+                              r - segment + (index + 1) * segment / 2 - 3, y + 25};
+        };
+        const int selected_view = grid_view ? 1 : 0;
         if (adaptive_glass_active && !ui::IsHighContrast()) {
+            view_motion.Hide();
             const auto ss = adaptive_ink.ResolveSurface(seg_rect, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
             FillC(seg_rect, ss.veil_color, 7);
             StrokeC(seg_rect, ss.stroke_color, 7, 0.75f);
             const D2D1_COLOR_F active_fill = WithAlpha(ss.veil_color, std::min(0.68f, ss.veil_color.a + 0.14f));
             for (int i = 0; i != 2; ++i) {
-                D2D1_RECT_F rect{r - segment + i * segment / 2 + 3, y + 3, r - segment + (i + 1) * segment / 2 - 3, y + 25};
+                const auto rect = view_rect(i);
                 AddHot(rect, HotView, i);
-                const bool active_seg = (grid_view ? 1 : 0) == i;
+                const bool active_seg = selected_view == i;
                 if (active_seg) FillC(rect, active_fill, 5);
                 ScopedAdaptiveSurface seg_guard(*this, true, active_seg ? active_fill : ss.veil_color);
                 LabelC(Text(i ? StringId::GlobalSearchThumbnails : StringId::ViewList), rect, 12,
                        active_seg ? p.text : p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
             }
         } else {
-            if (!GlassControl(ui::GlassWidget::Track, seg_rect)) FillC(seg_rect, p.chip, 7);
+            const bool glass = GlassControl(ui::GlassWidget::Track, seg_rect);
+            if (glass) {
+                // Only the lens travels; hit targets, text and the size slider stay put.
+                view_motion.SetAnimationsEnabled(animations);
+                const auto lens = view_motion.Update(1, selected_view, view_rect(selected_view),
+                                                     frame, last_tick, ui::motion::spring::Plate);
+                const int other = 1 - selected_view;
+                if (Hovered(HotView, other)) GlassControl(ui::GlassWidget::Segment, view_rect(other), {.hovered = true});
+                GlassControl(ui::GlassWidget::Segment, lens, {.hovered = Hovered(HotView, selected_view), .selected = true});
+            } else {
+                view_motion.Hide();
+                FillC(seg_rect, p.chip, 7);
+            }
             for (int i = 0; i != 2; ++i) {
-                D2D1_RECT_F rect{r - segment + i * segment / 2 + 3, y + 3, r - segment + (i + 1) * segment / 2 - 3, y + 25};
+                const auto rect = view_rect(i);
                 AddHot(rect, HotView, i);
-                const bool current = (grid_view ? 1 : 0) == i;
-                const bool glass = GlassControl(ui::GlassWidget::Segment, rect,
-                                                 {.hovered = Hovered(HotView, i), .selected = current});
+                const bool current = selected_view == i;
                 if (!glass && current) FillC(rect, p.key, 5);
                 LabelC(Text(i ? StringId::GlobalSearchThumbnails : StringId::ViewList), rect, 12,
                        current && glass ? p.text : p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -3290,14 +3311,20 @@ struct GlobalSearchWindow::Impl {
         for (size_t i = 0; i < visible; ++i) {
             const size_t index = tray_offset + i;
             const float y = top + 38 + static_cast<float>(i) * 32;
-            AddHot({left + 8, y, right - 38, y + 30}, HotTrayItem, static_cast<int>(index));
-            AddHot({right - 34, y, right - 8, y + 30}, HotTrayRemove, static_cast<int>(index));
+            const D2D1_RECT_F item{left + 8, y, right - 38, y + 30};
+            const D2D1_RECT_F remove{right - 34, y, right - 8, y + 30};
+            AddHot(item, HotTrayItem, static_cast<int>(index));
+            AddHot(remove, HotTrayRemove, static_cast<int>(index));
+            if (Hovered(HotTrayItem, static_cast<int>(index))) RowSurface(item, p, false, 7);
+            GlassControl(ui::GlassWidget::Quiet, remove, {.hovered = Hovered(HotTrayRemove, static_cast<int>(index))});
             LabelC(LeafName(paths[index]), {left + 12, y, right - 38, y + 30}, 12, p.text);
             LabelC(L"\x00d7", {right - 30, y, right - 8, y + 30}, 14, p.muted);
         }
         if (paths.empty()) LabelC(Text(StringId::StagingTrayEmpty), {left + 12, top + 34, right - 12, bottom - 10}, 12, p.faint);
         else {
-            AddHot({left + 10, bottom - 34, right - 10, bottom - 6}, HotTrayClear);
+            const D2D1_RECT_F clear{left + 10, bottom - 34, right - 10, bottom - 6};
+            AddHot(clear, HotTrayClear);
+            if (Hovered(HotTrayClear)) RowSurface(clear, p, false, 7);
             LabelC(Text(StringId::TrayMenuClear), {left + 12, bottom - 34, right - 12, bottom - 6}, 12, p.muted);
         }
     }
@@ -3341,8 +3368,11 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             sampled_ink = optical ? (light ? 1 : 0) : -1;
             const auto theme = Theme();
             auto p = MakePalette(theme);
-            auto& scene = painter.Glass();
-            scene.BeginControls(live ? compositor.Dc() : nullptr, dark, 1.0f, ui::IsHighContrast());
+            // Header and tooltip BeginFrame calls must not reset the host that
+            // painted the background. Live optical windows supply their own field.
+            auto& scene = search_glass;
+            painter.BindGlass(&scene);
+            scene.BeginControls(live && !optical ? compositor.Dc() : nullptr, dark, 1.0f, ui::IsHighContrast());
             const bool workspace = !optical && scene.Active() && background_image.empty() &&
                 (effect == ui::WindowEffect::None || effect == ui::WindowEffect::MicaAlt);
             if (workspace) {
@@ -3400,18 +3430,16 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                 FillC({0, ListBottom(), width, height}, footer_scrim_fill);
             }
             glass_edit = live && liquid && !ui::IsHighContrast() && policy == ui::dialog_glass::Policy::Optical;
-            if (edit && !ui::SetChildEditParentPainted(edit, glass_edit)) glass_edit = false;
             DrawHeader(p);
-            if (glass_edit && edit && IsWindowVisible(edit)) {
-                RECT r{}; GetClientRect(edit,&r); MapWindowPoints(edit,hwnd,reinterpret_cast<POINT*>(&r),2);
-                if (r.right>r.left && r.bottom>r.top) {
-                    float dx{},dy{}; target->GetDpi(&dx,&dy); target->SetDpi(96,96);
-                    const bool painted=ui::DrawPulsePaintedChildEdit(compositor,edit_format.Get(),glass_edit_ink,
-                        D2D1::ColorF(0,0,0,0),edit,D2D1::RectF(static_cast<float>(r.left),static_cast<float>(r.top),
-                        static_cast<float>(r.right),static_cast<float>(r.bottom)));
-                    target->SetDpi(dx,dy);
-                    if (!painted) { ui::SetChildEditParentPainted(edit,false); glass_edit=false; }
-                }
+            if (edit) {
+                // The native EDIT owns input, not an opaque rectangle. Compose the
+                // text in pixel coordinates, including before the first ShowWindow.
+                const bool parent_paint = glass_edit || workspace;
+                float dx{}, dy{};
+                if (parent_paint) { target->GetDpi(&dx, &dy); target->SetDpi(96, 96); }
+                ui::dialog_field::DrawIfOptical(compositor, edit, edit_format.Get(), glass_edit_ink,
+                                                parent_paint, !IsWindowVisible(hwnd));
+                if (parent_paint) target->SetDpi(dx, dy);
             }
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("header-done");
@@ -3446,8 +3474,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("enddraw-done");
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
 #endif
-            const bool moving = plate_motion.Active(now) || scope_motion.Active(now) ||
-                std::fabs(scroll_target - scroll) >= 0.5f || busy || (!toast.empty() && now < toast_until + 20);
+            const bool moving = plate_motion.Active(now) || scope_motion.Active(now) || view_motion.Active(now) ||
+                std::fabs(scroll_target - scroll) >= 0.5f || (busy && animations) || (!toast.empty() && now < toast_until + 20);
             if (moving && IsWindowVisible(hwnd) && !IsIconic(hwnd)) SetTimer(hwnd, kAnimationTimer, 10, nullptr);
             else KillTimer(hwnd, kAnimationTimer);
         }
@@ -3695,11 +3723,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         case WM_COMMAND: if (reinterpret_cast<HWND>(lp) == edit && HIWORD(wp) == EN_CHANGE) Changed(); return 0;
         case WM_CTLCOLOREDIT: {
             const auto dc = reinterpret_cast<HDC>(wp);
-            if (glass_edit && reinterpret_cast<HWND>(lp) == edit) {
-                const auto ink = adaptive_glass_active ? glass_edit_ink : Theme().text;
-                if (ui::SetEditRasterMatte(edit, dc, RGB(std::lround(ink.r*255),std::lround(ink.g*255),std::lround(ink.b*255))))
-                    return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
-            }
+            if (reinterpret_cast<HWND>(lp) == edit)
+                if (auto matte = ui::dialog_field::Matte(edit, dc)) return reinterpret_cast<LRESULT>(matte);
             SetBkColor(dc, Background());
             SetTextColor(dc, ui::HcEditText(dark ? RGB(245, 245, 247) : RGB(32, 33, 36)));
             return reinterpret_cast<LRESULT>(ui::EditBackBrush(background));

@@ -2,6 +2,8 @@
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "ui_settings_store_status.h"
+#include "settings_glass_controls.h"
+#include <functional>
 #include "../common/localization.h"
 #include "store_icons.h"
 #include <algorithm>
@@ -15,12 +17,14 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
     auto* dc = compositor_->Dc();
     const auto lay = MakeSettingsLayout(vm, rect, scale_, title_bar_height_, status_height_, &painter_);
     const float s = scale_;
+    const SettingsGlassControls controls{painter_, vm, settings_segment_motion_, motion_frame_, motion_now_, motion_frame_wanted_};
     auto text = [&](std::wstring_view value, D2D1_RECT_F r, bool is_small = false) {
         painter_.DrawText(value, r, is_small ? compositor_->SmallFormat() : compositor_->TextFormat(),
                           is_small ? theme.text_secondary : theme.text);
     };
     auto card = [&](D2D1_RECT_F r) {
-        if (r.bottom <= r.top) return;
+        if (r.bottom <= r.top || !VisibleInContent(r, lay.content, 8*s)) return;
+        if (glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
         MakeBrush(dc, WithAlpha(theme.surface_card, card_alpha_), brFillInput_);
         MakeBrush(dc, theme.stroke_card, brStrokeCard_);
         dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8*s, 8*s), brFillInput_.get());
@@ -36,6 +40,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
     };
     auto hover_row = [&](D2D1_RECT_F r, PackAction action) {
         if (r.bottom <= r.top || !hovered(action)) return;
+        if (glass_style_.Widget(GlassWidget::MenuItem, r, {.hovered = true, .pressed = vm.button_pressed})) return;
         MakeBrush(dc, theme.fill_hover, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), r.left + 4*s, r.top + 2*s,
                         r.right - r.left - 8*s, r.bottom - r.top - 4*s, 4*s);
@@ -46,12 +51,14 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         fluent::ControlState state{};
         state.enabled = enabled;
         state.hovered = enabled && hovered(action);
+        state.pressed = state.hovered && vm.button_pressed;
         painter_.DrawButton({r, label, {}, kind, state});
     };
     auto toggle = [&](D2D1_RECT_F bounds, bool on, PackAction action) {
         fluent::ControlState state{};
         state.checked = on;
         state.hovered = hovered(action);
+        controls.Switch(state, SettingsGlassControls::Group::Pack, static_cast<int>(action));
         painter_.DrawSwitch(bounds, L"", state);
     };
     auto row_switch = [&](D2D1_RECT_F row) {
@@ -125,6 +132,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             item.state.checked = i == checked;
             item.suppress_plate = item.state.checked;
             item.state.hovered = hovered(static_cast<PackAction>(static_cast<int>(first) + i));
+            item.state.pressed = item.state.hovered && vm.button_pressed;
             item.shared_track = true;
             item.position = i == 0 ? fluent::SegmentPosition::First
                 : i == count - 1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
@@ -141,20 +149,23 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         // Pivot: labels on a hairline, the current one in full text with an accent bar under it.
         {
             const int selected=vm.settings_store_browse ? 0 : vm.settings_store_installed ? 1 : 2;
+            const bool glass_tabs = controls.Tabs(SettingsGlassControls::Rail::Store, lay.store_tabs, 3, selected);
             const float line_left=lay.store_tabs[0].left;
             MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
-            for (int i=0;i<3;++i) if (i==0 || lay.store_tabs[i].top>lay.store_tabs[i-1].top)
+            for (int i=0;!glass_tabs && i<3;++i) if (i==0 || lay.store_tabs[i].top>lay.store_tabs[i-1].top)
                 FillRect(dc, brStrokeDivider_.get(), line_left, lay.store_tabs[i].bottom-1, lay.content.right-20*s-line_left, 1);
             for (int i=0;i<3;++i) {
                 const auto r=lay.store_tabs[i];
                 const bool on=selected==i;
                 const bool hot=hovered(i==0 ? PackAction::StoreBrowse : i==1 ? PackAction::StoreInstalled : PackAction::StoreManage);
-                if (hot && !on) {
+                if (hot && !on && glass_tabs) {
+                    controls.HoverTab(r);
+                } else if (hot && !on) {
                     MakeBrush(dc, theme.fill_hover, brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), r.left, r.top+2*s, r.right-r.left, r.bottom-r.top-8*s, 6*s);
                 }
                 const bool installed_tab = i == 1;
-                const auto label_rect = D2D1::RectF(r.left, r.top, r.right - (installed_tab ? 32*s : 0), r.bottom-4*s);
+                const auto label_rect = D2D1::RectF(r.left, r.top, r.right - (installed_tab ? 32*s : 0), glass_tabs ? r.bottom : r.bottom-4*s);
                 painter_.DrawText(store_view::Tab(i), label_rect,
                     on ? compositor_->HeaderFormat() : compositor_->TextFormat(),
                     on || hot ? theme.text : theme.text_secondary, fluent::HorizontalAlignment::Center);
@@ -167,7 +178,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                     painter_.DrawText(std::to_wstring(vm.settings_store_view.installed.size()), badge_rect,
                         compositor_->SmallFormat(), count_color, fluent::HorizontalAlignment::Center);
                 }
-                if (on) {
+                if (on && !glass_tabs) {
                     MakeBrush(dc, vm.dark ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent, brAccent_);
                     FillRoundedRect(dc, brAccent_.get(), r.left+12*s, r.bottom-3*s, r.right-r.left-24*s, 3*s, 1.5f*s);
                 }
@@ -240,6 +251,11 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                     state.checked = item.enabled;
                     state.enabled = (item.enabled ? item.can_disable : item.can_enable) && !view.installed_busy && i < 10000;
                     state.hovered = state.enabled && hovered(action(item.enabled ? PackAction::InstalledDisableBase : PackAction::InstalledEnableBase));
+                    // Installation and filtering can replace a slot. Never
+                    // animate it from the previous package's state.
+                    if (i < 10000 && VisibleInContent(switch_bounds, lay.content))
+                        controls.Switch(state, SettingsGlassControls::Group::Installed, static_cast<int>(i),
+                                        std::hash<std::wstring>{}(item.id));
                     painter_.DrawSwitch(switch_bounds, L"", state);
                 }
                 if (catalog != view.items.end()) {

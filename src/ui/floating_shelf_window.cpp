@@ -1,6 +1,7 @@
 #include "floating_shelf_window.h"
 #include "layer_alphas.h"
 #include "dialog_edit_surface.h"
+#include "fluent_components.h"
 #include "window_glass_pointer.h"
 #include "typography.h"
 #include "ui_motion.h"
@@ -219,6 +220,7 @@ struct FloatingShelfWindow::Impl {
     bool ole_initialized = false;
 
     Compositor compositor;
+    PulseGlassStyle glass;
     WindowGlassSettings glass_settings;
     HWND glass_owner = nullptr;
     bool liquid = false;
@@ -359,6 +361,7 @@ struct FloatingShelfWindow::Impl {
     bool EnsureGraphics(int w_px, int h_px) {
         if (!hwnd) return false;
         if (compositor.NeedsRecovery()) {
+            glass.Reset();
             dialog_glass::Reset(hwnd);
             brush.Reset();
             icons.Reset();
@@ -515,7 +518,10 @@ struct FloatingShelfWindow::Impl {
         const bool owner_material = sampled && dialog_glass::HasCompleteFrame(hwnd);
         const bool native_material = sampled && !owner_material;
         if (owner_material) p = MakeShelfColors(light_ink, false, th);
-        edit_optical = owner_material || native_material;
+        // The sampled shelf keeps its own contrast/veil, including while the
+        // owner frame is incomplete. The default shelf uses the kit for controls.
+        glass.BeginControls(dc, dark, s, liquid || IsHighContrast());
+        edit_optical = owner_material || native_material || glass.Active();
         edit_ink = p.strong;
 
         // Preserve the normal theme's surface; the owned optical pass already
@@ -552,14 +558,18 @@ struct FloatingShelfWindow::Impl {
         const D2D1_RECT_F btn_more = D2D1::RectF(btn_dock.left - 2.0f * s - ib, btn_dock.top, btn_dock.left - 2.0f * s, btn_dock.bottom);
         const D2D1_RECT_F btn_pin  = D2D1::RectF(btn_more.left - 2.0f * s - ib, btn_more.top, btn_more.left - 2.0f * s, btn_more.bottom);
 
-        auto draw_ib = [&](const D2D1_RECT_F& r, ShelfGlyph g, bool hot, bool active_on) {
-            if (active_on) dc->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f * s, 6.0f * s), B(p.sel));
-            else if (hot) dc->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f * s, 6.0f * s), B(p.ib_hot));
+        auto draw_ib = [&](const D2D1_RECT_F& r, ShelfGlyph g, HitKind kind, bool active_on) {
+            const bool hot = is_hot(kind);
+            if (!glass.Widget(active_on ? GlassWidget::MenuItem : GlassWidget::Button, r,
+                    {.hovered = hot, .pressed = pressed.kind == kind, .selected = active_on}, p.acc2)) {
+                if (active_on) dc->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f * s, 6.0f * s), B(p.sel));
+                else if (hot) dc->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f * s, 6.0f * s), B(p.ib_hot));
+            }
             DrawShelfGlyph(dc, B(active_on ? p.acc2 : (hot ? p.strong : p.sub)), g, r, 14.5f * s);
         };
-        draw_ib(btn_pin, ShelfGlyph::Pin, is_hot(HitKind::Pin), d.pinned);
-        draw_ib(btn_more, ShelfGlyph::More, is_hot(HitKind::More), false);
-        draw_ib(btn_dock, ShelfGlyph::Dock, is_hot(HitKind::Dock), false);
+        draw_ib(btn_pin, ShelfGlyph::Pin, HitKind::Pin, d.pinned);
+        draw_ib(btn_more, ShelfGlyph::More, HitKind::More, false);
+        draw_ib(btn_dock, ShelfGlyph::Dock, HitKind::Dock, false);
         add_hit(btn_pin, HitKind::Pin);
         add_hit(btn_more, HitKind::More);
         add_hit(btn_dock, HitKind::Dock);
@@ -582,8 +592,10 @@ struct FloatingShelfWindow::Impl {
                 MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&r), 2);
                 auto plate = D2D1::RoundedRect(D2D1::RectF(static_cast<float>(r.left) - 1, static_cast<float>(r.top) - 1,
                     static_cast<float>(r.right) + 1, static_cast<float>(r.bottom) + 1), 4 * s, 4 * s);
-                dc->FillRoundedRectangle(plate, B(p.chip));
-                dc->DrawRoundedRectangle(plate, B(p.acc2), s);
+                if (!glass.Widget(GlassWidget::Field, plate.rect, {.focused = GetFocus() == edit}, p.acc2)) {
+                    dc->FillRoundedRectangle(plate, B(p.chip));
+                    dc->DrawRoundedRectangle(plate, B(p.acc2), s);
+                }
             }
             dialog_field::DrawIfOptical(compositor, edit, fmt_title.Get(), edit_ink, edit_optical);
         }
@@ -675,7 +687,9 @@ struct FloatingShelfWindow::Impl {
                 if (cw < 45.0f * s) break;
                 const D2D1_RECT_F c = D2D1::RectF(cx, sy, cx + cw, sy + 24.0f * s);
                 const bool chot = is_hot(HitKind::SendChip, di);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(c, 12.0f * s, 12.0f * s), B(chot ? p.chip_hot : p.chip));
+                if (!glass.Widget(GlassWidget::Button, c,
+                        {.hovered = chot, .pressed = pressed.kind == HitKind::SendChip && pressed.sub == di}))
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(c, 12.0f * s, 12.0f * s), B(chot ? p.chip_hot : p.chip));
                 const float fx = c.left + 7.0f * s, fy = sy + 8.0f * s;
                 dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(fx, fy - 1.8f * s, fx + 6.0f * s, fy + 2.0f * s),
                                                            1.2f * s, 1.2f * s), B(p.folder));
@@ -688,8 +702,10 @@ struct FloatingShelfWindow::Impl {
                 ++shown;
             }
             const D2D1_RECT_F pick_rc = D2D1::RectF(cx, sy, cx + pick_w, sy + 24.0f * s);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(pick_rc, 12.0f * s, 12.0f * s),
-                                     B(is_hot(HitKind::SendPick) ? p.chip_hot : p.chip));
+            if (!glass.Widget(GlassWidget::Button, pick_rc,
+                    {.hovered = is_hot(HitKind::SendPick), .pressed = pressed.kind == HitKind::SendPick}))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(pick_rc, 12.0f * s, 12.0f * s),
+                                         B(is_hot(HitKind::SendPick) ? p.chip_hot : p.chip));
             DrawShelfGlyph(dc, B(is_hot(HitKind::SendPick) ? p.strong : p.sub), ShelfGlyph::Plus, pick_rc, 13.0f * s);
             add_hit(pick_rc, HitKind::SendPick);
         } else {
@@ -739,13 +755,15 @@ struct FloatingShelfWindow::Impl {
         const D2D1_RECT_F btn_col  = D2D1::RectF(W - 6.0f * s - ib, bar_cy - ib * 0.5f, W - 6.0f * s, bar_cy + ib * 0.5f);
         const D2D1_RECT_F btn_view = D2D1::RectF(btn_col.left - 2.0f * s - ib, btn_col.top, btn_col.left - 2.0f * s, btn_col.bottom);
 
-        if (is_hot(HitKind::ViewToggle))
+        if (!glass.Widget(GlassWidget::Button, btn_view, {.hovered = is_hot(HitKind::ViewToggle),
+                .pressed = pressed.kind == HitKind::ViewToggle}) && is_hot(HitKind::ViewToggle))
             dc->FillRoundedRectangle(D2D1::RoundedRect(btn_view, 6.0f * s, 6.0f * s), B(p.ib_hot));
         DrawShelfGlyph(dc, B(is_hot(HitKind::ViewToggle) ? p.strong : p.sub),
                        view_grid ? ShelfGlyph::List : ShelfGlyph::Grid, btn_view, 13.0f * s);
         add_hit(btn_view, HitKind::ViewToggle);
 
-        if (is_hot(HitKind::Collapse))
+        if (!glass.Widget(GlassWidget::Button, btn_col, {.hovered = is_hot(HitKind::Collapse),
+                .pressed = pressed.kind == HitKind::Collapse}) && is_hot(HitKind::Collapse))
             dc->FillRoundedRectangle(D2D1::RoundedRect(btn_col, 6.0f * s, 6.0f * s), B(p.ib_hot));
         DrawShelfGlyph(dc, B(is_hot(HitKind::Collapse) ? p.strong : p.sub), ShelfGlyph::Down, btn_col, 13.5f * s);
         add_hit(btn_col, HitKind::Collapse);
@@ -780,14 +798,29 @@ struct FloatingShelfWindow::Impl {
             const D2D1_RECT_F c = D2D1::RectF(fx, filter_cy - 11.0f * s, fx + cw, filter_cy + 11.0f * s);
             const bool on = d.filter == f;
             const bool fhot = is_hot(HitKind::FilterChip, f);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(c, 11.0f * s, 11.0f * s),
-                                     B(on ? p.sel_strong : (fhot ? p.ib_hot : p.chip)));
+            if (!glass.Widget(on ? GlassWidget::MenuItem : GlassWidget::Button, c,
+                    {.hovered = fhot, .pressed = pressed.kind == HitKind::FilterChip && pressed.sub == f,
+                     .selected = on}, p.acc2))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(c, 11.0f * s, 11.0f * s),
+                                         B(on ? p.sel_strong : (fhot ? p.ib_hot : p.chip)));
             DrawTextBox(&compositor, on ? fmt_badge.Get() : fmt_tag.Get(),
                         B(on ? p.acc2 : p.sub), filter_labels[f], c, DWRITE_TEXT_ALIGNMENT_CENTER);
             add_hit(c, HitKind::FilterChip, f);
             fx += cw + filter_gap;
         }
 
+        // Both views use the same checkbox state and retain their exact 16-DIP hit cells.
+        const auto draw_check = [&](D2D1_RECT_F ck, bool checked, bool hot, uint64_t id) {
+            if (glass.Widget(GlassWidget::Check, ck, {.hovered = hot,
+                    .pressed = pressed.kind == HitKind::ItemCard && pressed.id == id, .checked = checked}, p.acc2))
+                return;
+            if (checked) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(ck, 5.0f * s, 5.0f * s), B(p.acc2));
+                DrawShelfGlyph(dc, B(p.on_acc), ShelfGlyph::Check, ck, 10.0f * s);
+            } else {
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(ck, 5.0f * s, 5.0f * s), B(p.ck_edge), 1.5f * s);
+            }
+        };
         // 2. Footer positions from bottom up
         const float note_h = d.snippet_note.empty() ? 0.0f : 18.0f * s;
         const float sp_bot = H - 10.0f * s - note_h;
@@ -852,12 +885,7 @@ struct FloatingShelfWindow::Impl {
                 if (row.checked || card_hot) {
                     const D2D1_RECT_F ck = D2D1::RectF(cell.left + 5.0f * s, cell.top + 5.0f * s,
                                                         cell.left + 21.0f * s, cell.top + 21.0f * s);
-                    if (row.checked) {
-                        dc->FillRoundedRectangle(D2D1::RoundedRect(ck, 5.0f * s, 5.0f * s), B(p.acc2));
-                        DrawShelfGlyph(dc, B(p.on_acc), ShelfGlyph::Check, ck, 10.0f * s);
-                    } else {
-                        dc->DrawRoundedRectangle(D2D1::RoundedRect(ck, 5.0f * s, 5.0f * s), B(p.ck_edge), 1.5f * s);
-                    }
+                    draw_check(ck, row.checked, card_hot, row.id);
                 }
 
                 // Move badge (top-right when not hovered) or Remove button (top-right on hover)
@@ -921,12 +949,7 @@ struct FloatingShelfWindow::Impl {
 
                 const float cy = (rr.top + rr.bottom) * 0.5f;
                 const D2D1_RECT_F ck = D2D1::RectF(rr.left + 6.0f * s, cy - 8.0f * s, rr.left + 22.0f * s, cy + 8.0f * s);
-                if (row.checked) {
-                    dc->FillRoundedRectangle(D2D1::RoundedRect(ck, 5.0f * s, 5.0f * s), B(p.acc2));
-                    DrawShelfGlyph(dc, B(p.on_acc), ShelfGlyph::Check, ck, 10.0f * s);
-                } else {
-                    dc->DrawRoundedRectangle(D2D1::RoundedRect(ck, 5.0f * s, 5.0f * s), B(p.ck_edge), 1.5f * s);
-                }
+                draw_check(ck, row.checked, rhot, row.id);
 
                 const D2D1_RECT_F th_rc = D2D1::RectF(ck.right + 7.0f * s, cy - 9.0f * s, ck.right + 25.0f * s, cy + 9.0f * s);
                 DrawShelfItemThumb(dc, &compositor, fmt_badge.Get(), &thumbs, &icons,
@@ -1167,6 +1190,7 @@ struct FloatingShelfWindow::Impl {
             }
         }
         if (!edit) { renaming = false; return; }
+        SetChildEditParentPainted(edit, edit_optical);
         if (edit_font) { DeleteObject(edit_font); edit_font = nullptr; }
         edit_font = CreateFontW(-static_cast<int>(std::lround(12.5f * s)), 0, 0, 0, FW_SEMIBOLD,
                                 FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
@@ -1316,6 +1340,7 @@ struct FloatingShelfWindow::Impl {
                         std::abs(cur.y - press_screen.y) > std::max(1, GetSystemMetrics(SM_CYDRAG) / 2)) {
                         const HitZone hit = std::move(pressed);
                         pressed = {};
+                        if (glass.Active()) InvalidateRect(h, nullptr, FALSE);
                         if (hit.kind == HitKind::HeadDrag) {
                             RECT wr{};
                             GetWindowRect(h, &wr);
@@ -1390,6 +1415,7 @@ struct FloatingShelfWindow::Impl {
             pressed = *z;
             press_screen = sp;
             SetCapture(h);
+            if (glass.Active()) InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
         case WM_LBUTTONUP:
@@ -1409,6 +1435,7 @@ struct FloatingShelfWindow::Impl {
             return 0;
         case WM_CAPTURECHANGED:
             if (reinterpret_cast<HWND>(lp) != h) {
+                if (glass.Active() && pressed.kind != HitKind::None) InvalidateRect(h, nullptr, FALSE);
                 pressed = {};
                 if (moving_window) EndWindowMove();
             }
@@ -1553,6 +1580,7 @@ struct FloatingShelfWindow::Impl {
     }
 
     void CancelPress() {
+        if (visible && glass.Active() && pressed.kind != HitKind::None) InvalidateRect(hwnd, nullptr, FALSE);
         pressed = {};
         if (!moving_window && GetCapture() == hwnd) ReleaseCapture();
     }
@@ -1595,6 +1623,7 @@ struct FloatingShelfWindow::Impl {
         fan_spread = 0.0f;
         ShowWindow(hwnd, SW_HIDE);
         dialog_glass::Reset(hwnd);
+        glass.Reset();
         compositor.HibernateHiddenSurface();
     }
 
@@ -1687,9 +1716,10 @@ bool FloatingShelfWindow::ShowAt(int screen_x, int screen_y, bool expanded, bool
         impl_->pop_start_ms = 0;
     }
 
-    SetWindowPos(impl_->hwnd, HWND_TOPMOST, x, y, w_px, h_px,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // Publish the composition surface before revealing the topmost window.
+    SetWindowPos(impl_->hwnd, HWND_TOPMOST, x, y, w_px, h_px, SWP_NOACTIVATE);
     impl_->RenderFrame();
+    if (!was_visible) ShowWindow(impl_->hwnd, SW_SHOWNOACTIVATE);
     if (!enter_drop_ready && !impl_->ole_dropping && !Impl::DragButtonDown()) SetForegroundWindow(impl_->hwnd);
     return true;
 }

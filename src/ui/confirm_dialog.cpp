@@ -252,7 +252,7 @@ private:
                      scale_, DialogOpticalPlate::Stable);
         const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         DrawConfirmDialog(compositor_, painter_, theme, spec_, layout_, formats_, visual_,
-                          eff_dark, high_contrast);
+                          eff_dark, high_contrast, true);
         EndSurface(compositor_);
         if (moving) SetTimer(hwnd_, kConfirmFrameTimer, 15, nullptr);
     }

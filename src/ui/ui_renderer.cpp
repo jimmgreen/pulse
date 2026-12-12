@@ -3443,7 +3443,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         // Member brushes and the shared dash stroke: nothing is created per frame.
         const auto& c=vm.layout_controls;
         IDWriteTextFormat* const small_fmt=compositor_->SmallFormat();
-        const auto strip=PaneLayoutStripBounds(vm,rect,scale_,compositor_->DwriteFactory(),small_fmt);
+        const auto strip=PaneLayoutStripBounds(vm,rect,scale_,compositor_->DwriteFactory(),small_fmt,status_height_);
         Theme plc_theme = theme;
         const bool plc_glass = glass_backdrop_active_ && !IsHighContrast();
         if (plc_glass) {
@@ -3509,6 +3509,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         };
         // .sbtn.on: accent-soft, accent ink, and the 2 DIP bar 9 DIP in from each side.
         const auto on_button=[&](D2D1_RECT_F button, const MockupInk& ink) {
+            if (glass_style_.Widget(GlassWidget::Segment, button, {.selected = true}, plc_theme.accent)) return;
             painter_.FillRoundedRect(button,5*scale_,ink.accent_soft);
             painter_.FillRoundedRect({button.left+9*scale_,button.bottom-3*scale_,button.right-9*scale_,button.bottom-scale_},scale_,ink.accent_fg);
         };
@@ -3532,7 +3533,8 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                 const bool enabled=i<5||(i==5?c.pane_names.size()==2:c.pane_names.size()>1);
                 const bool on=i<5?i==c.preset:(i==5&&c.compare&&enabled);
                 if(on)on_button(button, ink_set);
-                else if(hot&&enabled)painter_.FillRoundedRect(button,5*scale_,surface.fill_hover);
+                else if(hot && enabled && !glass_style_.Draw(GlassPart::Hover, button, true))
+                    painter_.FillRoundedRect(button,5*scale_,surface.fill_hover);
                 const D2D1_COLOR_F ink=!enabled?WithAlpha(surface.text_secondary,surface.text_secondary.a*.35f):
                     on?ink_set.accent_fg:hot?surface.text:surface.text_secondary;
                 if(i<5)pictogram(i,button,ink);
@@ -3545,7 +3547,8 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             const float cy=(strip.top+strip.bottom)*.5f;
             const auto badge=D2D1::RectF(strip.left,cy-11*scale_,map.left-6*scale_,cy+11*scale_);
             const bool words=badge.right-badge.left>=PaneZoomLabelWidth(scale_,compositor_->DwriteFactory(),small_fmt,true)-.5f;
-            painter_.FillRoundedRect(badge,11*scale_,mk.accent_soft);
+            if (!glass_style_.Draw(GlassPart::Command, badge))
+                painter_.FillRoundedRect(badge,11*scale_,mk.accent_soft);
             const float icon_left=words?badge.left+8*scale_:(badge.left+badge.right)*.5f-5*scale_;
             glyph(command_icons::Icon::PaneExpand,{icon_left,badge.top,icon_left+10*scale_,badge.bottom},mk.accent_fg,11.0f);
             if(words)text(l10n::Get(l10n::StringId::PaneZoomBadge),{badge.left+23*scale_,badge.top,badge.right-6*scale_,badge.bottom},mk.accent_fg);
@@ -3566,11 +3569,14 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             }
             const auto restore=D2D1::RectF(strip.right-26*scale_,cy-11*scale_,strip.right,cy+11*scale_);
             const bool restore_hot=vm.hover_region==HitTestResult::PaneLayoutRestore;
-            if(restore_hot)painter_.FillRoundedRect(restore,5*scale_,plc_theme.fill_hover);
+            if(restore_hot && !glass_style_.Draw(GlassPart::Hover, restore, true))
+                painter_.FillRoundedRect(restore,5*scale_,plc_theme.fill_hover);
             glyph(command_icons::Icon::PaneRestore,restore,restore_hot?plc_theme.text:plc_theme.text_secondary);
         } else if(c.compact) {
             // Two bands (v7): the current layout's icon and name; hovering opens the row as a tray.
-            if(vm.hover_region==HitTestResult::PaneLayoutTray&&!c.tray_open)painter_.FillRoundedRect(strip,6*scale_,plc_theme.fill_hover);
+            if(vm.hover_region==HitTestResult::PaneLayoutTray && !c.tray_open &&
+               !glass_style_.Draw(GlassPart::Hover, strip, true))
+                painter_.FillRoundedRect(strip,6*scale_,plc_theme.fill_hover);
             const auto icon=D2D1::RectF(strip.left+6*scale_,strip.top,strip.left+26*scale_,strip.bottom);
             pictogram(c.preset,icon,plc_theme.text_secondary);
             text(PaneLayoutName(c.preset),{icon.right+4*scale_,strip.top,strip.right-4*scale_,strip.bottom},plc_theme.text_secondary);
@@ -3580,7 +3586,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             const float cy=(strip.top+strip.bottom)*.5f;
             const auto caret=D2D1::RectF(strip.left+scale_,strip.top,strip.left+13*scale_,strip.bottom);
             const auto button=D2D1::RectF(caret.right+scale_,cy-11*scale_,caret.right+27*scale_,cy+11*scale_);
-            if(vm.hover_region==HitTestResult::PaneLayoutTray&&!c.tray_open)painter_.FillRoundedRect(strip,7*scale_,plc_theme.fill_hover);
+            if(vm.hover_region==HitTestResult::PaneLayoutTray && !c.tray_open &&
+               !glass_style_.Draw(GlassPart::Hover, strip, true))
+                painter_.FillRoundedRect(strip,7*scale_,plc_theme.fill_hover);
             glyph(command_icons::Icon::ChevronLeft,caret,mk.text3,8.0f);
             on_button(button, mk);
             pictogram(c.preset,button,mk.accent_fg);
@@ -3591,7 +3599,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             MakeBrush(dc,plc_theme.stroke_divider,brStrokeDivider_);
             dc->DrawLine(D2D1::Point2F(x,cy-7*scale_),D2D1::Point2F(x,cy+7*scale_),brStrokeDivider_.get(),scale_);
         }
-        if(c.tray_open&&c.zoom_index<0)draw_buttons(PaneLayoutTrayBounds(vm,rect,scale_,compositor_->DwriteFactory(),small_fmt),true);
+        if(c.tray_open&&c.zoom_index<0)draw_buttons(PaneLayoutTrayBounds(strip,rect,scale_),true);
         if(c.preview_preset>=0&&c.preview_preset<5) {
             // .gslot: dashed accent outline on a faint wash, the pane name on a
             // flyout capsule; .gcap: what the switch does, at the bottom.
@@ -3633,7 +3641,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         }
         if(c.peek_index>=0&&static_cast<size_t>(c.peek_index)<c.pane_names.size()) {
             // .peek: 304 DIP flyout, radius 10, padding 10.
-            const auto pop=PaneLayoutPeekBounds(vm,rect,scale_,compositor_->DwriteFactory(),small_fmt);const size_t i=static_cast<size_t>(c.peek_index);
+            const auto pop=PaneLayoutPeekBounds(strip,rect,scale_);const size_t i=static_cast<size_t>(c.peek_index);
             const bool dragging=!vm.drag_badge.empty();
             DrawFlyoutShadow(dc,pop,10*scale_,scale_,plc_dark);
             auto surface = plc_theme;
@@ -3687,7 +3695,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     if (vm.status.history_open) {
         // drag_undo_mockup.html .hist: 440 DIP flyout, radius 10, the "现在"
         // line in accent, 28 DIP state circles, footer with the shortcuts.
-        const auto card = UndoHistoryBounds(vm, rect, scale_);
+        const auto card = UndoHistoryBounds(vm, rect, scale_, status_height_);
         auto surface = theme;
         const bool optical = DrawInFrameFlyout(card, 10 * scale_, surface);
         const bool hist_dark = ThemeIsDark(surface);
@@ -3712,8 +3720,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             DrawFlyoutShadow(dc, card, 10 * scale_, scale_, hist_dark);
             painter_.FillRoundedRect(card, 10 * scale_, history_plate);
             painter_.StrokeRoundedRect(card, 10 * scale_, surface.stroke_card);
-        } else {
-            // Keep the glass around the edge, but damp desktop contrast behind the rows.
+        } else if (!glass_style_.Workspace()) {
+            // Desktop glass needs a scrim behind rows. The native flyout
+            // already owns that tint; a second opaque fill erases its lens.
             painter_.FillRoundedRect(card, 10 * scale_, WithAlpha(history_plate, 0.93f));
         }
         const auto text = [&](const std::wstring& value, float x, float y, float width, ID2D1SolidColorBrush* brush,
@@ -3759,11 +3768,16 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             const auto row_rect = D2D1::RectF(card.left + 8 * scale_, y, card.right - 8 * scale_, y + kUndoHistoryRowHeight * scale_);
             // .hrow.inrange: what "撤销到这里" would sweep (accent-soft), or
             // "重做到这里" (hover wash) for undone rows.
-            if (hot >= 0 && static_cast<size_t>(hot) < vm.status.history.size() && row.supported && row.undone == vm.status.history[hot].undone &&
-                (row.undone ? i >= static_cast<size_t>(hot) : i <= static_cast<size_t>(hot)))
-                painter_.FillRoundedRect(row_rect, 6 * scale_, row.undone ? surface.fill_hover : mk.accent_soft);
             const bool row_hot = hot == static_cast<int>(i);
-            if (row_hot) painter_.FillRoundedRect(row_rect, 6 * scale_, surface.fill_hover);
+            const bool in_range = hot >= 0 && static_cast<size_t>(hot) < vm.status.history.size() && row.supported &&
+                row.undone == vm.status.history[hot].undone &&
+                (row.undone ? i >= static_cast<size_t>(hot) : i <= static_cast<size_t>(hot));
+            if ((row_hot || in_range) && !glass_style_.Widget(GlassWidget::MenuItem, row_rect,
+                    {.hovered = row_hot, .selected = in_range},
+                    in_range && !row.undone ? surface.accent : D2D1_COLOR_F{})) {
+                if (in_range) painter_.FillRoundedRect(row_rect, 6 * scale_, row.undone ? surface.fill_hover : mk.accent_soft);
+                if (row_hot) painter_.FillRoundedRect(row_rect, 6 * scale_, surface.fill_hover);
+            }
             const float label_left = card.left + 52 * scale_;
             // .hic: accent-soft circle; undone: hover wash, tertiary ink; locked: danger.
             const auto center = D2D1::Point2F(card.left + 28 * scale_, y + 22 * scale_);
@@ -3789,8 +3803,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             text(row.detail, label_left, y + 21 * scale_, label_width, brTextSecondary_.get());
             if (row_hot && vm.hover_sub_index >= 0 && vm.hover_sub_index <= 1) {
                 const bool locate = vm.hover_sub_index == 1;
-                painter_.FillRoundedRect(D2D1::RectF(card.right - (locate ? 160 : 105) * scale_, y + 9 * scale_,
-                    card.right - (locate ? 110 : 10) * scale_, y + 35 * scale_), 4 * scale_, surface.fill_pressed);
+                const D2D1_RECT_F action{card.right - (locate ? 160 : 105) * scale_, y + 9 * scale_,
+                                          card.right - (locate ? 110 : 10) * scale_, y + 35 * scale_};
+                if (!glass_style_.Widget(GlassWidget::Quiet, action, {.hovered = true}))
+                    painter_.FillRoundedRect(action, 4 * scale_, surface.fill_pressed);
             }
             if (row_hot) {
                 auto* action_ink = row.supported ? brAccent_.get() : brTextDisabled_.get();
@@ -3821,8 +3837,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         for (int k = 1; k >= 0; --k) {
             const float key_w = MeasureTextWidth(factory, small_fmt, keys[k]) + 10 * scale_;
             const auto key = D2D1::RectF(key_x - key_w, key_top, key_x, key_bottom);
-            painter_.FillRoundedRect(key, 4 * scale_, surface.fill_hover);
-            painter_.StrokeRoundedRect(key, 4 * scale_, surface.stroke_card);
+            if (!glass_style_.Widget(GlassWidget::Track, key, {})) {
+                painter_.FillRoundedRect(key, 4 * scale_, surface.fill_hover);
+                painter_.StrokeRoundedRect(key, 4 * scale_, surface.stroke_card);
+            }
             text(keys[k], key.left + 5 * scale_, key.top - 2 * scale_, key_w - 9 * scale_, brTextSecondary_.get());
             key_x = key.left - 4 * scale_;
         }
@@ -4076,7 +4094,16 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     const D2D1_RECT_F pill = D2D1::RectF(left + scale_, py, left + tabW - scale_, py + ph);
                     const auto rr = D2D1::RoundedRect(pill, ph * 0.5f, ph * 0.5f);
                     if (active || raised) {
-                        if (!glass_style_.Draw(GlassPart::Tab, pill, hovered)) {
+                        if (glass_style_.Draw(GlassPart::Tab, pill, hovered)) {
+                            // Keep a user-coloured tab identifiable when it becomes
+                            // active, with no extra width or change to drag targets.
+                            if (vm.tabs[i].color_rgb && pill.right - pill.left > 16.0f * scale_) {
+                                const float mid = (pill.left + pill.right) * 0.5f;
+                                const float half = std::min(16.0f * scale_, (pill.right - pill.left) * 0.22f);
+                                painter_.FillRoundedRect({mid - half, pill.bottom - 4 * scale_, mid + half,
+                                                          pill.bottom - 2 * scale_}, scale_, line_ink);
+                            }
+                        } else {
                             MakeBrush(dc, WithAlpha(HexColor(0x000000), dark_ui ? 0.22f : 0.07f), brFillPressed_);
                             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left, pill.top + scale_, pill.right, pill.bottom + scale_),
                                                                        ph * 0.5f, ph * 0.5f), brFillPressed_.get());
@@ -4088,10 +4115,13 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                                                                        ph * 0.5f, ph * 0.5f), brStrokeCard_.get(), scale_);
                         }
                     } else if (hovered || vm.tabs[i].color_rgb) {
-                        D2D1_COLOR_F tint = vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb) : theme.fill_hover;
-                        if (vm.tabs[i].color_rgb) tint.a *= hovered ? 0.16f : 0.10f;
-                        MakeBrush(dc, tint, brFillHover_);
-                        dc->FillRoundedRectangle(rr, brFillHover_.get());
+                        const bool lens = hovered && glass_style_.Draw(GlassPart::Hover, pill, true);
+                        if (!lens || vm.tabs[i].color_rgb) {
+                            D2D1_COLOR_F tint = vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb) : theme.fill_hover;
+                            if (vm.tabs[i].color_rgb) tint.a *= hovered ? 0.16f : 0.10f;
+                            MakeBrush(dc, tint, brFillHover_);
+                            dc->FillRoundedRectangle(rr, brFillHover_.get());
+                        }
                     }
                 } else {
                     const float foot = std::round(connect ? title_bar_height_ : tabY + tabH);
@@ -4327,7 +4357,8 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         if (show_close) {
             const float closeY = tabY + (tabH - closeSz) * 0.5f;
             const float closeX = left + tabW - closePad - closeSz;
-            if (IsHovered(vm, HitTestResult::TabClose, static_cast<int>(i))) {
+            if (IsHovered(vm, HitTestResult::TabClose, static_cast<int>(i)) &&
+                !glass_style_.Widget(GlassWidget::Quiet, {closeX, closeY, closeX + closeSz, closeY + closeSz}, {.hovered = true})) {
                 MakeBrush(dc, theme.fill_hover, brFillPressed_);
                 FillRoundedRect(dc, brFillPressed_.get(), closeX, closeY, closeSz, closeSz, r);
             }
@@ -5099,7 +5130,8 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
     MakeBrush(dc, theme.text, brText_);
     MakeBrush(dc, theme.text_secondary, brTextSecondary_);
     MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
-    dc->FillRoundedRectangle(D2D1::RoundedRect(sb.undo_chip, 11 * scale_, 11 * scale_), brFillHover_.get());
+    if (!glass_style_.Draw(GlassPart::Command, sb.undo_chip, history_hot || vm.status.history_open))
+        dc->FillRoundedRectangle(D2D1::RoundedRect(sb.undo_chip, 11 * scale_, 11 * scale_), brFillHover_.get());
     if (vm.status.history_open) {
         MakeBrush(dc, chip_ink.accent_fg, brAccent_);
         auto outline = sb.undo_chip; outline.left += 0.5f * scale_; outline.top += 0.5f * scale_;
@@ -5185,7 +5217,7 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
         sb.status_label.left, y, sb.status_label.right - sb.status_label.left, status_height_);
     if (sb.git_chip.right > sb.git_chip.left) {
         const auto& g = sb.git_chip;
-        if (IsHovered(vm, HitTestResult::StatusBarGit)) {
+        if (IsHovered(vm, HitTestResult::StatusBarGit) && !glass_style_.Draw(GlassPart::Hover, g, true)) {
             MakeBrush(dc, theme.fill_hover, brFillHover_);
             FillRoundedRect(dc, brFillHover_.get(), g.left, g.top, g.right - g.left, g.bottom - g.top, 5.0f * scale_);
         }
@@ -5199,7 +5231,8 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
         const auto& chip = sb.extension_chips[i];
         if (chip.right <= chip.left) continue;
         const auto& item = vm.status.extension_items[i];
-        if (item.clickable && IsHovered(vm, HitTestResult::StatusBarExtension, static_cast<int>(i))) {
+        if (item.clickable && IsHovered(vm, HitTestResult::StatusBarExtension, static_cast<int>(i)) &&
+            !glass_style_.Draw(GlassPart::Hover, chip, true)) {
             MakeBrush(dc, theme.fill_hover, brFillHover_);
             FillRoundedRect(dc, brFillHover_.get(), chip.left, chip.top, chip.right - chip.left, chip.bottom - chip.top, 5.0f * scale_);
         }

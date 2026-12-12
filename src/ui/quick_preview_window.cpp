@@ -5,6 +5,7 @@
 #include "../common/runtime_log.h"
 #include "../common/volume_path.h"
 #include "edit_host.h"
+#include "dialog_edit_surface.h"
 #include "FluentTokens.h"
 #include "legacy_icons.h"
 #include "command_icons.h"
@@ -93,7 +94,6 @@ constexpr bool kImageExtras = true;
 constexpr UINT_PTR kTableTipTimer = 73;
 constexpr UINT_PTR kAnimationTimer = 7;
 constexpr UINT_PTR kPreviewDeadlineTimer = 31;
-constexpr UINT_PTR kFindEditCaretTimer = 71;
 constexpr UINT_PTR kZoomCloseTimer = 72;
 constexpr UINT_PTR kNavSlideTimer = 74;  // short tonal transition between items
 constexpr UINT_PTR kSizeProbeTimer = 76;
@@ -1061,12 +1061,28 @@ bool& QuickPreviewWindow::ToggleSecond() noexcept {
 void QuickPreviewWindow::SetToggleSecond(bool second) {
     bool& current = ToggleSecond();
     if (current == second) return;
+    const uint64_t now = motion::NowMs();
+    toggle_from_ = TogglePosition(now);
+    toggle_start_ = 0;
+    if (header_.tools_visible && !embedded_ && !fullscreen_ && find_painter_.Glass().Active() &&
+        motion::SystemAnimationsEnabled() && SetTimer(hwnd_, kNavSlideTimer, 15, nullptr)) {
+        toggle_generation_ = generation_;
+        toggle_start_ = now;
+    }
     current = second;
     if (toggle_kind_ == ToggleKind::DocHandler || toggle_kind_ == ToggleKind::TableHandler)
         PostAction(QuickPreviewAction::SaveSystemPreview, &item_);
     selecting_ = false;
     sel_anchor_ = sel_focus_ = 0;
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+float QuickPreviewWindow::TogglePosition(uint64_t now) {
+    const float target = ToggleSecond() ? 1.0f : 0.0f;
+    if (!toggle_start_ || toggle_generation_ != generation_ ||
+        now - toggle_start_ >= motion::SpringSettleMs(motion::spring::Plate)) return target;
+    const float t = motion::SpringProgress(motion::spring::Plate, static_cast<float>(now - toggle_start_));
+    return std::lerp(toggle_from_, target, std::clamp(t, 0.0f, 1.0f));
 }
 
 int QuickPreviewWindow::HitMarkdownToggle(POINT client) const {
@@ -1093,13 +1109,23 @@ void QuickPreviewWindow::DrawMarkdownToggle(ID2D1DeviceContext* dc,
                               &thumb);
     const D2D1_RECT_F pill = MarkdownToggleRect(-1);
     const float radius = (pill.bottom - pill.top) * 0.5f;
-    if (track.get()) dc->FillRoundedRectangle(D2D1::RoundedRect(pill, radius, radius), track.get());
+    auto& glass = find_painter_.Glass();
+    if (!glass.Widget(GlassWidget::Track, pill, {}) && track.get())
+        dc->FillRoundedRectangle(D2D1::RoundedRect(pill, radius, radius), track.get());
     const int active = ToggleSecond() ? 1 : 0;
-    const D2D1_RECT_F knob = MarkdownToggleRect(active);
+    auto knob = MarkdownToggleRect(active);
+    if (glass.Active() && toggle_start_) {
+        const float t = TogglePosition(motion::NowMs());
+        const auto a = MarkdownToggleRect(0), b = MarkdownToggleRect(1);
+        knob.left = std::lerp(a.left, b.left, t);
+        knob.right = std::lerp(a.right, b.right, t);
+    }
     const float knob_radius = (knob.bottom - knob.top) * 0.5f;
-    if (thumb.get()) dc->FillRoundedRectangle(D2D1::RoundedRect(knob, knob_radius, knob_radius), thumb.get());
-    if (!dark_ && track.get())
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(knob, knob_radius, knob_radius), track.get(), 1.0f);
+    if (!glass.Widget(GlassWidget::Segment, knob, {.selected = true})) {
+        if (thumb.get()) dc->FillRoundedRectangle(D2D1::RoundedRect(knob, knob_radius, knob_radius), thumb.get());
+        if (!dark_ && track.get())
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(knob, knob_radius, knob_radius), track.get(), 1.0f);
+    }
     for (int i = 0; i < 2; ++i) {
         ID2D1SolidColorBrush* brush = i == active || !dim.get() ? text_brush : dim.get();
         DrawUiText(dc, labels[i], format, MarkdownToggleRect(i), brush->GetColor(),
@@ -1975,14 +2001,18 @@ void QuickPreviewWindow::OpenFind() {
     UpdateFindMatches();
     InvalidateRect(hwnd_, nullptr, FALSE);
     if (!EnsureFindEdit()) return;
+    // Switch before LayoutFindEdit can show the child. Text, caret and selection
+    // share the field's first frame instead of exposing a redirected bitmap.
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(compositor_.Dc(), dark_, scale_, safe_mode_ || TextHighContrast());
+    SetChildEditParentPainted(find_edit_, glass.Active());
     SetWindowTextW(find_edit_, find_query_.c_str());
     LayoutFindEdit();
     ShowWindow(find_edit_, SW_SHOW);
     SetForegroundWindow(GetAncestor(find_edit_, GA_ROOT));
     SetFocus(find_edit_);
     SendMessageW(find_edit_, EM_SETSEL, 0, -1);
-    if (compositor_.CustomEditEnabled())
-        PaintFindEditLuma(find_edit_, nullptr);
+    PresentChildEdit(compositor_, FindEditFormat(), FindEditFg(dark_), FindEditBg(dark_), find_edit_);
 }
 
 void QuickPreviewWindow::CloseFind() {
@@ -2017,7 +2047,10 @@ bool QuickPreviewWindow::EnsureFindEdit() {
     SendMessageW(find_edit_, EM_SETLIMITTEXT, static_cast<WPARAM>(kFindQueryLimit), 0);
     SendMessageW(find_edit_, EM_SETCUEBANNER, TRUE,
         reinterpret_cast<LPARAM>(pulse::l10n::Get(pulse::l10n::StringId::Search).c_str()));
-    SetWindowSubclass(find_edit_, FindEditProc, 1, reinterpret_cast<DWORD_PTR>(this));
+    if (!SetWindowSubclass(find_edit_, FindEditProc, 1, reinterpret_cast<DWORD_PTR>(this))) {
+        DestroyFindEdit();
+        return false;
+    }
     return true;
 }
 
@@ -2040,8 +2073,8 @@ void QuickPreviewWindow::LayoutFindEdit() {
     UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
     if (!moved) flags |= SWP_NOMOVE | SWP_NOSIZE | SWP_NOREDRAW;
     SetWindowPos(find_edit_, HWND_TOP, pt.x, y, w, line_h, flags);
-    if (moved && compositor_.CustomEditEnabled())
-        PaintFindEditLuma(find_edit_, nullptr);
+    if (moved)
+        PresentChildEdit(compositor_, FindEditFormat(), FindEditFg(dark_), FindEditBg(dark_), find_edit_);
 }
 
 void QuickPreviewWindow::SyncFindFromEdit() {
@@ -2068,42 +2101,8 @@ void QuickPreviewWindow::SyncFindFromEdit() {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void QuickPreviewWindow::PaintFindEditLuma(HWND hwnd, HDC hdc) {
-    if (!hwnd || !compositor_.CustomEditEnabled()) return;
-    HideCaret(hwnd);
-    IDWriteTextFormat* format = compositor_.AddressFormat();
-    if (!format) format = compositor_.TextFormat();
-    if (format && compositor_.PresentLumaEdit(hwnd, format, FindEditFg(dark_),
-                                              FindEditBg(dark_)))
-        return;
-    if (!hdc) return;
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    if (!find_edit_brush_)
-        find_edit_brush_ = CreateSolidBrush(FindEditBrushColor(dark_));
-    FillRect(hdc, &rc, EditBackBrush(find_edit_brush_));
-}
-
-LRESULT QuickPreviewWindow::ForwardFindEditKeepLuma(HWND hwnd, UINT message,
-                                                    WPARAM wparam, LPARAM lparam) {
-    const bool mouse = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK ||
-        message == WM_LBUTTONUP || message == WM_MOUSEMOVE || message == WM_CAPTURECHANGED;
-    LRESULT result;
-    if (mouse) {
-        result = compositor_.CallLumaEditMouse(
-            hwnd, message, wparam, lparam,
-            compositor_.AddressFormat() ? compositor_.AddressFormat()
-                                        : compositor_.TextFormat());
-        if (message != WM_MOUSEMOVE || GetCapture() == hwnd)
-            PaintFindEditLuma(hwnd, nullptr);
-    } else {
-        SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
-        result = DefSubclassProc(hwnd, message, wparam, lparam);
-        HideCaret(hwnd);
-        PaintFindEditLuma(hwnd, nullptr);
-        SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
-    }
-    return result;
+IDWriteTextFormat* QuickPreviewWindow::FindEditFormat() const {
+    return compositor_.AddressFormat() ? compositor_.AddressFormat() : compositor_.TextFormat();
 }
 
 void QuickPreviewWindow::DestroyFindEdit() {
@@ -2128,11 +2127,6 @@ LRESULT CALLBACK QuickPreviewWindow::FindEditProc(HWND hwnd, UINT message, WPARA
                                                   LPARAM lparam, UINT_PTR, DWORD_PTR data) {
     auto* self = reinterpret_cast<QuickPreviewWindow*>(data);
     if (!self) return DefSubclassProc(hwnd, message, wparam, lparam);
-    const bool luma = SynchronizeChildEditBackend(self->compositor_, hwnd);
-    if (luma && (message == WM_PRINT || message == WM_PRINTCLIENT ||
-                 message == WM_NCPAINT)) {
-        return 0;
-    }
     switch (message) {
     case WM_GETDLGCODE:
         return DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTALLKEYS;
@@ -2150,83 +2144,24 @@ LRESULT CALLBACK QuickPreviewWindow::FindEditProc(HWND hwnd, UINT message, WPARA
             self->FindNext(shift ? -1 : 1);
             return 0;
         }
-        if (luma) return self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam);
         break;
     case WM_CHAR:
         if (wparam == VK_RETURN || wparam == VK_ESCAPE || (wparam == 1 && (GetKeyState(VK_CONTROL) & 0x8000))) return 0;
-        if (luma) {
-            const LRESULT result = self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam);
-            self->SyncFindFromEdit();
-            return result;
-        }
-        {
-            const LRESULT result = DefSubclassProc(hwnd, message, wparam, lparam);
-            self->SyncFindFromEdit();
-            return result;
-        }
-    case WM_PASTE:
-    case WM_CUT: {
-        const LRESULT result = luma
-            ? self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam)
-            : DefSubclassProc(hwnd, message, wparam, lparam);
-        self->SyncFindFromEdit();
-        return result;
-    }
-    case WM_LBUTTONDOWN:
-    case WM_LBUTTONDBLCLK:
-    case WM_LBUTTONUP:
-    case WM_RBUTTONDOWN:
-    case WM_MBUTTONDOWN:
-    case WM_MOUSEMOVE:
-    case WM_CAPTURECHANGED:
-        if (luma) return self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam);
         break;
-    case WM_IME_COMPOSITION:
-    case WM_IME_CHAR:
-        if (luma) {
-            const LRESULT result = self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam);
-            self->SyncFindFromEdit();
-            return result;
-        }
-        break;
-    case WM_PAINT: {
-        if (!luma) break;
-        self->PaintFindEditLuma(hwnd, nullptr);
-        return 0;
-    }
-    case WM_SETFOCUS: {
-        const LRESULT result = DefSubclassProc(hwnd, message, wparam, lparam);
-        if (luma) {
-            HideCaret(hwnd);
-            SetTimer(hwnd, kFindEditCaretTimer, GetCaretBlinkTime(), nullptr);
-            self->PaintFindEditLuma(hwnd, nullptr);
-        }
-        if (self->hwnd_) InvalidateRect(self->hwnd_, nullptr, FALSE);
-        return result;
-    }
+    case WM_SETFOCUS:
     case WM_KILLFOCUS:
-        KillTimer(hwnd, kFindEditCaretTimer);
         if (self->hwnd_) InvalidateRect(self->hwnd_, nullptr, FALSE);
         break;
-    case WM_TIMER:
-        if (wparam == kFindEditCaretTimer) {
-            if (GetCapture() != hwnd)
-                self->PaintFindEditLuma(hwnd, nullptr);
-            return 0;
-        }
-        break;
-    case WM_ERASEBKGND:
-        if (luma) return 1;
-        {
-            RECT rc{};
-            GetClientRect(hwnd, &rc);
-            if (!self->find_edit_brush_)
-                self->find_edit_brush_ = CreateSolidBrush(FindEditBrushColor(self->dark_));
-            FillRect(reinterpret_cast<HDC>(wparam), &rc, EditBackBrush(self->find_edit_brush_));
-            return 1;
-        }
     }
-    return DefSubclassProc(hwnd, message, wparam, lparam);
+    const auto fg = FindEditFg(self->dark_), bg = FindEditBg(self->dark_);
+    auto* format = self->FindEditFormat();
+    LRESULT result{};
+    if (HandleChildEditMessage(self->compositor_, format, fg, bg, self->find_edit_brush_,
+                               hwnd, message, wparam, lparam, result)) return result;
+    result = DefPresentedChildEditProc(self->compositor_, format, fg, bg, hwnd, message, wparam, lparam);
+    if (message == WM_CHAR || message == WM_PASTE || message == WM_CUT ||
+        message == WM_IME_COMPOSITION || message == WM_IME_CHAR) self->SyncFindFromEdit();
+    return result;
 }
 
 void QuickPreviewWindow::ShowContextMenu(POINT screen) {
@@ -2513,9 +2448,10 @@ void QuickPreviewWindow::DrawFindBar(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
     find_painter_.SetCompositor(&compositor_);
     find_painter_.SetScale(scale_);
     if (!find_painter_.BeginFrame(theme, high_contrast)) return;
+    if (safe_mode_) find_painter_.Glass().Reset();
     ComPtr<ID2D1SolidColorBrush> fill;
     dc->CreateSolidColorBrush(ThemePackColorOr("surfaceSheet", dark_, dark_ ? D2D1::ColorF(0x1F1F1F) : D2D1::ColorF(0xEDEDED)), &fill);
-    dc->FillRectangle(bar, fill.get());
+    if (fill.get()) dc->FillRectangle(bar, fill.get());
     fluent::TextFieldSpec field{};
     field.bounds = FindFieldRect();
     field.leading_glyph = kSearchGlyph;
@@ -2550,6 +2486,10 @@ void QuickPreviewWindow::DrawFindBar(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
         field.trailing_badge = count_text;
     }
     find_painter_.DrawTextField(field);
+    const bool parent_paint = find_painter_.Glass().Active();
+    if (parent_paint) LayoutFindEdit();
+    dialog_field::DrawIfOptical(compositor_, find_edit_, FindEditFormat(), theme.text,
+                                parent_paint, !IsWindowVisible(hwnd_));
 }
 
 QuickPreviewWindow::OverlayScrollbar QuickPreviewWindow::TextScrollbar() const {
@@ -4768,8 +4708,12 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             return 0;
         }
         if (wparam == kNavSlideTimer) {
-            if (nav_dir_ != 0 && visible()) InvalidateRect(hwnd_, nullptr, FALSE);
-            else KillTimer(hwnd_, kNavSlideTimer);
+            const bool finish_toggle = toggle_start_ &&
+                (toggle_generation_ != generation_ || !header_.tools_visible || !markdown_shown_ ||
+                 motion::NowMs() - toggle_start_ >= motion::SpringSettleMs(motion::spring::Plate));
+            if (finish_toggle || !visible()) toggle_start_ = 0;
+            if ((nav_dir_ || toggle_start_ || finish_toggle) && visible()) InvalidateRect(hwnd_, nullptr, FALSE);
+            if ((!nav_dir_ && !toggle_start_) || !visible()) KillTimer(hwnd_, kNavSlideTimer);
             return 0;
         }
         if (wparam == 9) {
@@ -4874,6 +4818,8 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         break;
     case WM_CTLCOLOREDIT: {
         if (find_edit_ && reinterpret_cast<HWND>(lparam) == find_edit_) {
+            if (auto matte = dialog_field::Matte(find_edit_, reinterpret_cast<HDC>(wparam)))
+                return reinterpret_cast<LRESULT>(matte);
             if (!find_edit_brush_) find_edit_brush_ = CreateSolidBrush(FindEditBrushColor(dark_));
             SetTextColor(reinterpret_cast<HDC>(wparam), EditTextColor(dark_));
             SetBkColor(reinterpret_cast<HDC>(wparam), EditBackColor(dark_));

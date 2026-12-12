@@ -15,6 +15,7 @@
 #include "svg_path_icon.h"
 #include "typography.h"
 #include "ui_compositor.h"
+#include "ui_motion.h"
 #include "window_helpers.h"
 #include "surface_capture.h"
 #include "../common/localization.h"
@@ -464,8 +465,9 @@ public:
         if (!hwnd_) return result_;
         pulse::ui::CenterOwnedWindow(hwnd_, owner_, width, height);
         if (owner_) EnableWindow(owner_, FALSE);
+        Render(true);
         ShowWindow(hwnd_, SW_SHOW);
-        UpdateWindow(hwnd_);   // first frame places the step fields
+        UpdateWindow(hwnd_);
 #if defined(PULSE_TEST_BATCH_RENAME_PRESENT)
         BatchRenameShownForTest(hwnd_, [this](BatchRenameControlForTest control, int index) {
             using Control = BatchRenameControlForTest;
@@ -1720,7 +1722,36 @@ private:
 
     // ---------------------------------------------------------------- render
 
-    void Render() {
+    fluent::ControlState StateFor(Hit hit, bool enabled = true, bool selected = false) const {
+        return {.enabled = enabled, .hovered = enabled && Hov(hit),
+                .pressed = enabled && press_ == hit && Hov(hit), .selected = selected};
+    }
+
+    void DrawSwitchFace(const D2D1_RECT_F& bounds, Hit hit, bool checked, float progress) {
+        auto state = StateFor(hit);
+        state.checked = checked;
+        state.check_progress = progress;
+        if (fade_ >= 1 && painter_.Glass().Widget(GlassWidget::Switch, bounds, state, pal_.accent)) return;
+        if (progress > 0) Fill(bounds, X(9), Alpha(pal_.accent, progress));
+        if (progress < 1) Stroke(bounds, X(9), Alpha(pal_.text3, 1 - progress), X(1.5f));
+        const float x = bounds.left + X(3) + (bounds.right - bounds.left - X(18)) * progress;
+        Fill(R(x, bounds.top + X(3), X(12), X(12)), X(6), Mix(pal_.text3, Hex(0xffffff), progress));
+    }
+
+    void SegmentTrack(const D2D1_RECT_F& bounds) {
+        if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Track, bounds, {}))
+            Fill(bounds, X(7), pal_.hover);
+    }
+
+    void SegmentFace(const D2D1_RECT_F& bounds, Hit hit, bool selected, bool enabled = true) {
+        if (fade_ >= 1 && painter_.Glass().Widget(GlassWidget::Segment, bounds, StateFor(hit, enabled, selected))) return;
+        if (selected) {
+            Shadow(bounds, X(5), X(2), X(1), Hex(0x000000, 0.08f));
+            Fill(bounds, X(5), pal_.card);
+        }
+    }
+
+    void Render(bool preparing = false) {
         if (rendering_) return;
         struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering_);
         if (compositor_.NeedsRecovery()) {
@@ -1736,9 +1767,17 @@ private:
         Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, native_glass_, scale_);
         const bool optical = dialog_glass::HasOpticalPixels(hwnd_);
-        glass_ = native_glass_ || optical;
+        glass_ = native_glass_ || optical || painter_.Glass().Active();
         pal_ = MakePal(optical ? theme.text.r > .5f : dark_, theme.accent);
         GlassPal();
+        if (painter_.Glass().Active()) {
+            pal_.text = theme.text;
+            pal_.text2 = theme.text_secondary;
+            pal_.text3 = Alpha(theme.text, 0.68f);
+            pal_.on_accent = AutoAccentText(pal_.accent);
+            pal_.line = theme.stroke_card;
+            pal_.line2 = theme.stroke_divider;
+        }
         if (optical) {
             pal_.glass = theme.surface_card;
             pal_.glass_pane = pal_.glass_sheet = theme.surface_sheet;
@@ -1749,9 +1788,13 @@ private:
         hits_.clear();
         anim_active_ = false;
         now_ = GetTickCount64();
-        TickExecution();
-        TickAi();
-        TickContent();
+        // Hidden prepaint is layout only. Never poll jobs or advance the
+        // review-ready handshake while the dialog is still invisible.
+        if (!preparing) {
+            TickExecution();
+            TickAi();
+            TickContent();
+        }
         for (auto& f : fields_) f.want_visible = false;
 
         W_ = static_cast<float>(compositor_.Width());
@@ -1779,6 +1822,7 @@ private:
         brush_ = nullptr;
         pulse::ui::EndSurface(compositor_);
         PlaceFields();
+        if (preparing) return;
         if (pending_row_focus_) {
             Field* f = FindField(kRowField, c_edit_);
             if (!f) pending_row_focus_ = false;
@@ -1796,6 +1840,7 @@ private:
     }
 
     float Animate(uint64_t key, float target, float dur_ms) {
+        if (!animations_) return target;
         auto it = anims_.find(key);
         if (it == anims_.end()) { anims_[key] = {target, target, now_, dur_ms}; return target; }
         Anim& a = it->second;
@@ -1832,13 +1877,16 @@ private:
         const float w1 = X(12 + 14 + 6 + 12) + Measure(l1, Fmt::T13);
         const float mw = w0 + w1 + X(6);
         const D2D1_RECT_F seg = R(close.left - X(8) - mw, y + X(9), mw, X(34));
-        Fill(seg, X(9), pal_.hover);
+        if (!painter_.Glass().Widget(GlassWidget::Track, seg, {})) Fill(seg, X(9), pal_.hover);
         const D2D1_RECT_F b0 = R(seg.left + X(3), seg.top + X(3), w0, X(28));
         const D2D1_RECT_F b1 = R(b0.right, seg.top + X(3), w1, X(28));
         const D2D1_RECT_F on = content_mode_ ? b1 : b0;
-        Shadow(on, X(7), X(2), X(1), Hex(0x000000, 0.10f));
-        Fill(on, X(7), pal_.card);
-        Stroke(on, X(7), Alpha(pal_.text, 0.06f));
+        const auto mode = StateFor({content_mode_ ? H::ModeContent : H::ModeRules}, true, true);
+        if (!painter_.Glass().Widget(GlassWidget::Segment, on, mode)) {
+            Shadow(on, X(7), X(2), X(1), Hex(0x000000, 0.10f));
+            Fill(on, X(7), pal_.card);
+            Stroke(on, X(7), Alpha(pal_.text, 0.06f));
+        }
         Ico(kList, b0.left + X(12), b0.top + X(7), X(14), content_mode_ ? pal_.text2 : pal_.text);
         Text(l0, Fmt::T13, D2D1::RectF(b0.left + X(32), b0.top, b0.right, b0.bottom), content_mode_ ? pal_.text2 : pal_.text);
         Ico(kSpark, b1.left + X(12), b1.top + X(7), X(14), content_mode_ ? pal_.ai : pal_.text2);
@@ -1919,8 +1967,10 @@ private:
             const float w = Measure(label, Fmt::T125) + X(22);
             if (x + w > W_ - X(18)) break;
             const D2D1_RECT_F chip = R(x, y, w, X(26));
-            Fill(chip, X(13), Hov({H::Example, i}) ? pal_.hover : pal_.glass);
-            Stroke(chip, X(13), pal_.line);
+            if (!painter_.Glass().Widget(GlassWidget::Button, chip, StateFor({H::Example, i}))) {
+                Fill(chip, X(13), Hov({H::Example, i}) ? pal_.hover : pal_.glass);
+                Stroke(chip, X(13), pal_.line);
+            }
             Text(label, Fmt::T125, chip, pal_.text2, DWRITE_TEXT_ALIGNMENT_CENTER);
             Reg(chip, {H::Example, i});
             x += w + X(6);
@@ -2178,8 +2228,12 @@ private:
         const float dw = (std::min)(Measure(preset, Fmt::T125) + mw + X(8 + 4 + 12 + 8), max_w);
         const D2D1_RECT_F dd = R(x, pr.top + X(8), dw, X(28));
         preset_dd_ = dd;
-        Fill(dd, X(7), Hov({H::PresetDD}) || menu_ == Menu::Preset ? pal_.hover : pal_.card);
-        Stroke(dd, X(7), pal_.line);
+        auto dd_state = StateFor({H::PresetDD});
+        dd_state.hovered |= menu_ == Menu::Preset;
+        if (!painter_.Glass().Widget(GlassWidget::Button, dd, dd_state)) {
+            Fill(dd, X(7), dd_state.hovered ? pal_.hover : pal_.card);
+            Stroke(dd, X(7), pal_.line);
+        }
         const float text_right = dd.right - X(8 + 12 + 4);
         const float nw = (std::min)(Measure(preset, Fmt::T125), text_right - dd.left - X(8) - mw);
         Text(preset, Fmt::T125, D2D1::RectF(dd.left + X(8), dd.top, dd.left + X(8) + nw, dd.bottom), pal_.text);
@@ -2199,8 +2253,11 @@ private:
     // .spin: a ring at 25% with a quarter arc turning once per 0.8 s.
     void Spinner(float cx, float cy, float size, D2D1_COLOR_F c) {
         const float w = X(1.8f), r = size * 0.5f - w * 0.5f;
+        const float phase = animations_ ? static_cast<float>(now_ % 800) / 800.0f : 0.0f;
+        if (animations_) anim_active_ = true;
+        if (fade_ >= 1 && painter_.Glass().Widget(GlassWidget::Spinner,
+                R(cx - size * 0.5f, cy - size * 0.5f, size, size), {}, c, phase)) return;
         Ring(cx, cy, r, Alpha(c, 0.25f), w);
-        anim_active_ = true;
         ID2D1Factory* factory = nullptr;
         dc_->GetFactory(&factory);
         if (!factory) return;
@@ -2208,7 +2265,7 @@ private:
         if (SUCCEEDED(factory->CreatePathGeometry(&path))) {
             ID2D1GeometrySink* sink = nullptr;
             if (SUCCEEDED(path->Open(&sink))) {
-                const float a0 = static_cast<float>(now_ % 800) / 800.0f * 6.2831853f - 1.5707963f;
+                const float a0 = phase * 6.2831853f - 1.5707963f;
                 const float a1 = a0 + 1.5707963f;
                 sink->BeginFigure(D2D1::Point2F(cx + r * std::cos(a0), cy + r * std::sin(a0)), D2D1_FIGURE_BEGIN_HOLLOW);
                 sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + r * std::cos(a1), cy + r * std::sin(a1)), D2D1::SizeF(r, r),
@@ -2227,16 +2284,13 @@ private:
     void SegRow(const StringId* labels, int n, int on, float x, float y, H kind, bool enabled) {
         float w = X(4);
         for (int m = 0; m < n; ++m) w += Measure(S(labels[m]), Fmt::T12) + X(18) + (m ? X(2) : 0);
-        Fill(R(x, y, w, X(28)), X(7), pal_.hover);
+        SegmentTrack(R(x, y, w, X(28)));
         float sx = x + X(2);
         for (int m = 0; m < n; ++m) {
             const std::wstring label = S(labels[m]);
             const float iw = Measure(label, Fmt::T12) + X(18);
             const D2D1_RECT_F item = R(sx, y + X(2), iw, X(24));
-            if (m == on) {
-                Shadow(item, X(5), X(2), X(1), Hex(0x000000, 0.08f));
-                Fill(item, X(5), pal_.card);
-            }
+            SegmentFace(item, {kind, m}, m == on, enabled);
             const D2D1_COLOR_F tc = m == on ? pal_.text : pal_.text2;
             Text(label, Fmt::T12, item, enabled ? tc : Alpha(tc, 0.55f), DWRITE_TEXT_ALIGNMENT_CENTER);
             if (enabled) Reg(item, {kind, m});
@@ -2401,7 +2455,7 @@ private:
         float enter = 1.0f;
         if (auto it = enter_.find(ui.id); it != enter_.end()) {
             // A preset's cards come in one after another (start may be ahead).
-            enter = now_ < it->second ? 0.0f : EaseOut(static_cast<float>(now_ - it->second) / 300.0f);
+            enter = !animations_ ? 1.0f : now_ < it->second ? 0.0f : EaseOut(static_cast<float>(now_ - it->second) / 300.0f);
             if (enter < 1.0f) anim_active_ = true;
             else enter_.erase(it);
         }
@@ -2411,11 +2465,12 @@ private:
         fade_ = enter;
         if (lifted) Shadow(card, X(10), X(16), X(6), Hex(0x000000, dark_ ? 0.5f : 0.16f));
         if (lifted || !glass_) Shadow(card, X(10), X(2), X(1), Hex(0x000000, 0.04f));
-        Fill(card, X(10), lifted ? pal_.card : pal_.glass);
+        const bool lens = !lifted && fade_ >= 1 && painter_.Glass().Widget(GlassWidget::Card, card, {});
+        if (!lens) Fill(card, X(10), lifted ? pal_.card : pal_.glass);
         const bool focused = focus_step_ == ui.id || lifted;
         if (focused) Stroke(D2D1::RectF(card.left - X(0.75f), card.top - X(0.75f), card.right + X(0.75f), card.bottom + X(0.75f)),
                             X(10.75f), pal_.accent, X(1.5f));
-        else Stroke(card, X(10), pal_.line);
+        else if (!lens) Stroke(card, X(10), pal_.line);
         Reg(card, {H::Card, si});
 
         const float body_fade = st.on ? 1.0f : 0.45f;
@@ -2446,10 +2501,7 @@ private:
         Reg(del, {H::Delete, si});
         const D2D1_RECT_F sw = R(del.left - X(8 + 32), hy + X(11), X(32), X(18));
         const float k = Animate((2ull << 40) | static_cast<uint64_t>(ui.id), st.on ? 1.0f : 0.0f, 200.0f);
-        if (k > 0.0f) Fill(sw, X(9), Alpha(pal_.accent, k));
-        if (k < 1.0f) Stroke(sw, X(9), Alpha(pal_.text3, 1.0f - k), X(1.5f));
-        const float kx = sw.left + X(3) + X(14) * k;
-        Fill(R(kx, sw.top + X(3), X(12), X(12)), X(6), Mix(pal_.text3, Hex(0xffffff), k));
+        DrawSwitchFace(sw, {H::Toggle, si}, st.on, k);
         Reg(D2D1::RectF(sw.left - X(4), sw.top - X(4), sw.right + X(4), sw.bottom + X(4)), {H::Toggle, si});
 
         // Body.
@@ -2460,9 +2512,13 @@ private:
         auto field_box = [&](int field, const D2D1_RECT_F& r, D2D1_COLOR_F back) {
             Field* f = FindField(ui.id, field);
             const bool focus = f && GetFocus() == f->hwnd;
-            Fill(r, X(7), back);
-            Stroke(r, X(7), focus ? pal_.accent : pal_.field_line);
-            if (focus) Fill(D2D1::RectF(r.left + X(1), r.bottom - X(2.5f), r.right - X(1), r.bottom - X(1)), 0, pal_.accent);
+            auto state = StateFor({H::Field, si, field});
+            state.focused = focus;
+            if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Field, r, state, pal_.accent)) {
+                Fill(r, X(7), back);
+                Stroke(r, X(7), focus ? pal_.accent : pal_.field_line);
+                if (focus) Fill(D2D1::RectF(r.left + X(1), r.bottom - X(2.5f), r.right - X(1), r.bottom - X(1)), 0, pal_.accent);
+            }
             Reg(r, {H::Field, si, field});
             if (!f) return;
             const bool inside = r.top >= steps_view_.top && r.bottom <= steps_view_.bottom;
@@ -2500,19 +2556,17 @@ private:
             float w = X(4);
             for (int m = 0; m < n; ++m) w += Measure(S(labels[m]), Fmt::T12) + X(18) + (m ? X(2) : 0);
             const D2D1_RECT_F r = R(bx, sy, w, X(28));
-            Fill(r, X(7), pal_.hover);
+            SegmentTrack(r);
             float sx = r.left + X(2);
             for (int m = 0; m < n; ++m) {
                 const std::wstring s = S(labels[m]);
                 const float iw = Measure(s, Fmt::T12) + X(18);
                 const D2D1_RECT_F item = R(sx, sy + X(2), iw, X(24));
                 const bool on_ = st.mode == modes[m];
-                if (on_) {
-                    Shadow(item, X(5), X(2), X(1), Hex(0x000000, 0.08f));
-                    Fill(item, X(5), pal_.card);
-                }
+                const Hit hit{H::Seg, si, static_cast<int>(modes[m])};
+                SegmentFace(item, hit, on_);
                 Text(s, Fmt::T12, item, on_ ? pal_.text : pal_.text2, DWRITE_TEXT_ALIGNMENT_CENTER);
-                Reg(item, {H::Seg, si, static_cast<int>(modes[m])});
+                Reg(item, hit);
                 sx += iw + X(2);
             }
         };
@@ -2522,19 +2576,17 @@ private:
             static const StringId labels[] = {StringId::BrPosStart, StringId::BrPosEnd, StringId::BrPosIndex};
             float w = X(4);
             for (int m = 0; m < n; ++m) w += Measure(S(labels[m]), Fmt::T12) + X(18) + (m ? X(2) : 0);
-            Fill(R(bx, sy, w, X(28)), X(7), pal_.hover);
+            SegmentTrack(R(bx, sy, w, X(28)));
             float sx = bx + X(2);
             for (int m = 0; m < n; ++m) {
                 const std::wstring s = S(labels[m]);
                 const float iw = Measure(s, Fmt::T12) + X(18);
                 const D2D1_RECT_F item = R(sx, sy + X(2), iw, X(24));
                 const bool on_ = static_cast<int>(st.where) == m;
-                if (on_) {
-                    Shadow(item, X(5), X(2), X(1), Hex(0x000000, 0.08f));
-                    Fill(item, X(5), pal_.card);
-                }
+                const Hit hit{H::Seg, si, kSegWhere + m};
+                SegmentFace(item, hit, on_);
                 Text(s, Fmt::T12, item, on_ ? pal_.text : pal_.text2, DWRITE_TEXT_ALIGNMENT_CENTER);
-                Reg(item, {H::Seg, si, kSegWhere + m});
+                Reg(item, hit);
                 sx += iw + X(2);
             }
         };
@@ -3004,11 +3056,15 @@ private:
         case CSt::Think: muted(S(StringId::BrCmThinking)); spin = true; scol = pal_.ai; break;
         case CSt::Ok: {
             const D2D1_RECT_F cb = R(nc.left, cy - X(8), X(16), X(16));
-            if (c.pick) {
-                Fill(cb, X(4), pal_.accent);
-                Ico(kCheck, cb.left + X(2.5f), cb.top + X(2.5f), X(11), pal_.on_accent);
-            } else {
-                Stroke(cb, X(4), pal_.text3, X(1.5f));
+            auto check = StateFor({H::CPick, ri});
+            check.checked = c.pick;
+            if (!painter_.Glass().Widget(GlassWidget::Check, cb, check, pal_.accent)) {
+                if (c.pick) {
+                    Fill(cb, X(4), pal_.accent);
+                    Ico(kCheck, cb.left + X(2.5f), cb.top + X(2.5f), X(11), pal_.on_accent);
+                } else {
+                    Stroke(cb, X(4), pal_.text3, X(1.5f));
+                }
             }
             Reg(D2D1::RectF(cb.left - X(4), lt, cb.right + X(4), lb), {H::CPick, ri});
             const D2D1_RECT_F name = D2D1::RectF(cb.right + X(8), lt, nc.right, lb);
@@ -3096,8 +3152,11 @@ private:
 
     void DrawFooter() {
         const float top = H_ - X(kFootH);
-        if (pal_.glass_sheet.a > 0) Fill(D2D1::RectF(0, top, W_, H_), 0, pal_.glass_sheet);
-        Fill(D2D1::RectF(0, top, W_, top + X(1)), 0, pal_.line2);
+        const auto footer = D2D1::RectF(0, top, W_, H_);
+        if (!painter_.Glass().Draw(GlassPart::Shelf, footer)) {
+            if (pal_.glass_sheet.a > 0) Fill(footer, 0, pal_.glass_sheet);
+            Fill(D2D1::RectF(0, top, W_, top + X(1)), 0, pal_.line2);
+        }
         if (executing_ || result_.executed) {
             // .prog: 2 px accent line on the footer's top edge, width .2 s linear.
             const float total = static_cast<float>((std::max<size_t>)(plan_.exec_order.size(), 1));
@@ -3111,9 +3170,7 @@ private:
         if (!content_mode_) {
         const D2D1_RECT_F tg = R(x, cy - X(9), X(34), X(18));
         const float k = Animate(3ull << 40, opts_.ext_too ? 1.0f : 0.0f, 200.0f);
-        if (k > 0) Fill(tg, X(9), Alpha(pal_.accent, k));
-        if (k < 1) Stroke(tg, X(9), Alpha(pal_.text3, 1.0f - k), X(1.5f));
-        Fill(R(tg.left + X(3) + X(16) * k, tg.top + X(3), X(12), X(12)), X(6), Mix(pal_.text3, Hex(0xffffff), k));
+        DrawSwitchFace(tg, {H::ExtToggle}, opts_.ext_too, k);
         const std::wstring ext = S(StringId::BrExtToo);
         const float ew = Text(ext, Fmt::T13, R(tg.right + X(8), top, X(200), X(kFootH)), pal_.text2);
         Reg(D2D1::RectF(tg.left - X(4), top + X(14), tg.right + X(8) + ew, top + X(46)), {H::ExtToggle});
@@ -3127,8 +3184,12 @@ private:
         const std::wstring pv = S(pols[static_cast<int>(opts_.policy)]);
         const float pw = Measure(pv, Fmt::T13) + X(8 + 4 + 12 + 8);
         const D2D1_RECT_F pd = R(x, cy - X(14), pw, X(28));
-        Fill(pd, X(7), Hov({H::PolicyDD}) || menu_ == Menu::Policy ? pal_.hover : pal_.card);
-        Stroke(pd, X(7), pal_.line);
+        auto pd_state = StateFor({H::PolicyDD});
+        pd_state.hovered |= menu_ == Menu::Policy;
+        if (!painter_.Glass().Widget(GlassWidget::Button, pd, pd_state)) {
+            Fill(pd, X(7), pd_state.hovered ? pal_.hover : pal_.card);
+            Stroke(pd, X(7), pal_.line);
+        }
         Text(pv, Fmt::T13, D2D1::RectF(pd.left + X(8), pd.top, pd.right, pd.bottom), pal_.text);
         Ico(kChev, pd.right - X(8 + 12), pd.top + X(8), X(12), pal_.text3);
         Reg(pd, {H::PolicyDD});
@@ -3140,8 +3201,11 @@ private:
         const std::wstring go = FmtS(StringId::BrRenameN, plan_.renames);
         const float gw = X(16) + Measure(go, Fmt::T135b) + X(6) + Measure(L"Enter", Fmt::T11) + X(16);
         const D2D1_RECT_F apply = R(W_ - X(16) - gw, cy - X(17), gw, X(34));
-        Fill(apply, X(8), can ? (Hov({H::Apply}) ? pal_.accent_h : pal_.accent) : pal_.hover);
-        const D2D1_COLOR_F gc = can ? pal_.on_accent : pal_.text3;
+        const auto apply_fill = can ? (Hov({H::Apply}) ? pal_.accent_h : pal_.accent) : pal_.hover;
+        const bool tinted = painter_.Glass().Widget(can ? GlassWidget::Accent : GlassWidget::Button,
+            apply, StateFor({H::Apply}, can), apply_fill);
+        if (!tinted) Fill(apply, X(8), apply_fill);
+        const D2D1_COLOR_F gc = can ? (tinted ? AutoAccentText(apply_fill) : pal_.on_accent) : pal_.text3;
         const float gx = apply.left + X(16);
         const float gtw = Text(go, Fmt::T135b, D2D1::RectF(gx, apply.top, apply.right, apply.bottom), gc);
         Text(L"Enter", Fmt::T11, D2D1::RectF(gx + gtw + X(6), apply.top + X(1), apply.right, apply.bottom), Alpha(gc, 0.75f));
@@ -3149,8 +3213,10 @@ private:
         const std::wstring cancel = S(StringId::Cancel);
         const float cw = Measure(cancel, Fmt::T135) + X(32);
         const D2D1_RECT_F cb = R(apply.left - X(14) - cw, cy - X(17), cw, X(34));
-        Fill(cb, X(8), Hov({H::Cancel}) ? pal_.hover : pal_.card);
-        Stroke(cb, X(8), pal_.line);
+        if (!painter_.Glass().Widget(GlassWidget::Button, cb, StateFor({H::Cancel}))) {
+            Fill(cb, X(8), Hov({H::Cancel}) ? pal_.hover : pal_.card);
+            Stroke(cb, X(8), pal_.line);
+        }
         Text(cancel, Fmt::T135, cb, pal_.text, DWRITE_TEXT_ALIGNMENT_CENTER);
         Reg(cb, {H::Cancel});
 
@@ -3215,8 +3281,10 @@ private:
 
     void MenuFrame(const D2D1_RECT_F& r) {
         Shadow(r, X(10), X(28), X(10), Hex(0x000000, dark_ ? 0.5f : 0.18f));
-        Fill(r, X(10), pal_.card);
-        Stroke(r, X(10), pal_.line);
+        if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Menu, r, {}, {}, 10.0f)) {
+            Fill(r, X(10), pal_.card);
+            Stroke(r, X(10), pal_.line);
+        }
         Reg(r, {H::Menu});
         menu_box_ = r;
     }
@@ -3574,6 +3642,7 @@ private:
 #if defined(PULSE_TEST_BATCH_RENAME_PRESENT)
             scale_ = BatchRenameScaleForTest();
 #endif
+            animations_ = motion::SystemAnimationsEnabled() && !IsHighContrast();
             native_glass_ = glass_ = pulse::ui::ApplyBackdrop(hwnd_, dark_) && pulse::ui::IsAcrylicBackdrop(hwnd_);
             if (!compositor_.Init(hwnd_)) return -1;
             compositor_.RecreateTextFormats(scale_);
@@ -3818,6 +3887,7 @@ private:
     float W_ = 0, H_ = 0;
     ULONGLONG now_ = 0;
     bool anim_active_ = false;
+    bool animations_ = true;
     std::unordered_map<uint64_t, Anim> anims_;
     std::unordered_map<int, ULONGLONG> enter_;
     std::unordered_map<size_t, ULONGLONG> flash_;

@@ -175,8 +175,10 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
         }
         if (HasSubject()) {
             const auto card = DipRect(scale, kPad, SubjectTop(), content_w, kSubjectH);
-            painter.FillRoundedRect(card, 6.0f * scale, WithAlpha(theme.text, dark ? 0.06f : 0.035f));
-            painter.StrokeRoundedRect(card, 6.0f * scale, theme.stroke_card);
+            if (!painter.Glass().Widget(GlassWidget::Card, card, {})) {
+                painter.FillRoundedRect(card, 6.0f * scale, WithAlpha(theme.text, dark ? 0.06f : 0.035f));
+                painter.StrokeRoundedRect(card, 6.0f * scale, theme.stroke_card);
+            }
             const bool tile = spec.subject_kind == FormDialogSubject::Archive || spec.subject_kind == FormDialogSubject::Extension;
             const float art = tile ? 36.0f : 30.0f;
             DrawSubjectArt(DipRect(scale, kPad + 10.0f + (36.0f - art) * 0.5f, SubjectTop() + (kSubjectH - art) * 0.5f, art, art));
@@ -203,9 +205,11 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
         }
         if (Banded()) {
             const float band = FooterTop() - 14.0f;
-            painter.FillRoundedRect(DipRect(scale, 0, band, Width(), height - band), 0,
-                                    dark ? HexColor(0x000000, 0.2f) : HexColor(0x000000, 0.045f));
-            painter.FillRoundedRect(DipRect(scale, 0, band, Width(), 1), 0, theme.stroke_divider);
+            const auto footer = DipRect(scale, 0, band, Width(), height - band);
+            if (!painter.Glass().Draw(GlassPart::Shelf, footer)) {
+                painter.FillRoundedRect(footer, 0, dark ? HexColor(0x000000, 0.2f) : HexColor(0x000000, 0.045f));
+                painter.FillRoundedRect(DipRect(scale, 0, band, Width(), 1), 0, theme.stroke_divider);
+            }
         }
         if (!spec.footnote.empty()) {
             const float right = (spec.buttons.empty() ? Width() - kPad : ButtonRect(0).left / scale) - 12.0f;
@@ -242,8 +246,15 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
         const bool high_contrast = IsHighContrast();
         Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
         BeginSurface(compositor, painter, theme, dark, high_contrast, backdrop, scale);
-        // Opaque like the form beneath, so the tree view's background matches.
-        painter.FillRoundedRect(DipRect(scale, 0, 0, Width(), height), 0, theme.bg);
+        // Keep a solid backing under the native child, not across the
+        // entire sheet (title, archive subject and footer are composed).
+        if (!painter.Glass().Active())
+            painter.FillRoundedRect(DipRect(scale, 0, 0, Width(), height), 0, theme.bg);
+        else if (tree.Hwnd()) {
+            const auto r = FormRect();
+            painter.FillRoundedRect(D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
+                static_cast<float>(r.right), static_cast<float>(r.bottom)), 0, theme.bg);
+        }
         painter.DrawText(spec.title, DipRect(scale, 16, 0, Width() - 70, kTitleH), compositor.SmallFormat(), theme.text);
         fluent::ControlState close{};
         close.hovered = hover == kHitClose;
@@ -486,6 +497,7 @@ bool FormDialog::Show(HWND owner, FormDialogSpec spec, bool dark, D2D1_COLOR_F a
         self.tree.SetBounds(self.FormRect());
         self.Fit(true);
     }
+    self.Render();
     ShowWindow(self.hwnd, SW_SHOW);
     SetForegroundWindow(self.hwnd);
     if (self.tree.Hwnd()) SetFocus(self.tree.Hwnd());

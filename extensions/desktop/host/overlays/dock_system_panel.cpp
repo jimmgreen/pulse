@@ -1,6 +1,7 @@
 // dock_system_panel.cpp - Frosted glass Dock .dk-sys panels & floating Volume Wheel OSD
 // following docs/design/desktop_widgets_redesign.html (#v-dock .dk-panel & .osd).
 #include "host/overlays/desktop_overlays.h"
+#include "host/overlays/desktop_glass_controls.h"
 
 #include "host/overlays/lunar_calendar.h"
 #include "host/render/text_contrast.h"
@@ -818,6 +819,7 @@ void DesktopOverlayController::DrawDockVolumeOsd(ID2D1DeviceContext* dc, float o
     const float w = static_cast<float>(card_w_);
     const float h = static_cast<float>(card_h_);
     const bool light_ink = dock_panel_light_ink_;
+    auto& glass = BeginDesktopControls(ui_painter_, dc, light_ink);
     const uint32_t pri = light_ink ? 0xF5FFFFFFu : 0xF01D1D1Fu;
     const uint32_t dim = light_ink ? 0x4CFFFFFFu : 0x38000000u;
     const uint32_t track = light_ink ? 0x2AFFFFFFu : 0x1E000000u;
@@ -838,13 +840,15 @@ void DesktopOverlayController::DrawDockVolumeOsd(ID2D1DeviceContext* dc, float o
     const float bx0 = ox + 40.0f;
     const float bx1 = ox + w - 48.0f;
     const float bh = 6.0f;
-    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, cy - bh * 0.5f, bx1, cy + bh * 0.5f), 3.0f, 3.0f),
-                             Brush(dc, track));
     const float frac = dock_osd_muted_ ? 0.0f : std::clamp(static_cast<float>(dock_osd_volume_pct_) / 100.0f, 0.0f, 1.0f);
-    if (frac > 0.0f) {
-        const float fw = std::max(bh, (bx1 - bx0) * frac);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, cy - bh * 0.5f, bx0 + fw, cy + bh * 0.5f), 3.0f, 3.0f),
-                                 Brush(dc, light_ink ? 0xF5FFFFFFu : accent_argb_));
+    const D2D1_RECT_F meter{bx0, cy - bh * 0.5f, bx1, cy + bh * 0.5f};
+    if (!DesktopMeter(glass, meter, light_ink ? 0xFFF5FAFFu : accent_argb_, frac)) {
+        dc->FillRoundedRectangle(D2D1::RoundedRect(meter, 3.0f, 3.0f), Brush(dc, track));
+        if (frac > 0.0f) {
+            const float fw = std::max(bh, (bx1 - bx0) * frac);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, cy - bh * 0.5f, bx0 + fw, cy + bh * 0.5f), 3.0f, 3.0f),
+                                     Brush(dc, light_ink ? 0xF5FFFFFFu : accent_argb_));
+        }
     }
 
     const std::wstring val = dock_osd_muted_ ? L"静音" : (std::to_wstring(dock_osd_volume_pct_) + L"%");
@@ -858,12 +862,16 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
     const float w = static_cast<float>(card_w_);
     const float h = static_cast<float>(card_h_);
     const bool light_ink = dock_panel_light_ink_;
+    auto& glass = BeginDesktopControls(ui_painter_, dc, light_ink);
     const uint32_t pri = light_ink ? 0xF8FFFFFFu : 0xF21D1D1Fu;
     const uint32_t sec = light_ink ? 0xB4FFFFFFu : 0x9E26303Eu;
     const uint32_t dim = light_ink ? 0x52FFFFFFu : 0x42000000u;
     const uint32_t line = light_ink ? 0x26FFFFFFu : 0x1A000000u;
     const uint32_t hover_bg = light_ink ? 0x24FFFFFFu : 0x14000000u;
     const uint32_t chip_bg = light_ink ? 0x1AFFFFFFu : 0x10000000u;
+    // The selected lens is blue already. Keep small labels and ticks legible
+    // instead of painting the bright accent over a similarly bright surface.
+    const uint32_t selected_ink = glass.Active() ? (light_ink ? 0xFFE0F3FFu : 0xFF123E71u) : accent_argb_;
 
     ComPtr<ID2D1Factory> fac;
     dc->GetFactory(&fac);
@@ -903,7 +911,7 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         const float fy = h - 42.0f;
         hline(fy - 4.0f);
         const D2D1_RECT_F rc = D2D1::RectF(ox + 8.0f, oy + fy, ox + w - 8.0f, oy + h - 8.0f);
-        if (hovered_action_id_ == act) {
+        if (hovered_action_id_ == act && !DesktopRow(glass, rc, true)) {
             dc->FillRoundedRectangle(D2D1::RoundedRect(rc, 9.0f, 9.0f), Brush(dc, hover_bg));
         }
         text(label, fmt_small_.Get(), 16.0f, fy + 8.0f, w - 34.0f, h - 10.0f, sec);
@@ -1028,7 +1036,7 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
 
         auto menu_item = [&](float y, const std::wstring& lbl, const std::string& act) {
             const D2D1_RECT_F r{ox + 8.0f, oy + y, ox + w - 8.0f, oy + y + 34.0f};
-            if (hovered_action_id_ == act) {
+            if (hovered_action_id_ == act && !DesktopRow(glass, r, true)) {
                 dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8.0f, 8.0f), Brush(dc, hover_bg));
             }
             text(lbl, fmt_body_.Get(), 16.0f, y + 7.0f, w - 16.0f, y + 29.0f, pri);
@@ -1045,9 +1053,11 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         text(L"输入法", fmt_body_semi_.Get(), 16.0f, 14.0f, 140.0f, 36.0f, pri);
         const std::string tog = "dk:ime-toggle";
         const D2D1_RECT_F pill{ox + w - 104.0f, oy + 12.0f, ox + w - 14.0f, oy + 36.0f};
-        dc->FillRoundedRectangle(D2D1::RoundedRect(pill, 12.0f, 12.0f),
-                                 Brush(dc, hovered_action_id_ == tog ? accent_argb_ : chip_bg,
-                                       hovered_action_id_ == tog ? 0.32f : 1.0f));
+        if (!glass.Draw(ui::GlassPart::Command, pill, hovered_action_id_ == tog)) {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(pill, 12.0f, 12.0f),
+                                     Brush(dc, hovered_action_id_ == tog ? accent_argb_ : chip_bg,
+                                           hovered_action_id_ == tog ? 0.32f : 1.0f));
+        }
         centered(snap.ime_chinese ? L"当前：中" : L"当前：英", fmt_small_.Get(), w - 104.0f, 16.0f, w - 14.0f, 34.0f, pri);
         click_regions_.push_back({tog, RECT{static_cast<LONG>(w - 104.0f), 12, static_cast<LONG>(w - 14.0f), 36}});
         hline(44.0f);
@@ -1058,7 +1068,7 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             const auto& ly = snap.ime_layouts[i];
             const std::string act = "dk:ime-hkl:" + std::to_string(ly.hkl_raw);
             const D2D1_RECT_F r{ox + 8.0f, oy + y, ox + w - 8.0f, oy + y + 40.0f};
-            if (hovered_action_id_ == act || ly.active) {
+            if ((hovered_action_id_ == act || ly.active) && !DesktopRow(glass, r, hovered_action_id_ == act, ly.active)) {
                 dc->FillRoundedRectangle(D2D1::RoundedRect(r, 9.0f, 9.0f),
                                          Brush(dc, ly.active ? accent_argb_ : hover_bg, ly.active ? 0.22f : 1.0f));
             }
@@ -1067,7 +1077,7 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             centered(ly.short_code, fmt_small_.Get(), 16.0f, y + 11.0f, 42.0f, y + 30.0f, ly.active ? 0xFFFFFFFFu : pri);
             text(ly.name, fmt_body_.Get(), 50.0f, y + 4.0f, w - 38.0f, y + 22.0f, pri);
             text(ly.sub, fmt_small_.Get(), 50.0f, y + 22.0f, w - 38.0f, y + 38.0f, sec);
-            if (ly.active) DrawSmallCheck(dc, Brush(dc, accent_argb_), round.Get(), ox + w - 24.0f, oy + y + 20.0f, accent_argb_);
+            if (ly.active) DrawSmallCheck(dc, Brush(dc, selected_ink), round.Get(), ox + w - 24.0f, oy + y + 20.0f, selected_ink);
             click_regions_.push_back({act, RECT{8, static_cast<LONG>(y), static_cast<LONG>(w - 8.0f), static_cast<LONG>(y + 40.0f)}});
             y += 44.0f;
         }
@@ -1082,8 +1092,10 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         if (snap.wifi_connected) {
             const std::string dis = "dk:wifi-disconnect";
             const D2D1_RECT_F pill{ox + w - 76.0f, oy + 12.0f, ox + w - 14.0f, oy + 36.0f};
-            dc->FillRoundedRectangle(D2D1::RoundedRect(pill, 12.0f, 12.0f),
-                                     Brush(dc, hovered_action_id_ == dis ? hover_bg : chip_bg));
+            if (!glass.Draw(ui::GlassPart::Command, pill, hovered_action_id_ == dis)) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(pill, 12.0f, 12.0f),
+                                         Brush(dc, hovered_action_id_ == dis ? hover_bg : chip_bg));
+            }
             centered(L"断开", fmt_small_.Get(), w - 76.0f, 16.0f, w - 14.0f, 34.0f, pri);
             click_regions_.push_back({dis, RECT{static_cast<LONG>(w - 76.0f), 12, static_cast<LONG>(w - 14.0f), 36}});
         } else if (snap.ethernet_connected) {
@@ -1098,8 +1110,10 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         if (snap.ethernet_connected) {
             // Crisp wired Ethernet status card
             const D2D1_RECT_F card{ox + 12.0f, oy + y, ox + w - 12.0f, oy + y + 54.0f};
-            dc->FillRoundedRectangle(D2D1::RoundedRect(card, 11.0f, 11.0f), Brush(dc, chip_bg));
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(card, 11.0f, 11.0f), Brush(dc, line), 0.9f);
+            if (!glass.Draw(ui::GlassPart::Shelf, card)) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(card, 11.0f, 11.0f), Brush(dc, chip_bg));
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(card, 11.0f, 11.0f), Brush(dc, line), 0.9f);
+            }
             DrawSmallEthernetGlyph(fac.Get(), dc, Brush(dc, pri), round.Get(),
                                    ox + 34.0f, oy + y + 27.0f, true, pri, dim);
             const std::wstring ename = snap.ethernet_name.empty() ? L"以太网" : snap.ethernet_name;
@@ -1141,16 +1155,16 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
                     const auto& net = snap.wifi_networks[i];
                     const std::string act = "dk:wifi-conn:" + std::to_string(i);
                     const D2D1_RECT_F r{ox + 8.0f, oy + y, ox + w - 8.0f, oy + y + 36.0f};
-                    if (hovered_action_id_ == act || net.connected) {
+                    if ((hovered_action_id_ == act || net.connected) && !DesktopRow(glass, r, hovered_action_id_ == act, net.connected)) {
                         dc->FillRoundedRectangle(D2D1::RoundedRect(r, 9.0f, 9.0f),
                                                  Brush(dc, net.connected ? accent_argb_ : hover_bg, net.connected ? 0.22f : 1.0f));
                     }
                     DrawSmallWifiBars(dc, Brush(dc, pri), ox + 18.0f, oy + y + 18.0f, net.bars,
-                                      net.connected ? accent_argb_ : pri, dim);
+                                      net.connected ? selected_ink : pri, dim);
                     text(net.ssid, net.connected ? fmt_body_semi_.Get() : fmt_body_.Get(), 40.0f, y + 8.0f, w - 86.0f, y + 29.0f, pri);
                     const std::wstring right = net.connected ? L"已连接" : (net.secured ? L"加密" : L"开放");
                     text(right, fmt_small_right_.Get(), w - 90.0f, y + 10.0f, w - 16.0f, y + 28.0f,
-                         net.connected ? accent_argb_ : sec);
+                         net.connected ? selected_ink : sec);
                     click_regions_.push_back({act, RECT{8, static_cast<LONG>(y), static_cast<LONG>(w - 8.0f), static_cast<LONG>(y + 36.0f)}});
                     y += 40.0f;
                 }
@@ -1172,7 +1186,9 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         const float bar_b = 78.0f;
         const float bar_h = bar_b - bar_t;
         const D2D1_RECT_F pill{ox + bar_l, oy + bar_t, ox + bar_r, oy + bar_b};
-        dc->FillRoundedRectangle(D2D1::RoundedRect(pill, bar_h * 0.5f, bar_h * 0.5f), Brush(dc, chip_bg));
+        const bool glass_track = glass.Draw(ui::GlassPart::Field, pill, dock_vol_dragging_);
+        if (!glass_track)
+            dc->FillRoundedRectangle(D2D1::RoundedRect(pill, bar_h * 0.5f, bar_h * 0.5f), Brush(dc, chip_bg));
 
         const float track_l = bar_l + 36.0f;
         const float track_r = bar_r - 6.0f;
@@ -1186,7 +1202,8 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
                                                        bar_h * 0.5f, bar_h * 0.5f),
                                      Brush(dc, light_ink ? 0xE6FFFFFFu : accent_argb_, light_ink ? 0.90f : 0.88f));
         }
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(pill, bar_h * 0.5f, bar_h * 0.5f), Brush(dc, line), 1.0f);
+        if (!glass_track)
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(pill, bar_h * 0.5f, bar_h * 0.5f), Brush(dc, line), 1.0f);
 
         // Mute button embedded at left of pill
         const uint32_t spk_ink = (!snap.muted && frac > 0.01f && light_ink) ? 0xFF1A1E28u
@@ -1209,7 +1226,7 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
                 const float cy = ay + kAudioAppRowH * 0.5f;
                 const std::string mute_act = "dk:app-mute:" + ipc::WideToUtf8(app.key);
                 const D2D1_RECT_F icon_hit{ox + 10.0f, oy + cy - 15.0f, ox + 40.0f, oy + cy + 15.0f};
-                if (hovered_action_id_ == mute_act) {
+                if (hovered_action_id_ == mute_act && !DesktopRow(glass, icon_hit, true)) {
                     dc->FillRoundedRectangle(D2D1::RoundedRect(icon_hit, 8.0f, 8.0f), Brush(dc, hover_bg));
                 }
                 ID2D1Bitmap* bmp = app.system ? nullptr : GetOrLoadDockTrayIcon(dc, app.exe_path, nullptr);
@@ -1233,21 +1250,29 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
                 const float tl = 144.0f, tr = w - 58.0f;
                 // Muted keeps the knob at the level it returns to; the fill goes grey.
                 const float frac_a = std::clamp(static_cast<float>(app.pct) / 100.0f, 0.0f, 1.0f);
-                const float kx = tl + (tr - tl) * frac_a;
-                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + tr, oy + cy + 2.0f), 2.0f, 2.0f),
-                                         Brush(dc, chip_bg));
-                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + tr, oy + cy + 2.0f), 2.0f, 2.0f),
-                                         Brush(dc, line));
-                if (frac_a > 0.0f) {
-                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + kx, oy + cy + 2.0f), 2.0f, 2.0f),
-                                             app.muted ? Brush(dc, dim)
-                                                       : Brush(dc, light_ink ? 0xE6FFFFFFu : accent_argb_, light_ink ? 0.90f : 0.88f));
-                }
                 const bool held = dock_app_drag_key_ == app.key;
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + kx, oy + cy), held ? 7.0f : 6.0f, held ? 7.0f : 6.0f),
-                                Brush(dc, light_ink ? 0xFFF5F5F7u : 0xFFFFFFFFu));
-                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + kx, oy + cy), held ? 7.0f : 6.0f, held ? 7.0f : 6.0f),
-                                Brush(dc, light_ink ? 0x33000000u : 0x2A000000u), 1.0f);
+                // Pulse's slider has a 16.5 DIP end cap at 25 DIP tall. Preserve the
+                // original pointer endpoints (tl, tr) even on fractional DPI displays.
+                constexpr float slider_h = 15.0f, end_cap = 16.5f * slider_h / 25.0f;
+                const D2D1_RECT_F slider{ox + tl - end_cap, oy + cy - slider_h * 0.5f,
+                                         ox + tr + end_cap, oy + cy + slider_h * 0.5f};
+                const auto slider_ink = ArgbColor(app.muted ? (light_ink ? 0xFF9DA9B7u : 0xFF697788u) : accent_argb_);
+                if (!glass.Widget(ui::GlassWidget::Slider, slider, {.pressed = held}, slider_ink, frac_a)) {
+                    const float kx = tl + (tr - tl) * frac_a;
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + tr, oy + cy + 2.0f), 2.0f, 2.0f),
+                                             Brush(dc, chip_bg));
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + tr, oy + cy + 2.0f), 2.0f, 2.0f),
+                                             Brush(dc, line));
+                    if (frac_a > 0.0f) {
+                        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + kx, oy + cy + 2.0f), 2.0f, 2.0f),
+                                                 app.muted ? Brush(dc, dim)
+                                                           : Brush(dc, light_ink ? 0xE6FFFFFFu : accent_argb_, light_ink ? 0.90f : 0.88f));
+                    }
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + kx, oy + cy), held ? 7.0f : 6.0f, held ? 7.0f : 6.0f),
+                                    Brush(dc, light_ink ? 0xFFF5F5F7u : 0xFFFFFFFFu));
+                    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + kx, oy + cy), held ? 7.0f : 6.0f, held ? 7.0f : 6.0f),
+                                    Brush(dc, light_ink ? 0x33000000u : 0x2A000000u), 1.0f);
+                }
                 dock_app_tracks_.push_back({app.key, RECT{static_cast<LONG>(tl), static_cast<LONG>(ay + 2.0f),
                                                           static_cast<LONG>(tr), static_cast<LONG>(ay + kAudioAppRowH - 2.0f)}});
 
@@ -1266,12 +1291,12 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             const auto& dev = snap.audio_devices[i];
             const std::string act = "dk:audio-dev:" + std::to_string(i);
             const D2D1_RECT_F r{ox + 8.0f, oy + y, ox + w - 8.0f, oy + y + 34.0f};
-            if (hovered_action_id_ == act || dev.is_default) {
+            if ((hovered_action_id_ == act || dev.is_default) && !DesktopRow(glass, r, hovered_action_id_ == act, dev.is_default)) {
                 dc->FillRoundedRectangle(D2D1::RoundedRect(r, 9.0f, 9.0f),
                                          Brush(dc, dev.is_default ? accent_argb_ : hover_bg, dev.is_default ? 0.16f : 1.0f));
             }
             text(dev.name, dev.is_default ? fmt_body_semi_.Get() : fmt_body_.Get(), 16.0f, y + 7.0f, w - 38.0f, y + 28.0f, pri);
-            if (dev.is_default) DrawSmallCheck(dc, Brush(dc, accent_argb_), round.Get(), ox + w - 24.0f, oy + y + 17.0f, accent_argb_);
+            if (dev.is_default) DrawSmallCheck(dc, Brush(dc, selected_ink), round.Get(), ox + w - 24.0f, oy + y + 17.0f, selected_ink);
             click_regions_.push_back({act, RECT{8, static_cast<LONG>(y), static_cast<LONG>(w - 8.0f), static_cast<LONG>(y + 34.0f)}});
             y += 38.0f;
         }
@@ -1329,12 +1354,14 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
 
         // Battery level bar
         const D2D1_RECT_F trk{ox + 16.0f, oy + 68.0f, ox + w - 16.0f, oy + 76.0f};
-        dc->FillRoundedRectangle(D2D1::RoundedRect(trk, 4.0f, 4.0f), Brush(dc, chip_bg));
         const float frac = std::clamp(static_cast<float>(snap.battery_pct) / 100.0f, 0.0f, 1.0f);
-        if (frac > 0.0f) {
-            dc->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(trk.left, trk.top, trk.left + (trk.right - trk.left) * frac, trk.bottom), 4.0f, 4.0f),
-                Brush(dc, bat_col));
+        if (!DesktopMeter(glass, trk, bat_col, frac)) {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(trk, 4.0f, 4.0f), Brush(dc, chip_bg));
+            if (frac > 0.0f) {
+                dc->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(trk.left, trk.top, trk.left + (trk.right - trk.left) * frac, trk.bottom), 4.0f, 4.0f),
+                    Brush(dc, bat_col));
+            }
         }
 
         hline(92.0f);
@@ -1347,9 +1374,13 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             const bool sel = (snap.power_mode == static_cast<uint8_t>(m));
             const bool hot = (hovered_action_id_ == act);
             const D2D1_RECT_F btn{ox + mx, oy + 126.0f, ox + mx + sw, oy + 160.0f};
-            dc->FillRoundedRectangle(D2D1::RoundedRect(btn, 10.0f, 10.0f),
-                                     Brush(dc, sel ? accent_argb_ : (hot ? hover_bg : chip_bg), sel ? 0.90f : 1.0f));
-            centered(kModes[m], fmt_body_semi_.Get(), mx, 133.0f, mx + sw, 155.0f, sel ? 0xFFFFFFFFu : pri);
+            if (!glass.Draw(sel ? ui::GlassPart::File : ui::GlassPart::Command, btn, hot, sel ? 1.0f : 0.58f)) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(btn, 10.0f, 10.0f),
+                                         Brush(dc, sel ? accent_argb_ : (hot ? hover_bg : chip_bg), sel ? 0.90f : 1.0f));
+                centered(kModes[m], fmt_body_semi_.Get(), mx, 133.0f, mx + sw, 155.0f, sel ? 0xFFFFFFFFu : pri);
+            } else {
+                centered(kModes[m], fmt_body_semi_.Get(), mx, 133.0f, mx + sw, 155.0f, pri);
+            }
             click_regions_.push_back({act, RECT{static_cast<LONG>(mx), 126, static_cast<LONG>(mx + sw), 160}});
         }
         // 设备电量: connected Bluetooth devices that report a level, as rings (low ones in red).
@@ -1491,7 +1522,8 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             if (mark.kind == HolidayKind::Off && !is_today)
                 dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, faded(off_bg)));
             if (is_today) dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, faded(red)));
-            else if (hovered_action_id_ == act) dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, hover_bg));
+            else if (hovered_action_id_ == act && !DesktopRow(glass, cell, true))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, hover_bg));
             if (is_sel) {
                 const D2D1_RECT_F ring = D2D1::RectF(cell.left + 0.75f, cell.top + 0.75f, cell.right - 0.75f, cell.bottom - 0.75f);
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(ring, 7.5f, 7.5f), Brush(dc, red), 1.5f);
@@ -1618,7 +1650,8 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             const std::string close_act = "dk:notice-remove:" + std::to_string(i);
             const bool row_hot = hovered_action_id_ == act || hovered_action_id_ == close_act;
             const D2D1_RECT_F row = D2D1::RectF(ox + 8.0f, oy + rt, ox + w - 8.0f, oy + rt + kClockNoticeRowH - 2.0f);
-            if (row_hot) dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
+            if (row_hot && !DesktopRow(glass, row, true))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
             if (ID2D1Bitmap* icon = GetOrLoadDockTrayIcon(dc, n.exe_path, n.hwnd)) {
                 dc->DrawBitmap(icon, D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), n.unread ? 1.0f : 0.6f,
                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -1653,7 +1686,8 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             const float rt = y + kClockNoticeRowH * static_cast<float>(kClockNoticeRows - 1);
             const std::string act = "dk:uri:ms-settings:privacy-notifications";
             const D2D1_RECT_F row = D2D1::RectF(ox + 8.0f, oy + rt, ox + w - 8.0f, oy + rt + kClockNoticeRowH - 2.0f);
-            if (hovered_action_id_ == act) dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
+            if (hovered_action_id_ == act && !DesktopRow(glass, row, true))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), 6.0f, 6.0f),
                                      Brush(dc, chip_bg));
             centered(L"i", fmt_body_semi_.Get(), 16.0f, rt + 6.0f, 40.0f, rt + 30.0f, sec);

@@ -13,6 +13,35 @@ struct DesktopPreviewHostTestPeer {
         if (!ok) ++errors;
     }
 
+    void PillMotion() {
+        pulse::desktop::render::LiquidDockBarState dock;
+        decltype(dock)::FlowPill pill;
+        pill.rect = {-120.0f, 15.0f, -20.0f, 41.0f};
+        dock.OpenFlowPills(L"app", {pill}, 100);
+        dock.flow_pills_clip = {-140.0f, 10.0f, -130.0f, 46.0f};
+        const auto closed = dock.GlassPillReveal(pill);
+        bool steady = closed.alpha == 0 && closed.text_alpha == 0;
+        auto previous = closed;
+        for (int i = 0; i <= 100; ++i) {
+            dock.flow_pills_clip.right = pill.rect.left + static_cast<float>(i);
+            const auto frame = dock.GlassPillReveal(pill);
+            steady &= frame.alpha >= previous.alpha && frame.scale >= previous.scale &&
+                      frame.text_alpha >= previous.text_alpha && frame.text_alpha <= frame.alpha + 0.0001f;
+            previous = frame;
+        }
+        Check(steady && previous.alpha == 1 && previous.scale == 1 && previous.text_alpha == 1,
+              "glass pill follows the actual clip on a negative-origin monitor, text never leads the lens");
+        dock.flow_pills_clip.right = -52.0f;
+        const auto visible = dock.GlassPillReveal(pill);
+        dock.CloseFlowPills();
+        const auto closing = dock.GlassPillReveal(pill);
+        dock.OpenFlowPills(L"app", {pill}, 220);
+        const auto reversed = dock.GlassPillReveal(pill);
+        Check(visible.alpha > 0 && visible.alpha < 1 && closing.alpha == visible.alpha &&
+              reversed.alpha == visible.alpha && reversed.text_alpha == visible.text_alpha,
+              "reversing a partial fold preserves the lens and label phase");
+    }
+
     void Run(int hz, bool flow, bool vertical) {
         DesktopHostSession host({}, 0);
         auto& s = host.state_.settings;
@@ -141,6 +170,7 @@ int main() {
         check.Run(hz, false, true);
         check.Run(hz, true, false);
     }
+    check.PillMotion();
     check.Tiles();
     return check.errors ? 1 : 0;
 }

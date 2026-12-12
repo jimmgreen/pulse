@@ -122,10 +122,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
 
     const auto layout_hit = PaneLayoutControlsVisible(vm, embedded_ || !StatusBarShown()) ? PaneLayoutHit(vm, rect, x, y, scale_,
         compositor_ ? compositor_->DwriteFactory() : nullptr,
-        compositor_ ? compositor_->SmallFormat() : nullptr) : HitTestResult{};
+        compositor_ ? compositor_->SmallFormat() : nullptr, status_height_) : HitTestResult{};
     if (layout_hit.region != HitTestResult::None) return layout_hit;
     if (vm.status.history_open) {
-        const auto bounds = UndoHistoryBounds(vm, rect, scale_);
+        const auto bounds = UndoHistoryBounds(vm, rect, scale_, status_height_);
         if (ContainsPt(bounds, x, y)) {
             r.region = HitTestResult::UndoHistorySurface;
             for (int index = vm.status.history_offset; index < std::min(vm.status.history_offset + 7, static_cast<int>(vm.status.history.size())); ++index) {

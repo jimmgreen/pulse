@@ -399,6 +399,19 @@ target_link_libraries(pulse_desktop_settings_render_test PRIVATE pulse_desktop_i
     shcore ole32 windowscodecs comctl32 uxtheme oleacc oleaut32 imm32 shell32 user32)
 target_link_options(pulse_desktop_settings_render_test PRIVATE /MANIFEST:NO)
 
+# Opt in together: the host's menus, desktop overlays and settings snapshots
+# share the same renderer as Pulse. The stock desktop pack remains standalone.
+if(TARGET liquidglass::liquidglass)
+    foreach(_target IN ITEMS pulse_desktop_shared_menu pulse_desktop_settings_render_test)
+        target_sources(${_target} PRIVATE
+            "${PULSE_SHARED_SRC}/ui/pulse_glass_style.cpp"
+            "${PULSE_SHARED_SRC}/ui/pulse_glass_controls.cpp"
+            "${PULSE_SHARED_SRC}/ui/pulse_glass_color_picker.cpp")
+        target_compile_definitions(${_target} PUBLIC PULSE_NATIVE_GLASS_UI=1)
+        target_link_libraries(${_target} PRIVATE liquidglass::liquidglass)
+    endforeach()
+endif()
+
 # Prototype: video wallpaper cost (Media Foundation hardware decode + DirectComposition), not shipped.
 add_executable(pulse_desktop_video_wallpaper_probe EXCLUDE_FROM_ALL tests/video_wallpaper_probe.cpp tests/hevc_dxva.cpp)
 target_compile_features(pulse_desktop_video_wallpaper_probe PRIVATE cxx_std_20)

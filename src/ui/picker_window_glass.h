@@ -10,6 +10,8 @@ class FluentMenu;
 class PickerWindowGlass {
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    // Bound to the picker HWND, not to a device/material generation.
+    UINT luma_ready_message_ = 0;
 public:
     enum class Mode { Solid, Live, Static };
     struct SampledLuma {

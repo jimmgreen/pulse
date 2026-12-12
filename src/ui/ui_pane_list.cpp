@@ -7009,7 +7009,8 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                            : (zebra_dark ? 0.055f : 0.18f))
         : WithAlpha(theme.text, zebra_dark ? 0.035f : 0.025f);
     FileItemSelectionPainter selection_painter(dc, theme, scale_, pane_focused,
-                                              IsHighContrast(), list_selection_outline_, split_mode, &painter_.Glass());
+                                              IsHighContrast(), list_selection_outline_, split_mode, &painter_.Glass(),
+                                              IsZoomIconMode(vm.view_mode) && !wall_rows);
 
     // Rows slide into place after small inserts/removals and new rows flash
     // (ui_motion.h ListShiftMotion). Same folder, view, filter and scroll only.
@@ -7060,15 +7061,12 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     // Hover plate: one plate per pane that glides between rows instead of
     // blinking row to row. Drawn under every row so text stays on top.
     bool hover_drawn = false;
-    if (!morphing && vm.hover_index >= 0 && pane_index >= 0 &&
+    if (!morphing && !vm.marquee_active && vm.hover_index >= 0 && pane_index >= 0 &&
         pane_index < static_cast<int>(list_hover_motion_.size())) {
         for (int i = startIdx; i >= 0 && i <= endIdx; ++i) {
             if (vm.SourceIndex(i) != vm.hover_index) continue;
             const D2D1_RECT_F cell = layout.ItemRect(i);
-            const float inset = 4.0f * scale_;
-            const D2D1_RECT_F target = D2D1::RectF(cell.left + inset, cell.top + scale_,
-                std::max(cell.left + inset, cell.right - inset),
-                std::max(cell.top + scale_, cell.bottom - scale_));
+            const D2D1_RECT_F target = selection_painter.Bounds(cell);
             // A picker must highlight the file a click would accept on this frame.
             // Retargeting the spring on every pointer move leaves it over the previous file.
             list_hover_motion_[pane_index].SetAnimationsEnabled(folder_size_animate && !EmbeddedPickerLayout());
@@ -7076,9 +7074,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 list_context, vm.hover_index, target, motion_frame_, motion_now_);
             hover_drawn = true;
             dc->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_ALIASED);
-            FillRoundedRect(dc, brFillHover_.get(), plate.left, plate.top,
-                plate.right - plate.left, plate.bottom - plate.top,
-                theme.radius_control * scale_);
+            selection_painter.HoverPlate(plate);
             dc->PopAxisAlignedClip();
             break;
         }

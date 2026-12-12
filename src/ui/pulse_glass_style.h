@@ -16,7 +16,7 @@ enum class GlassWidget {
 };
 
 enum class GlassPart {
-    Pane, Inspector, Tab, Navigation, Field, Selected, Command, Shelf, Status, Flyout, Sidebar, Toolbar, File
+    Pane, Inspector, Tab, Navigation, Field, Selected, Command, Shelf, Status, Flyout, Sidebar, Toolbar, File, Hover
 };
 
 // Per MainRenderer. Coordinates stay in Pulse client pixels, including partially

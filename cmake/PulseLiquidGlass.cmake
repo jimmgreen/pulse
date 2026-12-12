@@ -77,22 +77,33 @@ if(PULSE_LIQUIDGLASSUI_DIR)
     get_target_property(_lg_options liquidglass COMPILE_OPTIONS)
     list(REMOVE_ITEM _lg_options "/W4")
     set_property(TARGET liquidglass PROPERTY COMPILE_OPTIONS ${_lg_options})
-    # The galleries should exercise the very same widgets as the app.
-    add_executable(pulse_glass_style_test EXCLUDE_FROM_ALL src/bench/pulse_glass_style_test.cpp)
-    target_compile_features(pulse_glass_style_test PRIVATE cxx_std_20)
-    target_compile_definitions(pulse_glass_style_test PRIVATE PULSE_WINDOW_GLASS=1)
-    target_sources(pulse_glass_style_test PRIVATE
-        src/ui/tab_mru_view.cpp src/ui/window_switcher_view.cpp
-        src/ui/typography.cpp src/ui/ui_compositor.cpp)
-    target_link_libraries(pulse_glass_style_test PRIVATE d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore
-                                                       ole32 windowscodecs comctl32 pulse_localization)
-    pulse_enable_lumatext(pulse_glass_style_test)
-    foreach(_target IN ITEMS pulse pulse_glass_style_test pulse_fluent_gallery pulse_dialog_gallery)
-        if(NOT _target STREQUAL "pulse")
-            target_sources(${_target} PRIVATE src/ui/pulse_glass_style.cpp src/ui/pulse_glass_controls.cpp
-                                              src/ui/pulse_glass_color_picker.cpp)
-        endif()
-        target_compile_definitions(${_target} PRIVATE PULSE_NATIVE_GLASS_UI=1)
-        target_link_libraries(${_target} PRIVATE liquidglass::liquidglass)
-    endforeach()
+    if(TARGET pulse)
+        # The galleries should exercise the very same widgets as the app.
+        add_executable(pulse_glass_style_test EXCLUDE_FROM_ALL src/bench/pulse_glass_style_test.cpp)
+        target_compile_features(pulse_glass_style_test PRIVATE cxx_std_20)
+        target_compile_definitions(pulse_glass_style_test PRIVATE PULSE_WINDOW_GLASS=1)
+        target_sources(pulse_glass_style_test PRIVATE
+            src/ui/tab_mru_view.cpp src/ui/window_switcher_view.cpp
+            src/ui/typography.cpp src/ui/ui_compositor.cpp)
+        target_link_libraries(pulse_glass_style_test PRIVATE d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore
+                                                           ole32 windowscodecs comctl32 pulse_localization)
+        pulse_enable_lumatext(pulse_glass_style_test)
+        foreach(_target IN ITEMS pulse pulse_glass_style_test pulse_fluent_gallery pulse_dialog_gallery)
+            if(NOT _target STREQUAL "pulse")
+                target_sources(${_target} PRIVATE src/ui/pulse_glass_style.cpp src/ui/pulse_glass_controls.cpp
+                                                  src/ui/pulse_glass_color_picker.cpp)
+            endif()
+            target_compile_definitions(${_target} PRIVATE PULSE_NATIVE_GLASS_UI=1)
+            target_link_libraries(${_target} PRIVATE liquidglass::liquidglass)
+        endforeach()
+        function(pulse_link_native_glass_menu_test)
+            if(TARGET pulse_menu_frame_test)
+                target_sources(pulse_menu_frame_test PRIVATE
+                    src/ui/pulse_glass_style.cpp src/ui/pulse_glass_controls.cpp src/ui/pulse_glass_color_picker.cpp)
+                target_compile_definitions(pulse_menu_frame_test PRIVATE PULSE_NATIVE_GLASS_UI=1)
+                target_link_libraries(pulse_menu_frame_test PRIVATE liquidglass::liquidglass)
+            endif()
+        endfunction()
+        cmake_language(DEFER CALL pulse_link_native_glass_menu_test)
+    endif()
 endif()

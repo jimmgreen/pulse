@@ -193,7 +193,26 @@ int RunGallery(const std::wstring& out_dir, bool transfer_only = false) {
         const std::wstring suffix = scale > 1.0f ? L"_150" : L"";
         for (const Variant& variant : kVariants) {
             const Theme theme = ThemeFor(variant);
-            for (const ConfirmScene& scene : ConfirmScenes(transfer_only)) {
+            auto scenes = ConfirmScenes(transfer_only);
+            // The production spec borrows the checks. Keep them alive across
+            // layout, hit testing and rendering rather than binding to a copy.
+            std::vector<bool> pressed_checks{true, false};
+            std::vector<bool> empty_checks{false, false};
+            if (!transfer_only) {
+                for (const bool pressed : {true, false}) {
+                    ConfirmScene choice{pressed ? L"confirm_checked_press" : L"confirm_unchecked", {}, {}};
+                    choice.spec.title = L"选择要导出的项目";
+                    choice.spec.items = {L"报告 2026.docx", L"预算.xlsx"};
+                    choice.spec.item_checks = pressed ? &pressed_checks : &empty_checks;
+                    choice.spec.default_choice = ConfirmChoice::Cancel;
+                    choice.visual.focus = pressed ? kConfirmRowBase : kConfirmCancel;
+                    choice.visual.show_focus = true;
+                    choice.visual.hover = kConfirmRowBase;
+                    choice.visual.pressed = pressed ? kConfirmRowBase : kConfirmNone;
+                    scenes.push_back(std::move(choice));
+                }
+            }
+            for (const ConfirmScene& scene : scenes) {
                 const ConfirmDialogSpec spec = NormalizeConfirmSpec(scene.spec);
                 if (transfer_only) {
                     const auto clipboard = ConfirmClipboardText(spec);
@@ -205,6 +224,16 @@ int RunGallery(const std::wstring& out_dir, bool transfer_only = false) {
                 formats.Create(compositor.DwriteFactory(), scale);
                 const ConfirmDialogLayout layout = LayoutConfirmDialog(
                     spec, painter, compositor.DwriteFactory(), formats, scale);
+                if (spec.item_checks) {
+                    const bool checked = spec.item_checks == &pressed_checks;
+                    if (!layout.checkable || layout.rows.size() != 2 || ConfirmAnyChecked(spec) != checked ||
+                        ConfirmRowChecked(spec, 0) != checked || ConfirmRowChecked(spec, 1)) ++failures;
+                    for (size_t i = 0; i < layout.rows.size(); ++i) {
+                        const auto& row = layout.rows[i];
+                        if (HitTestConfirmDialog(layout, false, (row.left + row.right) * 0.5f,
+                                (row.top + row.bottom) * 0.5f) != kConfirmRowBase + static_cast<int>(i)) ++failures;
+                    }
+                }
                 const std::wstring out = out_dir + L"\\" + scene.name + L"_" + variant.name +
                                          suffix + L".png";
                 const bool ok = RenderScene(

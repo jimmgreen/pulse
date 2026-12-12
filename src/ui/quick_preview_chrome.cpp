@@ -544,13 +544,23 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     const float width = static_cast<float>(compositor_.Width());
     const float header = HeaderHeight();
     auto& glass = find_painter_.Glass();
-    glass.BeginControls(dc, dark_, s, p.high_contrast);
+    const bool immersive = Immersive();
+    glass.BeginControls(dc, dark_ || immersive, s, p.high_contrast || safe_mode_);
     ComPtr<ID2D1SolidColorBrush> bg, hover, ink, dim;
     CreateUiBrush(dc, p.bg, &bg);
     CreateUiBrush(dc, p.hover, &hover);
     CreateUiBrush(dc, p.ink2, &ink);
     CreateUiBrush(dc, p.ink3, &dim);
-    if (bg.get() && !Immersive()) dc->FillRectangle(D2D1::RectF(0, 0, width, header), bg.get());   // the photo viewer's backdrop shows through
+    if (!immersive) {
+        // Limit the host and its shadow to the title strip. The preview below
+        // may already contain the first page, a video, or a system handler.
+        const auto bar = D2D1::RectF(0, 0, width, header);
+        dc->PushAxisAlignedClip(bar, D2D1_ANTIALIAS_MODE_ALIASED);
+        if (glass.DrawBackdrop(bar))
+            glass.Draw(GlassPart::Pane, D2D1::RectF(3 * s, 2 * s, width - 3 * s, header - 2 * s));
+        else if (bg.get()) dc->FillRectangle(bar, bg.get());
+        dc->PopAxisAlignedClip();
+    }
     if (p.high_contrast) {
         ComPtr<ID2D1SolidColorBrush> line;
         CreateUiBrush(dc, p.line, &line);
@@ -571,7 +581,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     } else {
         ComPtr<ID2D1SolidColorBrush> fill;
         CreateUiBrush(dc, HexColor(BadgeRgb(ext, folder)), &fill);
-        if (fill.get()) dc->FillRoundedRectangle(badge, fill.get());
+        if (fill.get() && !glass.Widget(GlassWidget::Badge, header_.badge, {}, fill->GetColor()))
+            dc->FillRoundedRectangle(badge, fill.get());
     }
     if (folder) {
         ComPtr<ID2D1SolidColorBrush> glyph;
@@ -605,14 +616,16 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     const float glyph_size = glyph_format ? glyph_format->GetFontSize() : kGlyphSize * s;
     const auto icon_button = [&](ChromeButton which, const D2D1_RECT_F& rect, const wchar_t* glyph,
                                  bool enabled) {
-        const bool hot = chrome_hover_ == which;
+        const bool hot = enabled && chrome_hover_ == which;
         const bool selected = which == ChromeButton::Info && enabled && info_open_;
         const auto style = selected ? GlassWidget::MenuItem : GlassWidget::Button;
         if (!glass.Widget(style, rect, {.enabled = enabled, .hovered = hot, .selected = selected}, p.accent)
             && hot && hover.get())
             dc->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f * s, 7.0f * s), hover.get());
         ComPtr<ID2D1SolidColorBrush> brush;
-        CreateUiBrush(dc, hot && p.high_contrast ? p.on_hover : enabled ? p.ink2 : p.ink3, &brush);
+        const auto color = hot && p.high_contrast ? p.on_hover : !enabled ? p.ink3
+            : glass.Active() && (hot || selected) ? p.ink : p.ink2;
+        CreateUiBrush(dc, color, &brush);
         if (!brush.get()) return;
         if (!command_icons::DrawGlyph(dc, brush.get(), glyph, rect, glyph_size))
             DrawLegacyIcon(dc, compositor_.DwriteFactory(), glyph, rect, brush.get());
@@ -644,7 +657,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         const bool hot = chrome_hover_ == ChromeButton::Open;
         D2D1_COLOR_F fill = p.accent;
         if (hot && !p.high_contrast) {
-            const float k = dark_ ? 1.10f : 0.90f;
+            const float k = dark_ || immersive ? 1.10f : 0.90f;
             fill = D2D1::ColorF((std::min)(1.0f, fill.r * k), (std::min)(1.0f, fill.g * k),
                                 (std::min)(1.0f, fill.b * k), 1.0f);
         }
@@ -841,9 +854,14 @@ void QuickPreviewWindow::DrawInfoDrawer(ID2D1DeviceContext* dc, const ChromePale
     CreateUiBrush(dc, p.bg, &bg);
     CreateUiBrush(dc, p.line, &line);
     if (!bg.get() || !line.get()) return;
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(dc, dark_ || Immersive(), s, p.high_contrast || safe_mode_);
     dc->FillRectangle(panel, bg.get());
-    dc->FillRectangle(D2D1::RectF(panel.left, panel.top, panel.left + (std::max)(1.0f, std::round(s)),
-                                  panel.bottom), line.get());
+    const auto inset = D2D1::RectF(panel.left + 3 * s, panel.top + 2 * s,
+                                  panel.right - 3 * s, panel.bottom - 3 * s);
+    if (!glass.Draw(GlassPart::Inspector, inset))
+        dc->FillRectangle(D2D1::RectF(panel.left, panel.top, panel.left + (std::max)(1.0f, std::round(s)),
+                                      panel.bottom), line.get());
     IDWriteTextFormat* fine = compositor_.SmallFormat();
     IDWriteTextFormat* body = compositor_.TextFormat();
     if (!fine || !body) return;
@@ -946,7 +964,7 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
     const D2D1_RECT_F bar = FooterRect();
     // An embedded preview has a footer even when it has no header.
     auto& glass = find_painter_.Glass();
-    glass.BeginControls(dc, dark_, s, p.high_contrast);
+    glass.BeginControls(dc, dark_, s, p.high_contrast || safe_mode_);
     ComPtr<ID2D1SolidColorBrush> bg, line;
     CreateUiBrush(dc, p.bg, &bg);
     CreateUiBrush(dc, p.line, &line);
@@ -963,7 +981,9 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
         right = it->rect.left - 4.0f * s;
         const bool hot = footer_hover_ == it->id;
         const auto kind = it->on ? GlassWidget::Accent : GlassWidget::Button;
-        const bool chip = glass.Widget(kind, it->rect, {.hovered = hot, .checked = it->on}, p.accent);
+        const bool focused = footer_focus_ == it->id;
+        const bool chip = glass.Widget(kind, it->rect,
+            {.hovered = hot, .focused = focused, .checked = it->on, .keyboard_focus = focused}, p.accent);
         if (!chip && (hot || it->on)) {
             ComPtr<ID2D1SolidColorBrush> hover;
             CreateUiBrush(dc, p.hover, &hover);
@@ -971,7 +991,7 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
         }
         const auto ink = chip && it->on ? p.on_accent : hot && p.high_contrast ? p.on_hover : p.ink2;
         DrawUiText(dc, it->text, format, it->rect, ink, DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (footer_focus_ == it->id) {
+        if (focused) {
             // Keyboard focus: a 2 px accent ring just outside the chip.
             ComPtr<ID2D1SolidColorBrush> ring;
             CreateUiBrush(dc, p.accent, &ring);
