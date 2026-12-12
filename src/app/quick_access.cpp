@@ -13,6 +13,9 @@
 #include "app_hosted_edit.h"
 #include "../ui/color_picker.h"
 #include "../ops/clipboard.h"
+#include "app_sidebar_refresh.h"
+#include "../ui/confirm_dialog.h"
+#include "../common/shell_libraries.h"
 
 namespace pulse {
 namespace {
@@ -33,7 +36,7 @@ ui::QuickAccessEditorRow PinEditorRow(const std::wstring& path) {
     ui::QuickAccessEditorRow row;
     row.key = path;
     row.label = app::TabTitle(path);
-    row.detail = path;
+    row.detail = shell_libraries::StripLongPrefix(path);
     row.glyph = L"\xE8B7";
     row.color = ui::HexColor(0xFBBF24);
     return row;
@@ -128,6 +131,7 @@ std::vector<std::wstring> QuickAccessGroupRowKeys(const AppState& s, const ui::S
     std::vector<std::wstring> out(group.items.size());
     size_t next = 0;
     for (size_t i = 0; i < group.items.size() && next < keys.size(); ++i) {
+        if (group.items[i].indent > 0) continue;  // a library's folder rows (库)
         if (_wcsicmp(group.items[i].path.c_str(), QuickAccessKeyPath(s, keys[next]).c_str()) != 0)
             continue;
         out[i] = keys[next++];
@@ -355,6 +359,218 @@ void ShowQuickAccessMenu(AppState& s, const std::wstring& path, POINT point) {
     else if (command == app::CmdOpenInNewTab) OpenFolderTab(s, path);
     else if (command == kEditQuickAccessCommand) ShowQuickAccessEditor(s, point);
     else HandleQuickAccessCommand(s, command, {path});
+}
+
+// ---------------------------------------------------------------------------
+// 位置 and 管理库 of the built-in folder links (Explorer's 位置 tab and 库属性)
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr int kLocationChangeCommand = 0x7E40;
+constexpr int kLocationRestoreCommand = 0x7E41;
+constexpr int kLibraryManageCommand = 0x7E42;
+constexpr int kLocationInfoCommand = 0x7E43;
+
+const app::SidebarEntry* BuiltinEntry(const AppState& s, int builtin) {
+    for (const auto& entry : s.sidebar.quick_access)
+        if (entry.builtin == builtin) return &entry;
+    return nullptr;
+}
+
+std::wstring FormatWith(l10n::StringId id, const std::wstring& arg) {
+    wchar_t buffer[1024]{};
+    swprintf_s(buffer, l10n::Get(id).c_str(), arg.c_str());
+    return buffer;
+}
+
+bool IsDriveRoot(const std::wstring& path) {
+    return path.size() <= 3 && path.size() >= 2 && path[1] == L':';
+}
+
+bool IsInside(const std::wstring& path, const std::wstring& folder) {
+    if (folder.empty() || path.size() <= folder.size()) return false;
+    const bool slash = folder.back() == L'\\';
+    return _wcsnicmp(path.c_str(), folder.c_str(), folder.size()) == 0 &&
+           (slash || path[folder.size()] == L'\\');
+}
+
+void ShowShellFailure(AppState& s, l10n::StringId title, HRESULT hr, const std::wstring& shell_message) {
+    std::wstring message = shell_message;
+    if (message.empty()) {
+        wchar_t* raw = nullptr;
+        FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                       nullptr, static_cast<DWORD>(hr), 0, reinterpret_cast<wchar_t*>(&raw), 0, nullptr);
+        if (raw) {
+            message = raw;
+            LocalFree(raw);
+        }
+        while (!message.empty() && iswspace(message.back())) message.pop_back();
+        if (message.empty()) {
+            wchar_t code[32]{};
+            swprintf_s(code, L"0x%08X", static_cast<unsigned>(hr));
+            message = code;
+        }
+    }
+    ui::ConfirmDialogSpec spec;
+    spec.title = l10n::Get(title);
+    spec.message = message;
+    spec.confirm_text = l10n::Get(l10n::StringId::ConfirmDefault);
+    spec.single_button = true;
+    spec.tone = ui::ConfirmTone::Warning;
+    ui::ShowConfirmDialog(s.hwnd, spec, s.darkMode, s.accentColor);
+}
+
+// Asks whether the files come along (移动文件 / 仅更改位置 / 取消), then has
+// the Shell repoint the known folder; the sidebar re-reads it afterwards.
+void RelocateKnownFolder(AppState& s, int builtin, std::wstring target, bool restoring) {
+    const GUID* id = app::BuiltinQuickAccessKnownFolderId(builtin);
+    const app::SidebarEntry* entry = BuiltinEntry(s, builtin);
+    if (!id || !entry) return;
+    target = fs::NormalizePath(target);
+    const std::wstring current = app::ResolveBuiltinQuickAccessFolder(builtin);
+    if (target.empty() || shell_libraries::SamePath(current, target)) return;
+    if (IsInside(target, current)) {
+        ShowShellFailure(s, l10n::StringId::FolderLocationFailed, E_INVALIDARG,
+                         l10n::Get(l10n::StringId::FolderLocationInsideOld));
+        return;
+    }
+    const std::wstring name = entry->label;
+    ui::ConfirmDialogSpec spec;
+    spec.title = FormatWith(restoring ? l10n::StringId::FolderLocationRestoreTitleFormat
+                                      : l10n::StringId::FolderLocationMoveTitleFormat, name);
+    spec.message = l10n::Get(l10n::StringId::FolderLocationMoveMessage);
+    spec.items = {shell_libraries::StripLongPrefix(current),
+                  L"\x2192  " + shell_libraries::StripLongPrefix(target)};
+    spec.item_glyphs = {L"\xE8B7", L"\xE8DE"};
+    if (IsDriveRoot(shell_libraries::StripLongPrefix(target))) spec.note = l10n::Get(l10n::StringId::FolderLocationRootNote);
+    spec.confirm_text = l10n::Get(l10n::StringId::FolderLocationMoveFiles);
+    spec.secondary_text = l10n::Get(l10n::StringId::FolderLocationOnlyPath);
+    spec.cancel_text = l10n::Get(l10n::StringId::Cancel);
+    spec.tone = ui::ConfirmTone::Question;
+    const ui::ConfirmChoice choice = ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor);
+    if (choice == ui::ConfirmChoice::Cancel) return;
+    std::wstring shell_message;
+    const HRESULT hr = shell_libraries::Relocate(s.hwnd, *id, target,
+                                                 choice == ui::ConfirmChoice::Confirm, &shell_message);
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        ShowShellFailure(s, l10n::StringId::FolderLocationFailed, hr, shell_message);
+    RequestSidebarRefresh(s, false);
+    InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
+// 管理库…: the library's folders in the quick-access editor panel. The first
+// row is the save location; 恢复默认 leaves just the folder itself.
+void ShowLibraryEditor(AppState& s, int builtin, POINT point) {
+    const GUID* library_id = app::BuiltinQuickAccessLibraryId(builtin);
+    const app::SidebarEntry* entry = BuiltinEntry(s, builtin);
+    shell_libraries::Library library;
+    if (!library_id || !entry || !shell_libraries::Load(*library_id, library)) return;
+    const std::wstring name = entry->label;
+    std::vector<std::wstring> original;
+    std::vector<ui::QuickAccessEditorRow> rows;
+    for (const auto& folder : library.folders) {
+        original.push_back(fs::NormalizePath(folder));
+        rows.push_back(PinEditorRow(original.back()));
+    }
+    ui::QuickAccessEditorText text;
+    text.title = FormatWith(l10n::StringId::LibraryManageTitleFormat, name);
+    text.hint = l10n::Get(l10n::StringId::LibraryManageHint);
+    text.reset = l10n::Get(l10n::StringId::RestoreDefaults);
+    text.add_folder = l10n::Get(l10n::StringId::QuickAccessEditAddFolder);
+    text.done = l10n::Get(l10n::StringId::QuickAccessEditDone);
+    text.lead_badge = l10n::Get(l10n::StringId::LibrarySaveLocation);
+    if (const std::wstring own = app::ResolveBuiltinQuickAccessFolder(builtin); !own.empty())
+        text.reset_rows.push_back(PinEditorRow(own));
+    for (;;) {
+        const auto result = ui::QuickAccessEditorPopup::Edit(s.hwnd, &s.compositor, s.scale,
+                                                             point, s.darkMode, s.accentColor, text, rows);
+        if (result == ui::QuickAccessEditorResult::Cancelled) return;
+        if (result == ui::QuickAccessEditorResult::Applied) break;
+        std::wstring picked;
+        if (PickFolder(s, picked, l10n::Get(l10n::StringId::LibraryChooseFolder).c_str(), L"library") &&
+            !picked.empty() && !fs::IsVirtualPath(picked)) {
+            const std::wstring path = fs::NormalizePath(picked);
+            const bool listed = std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
+                return _wcsicmp(row.key.c_str(), path.c_str()) == 0;
+            });
+            if (!path.empty() && !listed) rows.push_back(PinEditorRow(path));
+        }
+    }
+    std::vector<std::wstring> folders;
+    for (const auto& row : rows) folders.push_back(row.key);
+    // An empty library would leave the row with nothing to open; keep it.
+    if (folders.empty() || folders == original) return;
+    const HRESULT hr = shell_libraries::Save(*library_id, folders);
+    if (FAILED(hr)) {
+        ShowShellFailure(s, l10n::StringId::LibrarySaveFailed, hr, {});
+        return;
+    }
+    if (folders.size() > 1) s.places.library_expanded_mask |= 1u << builtin;
+    RequestSidebarRefresh(s, false);
+    InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
+} // namespace
+
+void AppendKnownFolderMenu(const AppState& s, std::vector<ui::FluentMenuItem>& items, int builtin) {
+    const GUID* id = app::BuiltinQuickAccessKnownFolderId(builtin);
+    const app::SidebarEntry* entry = BuiltinEntry(s, builtin);
+    if (!id || !entry || entry->path.empty()) return;
+    if (!items.empty()) items.back().separator_after = true;
+    ui::FluentMenuItem location;
+    location.text = l10n::Get(l10n::StringId::FolderLocationMenu);
+    location.glyph = L"\xE81D";
+    ui::FluentMenuItem where;
+    where.command = kLocationInfoCommand;
+    where.text = shell_libraries::StripLongPrefix(entry->path);
+    where.glyph = L"\xE8B7";
+    where.enabled = false;
+    where.secondary = true;
+    where.separator_after = true;
+    ui::FluentMenuItem change;
+    change.command = kLocationChangeCommand;
+    change.text = l10n::Get(l10n::StringId::FolderLocationChange);
+    change.glyph = L"\xE8DE";
+    ui::FluentMenuItem restore;
+    restore.command = kLocationRestoreCommand;
+    restore.text = l10n::Get(l10n::StringId::FolderLocationRestore);
+    restore.glyph = L"\xE777";
+    const std::wstring default_path = shell_libraries::DefaultLocation(*id);
+    restore.enabled = !default_path.empty() && !shell_libraries::SamePath(default_path, entry->path);
+    location.children = {where, change, restore};
+    items.push_back(std::move(location));
+    if (!entry->library_folders.empty()) {
+        ui::FluentMenuItem manage;
+        manage.command = kLibraryManageCommand;
+        manage.text = l10n::Get(l10n::StringId::LibraryManage);
+        manage.glyph = L"\xE8F1";
+        items.push_back(std::move(manage));
+    }
+    items.back().separator_after = true;
+}
+
+bool HandleKnownFolderMenuCommand(AppState& s, int command, int builtin, POINT point) {
+    if (!app::BuiltinQuickAccessKnownFolderId(builtin)) return false;
+    if (command == kLocationChangeCommand) {
+        const app::SidebarEntry* entry = BuiltinEntry(s, builtin);
+        if (!entry) return true;
+        const std::wstring title = FormatWith(l10n::StringId::FolderLocationChooseFormat, entry->label);
+        std::wstring picked;
+        if (PickFolder(s, picked, title.c_str(), L"folder_location") && !picked.empty() &&
+            !fs::IsVirtualPath(picked))
+            RelocateKnownFolder(s, builtin, picked, false);
+        return true;
+    }
+    if (command == kLocationRestoreCommand) {
+        const std::wstring target = shell_libraries::DefaultLocation(*app::BuiltinQuickAccessKnownFolderId(builtin));
+        if (!target.empty()) RelocateKnownFolder(s, builtin, target, true);
+        return true;
+    }
+    if (command == kLibraryManageCommand) {
+        ShowLibraryEditor(s, builtin, point);
+        return true;
+    }
+    return command == kLocationInfoCommand;
 }
 
 void ShowQuickAccessAddMenu(AppState& s, POINT point) {

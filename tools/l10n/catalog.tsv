@@ -7065,3 +7065,21 @@ SelChipFoldNote	IDS_SEL_CHIP_FOLD_NOTE	8530	收进 ⋯	In ⋯	收進 ⋯
 DupFRecycleUnknown	IDS_DUP_F_RECYCLE_UNKNOWN	8482	暂时无法确认回收站容量，没有删除任何文件。	Recycle Bin capacity couldn't be confirmed. No files were deleted.	目前無法確認資源回收筒容量，未刪除任何檔案。
 TaskbarShowProgress	IDS_TASKBAR_SHOW_PROGRESS	8531	显示进度	Show progress	顯示進度
 TaskbarTaskCount	IDS_TASKBAR_TASK_COUNT	8532	%u 个任务	%u tasks	%u 個任務
+FolderLocationMenu	IDS_FOLDER_LOCATION_MENU	8533	位置	Location	位置
+FolderLocationChange	IDS_FOLDER_LOCATION_CHANGE	8534	更改位置…	Change location…	變更位置…
+FolderLocationRestore	IDS_FOLDER_LOCATION_RESTORE	8535	还原默认位置	Restore default location	還原預設位置
+FolderLocationChooseFormat	IDS_FOLDER_LOCATION_CHOOSE	8536	为“%s”选择新位置	Choose a new location for %s	為「%s」選擇新位置
+FolderLocationMoveTitleFormat	IDS_FOLDER_LOCATION_MOVE_TITLE	8537	把“%s”移到新位置？	Move %s to the new location?	將「%s」移到新位置？
+FolderLocationRestoreTitleFormat	IDS_FOLDER_LOCATION_RESTORE_TITLE	8538	把“%s”还原到默认位置？	Restore %s to its default location?	將「%s」還原到預設位置？
+FolderLocationMoveMessage	IDS_FOLDER_LOCATION_MOVE_MESSAGE	8539	是否把原位置中的所有文件一起移到新位置？	Also move all files from the old location to the new one?	是否將原位置中的所有檔案一併移到新位置？
+FolderLocationMoveFiles	IDS_FOLDER_LOCATION_MOVE_FILES	8540	移动文件	Move files	移動檔案
+FolderLocationOnlyPath	IDS_FOLDER_LOCATION_ONLY_PATH	8541	仅更改位置	Change location only	僅變更位置
+FolderLocationRootNote	IDS_FOLDER_LOCATION_ROOT_NOTE	8542	新位置是驱动器根目录。资源管理器同样不建议这样做，之后很难再分开。	The new location is a drive root. Explorer advises against this too: it is hard to separate again later.	新位置是磁碟機根目錄。檔案總管同樣不建議這樣做，之後很難再分開。
+FolderLocationInsideOld	IDS_FOLDER_LOCATION_INSIDE_OLD	8543	新位置不能放在原文件夹里面。	The new location can't be inside the current folder.	新位置不能放在原資料夾裡面。
+FolderLocationFailed	IDS_FOLDER_LOCATION_FAILED	8544	无法更改文件夹位置	Couldn't change the folder location	無法變更資料夾位置
+LibraryManage	IDS_LIBRARY_MANAGE	8545	管理库…	Manage library…	管理媒體櫃…
+LibraryManageTitleFormat	IDS_LIBRARY_MANAGE_TITLE	8546	“%s”库	%s library	「%s」媒體櫃
+LibraryManageHint	IDS_LIBRARY_MANAGE_HINT	8547	与资源管理器的库同步；拖动排序，第一个是保存位置	Synced with Explorer. Drag to reorder; the first is the save location	與檔案總管的媒體櫃同步；拖曳排序，第一個是儲存位置
+LibrarySaveLocation	IDS_LIBRARY_SAVE_LOCATION	8548	保存位置	Save location	儲存位置
+LibraryChooseFolder	IDS_LIBRARY_CHOOSE_FOLDER	8549	选择要加入库的文件夹	Choose a folder to include	選擇要加入媒體櫃的資料夾
+LibrarySaveFailed	IDS_LIBRARY_SAVE_FAILED	8550	无法保存库	Couldn't save the library	無法儲存媒體櫃

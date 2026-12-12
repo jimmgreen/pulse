@@ -258,18 +258,26 @@ float TextRight(const State& s, const D2D1_RECT_F& row, bool builtin) {
     return builtin ? row.right - Px(s, 10.0f) : RemoveRect(s, row).left - Px(s, 6.0f);
 }
 
-const RowText& TextFor(State& s, const QuickAccessEditorRow& item, const D2D1_RECT_F& row) {
-    auto found = s.text_cache.find(item.key);
+float LeadBadgeWidth(const State& s) {
+    if (!s.text || s.text->lead_badge.empty()) return 0.0f;
+    return MeasureWidth(s, s.text->lead_badge, s.compositor->SmallFormat()) + Px(s, 12.0f);
+}
+
+const RowText& TextFor(State& s, const QuickAccessEditorRow& item, const D2D1_RECT_F& row,
+                       bool lead = false) {
+    const std::wstring cache_key = lead ? item.key + L"\n" : item.key;
+    auto found = s.text_cache.find(cache_key);
     if (found != s.text_cache.end()) return found->second;
     RowText measured;
     measured.label_w = MeasureWidth(s, item.label, s.compositor->TextFormat());
     if (!item.detail.empty()) {
         const float room = TextRight(s, row, item.builtin) - TextLeft(s, row) -
-                           measured.label_w - Px(s, 10.0f);
+                           measured.label_w - Px(s, 10.0f) -
+                           (lead ? LeadBadgeWidth(s) + Px(s, 6.0f) : 0.0f);
         measured.detail = FitTail(s, item.detail, s.compositor->SmallFormat(), room);
         measured.detail_w = MeasureWidth(s, measured.detail, s.compositor->SmallFormat());
     }
-    return s.text_cache.emplace(item.key, std::move(measured)).first->second;
+    return s.text_cache.emplace(cache_key, std::move(measured)).first->second;
 }
 
 // The color Fluent icon the sidebar draws for the same row (桌面, 下载, 图片…);
@@ -341,7 +349,8 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, size_t index, const D2D1_RECT_F& 
     if (!DrawRowArtwork(s, dc, item.glyph, icon_box, dim ? 0.45f : 1.0f))
         s.painter.DrawGlyph(item.glyph, icon_box, icon);
 
-    const RowText& measured = TextFor(s, item, row);
+    const bool lead = index == 0 && s.text && !s.text->lead_badge.empty();
+    const RowText& measured = TextFor(s, item, row, lead);
     const float left = TextLeft(s, row);
     const float right = TextRight(s, row, item.builtin);
     const D2D1_COLOR_F background = s.theme.surface_flyout;
@@ -351,8 +360,18 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, size_t index, const D2D1_RECT_F& 
                        D2D1::RectF(left, row.top, left + measured.label_w + Px(s, 4.0f), row.bottom),
                        s.compositor->TextFormat(), dim ? s.theme.text_secondary : s.theme.text,
                        fluent::HorizontalAlignment::Left, background);
+    float lead_w = 0.0f;
+    if (lead) {
+        lead_w = LeadBadgeWidth(s);
+        const float bx = left + measured.label_w + Px(s, 8.0f);
+        const D2D1_RECT_F badge = D2D1::RectF(bx, cy - Px(s, 9.0f), bx + lead_w, cy + Px(s, 9.0f));
+        s.painter.FillRoundedRect(badge, Px(s, 4.0f), WithAlpha(s.theme.accent, s.dark ? 0.22f : 0.12f));
+        s.painter.DrawText(s.text->lead_badge, badge, s.compositor->SmallFormat(), s.theme.accent,
+                           fluent::HorizontalAlignment::Center, background);
+        lead_w += Px(s, 6.0f);
+    }
     if (!measured.detail.empty()) {
-        const float dx = left + measured.label_w + Px(s, 10.0f);
+        const float dx = left + measured.label_w + Px(s, 10.0f) + lead_w;
         s.painter.DrawText(measured.detail,
                            D2D1::RectF(dx, row.top, dx + measured.detail_w + Px(s, 4.0f), row.bottom),
                            s.compositor->SmallFormat(), s.theme.text_secondary,
@@ -745,7 +764,14 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (press.part == Part::Remove && press == hit) {
             RemoveRow(*s, hit.row);
         } else if (press.part == Part::Reset && hit.part == Part::Reset) {
-            ResetQuickAccessEditorRows(*s->rows);
+            if (!s->text->reset_rows.empty()) {
+                *s->rows = s->text->reset_rows;
+                s->focus_row = (std::min)(s->focus_row, static_cast<int>(s->rows->size()) - 1);
+                s->hot = {};
+                Layout(*s);  // the row count may change, and the window with it
+            } else {
+                ResetQuickAccessEditorRows(*s->rows);
+            }
             s->scroll = 0.0f;
         } else if (press.part == Part::Add && hit.part == Part::Add) {
             Finish(*s, QuickAccessEditorResult::AddFolder);

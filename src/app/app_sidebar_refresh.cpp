@@ -77,6 +77,7 @@ bool SameEntries(const std::vector<app::SidebarEntry>& a, const std::vector<app:
             x.drive_type != y.drive_type || x.drive_locked != y.drive_locked ||
             std::abs(x.used_ratio - y.used_ratio) > kUsedRatioStep || x.total_bytes != y.total_bytes ||
             x.expandable != y.expandable ||
+            x.library_folders != y.library_folders ||
             x.builtin != y.builtin) {
             return false;
         }

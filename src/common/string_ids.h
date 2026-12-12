@@ -7058,5 +7058,23 @@
 #define IDS_DUP_F_RECYCLE_UNKNOWN                                                        8482
 #define IDS_TASKBAR_SHOW_PROGRESS                                                        8531
 #define IDS_TASKBAR_TASK_COUNT                                                           8532
+#define IDS_FOLDER_LOCATION_MENU                                                         8533
+#define IDS_FOLDER_LOCATION_CHANGE                                                       8534
+#define IDS_FOLDER_LOCATION_RESTORE                                                      8535
+#define IDS_FOLDER_LOCATION_CHOOSE                                                       8536
+#define IDS_FOLDER_LOCATION_MOVE_TITLE                                                   8537
+#define IDS_FOLDER_LOCATION_RESTORE_TITLE                                                8538
+#define IDS_FOLDER_LOCATION_MOVE_MESSAGE                                                 8539
+#define IDS_FOLDER_LOCATION_MOVE_FILES                                                   8540
+#define IDS_FOLDER_LOCATION_ONLY_PATH                                                    8541
+#define IDS_FOLDER_LOCATION_ROOT_NOTE                                                    8542
+#define IDS_FOLDER_LOCATION_INSIDE_OLD                                                   8543
+#define IDS_FOLDER_LOCATION_FAILED                                                       8544
+#define IDS_LIBRARY_MANAGE                                                               8545
+#define IDS_LIBRARY_MANAGE_TITLE                                                         8546
+#define IDS_LIBRARY_MANAGE_HINT                                                          8547
+#define IDS_LIBRARY_SAVE_LOCATION                                                        8548
+#define IDS_LIBRARY_CHOOSE_FOLDER                                                        8549
+#define IDS_LIBRARY_SAVE_FAILED                                                          8550
 
 #endif  // PULSE_STRING_IDS_H
