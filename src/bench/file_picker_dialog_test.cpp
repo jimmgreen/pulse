@@ -293,24 +293,53 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     if (!Until(read, done)) return false;
                     PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(view);
                     if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
-                    const auto creating = [&] {
-                        return read() && query.rename_edit && query.selected_paths.size() == 1;
+                    const auto directory = [&] {
+                        query = {};
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) &&
+                            query.directory_ready;
                     };
-                    if (!PostMessageW(hwnd, WM_KEYDOWN, VK_F7, 0) || !Until(creating, done)) return false;
-                    const auto first = query.selected_paths.front();
-                    check("new folder stays in parent, selects actual result and scrolls into view",
-                        SamePickerPath(query.current, parent.wstring()) && query.selected_visible && std::filesystem::is_directory(first));
-                    if (!Send(query.rename_edit, WM_KEYDOWN, VK_ESCAPE) || !Until([&] { return read() && !query.rename_edit; }, done)) return false;
-                    check("Escape cancels naming without deleting or entering the created folder",
-                        query.selected_paths == std::vector<std::wstring>{first} && std::filesystem::is_directory(first) &&
-                        SamePickerPath(query.current, parent.wstring()));
+                    const auto in_folder = [&](const std::filesystem::path& path) {
+                        return directory() && SamePickerPath(query.current, path.wstring());
+                    };
+                    const auto navigate = [&](const std::filesystem::path& path) {
+                        PickerInteractionTest address;
+                        address.key = 'L'; address.ctrl = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&address)) &&
+                            SetText(GetDlgItem(hwnd, kPathId), path.wstring()) &&
+                            Send(GetDlgItem(hwnd, kPathId), WM_KEYDOWN, VK_RETURN) &&
+                            Until([&] { return in_folder(path) && !query.rename_edit; }, done);
+                    };
+                    const auto count = [&] {
+                        return std::distance(std::filesystem::directory_iterator(parent), std::filesystem::directory_iterator{});
+                    };
+                    const auto initial = count();
+                    const auto draft = [&] {
+                        return PostMessageW(hwnd, WM_KEYDOWN, VK_F7, 0) &&
+                            Until([&] { return in_folder(parent) && query.rename_edit; }, done);
+                    };
+                    if (!draft()) return false;
+                    const auto first = parent / Text(query.rename_edit);
+                    check("F7 shows a visible uncommitted draft in the requested view",
+                        query.mode == static_cast<int>(view) && query.selected_visible &&
+                        query.selected_paths.empty() && !std::filesystem::exists(first) && count() == initial);
+                    if (!Send(query.rename_edit, WM_KEYDOWN, VK_ESCAPE) ||
+                        !Until([&] { return in_folder(parent) && !query.rename_edit; }, done)) return false;
+                    check("Escape leaves the parent unchanged and clears the draft",
+                        query.selected_paths.empty() && !std::filesystem::exists(first) && count() == initial);
                     GUITHREADINFO keyboard{sizeof(GUITHREADINFO)};
                     check("Escape returns keyboard focus to the file list",
                         GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, nullptr), &keyboard) && keyboard.hwndFocus == hwnd);
-                    if (!PostMessageW(hwnd, WM_KEYDOWN, VK_F7, 0) || !Until(creating, done)) return false;
-                    const auto second = query.selected_paths.front();
-                    check("repeated creation picks a unique name and preserves the first folder",
-                        second != first && std::filesystem::is_directory(first) && std::filesystem::is_directory(second));
+                    if (!draft()) return false;
+                    const auto conflict = parent / L"existing.txt";
+                    if (!SetText(query.rename_edit, conflict.filename().wstring()) ||
+                        !Send(query.rename_edit, WM_KEYDOWN, VK_RETURN) ||
+                        !Until([&] { return in_folder(parent) && !query.rename_edit; }, done)) return false;
+                    std::string contents;
+                    std::ifstream(conflict) >> contents;
+                    check("folder name conflict leaves the existing file intact and creates no alternate folder",
+                        contents == "preserve" && std::filesystem::is_regular_file(conflict) &&
+                        count() == initial && query.selected_paths.empty());
+                    if (!draft()) return false;
                     wchar_t edit_capture_base[32768]{};
                     if (GetEnvironmentVariableW(L"PULSE_PICKER_TEST_SNAPSHOT", edit_capture_base, ARRAYSIZE(edit_capture_base))) {
                         const auto capture = std::wstring(edit_capture_base) + L"-editing-" + std::to_wstring(scenario) + L".png";
@@ -321,15 +350,19 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     }
                     const auto renamed = (parent / L"Renamed folder").wstring();
                     if (!SetText(query.rename_edit, L"bad/name") || !Send(query.rename_edit, WM_KEYDOWN, VK_RETURN) || !read()) return false;
-                    check("invalid name keeps inline editor available for correction", query.rename_edit != nullptr && std::filesystem::exists(second));
+                    check("invalid name keeps inline editor available for correction",
+                        query.rename_edit && query.selected_paths.empty() && !std::filesystem::exists(first) && count() == initial);
                     if (!query.rename_edit) return false;
                     if (!SetText(query.rename_edit, L"Renamed folder") || !Send(query.rename_edit, WM_KEYDOWN, VK_RETURN) ||
-                        !Until([&] { return read() && !query.rename_edit && query.selected_paths == std::vector<std::wstring>{renamed}; }, done)) return false;
-                    check("inline rename retains selection and visibility after listing refresh",
-                        query.selected_visible && std::filesystem::is_directory(renamed) && !std::filesystem::exists(second) &&
-                        SamePickerPath(query.current, parent.wstring()));
+                        !Until([&] { return in_folder(renamed) && !query.rename_edit; }, done)) return false;
+                    check("confirming creates exactly the named directory, enters it and preserves the save name",
+                        std::filesystem::is_directory(renamed) && std::filesystem::is_empty(renamed) &&
+                        count() == initial + 1 && query.selected_paths.empty() && !std::filesystem::exists(first) &&
+                        (mode != PickerMode::Save || Text(GetDlgItem(hwnd, kFilenameId)) == spec.filename));
+                    if (!navigate(parent)) return false;
                     PickerInteractionTest create_text; create_text.command = 24;
-                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&create_text)) || !Until(creating, done)) return false;
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&create_text)) ||
+                        !Until([&] { return read() && query.rename_edit && query.selected_paths.size() == 1; }, done)) return false;
                     const auto original_text = query.selected_paths.front();
                     check("new text file uses actual completion and starts inline naming in place",
                         query.selected_visible && SamePickerPath(query.current, parent.wstring()) &&
@@ -351,19 +384,16 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                         RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
                         check("created item visual capture exists", std::filesystem::exists(capture));
                     }
-                    if (!PostMessageW(hwnd, WM_KEYDOWN, VK_F7, 0) || !Until(creating, done)) return false;
-                    const auto retained = query.selected_paths.front();
-                    PickerInteractionTest address; address.key = 'L'; address.ctrl = true;
-                    const auto other = (fixture.root / L"nested").wstring();
-                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&address)) ||
-                        !SetText(GetDlgItem(hwnd, kPathId), other) || !Send(GetDlgItem(hwnd, kPathId), WM_KEYDOWN, VK_RETURN) ||
-                        !Until([&] { return read() && SamePickerPath(query.current, other); }, done)) return false;
-                    check("navigation discards stale creation selection and editor without deleting its result",
-                        !query.rename_edit && query.selected_paths.empty() && std::filesystem::is_directory(retained));
+                    if (!draft() || !SetText(query.rename_edit, L"Abandoned") ||
+                        !navigate(fixture.root / L"nested")) return false;
+                    check("navigation discards a pending draft without affecting committed results",
+                        !query.rename_edit && query.selected_paths.empty() &&
+                        !std::filesystem::exists(parent / L"Abandoned") && std::filesystem::is_directory(renamed) &&
+                        std::filesystem::is_regular_file(renamed_text) && count() == initial + 2);
                     return PostMessageW(hwnd, WM_CLOSE, 0, 0) != FALSE;
                 });
-                check("open/save creation finishes without accepting or navigating into the result",
-                    outcome.driven && outcome.status == FilePickerStatus::Cancelled);
+                check("open/save creation cancels without returning a file",
+                    outcome.driven && outcome.status == FilePickerStatus::Cancelled && outcome.result.paths.empty());
             }
             CoUninitialize();
             return failures ? 1 : 0;

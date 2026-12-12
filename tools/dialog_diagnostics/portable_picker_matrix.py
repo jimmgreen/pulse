@@ -99,7 +99,14 @@ def run_case(label,cmd,runtime,root,token,expected,action,explicit=True,tag=None
         p=subprocess.Popen([str(x) for x in cmd],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=HIDDEN)
         win=until(lambda:picker(p.pid,runtime,tag) or ('early' if p.poll() is not None else None),12)
         if not win or win=='early':raise RuntimeError('no correlated file window; process exit=' + str(p.poll()))
-        w,kind=win;rec['surface']=kind;time.sleep(.30)
+        w,kind=win;rec['surface']=kind
+        if kind=='pulse':
+            host=image(w)
+            # Automatic callers can be served by another installed runtime.
+            # Avoid exporting the actual executable path in diagnostics.
+            rec['host']='caller' if pid(w)==p.pid else ('unknown' if not host else
+                'requested' if os.path.normcase(host)==os.path.normcase(str(runtime)) else 'other')
+        time.sleep(.30)
         if p.poll() is not None or not Exists(w) or not Visible(w):raise RuntimeError('window closed before test action')
         if explicit and kind!='pulse':raise RuntimeError('not a Pulse window')
         if action=='cancel':Post(w,0x10,0,0)
@@ -114,23 +121,32 @@ def run_case(label,cmd,runtime,root,token,expected,action,explicit=True,tag=None
                 if not until(lambda:Exists(w) and not Prop(w,'Pulse.PickerOverwriteGeneration'),4):raise RuntimeError('refusal did not return to original window')
                 type_and_submit(w,kind,'new-after-refusal')
             else:
-                Post(w,0x100,39,0);Post(w,0x100,13,0)
+                # Tab enters the visible actions at Rename. Advance to
+                # Replace, then confirm once. A lone Right now lands on Rename.
+                Post(w,0x100,9,0);Post(w,0x100,39,0);Post(w,0x100,13,0)
         else:type_and_submit(w,kind,action)
         # Keep stdin connected until terminal exit; communicate() would itself cancel this API.
         p.wait(timeout=12);raw=p.stdout.read(131072);r=json.loads(raw.decode('utf-8-sig'));paths=r.get('paths');cancel=action in ('cancel','parent-eof')
         rec.update(status=r.get('status'),count=len(paths) if isinstance(paths,list) else None,filterIndex=r.get('filterIndex'),code=p.returncode)
+        paths_match=(paths is not None and
+            [os.path.normcase(os.path.normpath(x)) for x in paths]==[os.path.normcase(str(x)) for x in expected])
         if cancel:
             valid=p.returncode==1 and r.get('status')=='cancelled' and paths==[]
         else:
-            valid=(p.returncode==0 and r.get('status')=='accepted' and paths is not None and
-                [os.path.normcase(os.path.normpath(x)) for x in paths]==[os.path.normcase(str(x)) for x in expected])
+            valid=p.returncode==0 and r.get('status')=='accepted' and paths_match
         if not cancel and token is not None:valid=valid and r.get('filterIndex')==token
         if label.endswith('/multi') and not explicit:valid=valid and r.get('content')==['part-marker','notes-marker']
         if not cancel and explicit and cmd[1]=='save':
             valid=valid and all(t.name=='occupied.step' or not t.exists() for t in expected)
         valid=valid and (root/'occupied.step').read_bytes()==b'untouched-original' and not (root/'new-after-refusal.step').exists()
         if action in ('cancel','parent-eof') and until(lambda:picker(p.pid,runtime,tag),.4):valid=False;rec['secondWindow']=True
-        if not valid:raise RuntimeError('terminal path/order/filter/status or fixture integrity mismatch')
+        if not valid:
+            if r.get('status')!=('cancelled' if cancel else 'accepted'):
+                raise RuntimeError('unexpected terminal status')
+            if token is not None and r.get('filterIndex')!=token:raise RuntimeError('unexpected filter index')
+            if not paths_match:
+                raise RuntimeError('unexpected result paths or order')
+            raise RuntimeError('caller result, file contents or fixture integrity mismatch')
         rec['pass']=True
     except Exception as exc:rec['reason']=str(exc)[:150]
     finally:
