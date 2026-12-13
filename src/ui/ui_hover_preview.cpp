@@ -41,6 +41,44 @@ constexpr float kMinWellHeight = 96.0f;
 constexpr float kBaseEdge[4] = {280.0f, 380.0f, 500.0f, 660.0f};  // 小 / 中 / 大 / 特大
 constexpr float kZoom = 1.75f;        // Ctrl held
 
+// Liquid glass: a 22 DIP card (the flyout radius), a concentric white well
+// and icon tile with a hairline rim, and no grey plate nested in the card.
+constexpr float kGlassRadius = 22.0f;
+struct HoverLook {
+    bool glass = false;
+    float card_r = 0.0f, well_r = 0.0f, tile_r = 0.0f, pad = 0.0f;
+    D2D1_COLOR_F well{}, tile{}, rim{};
+};
+HoverLook MakeHoverLook(bool glass, float s) {
+    HoverLook l;
+    l.glass = glass;
+    l.card_r = (glass ? kGlassRadius : kRadius) * s;
+    l.well_r = glass ? (kGlassRadius - kInset) * s : (kRadius - kInset * 0.5f) * s;
+    l.tile_r = (glass ? 12.0f : 9.0f) * s;
+    l.pad = (glass ? 5.0f : 4.0f) * s;   // a picture's square corners stay inside the 16 DIP well
+    return l;
+}
+// The card keeps the theme's polarity (as dialogs do): when the backdrop pulled
+// the flyout glass to the other one, a veil of the theme's tone goes over it.
+bool HoldHoverPolarity(ID2D1DeviceContext* dc, const D2D1_RECT_F& card, float radius,
+                       const Theme& theme, Theme& surface) {
+    const bool want_dark = SnackLuma(theme.bg) < 0.5f;
+    if ((SnackLuma(surface.bg) < 0.5f) == want_dark) return false;
+    ComPtr<ID2D1SolidColorBrush> veil;
+    if (SUCCEEDED(dc->CreateSolidColorBrush(want_dark ? D2D1::ColorF(0x141A24, 0.78f)
+                                                      : D2D1::ColorF(0xF6F8FC, 0.84f), &veil)) && veil.get())
+        dc->FillRoundedRectangle(D2D1::RoundedRect(card, radius, radius), veil.get());
+    surface = theme;
+    return true;
+}
+void TintHoverLook(HoverLook& l, const SnackPalette& p) {
+    if (!l.glass) { l.well = l.tile = p.hover; l.rim = p.stroke; return; }
+    const bool dark = p.text.r + p.text.g + p.text.b > 1.5f;   // light ink: a dark card
+    l.well = D2D1::ColorF(1.0f, 1.0f, 1.0f, dark ? 0.06f : 0.58f);
+    l.tile = D2D1::ColorF(1.0f, 1.0f, 1.0f, dark ? 0.09f : 0.82f);
+    l.rim = dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f) : D2D1::ColorF(0x0B1018, 0.08f);
+}
+
 // What the card shows, and so its shape.
 enum HoverShape : int {
     kShapeGuess = 0,    // nothing decoded yet: a shape from the extension
@@ -473,9 +511,12 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     hover_card_rect_ = card;
 
     auto surface = theme;
-    const bool optical = DrawInFrameFlyout(card, kRadius * s, surface);
+    auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
+    const bool optical = DrawInFrameFlyout(card, look.card_r, surface);
+    if (optical && !high_contrast) HoldHoverPolarity(dc, card, look.card_r, theme, surface);
     const auto palette = MakeSnackPalette(surface, high_contrast);
-    if (!optical) DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
+    if (!optical) DrawSnackPlate(dc, card, look.card_r, palette, s, high_contrast);
+    TintHoverLook(look, palette);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.hover, &brush)) || !brush.get()) return;
     const auto fill = [&](const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& color) {
@@ -492,10 +533,10 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     const auto draw_info = [&](float info_top, const std::vector<PreviewProperty>& properties) {
         const D2D1_RECT_F tile = D2D1::RectF(card.left + 14.0f * s, info_top,
                                              card.left + (14.0f + kTile) * s, info_top + kTile * s);
-        fill(tile, 9.0f * s, palette.hover);
-        brush->SetColor(palette.stroke);
+        fill(tile, look.tile_r, look.tile);
+        brush->SetColor(look.rim);
         dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tile.left + 0.5f, tile.top + 0.5f,
-            tile.right - 0.5f, tile.bottom - 0.5f), 9.0f * s, 9.0f * s), brush.get(), 1.0f);
+            tile.right - 0.5f, tile.bottom - 0.5f), look.tile_r, look.tile_r), brush.get(), 1.0f);
         if (view.metadata_only) {
             DrawIconText(tile.left, tile.top, kTile * s, kTile * s, L"\xE8A5", L"", palette.text_secondary, 0.62f);
         } else {
@@ -522,11 +563,23 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         // Three facts in a quiet strip: label above value.
         const D2D1_RECT_F strip = D2D1::RectF(card.left + 12.0f * s, tile.bottom + kGap * s,
                                               card.right - 12.0f * s, tile.bottom + (kGap + kStatsHeight) * s);
-        fill(strip, 14.0f * s, palette.hover);   // 画廊式：大圆角软井，不画竖分隔线
+        // Glass: the facts sit on the card under a hairline, not on a grey plate.
+        if (!look.glass) {
+            fill(strip, 14.0f * s, palette.hover);
+        } else {
+            brush->SetColor(palette.divider);
+            dc->FillRectangle(D2D1::RectF(strip.left + 2.0f * s, strip.top, strip.right - 2.0f * s, strip.top + 1.0f),
+                              brush.get());
+        }
         const std::vector<Fact> facts = Facts(view, properties);
         const float cell = (strip.right - strip.left) / 3.0f;
         for (size_t i = 0; i < 3 && i < facts.size(); ++i) {
             const float left = strip.left + cell * static_cast<float>(i);
+            if (look.glass && i) {
+                brush->SetColor(palette.divider);
+                dc->FillRectangle(D2D1::RectF(left, strip.top + 10.0f * s, left + 1.0f, strip.bottom - 8.0f * s),
+                                  brush.get());
+            }
             text(facts[i].label, D2D1::RectF(left + 12.0f * s, strip.top + 5.0f * s, left + cell - 6.0f * s,
                                              strip.top + 22.0f * s),
                  compositor_->SmallFormat(), palette.text_secondary);
@@ -547,9 +600,16 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         ? D2D1::RectF(card.left + kInset * s, card.top + kInset * s, card.right - kInset * s,
                       card.top + kInset * s + well_h)
         : D2D1::RectF(card.left + kInset * s, card.top, card.right - kInset * s, card.top);
-    if (show_well) fill(well, (kRadius - kInset * 0.5f) * s, palette.hover);
+    if (show_well) {
+        fill(well, look.well_r, look.well);
+        if (look.glass) {
+            brush->SetColor(look.rim);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(well.left + 0.5f, well.top + 0.5f,
+                well.right - 0.5f, well.bottom - 0.5f), look.well_r, look.well_r), brush.get(), 1.0f);
+        }
+    }
     const D2D1_RECT_F content = show_well
-        ? D2D1::RectF(well.left + 4.0f * s, well.top + 4.0f * s, well.right - 4.0f * s, well.bottom - 4.0f * s)
+        ? D2D1::RectF(well.left + look.pad, well.top + look.pad, well.right - look.pad, well.bottom - look.pad)
         : D2D1::RectF(card.left, card.top, card.left + 1.0f, card.top + 1.0f);
     if (empty_file) {
         stop_video();
@@ -905,9 +965,12 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
     hover_card_rect_ = card;
 
     auto surface = theme;
-    const bool optical = DrawInFrameFlyout(card, kRadius * s, surface);
+    auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
+    const bool optical = DrawInFrameFlyout(card, look.card_r, surface);
+    if (optical && !high_contrast) HoldHoverPolarity(dc, card, look.card_r, theme, surface);
     const auto palette = MakeSnackPalette(surface, high_contrast);
-    if (!optical) DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
+    if (!optical) DrawSnackPlate(dc, card, look.card_r, palette, s, high_contrast);
+    TintHoverLook(look, palette);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.hover, &brush)) || !brush.get()) return;
     const auto fill = [&](const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& color) {
@@ -924,7 +987,14 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
         ? D2D1::RectF(card.left + kInset * s, card.top + kInset * s, card.right - kInset * s,
                       card.top + kInset * s + well_h)
         : D2D1::RectF(card.left + kInset * s, card.top, card.right - kInset * s, card.top);
-    if (show_well) fill(well, (kRadius - kInset * 0.5f) * s, palette.hover);
+    if (show_well) {
+        fill(well, look.well_r, look.well);
+        if (look.glass) {
+            brush->SetColor(look.rim);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(well.left + 0.5f, well.top + 0.5f,
+                well.right - 0.5f, well.bottom - 0.5f), look.well_r, look.well_r), brush.get(), 1.0f);
+        }
+    }
 
     // A drive: how full it is.
     if (view.drive && show_well) {
@@ -1130,10 +1200,10 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
     const float info_top = show_well ? cursor + kGap * s : card.top + kBareTop * s + composition_h;
     const D2D1_RECT_F tile = D2D1::RectF(card.left + 14.0f * s, info_top, card.left + (14.0f + kTile) * s,
                                          info_top + kTile * s);
-    fill(tile, 9.0f * s, palette.hover);
-    brush->SetColor(palette.stroke);
+    fill(tile, look.tile_r, look.tile);
+    brush->SetColor(look.rim);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tile.left + 0.5f, tile.top + 0.5f,
-        tile.right - 0.5f, tile.bottom - 0.5f), 9.0f * s, 9.0f * s), brush.get(), 1.0f);
+        tile.right - 0.5f, tile.bottom - 0.5f), look.tile_r, look.tile_r), brush.get(), 1.0f);
     icon_cache_.Draw(dc, D2D1::RectF(tile.left + 6.0f * s, tile.top + 6.0f * s, tile.right - 6.0f * s,
                                      tile.bottom - 6.0f * s),
                      view.path, view.name, true, view.attrs);
@@ -1208,7 +1278,13 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
     }
     const D2D1_RECT_F strip = D2D1::RectF(card.left + 12.0f * s, below + kGap * s, card.right - 12.0f * s,
                                           below + (kGap + kStatsHeight) * s);
-    fill(strip, 8.0f * s, palette.hover);
+    if (!look.glass) {
+        fill(strip, 8.0f * s, palette.hover);
+    } else {
+        brush->SetColor(palette.divider);
+        dc->FillRectangle(D2D1::RectF(strip.left + 2.0f * s, strip.top, strip.right - 2.0f * s, strip.top + 1.0f),
+                          brush.get());
+    }
     const float cell = (strip.right - strip.left) / 3.0f;
     for (size_t i = 0; i < 3 && i < facts.size(); ++i) {
         const float left = strip.left + cell * static_cast<float>(i);

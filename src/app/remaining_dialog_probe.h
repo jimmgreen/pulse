@@ -13,6 +13,8 @@ static int RunRemainingDialogProbe(pulse::AppState& s, const std::filesystem::pa
     static thread_local int hold_ticks=0;
     {wchar_t effect[32]{};if(GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_EFFECT",effect,32))s.appPrefs.window_effect=effect;}
     hold_ticks=GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_HOLD",nullptr,0)?40:0;
+    // PULSE_TEST_DIALOG_DARK: the same dialogs in the dark theme.
+    const bool dk=GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_DARK",nullptr,0)>0;
     ui::Compositor::SetFrameCopyEnabled(hold_ticks>0);
     struct State {AppState* app{};HWND hwnd{};std::filesystem::path snap;bool captured{},optical{},owner_disabled{};int ticks{};};
     static thread_local State run;
@@ -48,21 +50,21 @@ static int RunRemainingDialogProbe(pulse::AppState& s, const std::filesystem::pa
         if(kind==0){
             ui::FormDialog form;ui::FormDialogSpec spec;spec.title=L"Form";spec.message=L"Keep the original file?";
             spec.buttons={{L"Cancel",ui::FormDialogButtonKind::Standard},{L"Confirm",ui::FormDialogButtonKind::Primary}};spec.cancel_button=0;spec.default_button=1;
-            int answer=-2;spec.on_closed=[&](int index,auto&&...){answer=index;};if(form.Show(s.hwnd,std::move(spec),false,s.accentColor))pump([&]{return form.IsOpen();});
+            int answer=-2;spec.on_closed=[&](int index,auto&&...){answer=index;};if(form.Show(s.hwnd,std::move(spec),dk,s.accentColor))pump([&]{return form.IsOpen();});
             canceled=answer==0&&!form.IsOpen();form.Destroy();
         }else if(kind==1){
             ops::ConflictItemInfo info;info.source=fixture;info.destination=(out/L"unchanged-target.txt").wstring();
-            const auto answer=ui::ShowFileConflictDialog(s.hwnd,info,false,s.accentColor);
+            const auto answer=ui::ShowFileConflictDialog(s.hwnd,info,dk,s.accentColor);
             canceled=answer.choice==ops::ConflictChoice::Cancel;
         }else if(kind==2){
             ui::PermanentDeleteInfo info;info.paths={fixture};
-            canceled=ui::ShowPermanentDeleteDialog(s.hwnd,info,false,s.accentColor)==ui::PermanentDeleteChoice::Cancel;
+            canceled=ui::ShowPermanentDeleteDialog(s.hwnd,info,dk,s.accentColor)==ui::PermanentDeleteChoice::Cancel;
         }else if(kind==3){
             ui::LockedItemInfo info;info.path=fixture;
-            canceled=ui::ShowLockedItemDialog(s.hwnd,info,false,s.accentColor)==ui::LockedItemChoice::Cancel;
+            canceled=ui::ShowLockedItemDialog(s.hwnd,info,dk,s.accentColor)==ui::LockedItemChoice::Cancel;
         }else {
             ui::FileOperationWindow win;
-            if(win.Create(s.hwnd,{})){win.SetTheme(false,s.accentColor);win.Show(false);
+            if(win.Create(s.hwnd,{})){win.SetTheme(dk,s.accentColor);win.Show(false);
                 pump([&]{return (!run.captured || run.ticks<hold_ticks) && run.ticks<35+hold_ticks && win.IsVisible();});win.Hide();canceled=!win.IsVisible();}
             win.Destroy();
         }
