@@ -194,10 +194,21 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 if (installed_tab) {
                     const bool updates = std::any_of(vm.settings_store_view.items.begin(), vm.settings_store_view.items.end(),
                         [](const auto& item) { return item.settings_package >= 0 && item.action_enabled; });
-                    const auto count_color = updates ? theme.accent : theme.text_secondary;
+                    const bool glass_bead = glass_style_.Active() && !IsHighContrast();
+                    // On glass the count is a white bead with dark ink, not a grey pill.
+                    const auto count_color = updates ? theme.accent : glass_bead ? theme.text : theme.text_secondary;
                     const auto badge_rect = D2D1::RectF(r.right-32*s, r.top+8*s, r.right-8*s, r.bottom-10*s);
-                    if (!glass_style_.Widget(GlassWidget::Badge,badge_rect,{},WithAlpha(count_color,.14f)))
-                        painter_.FillRoundedRect(badge_rect, 9*s, WithAlpha(count_color, .10f));
+                    if (!glass_style_.Widget(GlassWidget::Badge,badge_rect,{},WithAlpha(count_color,.14f))) {
+                        if (glass_bead) {
+                            const float bead_r = (badge_rect.bottom - badge_rect.top) * 0.5f;
+                            painter_.FillRoundedRect(badge_rect, bead_r, vm.dark ? WithAlpha(HexColor(0xFFFFFF), .16f)
+                                : updates ? MixColor(HexColor(0xFFFFFF), theme.accent, .12f) : WithAlpha(HexColor(0xFFFFFF), .86f));
+                            painter_.StrokeRoundedRect(badge_rect, bead_r, vm.dark ? WithAlpha(HexColor(0xFFFFFF), .22f)
+                                : WithAlpha(HexColor(0x0B1018), .10f), 1.0f);
+                        } else {
+                            painter_.FillRoundedRect(badge_rect, 9*s, WithAlpha(count_color, .10f));
+                        }
+                    }
                     painter_.DrawText(std::to_wstring(vm.settings_store_view.installed.size()), badge_rect,
                         compositor_->SmallFormat(), count_color, fluent::HorizontalAlignment::Center);
                 }

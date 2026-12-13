@@ -1324,7 +1324,9 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
         if (edit_layer_fill) *edit_layer_fill = state.focused ? theme_->fill_input_hover : theme_->fill_input;
         return;
     }
-    const float radius = ControlCorner(bounds);
+    // The store search (the painted-child-edit field) is a capsule on glass,
+    // matching the pill track and filter chips around it.
+    const float radius = edit_layer_fill && GlassMode() ? Height(bounds) * 0.5f : ControlCorner(bounds);
     if (GlassMode()) {
         // A frosted input plate a step more solid than the glass cards, so the
         // field reads as the place to type instead of a see-through outline.
@@ -1333,10 +1335,13 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
             ? (dark_ ? RgbaF(0x060910, 0.14f) : RgbaF(0x222B38, 0.07f))
             : dark_ ? RgbaF(0x0E1117, 0.40f + 0.08f * plate)
                                            : RgbaF(0xFFFFFF, 0.70f + 0.08f * plate);
-        const D2D1_COLOR_F fill = edit_layer_fill ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) : hosted_edit
+        // A painted child edit keeps a clear layer (it draws only its text), so
+        // the parent lays the frosted plate under it; an empty layer alone left
+        // the field a see-through outline on the bare glass pane.
+        const D2D1_COLOR_F fill = edit_layer_fill ? frosted : hosted_edit
             ? (dark_ ? RgbaF(0x131822, 0.88f) : RgbaF(0xF6F8FC, 0.92f))
             : frosted;
-        if (edit_layer_fill) *edit_layer_fill = fill;
+        if (edit_layer_fill) *edit_layer_fill = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
         // Focus is the accent bar below, as on solid surfaces; a full accent
         // outline around a translucent plate looked like a thin wire box.
         const D2D1_COLOR_F border = dark_ ? RgbaF(0xFFFFFF, !state.enabled ? 0.09f : state.focused ? 0.22f : 0.16f)
