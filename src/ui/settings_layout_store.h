@@ -5,6 +5,18 @@
 
 namespace store_view {
 inline bool Has(D2D1_RECT_F r) { return r.right>r.left && r.bottom>r.top; }
+inline D2D1_RECT_F RowIcon(D2D1_RECT_F row, float left, float size) {
+    const float top = (row.top + row.bottom - size) * .5f;
+    return {left, top, left + size, top + size};
+}
+inline float PackTitleHeight(std::wstring_view title, float width, float scale, const fluent::Painter* painter) {
+    return painter ? (std::max)(24*scale, painter->MeasureWrappedBodyHeight(title, (std::max)(1.0f, width))) : 24*scale;
+}
+inline bool StackSpeedResult(const WindowViewModel& vm, int index, float width, float scale, const fluent::Painter* painter) {
+    if (!painter) return width < 300*scale;
+    return painter->MeasureBadgeWidth(pack_text::SpeedRowName(vm, index)) +
+           painter->MeasureBadgeWidth(pack_text::SpeedRowStatus(vm.settings_pack_speed_ms[index])) + 12*scale > width;
+}
 inline bool HasSettings(const ExtensionStoreView& view, const ExtensionStoreItem& item) {
     (void)view;
     return item.settings_package>=0;
@@ -285,9 +297,21 @@ inline void LayoutStatusBanner(D2D1_RECT_F& surface, D2D1_RECT_F& text, D2D1_REC
     const std::wstring_view label = action_label.empty()
         ? std::wstring_view(l10n::Get(l10n::StringId::StoreRestartNow)) : action_label;
     const float action_width = restart ? (std::min)(available, painter ? painter->MeasureButtonWidth(label) : 144*s*font) : 0.0f;
-    const bool inline_action = restart && available - action_width - 12*s >= 180*s;
+    const float inline_width = available - action_width - 12*s;
+    bool inline_action = restart && inline_width >= 180*s*font;
+    const auto measure = [&](float width) {
+        return painter ? painter->MeasureWrappedCaptionHeight(message, width) : 40*s*font;
+    };
+    float message_height = measure(inline_action ? inline_width : available);
+    // Don't leave a short tail on a second line just to keep the button alongside.
+    if (inline_action && painter && message_height > action_height) {
+        const float full_height = measure(available);
+        if (full_height < message_height && full_height <= action_height) {
+            inline_action = false;
+            message_height = full_height;
+        }
+    }
     const float end = inline_action ? text_right - action_width - 12*s : text_right;
-    const float message_height = painter ? painter->MeasureWrappedCaptionHeight(message, end - text_left) : 40*s*font;
     const float row_height = (std::max)(16*s, inline_action ? (std::max)(message_height, action_height) : message_height);
     const float top = y + 8*s;
     const float text_top = top + (row_height - message_height) * 0.5f;
@@ -381,7 +405,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         const float top = y;
         c.icon = D2D1::RectF(left + pad, top + pad, left + pad + tile, top + pad + tile);
         const auto& all = l10n::Get(I::StoreAllSettings);
-        const float aw = (std::min)(right - left - 2*pad, width(all) + 14*s);
+        const float aw = (std::min)(right - left - 2*pad, width(all) + 18*s);
         float actions_left = right - pad;
         if (has_settings) {
             c.settings = D2D1::RectF(right - pad - aw, top + pad, right - pad, top + pad + bh);
@@ -778,15 +802,19 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         y = row_bottom;
         if (official) {
             l.store_section = D2D1::RectF(left, y, right, y + 24*s*font);
-            if(right-left<600*s*font) {
-                l.store_official_hint=D2D1::RectF(left,l.store_section.bottom+4*s,right,l.store_section.bottom+4*s+24*s*font);
-                y=l.store_official_hint.top;
-            } else {
-                l.store_section.right=left+200*s*font;
-                l.store_official_hint=D2D1::RectF(l.store_section.right+12*s,y,right,y+24*s*font);
-            }
-        } else l.store_community_section = D2D1::RectF(left, y, right, y + 24*s*font);
-        y += 24*s*font + 10*s;
+            const bool below = right - left < 600*s*font;
+            if (!below) l.store_section.right = left + 200*s*font;
+            const float x = below ? left : l.store_section.right + 12*s;
+            const float hint_h = height(l10n::Get(I::StoreOfficialHint), right - x);
+            const float top = below ? l.store_section.bottom + 4*s
+                                    : y + (std::max)(0.0f, (24*s*font - hint_h) * .5f);
+            l.store_official_hint = D2D1::RectF(x, top, right, top + hint_h);
+            y = (std::max)(l.store_section.bottom, l.store_official_hint.bottom);
+        } else {
+            l.store_community_section = D2D1::RectF(left, y, right, y + 24*s*font);
+            y = l.store_community_section.bottom;
+        }
+        y += 10*s;
         row_bottom = y; placed = 0; after_quick = false;
     };
     // A catalog plugin: a full-width card where it stands (its quick settings when it has them to

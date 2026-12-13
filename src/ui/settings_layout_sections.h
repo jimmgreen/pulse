@@ -1696,20 +1696,30 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
     if (vm.settings_store_installed) return LayoutSettingsInstalled(l,vm,scale,y,painter);
     store_view::LayoutStatusBanners(l, vm.settings_store_view, false, false, false,
         left, right, scale, font, y, painter);
-    l.pack_native_settings = row((std::max)(76.0f*scale, 49.0f*scale +
-        caption_h(l10n::Get(l10n::StringId::NativeExtensionSettingsIntro).c_str(), (std::max)(1.0f, right-left-126*scale))) / scale);
+    auto setting_height = [&](std::wstring_view title, std::wstring_view desc, float width) {
+        return store_view::PackTitleHeight(title, width, scale, painter) + caption_h(desc, width) + 23*scale;
+    };
+    const float setting_width = right - left - 126*scale;
+    l.pack_native_settings = row((std::max)(76.0f, setting_height(l10n::Get(l10n::StringId::NativeExtensionSettingsTitle),
+        l10n::Get(l10n::StringId::NativeExtensionSettingsIntro), setting_width) / scale));
     y += 8*scale;
 
     // Summary: how many packs, their disk use and where they live; 全部更新
     // left of 打开文件夹 while some pack has a newer release.
     const bool compact_pack = right - left < 560*font*scale;
-    l.pack_summary = row(compact_pack ? 116.0f : 76.0f);
-    l.pack_open = D2D1::RectF(right - 16*scale - open_w, l.pack_summary.bottom - 48*scale,
-                              right - 16*scale, l.pack_summary.bottom - 16*scale);
-    if (vm.settings_pack_updates > 0) {
-        const float all_w = button_w(pack_text::UpdateAll(vm.settings_pack_updates));
-        l.pack_update_all = D2D1::RectF(l.pack_open.left - 8*scale - all_w, l.pack_open.top,
-                                        l.pack_open.left - 8*scale, l.pack_open.bottom);
+    const float button_room = (std::max)(0.0f, right - left - 32*scale);
+    const float open_width = (std::min)(button_room, open_w);
+    const float all_width = vm.settings_pack_updates > 0
+        ? (std::min)(button_room, button_w(pack_text::UpdateAll(vm.settings_pack_updates))) : 0.0f;
+    const bool two_buttons = all_width > 0 && open_width + 8*scale + all_width > button_room;
+    l.pack_summary = row(compact_pack ? (two_buttons ? 156.0f : 116.0f) : 76.0f);
+    const float open_top = compact_pack ? l.pack_summary.bottom - 48*scale
+        : (l.pack_summary.top + l.pack_summary.bottom - 32*scale) * .5f;
+    l.pack_open = D2D1::RectF(right - 16*scale - open_width, open_top, right - 16*scale, open_top + 32*scale);
+    if (all_width > 0) {
+        const float edge = two_buttons ? l.pack_open.right : l.pack_open.left - 8*scale;
+        const float button_top = two_buttons ? open_top - 40*scale : open_top;
+        l.pack_update_all = D2D1::RectF(edge - all_width, button_top, edge, button_top + 32*scale);
     }
 
     // One pack card: icon, title + badge (+ switch), description, meta line
@@ -1718,29 +1728,40 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
     const float text_left = left + 54*scale, inner_right = right - 16*scale;
     struct CardRects { D2D1_RECT_F *card, *badge, *enable, *primary, *update, *notice; float* desc_h; };
     auto card_layout = [&](const CardRects& out, bool shows_enable, const pack_text::Badge& badge,
-                           std::wstring_view desc, std::wstring_view primary, std::wstring_view update,
+                           std::wstring_view desc, std::wstring_view meta, std::wstring_view primary, std::wstring_view update,
                            const std::wstring& notice) {
         const float top = y;
-        float badge_right = inner_right;
-        const float badge_top = top + (compact_pack ? 44*font : 19)*scale;
+        const float badge_right = inner_right - (shows_enable ? 54*scale : 0.0f);
+        const float natural = painter ? painter->MeasureBadgeWidth(badge.text) : 96*scale;
+        const bool stacked = compact_pack || badge_right - natural < text_left + 220*font*scale;
+        const float badge_w = (std::min)(natural, (std::max)(0.0f, badge_right - left - 16*scale));
+        const float badge_h = badge_w < natural
+            ? (std::max)(24*font*scale, caption_h(badge.text, badge_w - 14*scale) + 8*scale) : 24*font*scale;
+        const float badge_top = stacked ? top + (std::max)(44*font, 44.0f)*scale : top + 26*scale - badge_h*.5f;
+        *out.badge = D2D1::RectF(badge_right - badge_w, badge_top, badge_right, badge_top + badge_h);
         if (shows_enable) {
-            *out.enable = D2D1::RectF(inner_right - 42*scale, badge_top - 5*scale, inner_right, badge_top + 27*scale);
-            badge_right = out.enable->left - 12*scale;
+            const float mid = badge_top + badge_h*.5f;
+            *out.enable = D2D1::RectF(inner_right - 42*scale, mid - 16*scale, inner_right, mid + 16*scale);
         }
-        const float badge_w = painter ? painter->MeasureBadgeWidth(badge.text) : 96*scale;
-        *out.badge = D2D1::RectF(badge_right - badge_w, badge_top, badge_right, badge_top + 24*font*scale);
-        *out.desc_h = caption_h(desc, inner_right - text_left);
-        const float desc_top = compact_pack ? out.badge->bottom + 12*scale : top + 40*scale;
-        const float footer = desc_top + *out.desc_h + 12*scale;
-        const float primary_w = primary.empty() ? 0.0f : button_w(primary);
-        *out.primary = primary.empty() ? D2D1::RectF(inner_right, footer, inner_right, footer + 32*scale)
-                                       : D2D1::RectF(inner_right - primary_w, footer, inner_right, footer + 32*scale);
-        if (!update.empty()) {
-            const float update_w = button_w(update);
-            *out.update = D2D1::RectF(out.primary->left - 8*scale - update_w, footer,
-                                      out.primary->left - 8*scale, footer + 32*scale);
+        const float body_w = inner_right - text_left;
+        *out.desc_h = caption_h(desc, body_w);
+        const float desc_top = stacked ? out.badge->bottom + 12*scale : top + 40*scale;
+        float footer = desc_top + *out.desc_h + 12*scale;
+        const float primary_w = primary.empty() ? 0.0f : (std::min)(button_room, button_w(primary));
+        const float update_w = update.empty() ? 0.0f : (std::min)(button_room, button_w(update));
+        const float actions_w = primary_w + (update_w > 0 ? update_w + 8*scale : 0.0f);
+        if (actions_w > 0 && (compact_pack || (painter && painter->MeasureBadgeWidth(meta) + actions_w + 12*scale > body_w)) &&
+            !meta.empty()) {
+            footer += (std::max)(24*scale, caption_h(meta, body_w)) + 8*scale;
         }
-        float bottom = footer + 32*scale + 14*scale;
+        const bool split = update_w > 0 && actions_w > button_room;
+        const float primary_top = split ? footer + 40*scale : footer;
+        *out.primary = D2D1::RectF(inner_right - primary_w, primary_top, inner_right, primary_top + 32*scale);
+        if (update_w > 0) {
+            const float edge = split ? inner_right : out.primary->left - 8*scale;
+            *out.update = D2D1::RectF(edge - update_w, footer, edge, footer + 32*scale);
+        }
+        float bottom = out.primary->bottom + 14*scale;
         if (!notice.empty()) {
             const float notice_h = caption_h(notice, inner_right - text_left - 12*scale);
             *out.notice = D2D1::RectF(text_left - 8*scale, bottom - 4*scale, inner_right, bottom + notice_h + 12*scale);
@@ -1754,7 +1775,7 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
     y += 24*scale; l.pack_media_section = row(28);
     card_layout({&l.pack_card, &l.pack_badge, &l.pack_enable, &l.pack_primary, &l.pack_update, &l.pack_notice,
                  &l.pack_desc_h},
-                false, pack_text::MediaBadge(vm), pack_text::MediaDesc(),
+                false, pack_text::MediaBadge(vm), pack_text::MediaDesc(), pack_text::MediaMeta(),
                 pack_text::Primary(vm), pack_text::MediaUpdate(vm), pack_text::MediaNotice(vm));
 
     // Optional existing FFmpeg is adjacent to the independently installable media pack.
@@ -1767,7 +1788,7 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
         const float cy = (l.pack_source_status.top + l.pack_source_status.bottom) * 0.5f;
         l.pack_enable = D2D1::RectF(inner_right - 42*scale, cy - 16*scale, inner_right, cy + 16*scale);
     }
-    l.pack_custom_row = row((caption_h(pack_text::CustomDesc(), right - left - 126*scale) + 47*scale) / scale);
+    l.pack_custom_row = row(setting_height(pack_text::CustomTitle(), pack_text::CustomDesc(), setting_width) / scale);
     if (pack_text::ShowsPath(vm)) {
         l.pack_path_row = row(pack_text::ShowsDetect(vm) ? 110.0f : 90.0f);
         const float browse_w = button_w(pack_text::Browse());
@@ -1785,14 +1806,14 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
     y += 24*scale; l.pack_images_section = row(28);
     card_layout({&l.pack_images_card, &l.pack_images_badge, &l.pack_images_enable, &l.pack_images_primary,
                  &l.pack_images_update, &l.pack_images_notice, &l.pack_images_desc_h},
-                pack_text::ShowsImagesEnable(vm), pack_text::ImagesBadge(vm), pack_text::ImagesDesc(),
+                pack_text::ShowsImagesEnable(vm), pack_text::ImagesBadge(vm), pack_text::ImagesDesc(), pack_text::ImagesMeta(),
                 pack_text::ImagesPrimary(vm), pack_text::ImagesUpdate(vm), vm.settings_pack_images_notice);
 
     // RAW camera photos card.
     y += 12*scale;
     card_layout({&l.pack_raw_card, &l.pack_raw_badge, &l.pack_raw_enable, &l.pack_raw_primary,
                  &l.pack_raw_update, &l.pack_raw_notice, &l.pack_raw_desc_h},
-                pack_text::ShowsRawEnable(vm), pack_text::RawBadge(vm), pack_text::RawDesc(),
+                pack_text::ShowsRawEnable(vm), pack_text::RawBadge(vm), pack_text::RawDesc(), pack_text::RawMeta(),
                 pack_text::RawPrimary(vm), pack_text::RawUpdate(vm), vm.settings_pack_raw_notice);
 
 
@@ -1800,45 +1821,59 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
     y += 24*scale; l.pack_search_section = row(28);
     card_layout({&l.pack_content_card, &l.pack_content_badge, &l.pack_content_enable, &l.pack_content_primary,
                  &l.pack_content_update, &l.pack_content_notice, &l.pack_content_desc_h},
-                false, pack_text::ContentBadge(vm), pack_text::ContentDesc(), pack_text::ContentPrimary(vm), {},
+                false, pack_text::ContentBadge(vm), pack_text::ContentDesc(), pack_text::ContentMeta(), pack_text::ContentPrimary(vm), {},
                 pack_text::ContentReady(vm) ? vm.settings_content_status : std::wstring{});
     y += 12*scale;
     card_layout({&l.pack_ocr_card, &l.pack_ocr_badge, &l.pack_ocr_enable, &l.pack_ocr_primary,
                  &l.pack_ocr_update, &l.pack_ocr_notice, &l.pack_ocr_desc_h},
-                false, pack_text::OcrBadge(), pack_text::OcrDesc(), pack_text::ComingSoon(), {}, std::wstring{});
+                false, pack_text::OcrBadge(), pack_text::OcrDesc(), {}, pack_text::ComingSoon(), {}, std::wstring{});
 
     // AI: the AI pack (MCP server; the assistant comes later).
     y += 24*scale; l.pack_ai_section = row(28);
     card_layout({&l.pack_ai_card, &l.pack_ai_badge, &l.pack_ai_enable, &l.pack_ai_primary,
                  &l.pack_ai_update, &l.pack_ai_notice, &l.pack_ai_desc_h},
-                false, pack_text::AiBadge(vm), pack_text::AiDesc(), pack_text::AiPrimary(vm), {}, std::wstring{});
+                false, pack_text::AiBadge(vm), pack_text::AiDesc(), pack_text::AiMeta(), pack_text::AiPrimary(vm), {}, std::wstring{});
 
     // Background updates and the uninstall choice remain separate from the media source.
     y += 24*scale; l.pack_advanced_section = row(28);
     const float group_top = y;
-    {
-        // 下载源: the drop-down at the right of its row.
-        const float choice_w = 220*scale;
-        l.pack_dl_row = row((caption_h(pack_text::DownloadSourceDesc(), right - left - 304*scale) + 47*scale) / scale);
-        const float cy = (l.pack_dl_row.top + l.pack_dl_row.bottom) * 0.5f;
-        l.pack_dl_choice = D2D1::RectF(right - 16*scale - choice_w, cy - 16*scale, right - 16*scale, cy + 16*scale);
-    }
-    l.pack_auto_update_row = row((caption_h(pack_text::AutoUpdateDesc(), right - left - 126*scale) + 47*scale) / scale);
-    l.pack_remove_row = row((caption_h(pack_text::RemoveDesc(), right - left - 126*scale) + 47*scale) / scale);
+    // The selector and speed-test action share one rule for moving below the text.
+    auto action_row = [&](std::wstring_view title, std::wstring_view desc, float width, D2D1_RECT_F& action) {
+        const float room = (std::max)(0.0f, inner_right - text_left);
+        const float action_w = (std::min)(width, room);
+        const bool below = room - action_w - 14*scale < 160*scale*font;
+        const float text_w = below ? room : room - action_w - 14*scale;
+        const float text_h = setting_height(title, desc, text_w);
+        const auto bounds = row(text_h / scale + (below ? 40.0f : 0.0f));
+        const float anchor = below ? text_left : inner_right - action_w;
+        const float mid = below ? bounds.bottom - 28*scale : (bounds.top + bounds.bottom) * .5f;
+        action = D2D1::RectF(anchor, mid - 16*scale, anchor + action_w, mid + 16*scale);
+        return bounds;
+    };
+    const float source_w = (std::max)(220*scale, button_w(pack_text::SourceName(vm.settings_pack_download_source)) + 28*scale);
+    l.pack_dl_row = action_row(pack_text::DownloadSourceTitle(), pack_text::DownloadSourceDesc(), source_w, l.pack_dl_choice);
+    l.pack_auto_update_row = row(setting_height(pack_text::AutoUpdateTitle(), pack_text::AutoUpdateDesc(), setting_width) / scale);
+    l.pack_remove_row = row(setting_height(pack_text::RemoveTitle(), pack_text::RemoveDesc(), setting_width) / scale);
     l.pack_group = D2D1::RectF(left, group_top, right, y);
     {
         // 测速: title, caption and the button, then a row per source.
         y += 12*scale;
         const float top = y;
         const float bw = (std::max)(button_w(pack_text::SpeedTestButton(vm)), 88*scale);
-        const float header_h = caption_h(pack_text::SpeedTestDesc(), right - left - 84*scale - bw) + 47*scale;
-        l.pack_speed_button = D2D1::RectF(right - 16*scale - bw, top + 14*scale, right - 16*scale, top + 46*scale);
-        float ry = top + header_h + 4*scale;
-        for (auto& r : l.pack_speed_row) {
-            r = D2D1::RectF(left + 54*scale, ry, right - 16*scale, ry + 36*scale);
+        const auto header = action_row(pack_text::SpeedTestTitle(), pack_text::SpeedTestDesc(), bw, l.pack_speed_button);
+        float ry = header.bottom + 4*scale;
+        for (int i = 0; i < 3; ++i) {
+            auto& r = l.pack_speed_row[i];
+            const float width = inner_right - text_left;
+            float h = 36*scale;
+            if (store_view::StackSpeedResult(vm, i, width, scale, painter)) {
+                h = 18*scale + caption_h(pack_text::SpeedRowName(vm, i), width - 24*scale) +
+                    caption_h(pack_text::SpeedRowStatus(vm.settings_pack_speed_ms[i]), width - 24*scale);
+            }
+            r = D2D1::RectF(text_left, ry, inner_right, ry + h);
             ry = r.bottom;
         }
-        l.pack_speed_list = D2D1::RectF(left + 54*scale, top + header_h + 4*scale, right - 16*scale, ry);
+        l.pack_speed_list = D2D1::RectF(left + 54*scale, header.bottom + 4*scale, right - 16*scale, ry);
         y = ry + 16*scale;
         l.pack_speed_card = D2D1::RectF(left, top, right, y);
     }

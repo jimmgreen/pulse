@@ -535,6 +535,8 @@ struct InfoNoteSpec {
     bool single_line = false;  // one line with an ellipsis instead of wrapping
     float opacity = 1.0f;      // fades the whole note
     D2D1_COLOR_F backdrop{};   // alpha 0: the theme background
+    // Optional measured text block. Its centre anchors the disc when an action sits beside or below it.
+    D2D1_RECT_F caption_bounds{};
 };
 
 struct EmptyStateSpec {

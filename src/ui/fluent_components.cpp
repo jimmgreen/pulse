@@ -4203,24 +4203,28 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
     const float radius = Px(6.0f);
     FillRoundedRect(b, radius, tone.fill);
     StrokeRoundedRect(D2D1::RectF(b.left + 0.5f, b.top + 0.5f, b.right - 0.5f, b.bottom - 0.5f), radius - 0.5f, tone.edge);
-    const float text_left = b.left + Px(kInfoLead + kInfoGlyph + kInfoGap);
-    const float text_right = (std::max)(text_left + 1.0f, b.right - Px(kInfoLead + spec.trailing));
-    const float text_w = text_right - text_left;
-    // The text block sits centred in the note; the disc follows its first line.
-    const float line_h = MeasureWrappedCaptionHeight(L"Ag", Px(400.0f));
-    const float text_h = spec.single_line ? line_h : MeasureWrappedCaptionHeight(spec.text, text_w);
-    const float avail = Height(b) - Px(kInfoPadY) * 2.0f;
-    const float top = b.top + Px(kInfoPadY) + (std::max)(0.0f, (avail - text_h) * 0.5f);
-    const float first_mid = text_h > line_h * 1.5f ? top + line_h * 0.5f : (b.top + b.bottom) * 0.5f;
-    DrawStatusGlyph(spec.kind, D2D1::RectF(b.left + Px(kInfoLead), first_mid - Px(kInfoGlyph) * 0.5f,
-                                           b.left + Px(kInfoLead + kInfoGlyph), first_mid + Px(kInfoGlyph) * 0.5f), backdrop);
-    dc_->PushAxisAlignedClip(D2D1::RectF(text_left, b.top + 1.0f, text_right, b.bottom - 1.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+    auto caption = spec.caption_bounds;
+    float glyph_y = (caption.top + caption.bottom) * .5f;
+    if (Width(caption) <= 0.0f || Height(caption) <= 0.0f) {
+        const float left = b.left + Px(kInfoLead + kInfoGlyph + kInfoGap);
+        const float right = (std::max)(left + 1.0f, b.right - Px(kInfoLead + spec.trailing));
+        const float line_h = MeasureWrappedCaptionHeight(L"Ag", Px(400.0f));
+        const float text_h = spec.single_line ? line_h : MeasureWrappedCaptionHeight(spec.text, right - left);
+        const float avail = Height(b) - Px(kInfoPadY) * 2.0f;
+        const float top = b.top + Px(kInfoPadY) + (std::max)(0.0f, (avail - text_h) * 0.5f);
+        caption = D2D1::RectF(left, top, right, top + text_h);
+        glyph_y = text_h > line_h * 1.5f ? top + line_h * 0.5f : (b.top + b.bottom) * 0.5f;
+    }
+    DrawStatusGlyph(spec.kind, D2D1::RectF(b.left + Px(kInfoLead), glyph_y - Px(kInfoGlyph) * 0.5f,
+                                           b.left + Px(kInfoLead + kInfoGlyph), glyph_y + Px(kInfoGlyph) * 0.5f), backdrop);
+    const auto origin = D2D1::Point2F(caption.left, caption.top);
+    dc_->PushAxisAlignedClip(D2D1::RectF(caption.left, b.top + 1.0f, caption.right, b.bottom - 1.0f), D2D1_ANTIALIAS_MODE_ALIASED);
     if (!spec.single_line) {
-        DrawWrappedCaption(spec.text, D2D1::Point2F(text_left, top), text_w, theme_->text);
+        DrawWrappedCaption(spec.text, origin, Width(caption), theme_->text);
     } else {
         ComPtr<IDWriteTextLayout> layout;
         if (compositor_ && compositor_->DwriteFactory() && SUCCEEDED(compositor_->DwriteFactory()->CreateTextLayout(
-                spec.text.data(), static_cast<UINT32>(spec.text.size()), CaptionFormat(), text_w, line_h, &layout))) {
+                spec.text.data(), static_cast<UINT32>(spec.text.size()), CaptionFormat(), Width(caption), Height(caption), &layout))) {
             layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -4229,7 +4233,7 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
                 const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
                 layout->SetTrimming(&trimming, ellipsis.get());
             }
-            DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(text_left, top), layout.get(),
+            DrawLayoutText(compositor_, dc_, high_contrast_, origin, layout.get(),
                            ScratchBrush(theme_->text));
         }
     }

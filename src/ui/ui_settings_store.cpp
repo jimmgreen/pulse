@@ -69,6 +69,17 @@ struct StorePainter {
     }
     void Line(float left,float right,float y,D2D1_COLOR_F color) { if(right>left) p.FillRoundedRect({left,y,right,y+s},0,color); }
     void Icon(StoreIcon icon,D2D1_RECT_F r,D2D1_COLOR_F color) { if(Present(r)) DrawStoreIcon(dc,icon,r,color); }
+    void LeadingIcon(StoreIcon icon, D2D1_RECT_F& row, float size, float gap, D2D1_COLOR_F color) {
+        if (!Present(row) || row.right - row.left < (size + gap)*s) return;
+        Icon(icon, store_view::RowIcon(row, row.left, size*s), color);
+        row.left += (size + gap)*s;
+    }
+    // A publisher mark or permission shield belongs to the first line of a wrapping caption.
+    void CaptionIcon(StoreIcon icon, D2D1_RECT_F row, float left, float size, D2D1_COLOR_F color) {
+        if (!Present(row)) return;
+        row.bottom = (std::min)(row.bottom, row.top + p.MeasureWrappedCaptionHeight(L"Ag", 400*s));
+        Icon(icon, store_view::RowIcon(row, left, size*s), color);
+    }
     void Tile(StoreIcon icon,D2D1_RECT_F r,D2D1_COLOR_F color,bool solid=false,uint32_t custom_icon=0) {
         if(!Present(r))return;
         // Product tiles (archive_ux_mockup.html): known products carry their own artwork,
@@ -222,7 +233,10 @@ void DrawExtensionDetailHeader(StorePainter& p, const SettingsLayout::DetailHead
         }
     }
     auto sub=d.sub;
-    if(h.official){p.Icon(StoreIcon::Badge,{sub.left,sub.top+2*s,sub.left+14*s,sub.top+16*s},p.t.accent);sub.left+=20*s;}
+    if (h.official) {
+        p.CaptionIcon(StoreIcon::Badge, sub, sub.left, 14, p.t.accent);
+        sub.left += 20*s;
+    }
     const auto subtitle=ExtensionDetailSubtitle(h.official,h.summary);
     p.Summary(subtitle,sub);
     if(!h.installed) {
@@ -382,6 +396,7 @@ void DrawExtensionDetailTabs(StorePainter& p, const SettingsLayout::DetailHeader
 }
 }
 void MainRenderer::DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme) {
+    if (!Present(bounds)) return;
 #ifdef PULSE_WITH_TEST_HOOKS
     // Reference frame for the pixel probe: same page, skip only this one surface.
     if (GetPropW(compositor_->Hwnd(), L"Pulse.Probe.StoreSearchBackdrop")) return;
@@ -390,6 +405,7 @@ void MainRenderer::DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme) 
     fluent::ControlState state{};
     state.focused = store_search_edit_ && GetFocus() == store_search_edit_;
     painter_.DrawTextFieldFrame(bounds, state, true, &store_edit_back_);
+    DrawStoreIcon(compositor_->Dc(), StoreIcon::Search, store_view::RowIcon(bounds, bounds.left + 10*scale_, 16*scale_), theme.text_secondary);
     if (!store_search_edit_ || !(GetWindowLongPtrW(store_search_edit_, GWL_STYLE) & WS_VISIBLE)) return;
     // The EDIT owns hit testing, selection, IME and accessibility; the parent owns pixels.
     // SyncStoreEdits places it after layout. Never paint text from its old position.
@@ -441,7 +457,6 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
     const float s=scale_;const auto& v=vm.settings_store_view;
     auto green=painter_.StatusToneColor(fluent::InfoBarKind::Success);
     DrawStoreSearchFrame(l.store_search, theme);
-    p.Icon(StoreIcon::Search,{l.store_search.left+10*s,l.store_search.top+9*s,l.store_search.left+26*s,l.store_search.top+25*s},theme.text_secondary);
     constexpr StoreIcon chip_icons[ExtensionStoreView::kCategoryCount]={StoreIcon::None,StoreIcon::Box,StoreIcon::Image,
         StoreIcon::TextSearch,StoreIcon::Sparkle,StoreIcon::Palette};
     for(int i=0;i<ExtensionStoreView::kCategoryCount;++i) {
@@ -477,17 +492,19 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
         p.Button(l.store_install_file,l10n::Get(I::StoreInstallFromFile),A::StoreInstallFromFile,false,store_text::CanInstallFromFile(v));
     } else {
         auto state_rect=l.store_state;
-        if((v.state==ExtensionStoreView::State::Loading||v.catalog_refreshing)&&Present(state_rect)) {p.Icon(StoreIcon::Refresh,{state_rect.left,state_rect.top+7*s,state_rect.left+16*s,state_rect.top+23*s},theme.accent);state_rect.left+=22*s;}
+        if (v.state == ExtensionStoreView::State::Loading || v.catalog_refreshing)
+            p.LeadingIcon(StoreIcon::Refresh, state_rect, 16, 6, theme.accent);
         p.Text(store_text::State(v),state_rect,true);
     }
-    store_notify::DrawStatusBanners(painter_, l, v, theme, true, false, p.Hot(A::StoreRestartNow), p.Hot(A::StoreNoticeRefresh));
+    store_notify::DrawStatusBanners(painter_, l, v, true, false, p.Hot(A::StoreRestartNow), p.Hot(A::StoreNoticeRefresh));
     for(auto r:l.store_skeleton)if(Present(r)) {
         p.Card(r);painter_.FillRoundedRect({r.left+18*s,r.top+18*s,r.left+64*s,r.top+64*s},9*s,theme.fill_hover);
         p.Line(r.left+80*s,r.right-24*s,r.top+27*s,theme.fill_hover);
         painter_.FillRoundedRect({r.left+80*s,r.top+45*s,r.right-42*s,r.top+53*s},4*s,theme.fill_hover);
         painter_.FillRoundedRect({r.left+18*s,r.bottom-35*s,r.right-28*s,r.bottom-27*s},4*s,theme.fill_hover);
     }
-    p.Text(l10n::Get(I::StoreOfficial),l.store_section);p.Text(l10n::Get(I::StoreOfficialHint),l.store_official_hint,true);
+    p.Text(l10n::Get(I::StoreOfficial), l.store_section);
+    p.Caption(l10n::Get(I::StoreOfficialHint), l.store_official_hint, theme.text_secondary);
     p.Text(l10n::Get(I::StoreCommunity),l.store_community_section);p.Text(l10n::Get(I::StoreNoMatch),l.store_no_match,true);
     // A catalog card in two parts: its surface, then what is on it (精选 moves only the latter).
     auto draw_card_surface = [&](const SettingsLayout::StoreCard& c,size_t i) {
@@ -514,16 +531,21 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
         } else p.Heading(item.name,c.name);
         p.Pill(c.enabled_badge,l10n::Get(item.enabled?I::StoreExtensionEnabled:I::StoreExtensionDisabled),item.enabled?green:theme.text_secondary,false,item.enabled);
         auto publisher=c.publisher;
-        if(item.official){p.Icon(StoreIcon::Badge,{publisher.left,publisher.top+2*s,publisher.left+14*s,publisher.top+16*s},theme.accent);publisher.left+=19*s;}
+        if (item.official) p.LeadingIcon(StoreIcon::Badge, publisher, 14, 5, theme.accent);
         std::wstring sub=item.official?l10n::Get(I::StoreOfficial):item.publisher;
         if(c.feature&&!item.version.empty())sub+=L" · "+item.version+(item.size.empty()?L"":L" · "+item.size);
         p.Text(sub,publisher,true);p.Summary(item.summary,c.summary);
         p.Text(item.status,c.status,true);p.Text(item.version+(item.size.empty()?L"":L" · "+item.size),c.version,true);
         p.Button(c.button,item.button_label,Offset(A::StoreItemBase,i),!c.feature||!Present(c.settings),item.action_enabled);
         if(c.feature&&Present(c.settings)) {
-            p.Button(c.settings,l10n::Get(I::StoreAllSettings)+L"   ",Offset(A::StoreItemSettingsBase,i));
-            const float cy=(c.settings.top+c.settings.bottom)/2;
-            p.Icon(StoreIcon::ChevronRight,{c.settings.right-20*s,cy-6*s,c.settings.right-8*s,cy+6*s},theme.text_secondary);
+            fluent::ControlState state{};
+            state.hovered = p.Hot(Offset(A::StoreItemSettingsBase, i));
+            painter_.DrawButton({c.settings, {}, {}, fluent::ButtonKind::Standard, state});
+            auto label = c.settings;
+            label.right -= 18*s;
+            painter_.DrawText(l10n::Get(I::StoreAllSettings), label, compositor_->TextFormat(), theme.text,
+                              fluent::HorizontalAlignment::Center);
+            p.Icon(StoreIcon::ChevronRight, store_view::RowIcon(c.settings, c.settings.right - 20*s, 12*s), theme.text_secondary);
         } else p.Button(c.settings,l10n::Get(I::Settings),Offset(A::StoreItemSettingsBase,i));
     };
     auto draw_catalog_card = [&](const SettingsLayout::StoreCard& c,size_t i) {
@@ -699,11 +721,11 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
         p.Heading(data.name,c.name);
         // Pulse's own packs carry the same verified badge as the catalog's official extensions.
         auto pack_publisher=c.publisher;
-        if(Present(pack_publisher)){p.Icon(StoreIcon::Badge,{pack_publisher.left,pack_publisher.top+2*s,pack_publisher.left+14*s,pack_publisher.top+16*s},theme.accent);pack_publisher.left+=19*s;}
+        p.LeadingIcon(StoreIcon::Badge, pack_publisher, 14, 5, theme.accent);
         p.Text(l10n::Get(I::StoreOfficial),pack_publisher,true);p.Summary(data.summary,c.summary);
         if(!data.state.empty()) {
             auto color=data.installed?green:theme.text_secondary;auto state=c.state;
-            if(data.installed&&Present(state)){p.Icon(StoreIcon::Check,{state.left,state.top+8*s,state.left+14*s,state.top+22*s},color);state.left+=19*s;}
+            if (data.installed) p.LeadingIcon(StoreIcon::Check, state, 14, 5, color);
             p.Text(data.state,state,true,&color);
         } else p.Text(data.meta,c.meta,true);
         p.Button(c.button,data.button,data.action,true,data.action_enabled);p.Button(c.secondary,data.secondary,data.secondary_action);
@@ -718,7 +740,11 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
         p.Tile(StoreIcon::Puzzle,{r.left+20*s,r.top+24*s,r.left+64*s,r.top+68*s},theme.text_secondary);
         p.Text(l10n::Get(I::StoreCommunityEmpty),l.store_empty);p.Caption(l10n::Get(I::StoreCommunityEmptyDesc),{l.store_empty.left,l.store_empty.bottom+4*s,r.right-20*s,r.bottom-12*s},theme.text_secondary);
     } else p.Text(l10n::Get(I::StoreEmpty),l.store_empty,true);
-    if(Present(l.store_trust)){p.Line(l.store_trust.left-30*s,l.store_trust.right+20*s,l.store_trust.top-12*s,theme.stroke_divider);p.Icon(StoreIcon::Shield,{l.store_trust.left-26*s,l.store_trust.top,l.store_trust.left-10*s,l.store_trust.top+18*s},theme.text_secondary);p.Caption(l10n::Get(I::StoreTrust),l.store_trust,theme.text_secondary);}
+    if (Present(l.store_trust)) {
+        p.Line(l.store_trust.left - 30*s, l.store_trust.right + 20*s, l.store_trust.top - 12*s, theme.stroke_divider);
+        p.CaptionIcon(StoreIcon::Shield, l.store_trust, l.store_trust.left - 26*s, 16, theme.text_secondary);
+        p.Caption(l10n::Get(I::StoreTrust), l.store_trust, theme.text_secondary);
+    }
     p.Caption(l10n::Get(I::StoreOfficialManage),l.store_manage,theme.accent);
 }
 void MainRenderer::DrawExtensionDetail(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
@@ -747,7 +773,7 @@ void MainRenderer::DrawExtensionDetail(const WindowViewModel& vm, const D2D1_REC
         header.action_enabled = item.action_enabled;
     }
     DrawExtensionDetailHeader(p, d, header, A::StoreDetailBack);
-    store_notify::DrawStatusBanners(painter_, l, v, theme, false, false, p.Hot(A::StoreRestartNow), p.Hot(A::StoreNoticeRefresh));
+    store_notify::DrawStatusBanners(painter_, l, v, false, false, p.Hot(A::StoreRestartNow), p.Hot(A::StoreNoticeRefresh));
     const int selected_tab = (std::max)(0, d.tab_count - 2) + (v.detail_tab == 1 ? 1 : 0);
     DrawExtensionDetailTabs(p, d, d.tab_count, selected_tab, A::StoreDetailTabBase);
 
@@ -761,8 +787,7 @@ void MainRenderer::DrawExtensionDetail(const WindowViewModel& vm, const D2D1_REC
             p.Text(l10n::Get(keys[i]), d.about_keys[i], true);
             auto value = d.about_values[i];
             if (i == 0 && item.official) {
-                p.Icon(StoreIcon::Badge, {value.left, value.top + 3*s, value.left + 14*s, value.top + 17*s}, theme.accent);
-                value.left += 19*s;
+                p.LeadingIcon(StoreIcon::Badge, value, 14, 5, theme.accent);
             }
             auto text_val = store_view::AboutValue(v, item, i);
             if (i == 5 && text_val.empty() && !item.homepage.empty()) text_val = item.homepage;
@@ -872,7 +897,7 @@ void MainRenderer::DrawExtensionDetail(const WindowViewModel& vm, const D2D1_REC
     } else {
         for (size_t i = 0; i < d.perm_rows.size() && i < item.permissions.size(); ++i) {
             const auto& r = d.perm_rows[i];
-            p.Icon(StoreIcon::Shield, {r.left, r.top + 3*s, r.left + 12*s, r.top + 15*s}, theme.text_secondary);
+            p.CaptionIcon(StoreIcon::Shield, r, r.left, 12, theme.text_secondary);
             p.Caption(item.permissions[i], {r.left + 18*s, r.top, r.right, r.bottom}, theme.text_secondary);
         }
     }
