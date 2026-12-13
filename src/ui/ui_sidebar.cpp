@@ -1,6 +1,7 @@
 // ui_sidebar.cpp — Sidebar and staging-tray deck.
 #include "ui_renderer.h"
 #ifdef PULSE_STARTUP_TRACE_DIAGNOSTICS
+#include "glide_plate.h"
 #include "../app/startup_trace.h"
 #define PULSE_SIDEBAR_MARK(label) app::startup_trace::Mark(label)
 #else
@@ -102,6 +103,7 @@ struct SidebarMotion {
     uint64_t hover_context = 0;
     float hover_alpha = 0.0f;
     D2D1_RECT_F hover_rect{}, hover_target{};
+    LiquidShape hover_liquid;   // 悬停镜片的液态形变（glide_plate.h）
     int64_t hover_key = 0;
     std::wstring workspace_preview_path;
     uint64_t workspace_preview_start = 0;
@@ -656,11 +658,16 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             const auto& slot = slots[static_cast<size_t>(hover_slot)];
             // Coming from nothing, the plate appears at the row (no glide
             // from wherever it was last).
-            if (sm.hover_alpha <= 0.0f) ++sm.hover_context;
+            if (sm.hover_alpha <= 0.0f) {
+                ++sm.hover_context;
+                sm.hover_liquid.Reset();
+            }
             sm.hover_key = slot.run;
             sm.hover_target = slot.rc;
-            sm.hover_rect = sm.hover.Update(context * 0x10000u + sm.hover_context, slot.run, slot.rc,
-                                            motion_frame_, motion_now_, motion::spring::Plate);
+            sm.hover_rect = sm.hover_liquid.Shape(
+                sm.hover.Update(context * 0x10000u + sm.hover_context, slot.run, slot.rc,
+                                motion_frame_, motion_now_, motion::spring::Plate),
+                dt, sm.animations);
             sm.hover_radius = (std::min)((compact ? theme.radius_control : theme.radius_flyout) * scale_,
                                          SidebarRowCornerCap(slot.rc));
             sm.hover_alpha = sm.animations ? (std::min)(1.0f, sm.hover_alpha + dt / kHoverFadeInMs) : 1.0f;
@@ -669,12 +676,17 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             // mid-fade glides on from there.
             sm.hover_alpha = sm.animations && plate_live ? (std::max)(0.0f, sm.hover_alpha - dt / kHoverFadeOutMs) : 0.0f;
             if (sm.hover_alpha > 0.0f)
-                sm.hover_rect = sm.hover.Update(context * 0x10000u + sm.hover_context, sm.hover_key, sm.hover_target,
-                                                motion_frame_, motion_now_, motion::spring::Plate);
-            else
+                sm.hover_rect = sm.hover_liquid.Shape(
+                    sm.hover.Update(context * 0x10000u + sm.hover_context, sm.hover_key, sm.hover_target,
+                                    motion_frame_, motion_now_, motion::spring::Plate),
+                    dt, sm.animations && plate_live);
+            else {
                 sm.hover.Hide();
+                sm.hover_liquid.Reset();
+            }
         }
-        if (sm.hover.Active(motion_now_) || (sm.hover_alpha > 0.0f && sm.hover_alpha < 1.0f)) sidebar_moving = true;
+        if (sm.hover.Active(motion_now_) || (sm.hover_alpha > 0.0f && sm.hover_alpha < 1.0f) ||
+            sm.hover_liquid.Moving()) sidebar_moving = true;
     }
     const auto isSelectedSlot = [&](const SidebarSlot& slot) {
         if (slot.group >= 0 && slot.item >= 0) {

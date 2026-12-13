@@ -6,6 +6,7 @@
 #include "toolbar_pin_drag.h"
 #include "toolbar_picker.h"
 #include "command_icons.h"
+#include "glide_plate.h"
 #include "theme_look.h"
 #include <algorithm>
 #include <unordered_map>
@@ -17,46 +18,7 @@ namespace {
 // buttons, the address bar's breadcrumb segments, and the command row - and
 // fades in and out at the ends. The state lives here, per renderer; frames are
 // asked for from the renderer's frame pump, so nothing ticks once it settles.
-constexpr float kPlateFadeInMs = 90.0f, kPlateFadeOutMs = 120.0f;
-
-struct GlidePlate {
-    motion::SpringRectMotion spring;
-    uint64_t context = 0;
-    uint64_t last = 0;
-    int64_t key = -1;
-    float alpha = 0.0f;
-    float radius = 0.0f;
-    D2D1_RECT_F rect{}, target{};
-
-    // hot: the hovered button's rect (nullptr: nothing hovered). Returns true
-    // while the plate still moves or fades.
-    bool Step(int64_t hot_key, const D2D1_RECT_F* hot, float hot_radius, uint64_t frame, uint64_t now,
-              bool animations) {
-        const float dt = static_cast<float>((std::min<uint64_t>)(now - last, 64));
-        last = now;
-        spring.SetAnimationsEnabled(animations);
-        if (hot) {
-            // Coming from nothing, the plate appears at the button (no glide
-            // from wherever it was last).
-            if (alpha <= 0.0f) ++context;
-            key = hot_key;
-            target = *hot;
-            radius = hot_radius;
-            rect = spring.Update(context, key, target, frame, now, motion::spring::Plate);
-            alpha = animations ? (std::min)(1.0f, alpha + dt / kPlateFadeInMs) : 1.0f;
-        } else {
-            // Fades out where it was; a pointer coming back mid-fade glides on.
-            alpha = animations ? (std::max)(0.0f, alpha - dt / kPlateFadeOutMs) : 0.0f;
-            if (alpha > 0.0f) rect = spring.Update(context, key, target, frame, now, motion::spring::Plate);
-            else spring.Hide();
-        }
-        return spring.Active(now) || (alpha > 0.0f && alpha < 1.0f);
-    }
-    void Reset() noexcept {
-        alpha = 0.0f;
-        spring.Hide();
-    }
-};
+// GlidePlate 与淡入淡出时长在 glide_plate.h（标题栏窗口按钮共用）。
 
 // Pinned tools and apps (toolbar picker T2): a pin that shows up pops in
 // from 0.55 on the Pop spring; a toggle that flips turns its glyph in from

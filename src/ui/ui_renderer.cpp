@@ -1,4 +1,5 @@
 #ifdef PULSE_WINDOW_GLASS
+#include "glide_plate.h"
 #include "window_glass_surface.h"
 #include "window_glass_thread.h"
 #include "in_frame_flyout_glass.h"
@@ -55,6 +56,7 @@
 #include <cmath>
 #include <cwchar>
 #include <cwctype>
+#include <unordered_map>
 #include <limits>
 #include <string_view>
 
@@ -4921,9 +4923,10 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         const float half = (std::min)(18.0f * scale_, h * 0.5f - 4.0f * scale_);
         const float top = y + h * 0.5f - half, bottom = y + h * 0.5f + half;
         const float pad = 2.0f * scale_;
-        const float cell = bottom - top - 2.0f * pad;
-        const float cap_right = right - 8.0f * scale_;
-        const float cap_left = cap_right - 3.0f * cell - 2.0f * pad;
+        // 每格就是命中格（ctrlW），镜片居中其中：指针在哪个图形上，镜片就在哪个图形上。
+        const float cell = ctrlW;
+        const float cap_right = right - 4.0f * scale_;
+        const float cap_left = right - 3.0f * ctrlW + 4.0f * scale_;
         const D2D1_RECT_F capsule = D2D1::RectF(cap_left, top, cap_right, bottom);
         if (glass_style_.Active() && !glass_mode) {
             glass_style_.Draw(GlassPart::Navigation, capsule);
@@ -4936,35 +4939,68 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             painter_.StrokeRoundedRect(capsule, r, theme.stroke_card, 1.0f);
             DrawGlassCapsuleSpecularRim(dc, capsule, r, scale_, dark_ui, false, &glass_brushes_);
         }
-        auto draw_cap = [&](int i, HitTestResult::Region hit, const wchar_t* glyph, const wchar_t* fallback) {
-            const float l = cap_left + pad + cell * static_cast<float>(i);
-            const D2D1_RECT_F lens = D2D1::RectF(l + pad, top + 2.0f * pad, l + cell - pad, bottom - 2.0f * pad);
+        // 液态悬停：一枚镜片在三个按钮间滑动并拉伸（GlidePlate），从无到有时由小鼓起，
+        // 离开时缩回消失，按下时略微压扁；滑近关闭时逐渐染成红色玻璃，叉号随之变白。
+        D2D1_RECT_F lenses[3];
+        for (int i = 0; i < 3; ++i) {
+            const float cx = right - ctrlW * (2.5f - static_cast<float>(i)) - 0.0f;
+            const float rr = (bottom - top) * 0.5f - 2.0f * pad;
+            const float cyy = (top + bottom) * 0.5f;
+            lenses[i] = D2D1::RectF(cx - rr, cyy - rr, cx + rr, cyy + rr);
+        }
+        const HitTestResult::Region cap_hits[3] = {HitTestResult::Minimize, HitTestResult::Maximize, HitTestResult::Close};
+        int hot_i = -1;
+        for (int i = 0; i < 3; ++i)
+            if (IsHovered(vm, cap_hits[i])) hot_i = i;
 #if defined(PULSE_WITH_TEST_HOOKS) || defined(PULSE_WITH_SELFTEST)
-            // 截图用：PULSE_TEST_CAPTION_HOT=0/1/2 让最小化/最大化/关闭显示悬停态。
-            static const int forced_hot = [] {
-                wchar_t v[8]{};
-                return GetEnvironmentVariableW(L"PULSE_TEST_CAPTION_HOT", v, 8) ? _wtoi(v) : -1;
-            }();
-            const bool hot = IsHovered(vm, hit) || forced_hot == i;
-#else
-            const bool hot = IsHovered(vm, hit);
+        // 截图用：PULSE_TEST_CAPTION_HOT=0/1/2 让最小化/最大化/关闭显示悬停态。
+        static const int forced_hot = [] {
+            wchar_t v[8]{};
+            return GetEnvironmentVariableW(L"PULSE_TEST_CAPTION_HOT", v, 8) ? _wtoi(v) : -1;
+        }();
+        if (forced_hot >= 0 && forced_hot < 3) hot_i = forced_hot;
 #endif
-            const bool close = hit == HitTestResult::Close;
-            if (hot) {
-                fluent::ControlState st;
-                st.hovered = true;
-                st.pressed = vm.button_pressed;
-                const D2D1_COLOR_F tint = close
-                    ? CaptionCloseFill(theme.danger, theme.danger_hover, vm.button_pressed) : D2D1_COLOR_F{};
-                if (!glass_style_.Widget(close ? GlassWidget::Accent : GlassWidget::Quiet, lens, st, tint))
-                    painter_.FillRoundedRect(lens, (lens.bottom - lens.top) * 0.5f, close ? tint : theme.fill_hover);
+        static std::unordered_map<const void*, GlidePlate> caption_plates;
+        GlidePlate& plate = caption_plates[this];
+        const bool cap_pressed = hot_i >= 0 && vm.button_pressed;
+        if (plate.Step(hot_i, hot_i >= 0 ? &lenses[hot_i] : nullptr, (lenses[0].bottom - lenses[0].top) * 0.5f,
+                       motion_frame_, motion_now_, motion::SystemAnimationsEnabled() && !IsHighContrast()))
+            RequestMotionFrame();
+        const float close_cx = (lenses[2].left + lenses[2].right) * 0.5f;
+        float redness = 0.0f;
+        if (plate.alpha > 0.0f) {
+            const D2D1_RECT_F pr = plate.rect;
+            const float cx = (pr.left + pr.right) * 0.5f, cy = (pr.top + pr.bottom) * 0.5f;
+            const float a = plate.alpha;
+            float swell = 0.55f + 0.45f * a * (2.0f - a);
+            if (cap_pressed) swell *= 0.9f;
+            const float hw = (pr.right - pr.left) * 0.5f * swell, hh = (pr.bottom - pr.top) * 0.5f * swell;
+            const D2D1_RECT_F drop = D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh);
+            redness = std::clamp(1.0f - std::fabs(cx - close_cx) / cell, 0.0f, 1.0f) * a;
+            fluent::ControlState st;
+            st.hovered = true;
+            st.pressed = cap_pressed;
+            D2D1_COLOR_F tint = CaptionCloseFill(theme.danger, theme.danger_hover, cap_pressed);
+            tint.a *= redness;
+            const bool red = redness > 0.02f;
+            if (!glass_style_.Widget(red ? GlassWidget::Accent : GlassWidget::Quiet, drop, st,
+                                     red ? tint : D2D1_COLOR_F{}))
+                painter_.FillRoundedRect(drop, (std::min)(hw, hh), red ? tint : theme.fill_hover);
+        }
+        const wchar_t* cap_glyphs[3] = {command_icons::kGlyphCapMinimize,
+            vm.maximized ? command_icons::kGlyphCapRestore : command_icons::kGlyphCapMaximize,
+            command_icons::kGlyphCapClose};
+        const wchar_t* cap_fallbacks[3] = {L"_", vm.maximized ? L"[]" : L"\u25A1", L"x"};
+        for (int i = 0; i < 3; ++i) {
+            const float l = right - ctrlW * (3.0f - static_cast<float>(i));
+            D2D1_COLOR_F ink = theme.text;
+            if (i == 2) {
+                const float k = std::clamp(redness * 1.4f, 0.0f, 1.0f);
+                ink = D2D1::ColorF(ink.r + (1.0f - ink.r) * k, ink.g + (1.0f - ink.g) * k,
+                                   ink.b + (1.0f - ink.b) * k, ink.a + (1.0f - ink.a) * k);
             }
-            DrawIconText(l, top, cell, bottom - top, glyph, fallback, hot && close ? HexColor(0xFFFFFF) : theme.text);
-        };
-        draw_cap(0, HitTestResult::Minimize, command_icons::kGlyphCapMinimize, L"_");
-        if (vm.maximized) draw_cap(1, HitTestResult::Maximize, command_icons::kGlyphCapRestore, L"[]");
-        else draw_cap(1, HitTestResult::Maximize, command_icons::kGlyphCapMaximize, L"\u25A1");
-        draw_cap(2, HitTestResult::Close, command_icons::kGlyphCapClose, L"x");
+            DrawIconText(l, top, cell, bottom - top, cap_glyphs[i], cap_fallbacks[i], ink);
+        }
         return;
     }
     // Window controls, right-aligned in Win11 order: min, max/restore, close.

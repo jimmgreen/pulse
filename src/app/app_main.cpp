@@ -974,9 +974,13 @@ void Render(AppState& s) {
         !hc && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass && !ui::DrawsOwnCorners();
     s.compositor.SetFrameCopySuppressed(suppress_frame_copy);
     s.renderer.SetWindowDragging(dragging_window);
+    // 帧泵画的帧本就按显示时钟节拍，按垂直同步呈现（interval 1）。曾经也走 interval 0 +
+    // DXGI_PRESENT_DO_NOT_WAIT：悬停镜片连续滑动时，实机逐帧录屏偶尔拍到一帧主层缺失
+    // （标题栏胶囊只剩底、没有镜片和图形；侧栏整窗只剩背景色）。改为同步后节拍仍是 16–17 ms。
+    // 输入排队、拖动、应用级动画仍不阻塞。
     const bool nonblocking_present =
-        dragging_window || interactive_drag || recent_pointer_move ||
-        AppMotion(s) || t_pump_paint ||
+        dragging_window || interactive_drag || (recent_pointer_move && !t_pump_paint) ||
+        AppMotion(s) ||
         HIWORD(GetQueueStatus(QS_INPUT)) != 0;
     s.compositor.SetSyncInterval(nonblocking_present ? 0u : 1u);
 
