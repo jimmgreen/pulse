@@ -1,5 +1,5 @@
-#ifdef PULSE_WINDOW_GLASS
 #include "glide_plate.h"
+#ifdef PULSE_WINDOW_GLASS
 #include "window_glass_surface.h"
 #include "window_glass_thread.h"
 #include "in_frame_flyout_glass.h"
@@ -4964,7 +4964,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         GlidePlate& plate = caption_plates[this];
         const bool cap_pressed = hot_i >= 0 && vm.button_pressed;
         if (plate.Step(hot_i, hot_i >= 0 ? &lenses[hot_i] : nullptr, (lenses[0].bottom - lenses[0].top) * 0.5f,
-                       motion_frame_, motion_now_, motion::SystemAnimationsEnabled() && !IsHighContrast()))
+                       motion_frame_, motion_now_, motion::SystemAnimationsEnabled() && !IsHighContrast(), cap_pressed))
             RequestMotionFrame();
         const float close_cx = (lenses[2].left + lenses[2].right) * 0.5f;
         float redness = 0.0f;
@@ -4972,8 +4972,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             const D2D1_RECT_F pr = plate.rect;
             const float cx = (pr.left + pr.right) * 0.5f, cy = (pr.top + pr.bottom) * 0.5f;
             const float a = plate.alpha;
-            float swell = 0.55f + 0.45f * a * (2.0f - a);
-            if (cap_pressed) swell *= 0.9f;
+            const float swell = 0.55f + 0.45f * a * (2.0f - a);
             const float hw = (pr.right - pr.left) * 0.5f * swell, hh = (pr.bottom - pr.top) * 0.5f * swell;
             const D2D1_RECT_F drop = D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh);
             redness = std::clamp(1.0f - std::fabs(cx - close_cx) / cell, 0.0f, 1.0f) * a;

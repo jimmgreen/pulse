@@ -143,6 +143,7 @@ struct AroundCentre {
 
 struct ToolbarMotion {
     GlidePlate nav, crumbs, commands;
+    GlidePlate view;   // 视图分段的选中镜片：切换视图时滑过去
     PinMotions pins;
     PinMotions favorites;   // 收藏栏 items: the same slide / pop as the pins
     // The More button's count of pins folded into it; pops when it changes.
@@ -722,7 +723,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 const bool enabled=i==0 ? vm.can_go_back : i==1 ? vm.can_go_forward : true;
                 if (r.right>r.left && enabled && IsHovered(vm,nav_hits[i])) { hot=&r; hot_i=i; }
             }
-            if (tm.nav.Step(hot_i,hot,theme.radius_control*scale_,motion_frame_,motion_now_,tm.animations))
+            if (tm.nav.Step(hot_i,hot,theme.radius_control*scale_,motion_frame_,motion_now_,tm.animations,
+                            vm.button_pressed && hot_i >= 0))
                 toolbar_moving=true;
             draw_plate(tm.nav);
         }
@@ -833,7 +835,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 const int hot_i = vm.breadcrumb_hover >= 0 && vm.breadcrumb_hover < static_cast<int>(placed.size()) &&
                                   vm.breadcrumb_hover != vm.breadcrumb_drop ? vm.breadcrumb_hover : -1;
                 if (tm.crumbs.Step(hot_i, hot_i >= 0 ? &placed[static_cast<size_t>(hot_i)].rc : nullptr,
-                                   theme.radius_control * scale_, motion_frame_, motion_now_, tm.animations))
+                                   theme.radius_control * scale_, motion_frame_, motion_now_, tm.animations,
+                                   vm.button_pressed && hot_i >= 0))
                     toolbar_moving = true;
                 draw_plate(tm.crumbs);
             }
@@ -1101,8 +1104,26 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             const bool details=vm.pane.view_mode==ViewMode::Details;
             const bool icons=IsZoomIconMode(vm.pane.view_mode);
             const float inner=(std::max)(r-pad*0.5f,2.0f*scale_);
+            // 选中的视图由一枚镜片标出；切换视图时它带着液态拉伸滑到另一格，而不是瞬间换格。
+            const D2D1_RECT_F* sel_rc=!view_pair ? nullptr : details ? &layout.view_details
+                                     : icons ? &layout.view_icons : nullptr;
+            const bool view_glide=sel_rc && sel_rc->right > sel_rc->left;
+            if (view_glide) {
+                if (tm.view.Step(details ? 0 : 1, sel_rc, inner, motion_frame_, motion_now_, tm.animations))
+                    toolbar_moving=true;
+                tm.view.alpha=1.0f;   // 选中态不淡入
+                const bool sel_hot=IsHovered(vm,details ? HitTestResult::PaneDetails : HitTestResult::PaneMediumIcons);
+                if (!(native_track && glass_style_.Widget(GlassWidget::Segment, tm.view.rect,
+                        {.hovered = sel_hot, .selected = true}, theme.accent))) {
+                    painter_.FillRoundedRect(tm.view.rect,inner,theme.surface_card);
+                    painter_.StrokeRoundedRect(tm.view.rect,inner,theme.stroke_card,scale_);
+                }
+            } else {
+                tm.view.Reset();
+            }
             const auto segment=[&](const D2D1_RECT_F& rc, HitTestResult::Region region, bool on) {
                 if (rc.right <= rc.left) return;
+                if (on && view_glide) return;   // 由上面的选中镜片画
                 const bool hot = IsHovered(vm,region);
                 if (native_track && (on || hot) && glass_style_.Widget(GlassWidget::Segment, rc,
                     {.hovered = hot, .selected = on}, theme.accent)) return;
@@ -1162,7 +1183,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             consider(layout.filter,IsHovered(vm,HitTestResult::FilterBox),PlateKey(HitTestResult::FilterBox,0),rc);
         if (!group_chip)
             consider(layout.group,IsHovered(vm,HitTestResult::ToolbarGroup),PlateKey(HitTestResult::ToolbarGroup,0),rc);
-        if (tm.commands.Step(hot_key,hot,hot_radius,motion_frame_,motion_now_,tm.animations)) toolbar_moving=true;
+        if (tm.commands.Step(hot_key,hot,hot_radius,motion_frame_,motion_now_,tm.animations,
+                             vm.button_pressed && hot != nullptr)) toolbar_moving=true;
         draw_plate(tm.commands);
     } else {
         tm.commands.Reset();

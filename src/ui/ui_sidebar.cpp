@@ -1,7 +1,7 @@
 // ui_sidebar.cpp — Sidebar and staging-tray deck.
 #include "ui_renderer.h"
-#ifdef PULSE_STARTUP_TRACE_DIAGNOSTICS
 #include "glide_plate.h"
+#ifdef PULSE_STARTUP_TRACE_DIAGNOSTICS
 #include "../app/startup_trace.h"
 #define PULSE_SIDEBAR_MARK(label) app::startup_trace::Mark(label)
 #else

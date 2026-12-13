@@ -78,11 +78,14 @@ struct GlidePlate {
     float radius = 0.0f;
     D2D1_RECT_F rect{}, target{};
     LiquidShape liquid;   // rect 是形变后的镜片
+    // 按下形变：0 = 原形，1 = 压扁（略宽、明显变矮）。按下时快速压下，松开时用欠阻尼弹簧
+    // 回弹，越过原形一点再落定，像水滴被按了一下。
+    float press = 0.0f, press_v = 0.0f;
 
     // hot: the hovered button's rect (nullptr: nothing hovered). Returns true
     // while the plate still moves, fades or springs back into shape.
     bool Step(int64_t hot_key, const D2D1_RECT_F* hot, float hot_radius, uint64_t frame, uint64_t now,
-              bool animations) {
+              bool animations, bool pressed = false) {
         const float dt = static_cast<float>((std::min<uint64_t>)(now - last, 64));
         last = now;
         spring.SetAnimationsEnabled(animations);
@@ -109,12 +112,44 @@ struct GlidePlate {
                 liquid.Reset();
             }
         }
-        return spring.Active(now) || (alpha > 0.0f && alpha < 1.0f) || liquid.Moving();
+        StepPress(pressed && hot ? 1.0f : 0.0f, dt, animations);
+        if (press != 0.0f && alpha > 0.0f) rect = Squish(rect, press);
+        return spring.Active(now) || (alpha > 0.0f && alpha < 1.0f) || liquid.Moving() || PressMoving();
     }
+    // 按住不放时停在压扁态，不再请求帧（零成本）。
+    bool PressMoving() const noexcept { return press_v != 0.0f; }
     void Reset() noexcept {
         alpha = 0.0f;
+        press = press_v = 0.0f;
         liquid.Reset();
         spring.Hide();
+    }
+
+private:
+    void StepPress(float target, float dt, bool animations) noexcept {
+        if (!animations) {
+            press = target;   // 无动画：静态压扁，不回弹
+            press_v = 0.0f;
+            return;
+        }
+        // 按下：近临界阻尼，约 60 ms 压到底；松开：欠阻尼（ζ≈0.45），回弹约越过 15%。
+        const bool down = target > press;
+        const float k = down ? 0.0035f : 0.0016f, c = down ? 0.11f : 0.036f;
+        for (float left = dt; left > 0.0f; left -= 4.0f) {
+            const float h = (std::min)(left, 4.0f);
+            press_v += (k * (target - press) - c * press_v) * h;
+            press += press_v * h;
+        }
+        if (std::fabs(target - press) < 0.003f && std::fabs(press_v) < 2e-4f) {
+            press = target;
+            press_v = 0.0f;
+        }
+    }
+    static D2D1_RECT_F Squish(const D2D1_RECT_F& r, float p) noexcept {
+        const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
+        const float hw = (r.right - r.left) * 0.5f * (1.0f + 0.05f * p);
+        const float hh = (r.bottom - r.top) * 0.5f * (1.0f - 0.12f * p);
+        return D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh);
     }
 };
 
