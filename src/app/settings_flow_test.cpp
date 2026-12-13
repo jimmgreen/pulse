@@ -1471,6 +1471,8 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
         check(TestSettingsFilter(l10n::Get(I::SettingsTheme)+L"   "+l10n::Get(I::SettingsAppearance),I::SettingsTheme),"settings search AND matches title and category across whitespace");
         check(TestSettingsFilter(l10n::Get(I::SettingsThemeDesc),I::SettingsTheme),"settings search matches translated descriptions");
         check(!TestSettingsFilter(l10n::Get(I::SettingsTheme)+L" no-such-setting-123",I::SettingsTheme),"settings search rejects a missing AND term");
+        check(TestSettingsFilter(l10n::Get(I::SettingsFileOpsEngine),I::SettingsFileOpsEngine),"settings search finds file operations engine title");
+        check(TestSettingsFilter(l10n::Get(I::FileOpsEngineExplorer),I::SettingsFileOpsEngine),"settings search finds Explorer engine option");
         bool apps_text=true;
         for(I id:{I::AboutMoreApps,I::AboutMoreAppsDesc,I::AboutLumenPdfDesc,I::AboutLumaShotDesc}) apps_text &= !l10n::Get(id).empty();
         check(apps_text,"recommended apps texts exist in both languages");
@@ -1593,12 +1595,26 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
               "mouse click toggles closing the window with the last tab");
     }
     OpenSettingsTab(s,12);s.settings.SetScroll(0.0f,0.0f);
+    {
+        const auto top_layout=layout();
+        check(top_layout.file_ops_engine_card.top>=top_layout.group[0].top &&
+              top_layout.file_ops_engine_card.bottom<=top_layout.group[0].bottom,
+              "file-ops engine selector sits in the copy/move card");
+        const bool was_explorer=s.appPrefs.explorer_file_operations;
+        click(top_layout.file_ops_engine_row[was_explorer ? 0 : 1]);
+        const bool switched=s.appPrefs.explorer_file_operations!=was_explorer &&
+                            s.ops.ExplorerTransfers()==s.appPrefs.explorer_file_operations;
+        click(layout().file_ops_engine_row[was_explorer ? 1 : 0]);
+        check(switched && s.appPrefs.explorer_file_operations==was_explorer &&
+              s.ops.ExplorerTransfers()==was_explorer,
+              "mouse click switches file operations engine between Pulse and Explorer");
+    }
     s.settings.SetScroll(layout().confirm_delete_row.top-layout().content.top,
         s.renderer.SettingsMaxScroll(BuildVm(s,false),window.right,window.bottom));
     {
         const auto list_layout=layout();
-        check(list_layout.confirm_delete_row.top>=list_layout.folder_sort_card.bottom &&
-              list_layout.confirm_delete_row.bottom<=list_layout.group[0].bottom,
+        check(list_layout.confirm_delete_row.top>=list_layout.group[1].top &&
+              list_layout.confirm_delete_row.bottom<=list_layout.group[1].bottom,
               "confirm-before-delete row sits in the delete card");
         const bool was=s.appPrefs.confirm_recycle_delete;
         click(list_layout.confirm_delete_row);

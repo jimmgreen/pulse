@@ -281,6 +281,7 @@ struct OpStatus {
     uint64_t ended_tick = 0;
     uint64_t terminal_sequence = 0;
     bool active = false;
+    bool shell_ui = false;
     bool can_pause = true;
     uint64_t current_item_token = 0; // Bound to the individually cancellable item, never the next item.
     // Pause was asked for and not yet resumed. The worker may still be inside
@@ -438,6 +439,8 @@ public:
     void DiscardRecovery();
     void SetVerifyCopies(bool enabled) noexcept { verify_copies_.store(enabled); }
     bool VerifyCopies() const noexcept { return verify_copies_.load(); }
+    void SetExplorerTransfers(bool enabled) noexcept { explorer_transfers_.store(enabled); }
+    bool ExplorerTransfers() const noexcept { return explorer_transfers_.load(); }
     // Owner window for the shell dialogs the open thread raises (打开方式…,
     // 属性). Explorer parents those to the folder window; passing our own HWND
     // keeps them tied to Pulse instead of whatever happens to be foreground
@@ -773,6 +776,7 @@ private:
     bool WaitShellDone(uint32_t id, uint32_t& hr, bool& cancelled, std::wstring& error);
     void RunTransfer(const OpRequest& req, uint64_t task_id);
     void RunAuthorizedTransfer(const OpRequest& req, uint64_t task_id);
+    void RunExplorerTransfer(const OpRequest& req, uint64_t task_id);
     void RunAuthorizedDelete(const OpRequest& req, uint64_t task_id);
     AuthorizationChoice WaitForAuthorization(uint64_t task_id, const std::wstring& error,
                                             const std::wstring& source);
@@ -909,6 +913,7 @@ private:
     std::atomic<bool> transfer_cancel_{false};
     std::atomic<bool> transfer_pause_{false};
     std::atomic<bool> verify_copies_{false};
+    std::atomic<bool> explorer_transfers_{false};
 
     mutable std::mutex transfer_control_mutex_;
     std::condition_variable transfer_control_cv_;

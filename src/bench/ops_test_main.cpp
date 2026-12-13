@@ -1806,12 +1806,154 @@ int RunBulkTransfer(int argc, wchar_t** argv) {
     return st.phase == ops::OpPhase::Completed ? 0 : 1;
 }
 
+int RunExplorerTransferTests() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    g_ops.SetJournalPath(L"");
+    g_ops.Start([] {});
+
+    const auto wait_idle = [&]() {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (!g_ops.UndoHistory().busy) return true;
+            Sleep(10);
+        }
+        return !g_ops.UndoHistory().busy;
+    };
+    const auto run_op = [&](ops::OpRequest req) {
+        const auto status = RunOp(std::move(req));
+        wait_idle();
+        return status;
+    };
+
+    const auto ex_root = std::filesystem::path(SandboxRoot()).parent_path() / L"explorer_transfer_only";
+    std::error_code ex_ec;
+    std::filesystem::remove_all(ex_root, ex_ec);
+    const auto ex_src = ex_root / L"src";
+    const auto ex_dst = ex_root / L"dst";
+    const auto ex_same = ex_root / L"same";
+    const auto ex_tree = ex_root / L"tree";
+    std::filesystem::create_directories(ex_src, ex_ec);
+    std::filesystem::create_directories(ex_dst, ex_ec);
+    std::filesystem::create_directories(ex_same, ex_ec);
+    std::filesystem::create_directories(ex_tree / L"nested", ex_ec);
+
+    g_ops.SetExplorerTransfers(true);
+    Check(g_ops.ExplorerTransfers(), L"explorer mode only: enables Explorer transfer mode");
+
+    const char copy_payload[] = "explorer copy";
+    Check(MakeFile((ex_src / L"alpha.txt").wstring(), copy_payload, sizeof(copy_payload) - 1),
+          L"explorer mode only: copy fixture");
+    const auto copy_st = run_op(SimpleOp(ops::OpType::Copy, {(ex_src / L"alpha.txt").c_str()}, ex_dst.c_str()));
+    const auto copy_done = g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    Check(copy_st.phase == ops::OpPhase::Completed && copy_st.shell_ui && copy_st.last_error.empty() &&
+              Exists((ex_dst / L"alpha.txt").wstring()) && Exists((ex_src / L"alpha.txt").wstring()) &&
+              copy_done.size() == 1 && !copy_done[0].refresh_only && copy_done[0].destinations.size() == 1 &&
+              g_ops.CanUndoTask(copy_st.task_id),
+          L"explorer mode only: cross-folder file copy sets shell_ui, keeps source, records completion, and pushes undo");
+
+    const uint64_t before_undo_copy = g_ops.Status().completed_ops;
+    g_ops.Undo();
+    WaitOpDone(before_undo_copy);
+    wait_idle();
+    g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    Check(!Exists((ex_dst / L"alpha.txt").wstring()) && Exists((ex_src / L"alpha.txt").wstring()),
+          L"explorer mode only: undo deletes copied destination while preserving source");
+
+    const char tree_payload[] = "leaf";
+    Check(MakeFile((ex_tree / L"nested" / L"leaf.txt").wstring(), tree_payload, sizeof(tree_payload) - 1),
+          L"explorer mode only: recursive folder fixture");
+    const auto folder_st = run_op(SimpleOp(ops::OpType::Copy, {ex_tree.c_str()}, ex_dst.c_str()));
+    g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    Check(folder_st.phase == ops::OpPhase::Completed && folder_st.shell_ui &&
+              Exists((ex_dst / L"tree" / L"nested" / L"leaf.txt").wstring()),
+          L"explorer mode only: recursive folder copy preserves nested contents");
+
+    const char same_payload[] = "same copy";
+    Check(MakeFile((ex_same / L"same.txt").wstring(), same_payload, sizeof(same_payload) - 1),
+          L"explorer mode only: same-folder fixture");
+    const auto same_copy = run_op(SimpleOp(ops::OpType::Copy, {(ex_same / L"same.txt").c_str()}, ex_same.c_str()));
+    const auto same_done = g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    int same_count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(ex_same, ex_ec)) {
+        if (entry.is_regular_file(ex_ec)) ++same_count;
+    }
+    Check(same_copy.phase == ops::OpPhase::Completed && same_copy.shell_ui && same_count == 2 &&
+              same_done.size() == 1 && same_done[0].destinations.size() == 1 &&
+              !g_ops.CanUndoTask(same_copy.task_id),
+          L"explorer mode only: same-folder copy creates duplicate via shell collision rename without unsafe undo");
+
+    const auto same_move = run_op(SimpleOp(ops::OpType::Move, {(ex_same / L"same.txt").c_str()}, ex_same.c_str()));
+    g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    Check(same_move.phase == ops::OpPhase::Completed && !same_move.shell_ui &&
+              Exists((ex_same / L"same.txt").wstring()) && !g_ops.CanUndoTask(same_move.task_id),
+          L"explorer mode only: same-folder move is a safe no-op");
+
+    const char move_payload[] = "explorer move";
+    Check(MakeFile((ex_src / L"beta.txt").wstring(), move_payload, sizeof(move_payload) - 1),
+          L"explorer mode only: move fixture");
+    g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    const auto move_st = run_op(SimpleOp(ops::OpType::Move, {(ex_src / L"beta.txt").c_str()}, ex_dst.c_str()));
+    const auto move_done = g_ops.DrainCompletions();
+    const auto move_finished = g_ops.DrainFinishedTasks();
+    Check(move_st.phase == ops::OpPhase::Completed && move_st.shell_ui && move_st.last_error.empty() &&
+              !Exists((ex_src / L"beta.txt").wstring()) && Exists((ex_dst / L"beta.txt").wstring()) &&
+              move_done.size() == 1 && !move_done[0].refresh_only && move_done[0].destinations.size() == 1 &&
+              move_finished.size() == 1 && move_finished[0].success &&
+              move_finished[0].moved_sources.size() == 1 &&
+              _wcsicmp(move_finished[0].moved_sources[0].c_str(), (ex_src / L"beta.txt").c_str()) == 0 &&
+              g_ops.CanUndoTask(move_st.task_id),
+          L"explorer mode only: cross-folder move removes source, emits moved_sources, and pushes undo");
+
+    const uint64_t before_undo_move = g_ops.Status().completed_ops;
+    g_ops.Undo();
+    WaitOpDone(before_undo_move);
+    wait_idle();
+    g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    Check(Exists((ex_src / L"beta.txt").wstring()) && !Exists((ex_dst / L"beta.txt").wstring()),
+          L"explorer mode only: undo moves file back to source");
+
+    std::filesystem::create_directories(ex_src / L"sub", ex_ec);
+    const auto self_st = run_op(SimpleOp(ops::OpType::Copy, {ex_src.c_str()}, (ex_src / L"sub").c_str()));
+    g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    Check(self_st.phase == ops::OpPhase::Failed && !self_st.shell_ui,
+          L"explorer mode only: copying folder into itself fails before shell");
+
+    g_ops.SetExplorerTransfers(false);
+    Check(!g_ops.ExplorerTransfers(), L"explorer mode only: restores built-in transfer mode");
+
+    const char builtin_payload[] = "builtin copy";
+    Check(MakeFile((ex_src / L"gamma.txt").wstring(), builtin_payload, sizeof(builtin_payload) - 1),
+          L"explorer mode only: built-in copy fixture");
+    const auto builtin_st = run_op(SimpleOp(ops::OpType::Copy, {(ex_src / L"gamma.txt").c_str()}, ex_dst.c_str()));
+    g_ops.DrainCompletions();
+    g_ops.DrainFinishedTasks();
+    Check(builtin_st.phase == ops::OpPhase::Completed && !builtin_st.shell_ui &&
+              Exists((ex_dst / L"gamma.txt").wstring()),
+          L"explorer mode only: built-in copy works with shell_ui disabled");
+
+    g_ops.Stop();
+    std::filesystem::remove_all(ex_root, ex_ec);
+    CoUninitialize();
+    wprintf(L"\n== explorer transfer tests: %d passed, %d failed ==\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--recursive-eta-only") return RunRecursiveEtaValidation();
     if (argc >= 5 && std::wstring_view(argv[1]) == L"--bulk-transfer") return RunBulkTransfer(argc, argv);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--item-failure-run-only") return RunItemFailureRunTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--big-chunk-copy-only") return RunBigChunkCopyTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--merge-move-only") return RunMergeMoveTests();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--explorer-transfers-only") return RunExplorerTransferTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--lanes-only") return RunLaneTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--lane-links-only") return RunLaneLinkTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--lane-network-only") return RunLaneNetworkTests();
@@ -4295,6 +4437,91 @@ int wmain(int argc, wchar_t** argv) {
         Check(mixed.phase == ops::OpPhase::Completed && prompts == 1 && FileId(mdst + L"\\a.txt") == id_a &&
                   FileId(mdst + L"\\sub") == id_sub && Exists(msrc + L"\\b.txt") && FileSize(mdst + L"\\b.txt") == 8,
               L"a skipped conflict leaves the other roots renamed");
+    }
+
+    {
+        const auto settle_ops = [&]() {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (const auto conflict = g_ops.PendingConflict()) {
+                    g_ops.ResolveConflict(conflict->token, ops::ConflictChoice::Skip, true);
+                }
+                const auto status = g_ops.Status();
+                if (!status.active && !g_ops.UndoHistory().busy) break;
+                Sleep(10);
+            }
+        };
+        const auto run_settled = [&](ops::OpRequest req) {
+            const auto status = RunOp(std::move(req));
+            settle_ops();
+            return status;
+        };
+        settle_ops();
+        g_ops.DrainCompletions();
+        g_ops.DrainFinishedTasks();
+        g_ops.SetExplorerTransfers(true);
+        Check(g_ops.ExplorerTransfers(), L"OpsManager enables Explorer transfer mode");
+        const auto ex_root = std::filesystem::path(SandboxRoot()).parent_path() / L"explorer_transfer_mode";
+        std::error_code ex_ec;
+        std::filesystem::remove_all(ex_root, ex_ec);
+        const auto ex_src = ex_root / L"src";
+        const auto ex_dst = ex_root / L"dst";
+        const auto ex_same = ex_root / L"same";
+        std::filesystem::create_directories(ex_src, ex_ec);
+        std::filesystem::create_directories(ex_dst, ex_ec);
+        std::filesystem::create_directories(ex_same, ex_ec);
+
+        const char copy_payload[] = "explorer copy";
+        Check(MakeFile((ex_src / L"alpha.txt").wstring(), copy_payload, sizeof(copy_payload) - 1),
+              L"explorer mode: copy fixture");
+        const auto copy_st = run_settled(SimpleOp(ops::OpType::Copy, {(ex_src / L"alpha.txt").c_str()}, ex_dst.c_str()));
+        const auto copy_done = g_ops.DrainCompletions();
+        g_ops.DrainFinishedTasks();
+        Check(copy_st.phase == ops::OpPhase::Completed && copy_st.shell_ui && copy_st.last_error.empty() &&
+                  Exists((ex_dst / L"alpha.txt").wstring()) && Exists((ex_src / L"alpha.txt").wstring()) &&
+                  copy_done.size() == 1 && !copy_done[0].refresh_only && copy_done[0].destinations.size() == 1 &&
+                  g_ops.CanUndoTask(copy_st.task_id),
+              L"explorer mode: cross-folder copy sets shell_ui, keeps source, refreshes, and pushes undo");
+
+        const char same_payload[] = "same copy";
+        Check(MakeFile((ex_same / L"same.txt").wstring(), same_payload, sizeof(same_payload) - 1),
+              L"explorer mode: same-folder fixture");
+        const auto same_copy = run_settled(SimpleOp(ops::OpType::Copy, {(ex_same / L"same.txt").c_str()}, ex_same.c_str()));
+        g_ops.DrainCompletions();
+        g_ops.DrainFinishedTasks();
+        int same_count = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(ex_same, ex_ec)) {
+            if (entry.is_regular_file(ex_ec)) ++same_count;
+        }
+        Check(same_copy.phase == ops::OpPhase::Completed && same_copy.shell_ui && same_count == 2,
+              L"explorer mode: same-folder copy creates duplicate via shell collision rename");
+
+        const auto same_move = run_settled(SimpleOp(ops::OpType::Move, {(ex_same / L"same.txt").c_str()}, ex_same.c_str()));
+        g_ops.DrainCompletions();
+        g_ops.DrainFinishedTasks();
+        Check(same_move.phase == ops::OpPhase::Completed && !same_move.shell_ui &&
+                  Exists((ex_same / L"same.txt").wstring()) && !g_ops.CanUndoTask(same_move.task_id),
+              L"explorer mode: same-folder move is a safe no-op");
+
+        const char move_payload[] = "explorer move";
+        Check(MakeFile((ex_src / L"beta.txt").wstring(), move_payload, sizeof(move_payload) - 1),
+              L"explorer mode: move fixture");
+        g_ops.DrainFinishedTasks();
+        const auto move_st = run_settled(SimpleOp(ops::OpType::Move, {(ex_src / L"beta.txt").c_str()}, ex_dst.c_str()));
+        const auto move_done = g_ops.DrainCompletions();
+        const auto move_finished = g_ops.DrainFinishedTasks();
+        Check(move_st.phase == ops::OpPhase::Completed && move_st.shell_ui && move_st.last_error.empty() &&
+                  !Exists((ex_src / L"beta.txt").wstring()) && Exists((ex_dst / L"beta.txt").wstring()) &&
+                  move_done.size() == 1 && !move_done[0].refresh_only && move_done[0].destinations.size() == 1 &&
+                  move_finished.size() == 1 && move_finished[0].success &&
+                  move_finished[0].moved_sources.size() == 1 &&
+                  _wcsicmp(move_finished[0].moved_sources[0].c_str(), (ex_src / L"beta.txt").c_str()) == 0 &&
+                  g_ops.CanUndoTask(move_st.task_id),
+              L"explorer mode: cross-folder move removes source, emits moved_sources, and pushes undo");
+
+        g_ops.SetExplorerTransfers(false);
+        Check(!g_ops.ExplorerTransfers(), L"OpsManager restores built-in transfer mode");
+        std::filesystem::remove_all(ex_root, ex_ec);
     }
 
     g_ops.Stop();

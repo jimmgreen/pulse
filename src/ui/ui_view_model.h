@@ -1633,6 +1633,7 @@ struct WindowViewModel {
     bool settings_close_tab_double_click = false;
     bool settings_sidebar_new_tab = false;
     bool settings_confirm_delete = false;
+    bool settings_explorer_file_ops = false;
     std::wstring settings_home_folder; // default location; empty = This PC
     int settings_text_render = 0; // 0 auto, 1 sharp, 2 smooth
     int settings_ui_font_scale = 100; // interface font size: 90 / 100 / 112 / 125
@@ -1923,6 +1924,7 @@ struct HitTestResult {
         SettingsUiLayout, SettingsUiSidebar, SettingsUiCommands, SettingsUiAddress, SettingsUiDensity, SettingsUiView,
         SettingsUiLite, SettingsUiTray, SettingsUiLabels, SettingsUiTabLayout,  // 侧边栏内容, 暂存入口, 按钮文字 segments
         SettingsNewTabOpen,
+        SettingsFileOpsEngine,
         SettingsOpenPulseIcon,
         SettingsNewWindowShows,
         SettingsArrangeGap,

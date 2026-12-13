@@ -6694,3 +6694,9 @@ StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Swi
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
 ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8069	上一个标签页	Previous Tab	上一個分頁
 ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8070	下一个标签页	Next Tab	下一個分頁
+SettingsFileOpsEngine	IDS_SETTINGS_FILE_OPS_ENGINE	8071	复制与移动方式	Copy and move with	
+SettingsFileOpsEngineDesc	IDS_SETTINGS_FILE_OPS_ENGINE_DESC	8072	复制、剪切粘贴和拖放使用的文件操作工具，立即生效	Tool used for copy, cut-paste, and drag-and-drop	
+FileOpsEngineBuiltIn	IDS_FILE_OPS_ENGINE_BUILT_IN	8073	Pulse 内置	Pulse	
+FileOpsEngineExplorer	IDS_FILE_OPS_ENGINE_EXPLORER	8074	资源管理器	File Explorer	
+SettingsSecCopyMove	IDS_SETTINGS_SEC_COPY_MOVE	8075	复制与移动	Copying and moving	
+SecDescCopyMove	IDS_SEC_DESC_COPY_MOVE	8076	选择由 Pulse 内置工具还是系统资源管理器执行复制与移动。	Choose whether Pulse or File Explorer handles copying and moving.	

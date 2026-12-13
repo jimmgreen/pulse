@@ -1558,6 +1558,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
         }
         if(page==12) {
+        {
+            const I engines[]={I::FileOpsEngineBuiltIn,I::FileOpsEngineExplorer};const int engine_values[]={0,1};
+            segmented(lay.file_ops_engine_card,lay.file_ops_engine_row,engines,engine_values,vm.settings_explorer_file_ops ? 1 : 0,H::SettingsFileOpsEngine,I::SettingsFileOpsEngine,I::SettingsFileOpsEngineDesc,2,L"\xE8C8");
+        }
         toggle(lay.confirm_delete_row,I::SettingsConfirmDelete,I::SettingsConfirmDeleteDesc,L"\xE897",vm.settings_confirm_delete,32);
         toggle(lay.shelf_shake_row,I::SettingsShelfShake,I::SettingsShelfShakeDesc,L"\xE7C2",vm.settings_shelf_shake,82);
         {
