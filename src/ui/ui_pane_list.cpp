@@ -7579,9 +7579,12 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 if (glass_style_.Workspace() && !IsHighContrast()) {
                     // 玻璃上虚线框显得生硬：改为极淡的强调色底 + 实线柔光环，与选中（实心玻璃）仍可区分。
                     MakeBrush(dc, WithAlpha(theme.accent, 0.07f), brFillInput_);
-                    dc->FillRoundedRectangle(ring, brFillInput_.get());
-                    MakeBrush(dc, WithAlpha(theme.accent, 0.42f), brFillInput_);
-                    dc->DrawRoundedRectangle(ring, brFillInput_.get(), 1.25f * scale_);
+                    // 键盘焦点提示也是一枚柔和胶囊：极淡的底 + 细淡描边，不再是醒目的蓝框。
+                    const float pill = (std::min)(0.5f * (rc.bottom - rc.top), 16.0f * scale_);
+                    const auto soft = D2D1::RoundedRect(rc, pill, pill);
+                    dc->FillRoundedRectangle(soft, brFillInput_.get());
+                    MakeBrush(dc, WithAlpha(theme.accent, 0.22f), brFillInput_);
+                    dc->DrawRoundedRectangle(soft, brFillInput_.get(), 1.0f * scale_);
                 } else {
                     MakeBrush(dc, IsHighContrast() ? theme.text : WithAlpha(theme.accent, 0.75f), brFillInput_);
                     dc->DrawRoundedRectangle(ring, brFillInput_.get(), 1.0f * scale_, dashStroke_.get());

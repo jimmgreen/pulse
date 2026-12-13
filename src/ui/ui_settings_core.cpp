@@ -620,8 +620,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const bool enabled=WindowEffectSupported(static_cast<WindowEffect>(i));
             const bool selected=i==static_cast<int>(SupportedWindowEffect(vm.window_effect));
             const bool hovered=enabled && IsHovered(vm,H::SettingsEffect,i);
-            const float thumb_r = 8.0f * scale_;
-            if (!DrawWindowEffectThumb(preview, i, vm.dark, enabled, 8.0f, raw_accent, vm.window_glass)) {
+            const float thumb_r = 14.0f * scale_;
+            if (!DrawWindowEffectThumb(preview, i, vm.dark, enabled, 14.0f, raw_accent, vm.window_glass)) {
                 MakeBrush(dc, theme.surface_title, brFillHover_);
                 dc->FillRoundedRectangle(D2D1::RoundedRect(preview, thumb_r, thumb_r), brFillHover_.get());
             }

@@ -1888,9 +1888,9 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
             const float y = std::floor(spec.bounds.bottom + Px(2.5f)) + 0.5f;
             const D2D1_COLOR_F sep_color = high_contrast_
                 ? theme_->stroke_divider
-                : (dark_ ? RgbaF(0xFFFFFF, 0.055f) : RgbaF(0x000000, 0.055f));
-            dc_->DrawLine(D2D1::Point2F(spec.bounds.left + Px(14.0f), y),
-                          D2D1::Point2F(spec.bounds.right - Px(14.0f), y),
+                : (dark_ ? RgbaF(0xFFFFFF, 0.045f) : RgbaF(0x000000, 0.04f));
+            dc_->DrawLine(D2D1::Point2F(spec.bounds.left + Px(20.0f), y),
+                          D2D1::Point2F(spec.bounds.right - Px(20.0f), y),
                           ScratchBrush(sep_color), 1.0f);
         }
         return;
@@ -2175,9 +2175,9 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
         const float y = std::floor(spec.bounds.bottom + Px(2.5f)) + 0.5f;
         const D2D1_COLOR_F sep_color = high_contrast_
             ? theme_->stroke_divider
-            : (dark_ ? RgbaF(0xFFFFFF, 0.055f) : RgbaF(0x000000, 0.055f));
-        dc_->DrawLine(D2D1::Point2F(spec.bounds.left + Px(14.0f), y),
-                      D2D1::Point2F(spec.bounds.right - Px(14.0f), y),
+            : (dark_ ? RgbaF(0xFFFFFF, 0.045f) : RgbaF(0x000000, 0.04f));
+        dc_->DrawLine(D2D1::Point2F(spec.bounds.left + Px(20.0f), y),
+                      D2D1::Point2F(spec.bounds.right - Px(20.0f), y),
                       ScratchBrush(sep_color), 1.0f);
     }
 }
@@ -2192,8 +2192,9 @@ void Painter::DrawTooltip(const D2D1_RECT_F& bounds, std::wstring_view text) {
                                 : dark_ ? ThemePackColorOr("strokeCard", true, HexColor(0x1C1C1C))
                                         : RgbaF(0x000000, 0.06f);
     if (!Glass().Widget(GlassWidget::Tooltip, bounds, {})) {
-        FillRoundedRect(bounds, Px(4.0f), fill);
-        StrokeRoundedRect(bounds, Px(4.0f), border);
+        const float tip_r = high_contrast_ ? Px(4.0f) : (std::min)(Height(bounds) * 0.5f, Px(12.0f));
+        FillRoundedRect(bounds, tip_r, fill);
+        StrokeRoundedRect(bounds, tip_r, border);
     }
     DrawText(text, Inset(bounds, Px(8.0f)), CaptionFormat(), theme_->text);
 }

@@ -291,7 +291,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 painter_.DrawText(pulse::l10n::Get(kGroups[g]), head, compositor_->SmallFormat(), theme.text_secondary);
             }
             const auto& sep = lay.nav_separator[g];
-            if (sep.right > sep.left) {
+            // 画廊式导航：分组之间只留空白，玻璃模式不画分隔线。
+            if (sep.right > sep.left && !glass_style_.Workspace()) {
                 apply_nav_band(sep);
                 FillRect(dc, brStrokeDivider_.get(), sep.left, sep.top, sep.right - sep.left, 1);
             }
@@ -336,9 +337,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * scale_, scale_, nav_dark, false);
                 }
             }
-            MakeBrush(dc, theme.accent, brFillSelected_);
-            const float bar_h = (std::min)(20.0f * scale_, (rc.bottom - rc.top) * 0.45f);
-            FillRoundedRect(dc, brFillSelected_.get(), rc.left, (rc.top + rc.bottom - bar_h) * 0.5f, 3*scale_, bar_h, 1.5f*scale_);
+            if (!glass_style_.Workspace()) {   // 玻璃模式：选中只是一枚玻璃胶囊，不再贴强调色竖条
+                MakeBrush(dc, theme.accent, brFillSelected_);
+                const float bar_h = (std::min)(20.0f * scale_, (rc.bottom - rc.top) * 0.45f);
+                FillRoundedRect(dc, brFillSelected_.get(), rc.left, (rc.top + rc.bottom - bar_h) * 0.5f, 3*scale_, bar_h, 1.5f*scale_);
+            }
         }
     }
     for (int i = 0; i < kSettingsNavCount; ++i) {

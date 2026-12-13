@@ -2182,7 +2182,7 @@ void MainRenderer::DrawTooltip(const WindowViewModel& vm, const D2D1_RECT_F& rec
     float tw = 0.0f;
     for (const auto& line : tip_lines)
         tw = std::max(tw, MeasureLayoutText(compositor_, compositor_->DwriteFactory(), fmt, line));
-    const float bw = std::min(tw + 20.0f * scale_, rect.right - 16.0f * scale_);
+    const float bw = std::min(tw + 28.0f * scale_, rect.right - 16.0f * scale_);
     const float line_h = 18.0f * scale_;
     const float bh = tip_lines.size() > 1
         ? 10.0f * scale_ + line_h * static_cast<float>(tip_lines.size()) : 28.0f * scale_;
@@ -2196,15 +2196,17 @@ void MainRenderer::DrawTooltip(const WindowViewModel& vm, const D2D1_RECT_F& rec
     const float by = std::clamp(tipY, 8.0f * scale_,
         std::max(8.0f * scale_, rect.bottom - bh - 8.0f * scale_));
     const D2D1_RECT_F tipRc = D2D1::RectF(bx, by, bx + bw, by + bh);
+    // 画廊式提示：单行是胶囊，多行是 12 DIP 圆角。
+    const float tip_round = tip_lines.size() > 1 ? 12.0f * scale_ : bh * 0.5f;
     const bool tip_glass = glass_backdrop_active_ && !IsHighContrast();
     Theme tip_theme = theme;
     // A successful optical plate draws its own antialiased rim.
-    if (tip_glass && !DrawInFrameFlyout(tipRc, 6.0f * scale_, tip_theme)) {
+    if (tip_glass && !DrawInFrameFlyout(tipRc, tip_round, tip_theme)) {
         const auto tip_m = glass_luma_grid_.SampleZonePx(
             tipRc, frame_rect_, vm.dark, GlassZoneId::FloatingPill, 0.56f, 0.84f);
         tip_theme = MakeGlassZoneTheme(theme, tip_m, true, GlassZoneRole::SidebarCard);
         const bool tip_dark = ThemeIsDark(tip_theme);
-        const float tip_r = 6.0f * scale_;
+        const float tip_r = tip_round;
         DrawFlyoutShadow(dc, tipRc, tip_r, scale_, tip_dark);
         MakeBrush(dc, tip_theme.surface_flyout, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), bx, by, bw, bh, tip_r);
@@ -2212,10 +2214,11 @@ void MainRenderer::DrawTooltip(const WindowViewModel& vm, const D2D1_RECT_F& rec
         dc->DrawRoundedRectangle(D2D1::RoundedRect(tipRc, tip_r, tip_r),
                                  brStrokeCard_.get(), 1.0f);
     } else if (!tip_glass) {
+        if (!IsHighContrast()) DrawFlyoutShadow(dc, tipRc, tip_round, scale_, vm.dark);
         MakeBrush(dc, theme.surface_flyout, brFillHover_);
-        FillRoundedRect(dc, brFillHover_.get(), bx, by, bw, bh, 4.0f * scale_);
+        FillRoundedRect(dc, brFillHover_.get(), bx, by, bw, bh, tip_round);
         MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(tipRc, 4.0f * scale_, 4.0f * scale_),
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(tipRc, tip_round, tip_round),
             brStrokeCard_.get(), 1.0f);
     }
     MakeBrush(dc, tip_theme.text, brText_);
@@ -2223,11 +2226,11 @@ void MainRenderer::DrawTooltip(const WindowViewModel& vm, const D2D1_RECT_F& rec
     text_background_ = BlendOver(tip_theme.surface_flyout, tip_theme.bg);
     if (tip_lines.size() > 1) {
         for (size_t li = 0; li < tip_lines.size(); ++li)
-            DrawTextRect(dc, fmt, brText_.get(), tip_lines[li], bx + 10.0f * scale_,
-                by + 5.0f * scale_ + line_h * static_cast<float>(li), bw - 20.0f * scale_, line_h);
+            DrawTextRect(dc, fmt, brText_.get(), tip_lines[li], bx + 14.0f * scale_,
+                by + 5.0f * scale_ + line_h * static_cast<float>(li), bw - 28.0f * scale_, line_h);
     } else {
         DrawTextRect(dc, fmt, brText_.get(), vm.tooltip_text,
-            bx + 10.0f * scale_, by, bw - 20.0f * scale_, bh);
+            bx + 14.0f * scale_, by, bw - 28.0f * scale_, bh);
     }
     text_background_ = saved_tip_bg;
     if (tip_glass) {
