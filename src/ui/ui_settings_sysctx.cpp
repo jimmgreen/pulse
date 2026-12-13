@@ -59,7 +59,12 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
     IDWriteTextFormat* title_format = SysCtxTitleFormat();
     if (painter_.GlassWorkspace()) {
         const auto track_rect = D2D1::RectF(pulse.left, pulse.top, system.right, system.bottom);
-        glass_style_.Widget(GlassWidget::Segmented, track_rect, {}, {}, system_current ? 1.0f : 0.0f, 2);
+        // Straight on the settings pane the kit declines glass on glass; the
+        // switch must still read as a pill track with a selected plate.
+        if (!glass_style_.Widget(GlassWidget::Segmented, track_rect, {}, {}, system_current ? 1.0f : 0.0f, 2)) {
+            painter_.DrawSegmentedTrack(track_rect);
+            DrawSettingsSegmentPlate(150000, system_current ? 1 : 0, system_current ? system : pulse);
+        }
         if (other_hovered) glass_style_.Draw(GlassPart::Hover, system_current ? pulse : system);
         auto label = [&](D2D1_RECT_F r, I id, bool selected, int pending) {
             if (pending > 0) {

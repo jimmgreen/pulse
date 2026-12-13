@@ -164,7 +164,14 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             const bool rail=last.top==first.top && first.right==lay.store_tabs[1].left &&
                 glass_style_.Widget(GlassWidget::Segmented, D2D1::RectF(first.left,first.top,last.right,first.bottom),
                                     {}, {}, static_cast<float>(selected), 3);
-            const bool glass_tabs = rail || controls.Tabs(SettingsGlassControls::Rail::Store, lay.store_tabs, 3, selected);
+            bool glass_tabs = rail || controls.Tabs(SettingsGlassControls::Rail::Store, lay.store_tabs, 3, selected);
+            if (!glass_tabs && glass_style_.Active()) {
+                // On the bare settings pane the kit declines its segment; Tabs()
+                // has drawn the pill track, so add the selected plate, not a
+                // Fluent underline under a glass track.
+                DrawSettingsSegmentPlate(140000, selected, lay.store_tabs[selected]);
+                glass_tabs = true;
+            }
             const float line_left=lay.store_tabs[0].left;
             MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
             for (int i=0;!glass_tabs && i<3;++i) if (i==0 || lay.store_tabs[i].top>lay.store_tabs[i-1].top)

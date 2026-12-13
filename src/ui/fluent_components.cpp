@@ -3133,13 +3133,14 @@ void Painter::DrawSegmentedTrack(const D2D1_RECT_F& bounds) {
 void Painter::DrawTrackSegment(const SegmentedItemSpec& spec) {
     const bool selected = spec.state.selected || spec.state.checked;
     const bool enabled = spec.state.enabled;
-    const float radius = Px(6.0f);
     const auto plate = Inset(spec.bounds, Px(3.0f));
+    // Liquid glass: the kit track is a pill, so the plate inside it is one too.
+    const float radius = Glass().Active() ? 0.5f * (std::min)(Width(plate), Height(plate)) : Px(6.0f);
     if (!spec.suppress_plate && !Glass().Widget(GlassWidget::Segment, plate, spec.state)) {
         if (selected) {
             const float a = enabled ? 1.0f : 0.5f;
             if (GlassMode()) {
-                auto fill = dark_ ? RgbaF(0xFFFFFF, 0.15f) : RgbaF(0xFFFFFF, 0.38f);
+                auto fill = dark_ ? RgbaF(0xFFFFFF, 0.15f) : RgbaF(0xFFFFFF, Glass().Active() ? 0.62f : 0.38f);
                 fill.a *= a;
                 FillRoundedRect(plate, radius, fill);
                 auto edge = theme_->stroke_card;
