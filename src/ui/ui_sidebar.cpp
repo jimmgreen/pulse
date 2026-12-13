@@ -960,7 +960,34 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 }
                 DrawIconText(slot.rc.left, slot.rc.top, slot.rc.right - slot.rc.left,
                     slot.rc.bottom - slot.rc.top, kIconTray, L"Tray", theme.accent, 0.9f);
-                if (vm.tray_deck.total_count > 0) {
+                if (vm.tray_deck.total_count > 0 && glass_style_.Active() && !IsHighContrast()) {
+                    // Liquid glass: a count bead with a bright ring, like the
+                    // gallery's notification dots, not a bare ink blob.
+                    const float d = 16.0f * scale_;
+                    const D2D1_POINT_2F c = D2D1::Point2F(slot.rc.right - 7.0f * scale_, slot.rc.top + 8.0f * scale_);
+                    const bool dark_ink = theme.bg.r + theme.bg.g + theme.bg.b < 1.5f;
+                    MakeBrush(dc, dark_ink ? D2D1::ColorF(0x0B1220, 0.92f) : D2D1::ColorF(0xFFFFFF, 0.96f), brFillHover_);
+                    dc->FillEllipse(D2D1::Ellipse(c, d * 0.5f + 1.5f * scale_, d * 0.5f + 1.5f * scale_), brFillHover_.get());
+                    MakeBrush(dc, theme.accent, brAccent_);
+                    dc->FillEllipse(D2D1::Ellipse(c, d * 0.5f, d * 0.5f), brAccent_.get());
+                    const size_t n = vm.tray_deck.total_count;
+                    const std::wstring num = n > 9 ? L"9+" : std::to_wstring(n);
+                    IDWriteTextFormat* fmt = compositor_ ? compositor_->SmallFormat() : nullptr;
+                    if (fmt) {
+                        const D2D1_RECT_F b = D2D1::RectF(c.x - d * 0.5f, c.y - d * 0.5f, c.x + d * 0.5f, c.y + d * 0.5f);
+                        const DWRITE_TEXT_ALIGNMENT oldAlign = fmt->GetTextAlignment();
+                        const DWRITE_PARAGRAPH_ALIGNMENT oldPara = fmt->GetParagraphAlignment();
+                        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        const float al = 0.299f * theme.accent.r + 0.587f * theme.accent.g + 0.114f * theme.accent.b;
+                        MakeBrush(dc, al < 0.6f ? D2D1::ColorF(0xFFFFFF, 1.0f) : D2D1::ColorF(0x0B1220, 1.0f), brText_);
+                        if (!DrawAutoTextLayout(compositor_, fmt, brText_.get(), num.c_str(), b, D2D1_DRAW_TEXT_OPTIONS_NONE))
+                            dc->DrawText(num.c_str(), static_cast<UINT32>(num.size()), fmt, b, brText_.get(),
+                                         D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        fmt->SetTextAlignment(oldAlign);
+                        fmt->SetParagraphAlignment(oldPara);
+                    }
+                } else if (vm.tray_deck.total_count > 0) {
                     const float badge = 14.0f * scale_;
                     MakeBrush(dc, theme.accent, brAccent_);
                     dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(slot.rc.right - 6.0f * scale_,

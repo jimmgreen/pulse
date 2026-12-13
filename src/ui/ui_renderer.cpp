@@ -4444,11 +4444,38 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         const bool chip_hovered = IsHovered(vm, HitTestResult::TabGroup, chip.group);
         const bool named = !gv.name.empty() && chip.width >= 32.0f*scale_;
         D2D1_COLOR_F fill = gc;
+        if (glass_style_.Active() && !IsHighContrast()) {
+            // Liquid glass: an unnamed group is a slim colour capsule and a
+            // named one a tinted pill with a hairline rim, not a solid block.
+            if (named) {
+                const float pill_r = ch * 0.5f;
+                fill.a = chip_hovered ? 0.34f : 0.24f;
+                MakeBrush(dc, fill, brFillHover_);
+                FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top, chip.width, ch, pill_r);
+                D2D1_COLOR_F rim = gc;
+                rim.a = chip_hovered ? 0.72f : 0.54f;
+                MakeBrush(dc, rim, brFillHover_);
+                const float line = std::max(1.0f, scale_);
+                const float rim_r = std::max(0.0f, pill_r - line * 0.5f);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(
+                    D2D1::RectF(rc.left + line * 0.5f, rc.top + line * 0.5f,
+                                rc.left + chip.width - line * 0.5f, rc.top + ch - line * 0.5f),
+                    rim_r, rim_r), brFillHover_.get(), line);
+            } else {
+                const float bead_w = std::min(chip.width, (chip_hovered ? 7.0f : 5.0f) * scale_);
+                const float bead_h = std::min(ch, 16.0f * scale_);
+                fill.a = chip_hovered ? 1.0f : 0.92f;
+                MakeBrush(dc, fill, brFillHover_);
+                FillRoundedRect(dc, brFillHover_.get(), rc.left + (chip.width - bead_w) * 0.5f,
+                                rc.top + (ch - bead_h) * 0.5f, bead_w, bead_h, bead_w * 0.5f);
+            }
+        } else {
         fill.a *= named ? (chip_hovered ? 0.42f : 0.32f)
                         : (chip_hovered ? 1.0f : 0.85f);
         MakeBrush(dc, fill, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top, chip.width, ch,
                         5.0f * scale_);
+        }
         if (named) {
             MakeBrush(dc, brighten(gc), brText_);
             DrawTextRect(dc, compositor_->SmallFormat(), brText_.get(), gv.name,
@@ -6054,9 +6081,12 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
             const size_t a = static_cast<size_t>(active_any);
             const float left = static_cast<float>(a) * m.pitch + m.extra[a];
             const float active_slot_w = m.Width(vm, a);
-            const float margin = std::min(m.w, view * 0.25f);
-            if (left - margin < tab_scroll_) tab_scroll_ = left - margin;
+            // The margin never exceeds the slack around the tab, so a narrow
+            // strip centres it instead of pushing its icon under the left fade;
+            // the left edge wins when the tab is wider than the view.
+            const float margin = std::min({m.w, view * 0.25f, std::max(0.0f, (view - active_slot_w) * 0.5f)});
             if (left + active_slot_w + margin > tab_scroll_ + view) tab_scroll_ = left + active_slot_w + margin - view;
+            if (left - margin < tab_scroll_) tab_scroll_ = left - margin;
         }
         tab_scroll_ = std::clamp(tab_scroll_, 0.0f, m.max_scroll);
         m.scroll = tab_scroll_;

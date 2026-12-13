@@ -3429,7 +3429,26 @@ void Painter::DrawTag(const TagSpec& spec) {
         foreground = shades.dark2;
     }
     const float radius = std::min(Px(4.0f), Height(spec.bounds) * 0.25f);
-    if (!Glass().Widget(GlassWidget::Badge, spec.bounds, {}, background)) {
+    if (GlassMode() && Glass().Active()) {
+        // Liquid glass: a frosted capsule tinted by the tag colour with a
+        // bright rim, flat enough to read as a label rather than a grey button.
+        const float cap = Height(spec.bounds) * 0.5f;
+        const D2D1_COLOR_F frost = dark_
+            ? BlendOver(WithAlpha(color, 0.28f), RgbaF(0x0B1220, 0.52f))
+            : BlendOver(WithAlpha(color, 0.13f), RgbaF(0xFFFFFF, 0.72f));
+        if (!dark_) {
+            FillRoundedRect(D2D1::RectF(spec.bounds.left, spec.bounds.top + Px(1.0f),
+                                        spec.bounds.right, spec.bounds.bottom + Px(1.0f)),
+                            cap, RgbaF(0x1D3C6E, 0.08f));
+        }
+        FillRoundedRect(spec.bounds, cap, frost);
+        const float line = Px(1.0f);
+        StrokeRoundedRect(D2D1::RectF(spec.bounds.left + line * 0.5f, spec.bounds.top + line * 0.5f,
+                                      spec.bounds.right - line * 0.5f, spec.bounds.bottom - line * 0.5f),
+                          std::max(0.0f, cap - line * 0.5f),
+                          dark_ ? RgbaF(0xFFFFFF, 0.16f) : RgbaF(0xFFFFFF, 0.92f), line);
+        background = frost;
+    } else if (!Glass().Widget(GlassWidget::Badge, spec.bounds, {}, background)) {
         FillRoundedRect(spec.bounds, radius, background);
         if (spec.bordered && !high_contrast_) {
             const D2D1_COLOR_F rim = GlassMode()
