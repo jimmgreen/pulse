@@ -34,9 +34,11 @@ void CaptionChecks(const std::filesystem::path& out) {
                     Check(applied.calls > 0 && SUCCEEDED(applied.result) && applied.value == DWMWA_COLOR_NONE,
                           "production backdrop policy removes caption tint across material/theme/activation changes");
                     DWORD corner = 0;
-                    const bool round = SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner))) && corner == DWMWCP_ROUND;
-                    Check(round && GetWindowLongPtrW(hwnd, GWL_STYLE) == style,
-                          "rounded DWM frame and window style remain intact");
+                    // Every material draws Pulse's own 24 DIP card; DWM must not round it to 8 px.
+                    const bool own = SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner))) &&
+                        corner == DWMWCP_DONOTROUND;
+                    Check(own && GetWindowLongPtrW(hwnd, GWL_STYLE) == style,
+                          "own rounded card (no DWM 8 px frame) and window style remain intact");
                 }
             }
             // App-surface capture validates readable controls, not the DWM layer.

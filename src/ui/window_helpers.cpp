@@ -111,6 +111,12 @@ bool ForcedOwnCorners() {
     return GetEnvironmentVariableW(L"PULSE_TEST_OWN_CORNERS", value, 4) && value[0] == L'1';
 }
 
+// Test-only escape hatch back to the DWM 8 px frame for Acrylic/Mica dialogs.
+bool NativeDialogCorners() {
+    wchar_t value[4]{};
+    return GetEnvironmentVariableW(L"PULSE_TEST_DWM_DIALOG_CORNERS", value, 4) && value[0] == L'1';
+}
+
 struct WindowShadow {
     HWND window = nullptr;
     bool dark = false;
@@ -430,7 +436,11 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
     // 液态玻璃（Optical）与实色对话框在 Windows 11 上也走自己的圆角：DWM 的 8 px 圆角太小，
     // 玻璃面板要 24 DIP 大圆角、柔和投影；系统亚克力（Acrylic/Mica 效果）仍交给 DWM。
-    const bool own = DrawsOwnCorners() || solid || dialog_glass::Mode(hwnd) == dialog_glass::Policy::Optical;
+    // Acrylic / Mica dialogs use the same Pulse glass card as liquid glass: 24 DIP
+    // corners, Pulse's shadow, rim and sheen, frosted from the Pulse window under
+    // the card. The DWM 8 px frame did not match the 24 DIP plate drawn inside it.
+    const bool own = DrawsOwnCorners() || solid || dialog_glass::Mode(hwnd) == dialog_glass::Policy::Optical ||
+        !NativeDialogCorners();
     if (own) SetPropW(hwnd, kOwnCornersProp, reinterpret_cast<HANDLE>(1));
     else RemovePropW(hwnd, kOwnCornersProp);
     if (own) {
@@ -694,7 +704,10 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
     D2D1_COLOR_F tint = theme.bg;
     // Acrylic carries its own frost, so the tint stays thin (效果图 ④); Mica
     // needs more to read as a dialog rather than the wallpaper.
-    tint.a = high_contrast || surface_capture_path || !backdrop_enabled || !allowed ? 1.0f
+    // Own corners have no DWM material behind them: without optical pixels or a
+    // frosted plate the card base is opaque, never the bare desktop.
+    const bool bare_card = own_corners && !optical && !plate && !stable_optical_plate;
+    tint.a = high_contrast || surface_capture_path || !backdrop_enabled || !allowed || bare_card ? 1.0f
            : IsAcrylicBackdrop(compositor.Hwnd()) ? 0.42f
            : (dark ? 0.76f : 0.82f);
     if (stable_optical_plate) tint = optical_veil;
@@ -707,7 +720,7 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         if (plate) dc->DrawBitmap(plate, area, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
         const auto wash = optical ? optical_veil : tint;
         if (painter.Glass().Active() && allowed) {
-            const bool composed = optical || plate || backdrop_enabled || stable_optical_plate;
+            const bool composed = optical || plate || stable_optical_plate || (backdrop_enabled && !own_corners);
             if (!composed) painter.FillRoundedRect(area, 0, tint);
             if (painter.Glass().Widget(GlassWidget::Menu, area, {.selected = composed},
                                        plate ? GlassCard(dark) : wash, kCornerRadiusDip)) return;
@@ -730,7 +743,7 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
             D2D1::RectF(inset, inset, width - inset, height - inset), radius - inset, radius - inset);
         g_own_corner_frame.color = theme.stroke_card;
         g_own_corner_frame.color.a = (std::max)(g_own_corner_frame.color.a, dark ? 0.16f : 0.14f);
-        g_own_corner_frame.liquid = !high_contrast && !surface_capture_path && (optical || plate || stable_optical_plate);
+        g_own_corner_frame.liquid = !high_contrast && !surface_capture_path && allowed;
         g_own_corner_frame.dark = light_ink;
         g_own_corner_frame.scale = scale;
         draw_plate(0.0f);

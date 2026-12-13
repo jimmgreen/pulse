@@ -8,7 +8,12 @@ static int RunRemainingDialogProbe(pulse::AppState& s, const std::filesystem::pa
     std::ofstream log(out/L"more-dialogs.txt");
     s.appPrefs.persist=false;s.appPrefs.window_effect=L"liquid-glass";s.appPrefs.window_glass.rate=0;
     s.appPrefs.background_image=(out.parent_path()/L"dark.png").wstring();
-    ui::Compositor::SetFrameCopyEnabled(false);
+    // Visual checks of the Acrylic / Mica dialog card: another material, frame
+    // copies on (the frosted plate), and each dialog held on screen for a grab.
+    static thread_local int hold_ticks=0;
+    {wchar_t effect[32]{};if(GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_EFFECT",effect,32))s.appPrefs.window_effect=effect;}
+    hold_ticks=GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_HOLD",nullptr,0)?40:0;
+    ui::Compositor::SetFrameCopyEnabled(hold_ticks>0);
     struct State {AppState* app{};HWND hwnd{};std::filesystem::path snap;bool captured{},optical{},owner_disabled{};int ticks{};};
     static thread_local State run;
     const char* names[]{"form","conflict","delete","locked","transfer"};
@@ -33,7 +38,7 @@ static int RunRemainingDialogProbe(pulse::AppState& s, const std::filesystem::pa
             if(!IsWindow(run.hwnd))EnumThreadWindows(GetCurrentThreadId(),[](HWND h,LPARAM)->BOOL{
                 if(IsWindowVisible(h)&&GetWindow(h,GW_OWNER)==run.app->hwnd){run.hwnd=h;return FALSE;}return TRUE;},0);
             if(!run.hwnd)return;
-            if(run.captured || run.ticks>=35)PostMessageW(run.hwnd,WM_CLOSE,0,0);
+            if((run.captured && run.ticks>=hold_ticks) || run.ticks>=35+hold_ticks)PostMessageW(run.hwnd,WM_CLOSE,0,0);
             else{InvalidateRect(run.hwnd,nullptr,FALSE);InvalidateRect(run.app->hwnd,nullptr,FALSE);}
         });
         if(!timer)return 3;
@@ -58,7 +63,7 @@ static int RunRemainingDialogProbe(pulse::AppState& s, const std::filesystem::pa
         }else {
             ui::FileOperationWindow win;
             if(win.Create(s.hwnd,{})){win.SetTheme(false,s.accentColor);win.Show(false);
-                pump([&]{return !run.captured && run.ticks<35 && win.IsVisible();});win.Hide();canceled=!win.IsVisible();}
+                pump([&]{return (!run.captured || run.ticks<hold_ticks) && run.ticks<35+hold_ticks && win.IsVisible();});win.Hide();canceled=!win.IsVisible();}
             win.Destroy();
         }
         KillTimer(nullptr,timer);ui::dialog_glass::capture_for_test=nullptr;
