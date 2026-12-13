@@ -1017,9 +1017,21 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                     : seg.current ? AddressCurrentFormat() : compositor_->AddressFormat();
                 const float text_width = (std::max)(0.0f, seg.rc.right - text_left);
                 if (left_tail) {
-                    if (text_width >= 14 * scale_)
-                        DrawGlassTextEndEllipsis(crumb_fmt, brText_.get(), L"\x2026", text_left,
+                    // 左端被截断的祖先段：显示“…”加名称尾部，紧贴后面的分隔符，
+                    // 不再只画一个“…”留下一大段空白。
+                    const float room = text_width - 8 * scale_;
+                    if (room >= 14 * scale_) {
+                        std::wstring shown = L"\x2026";
+                        if (IDWriteFactory2* dw = compositor_->DwriteFactory()) {
+                            for (size_t cut = 1; cut < seg.text.size(); ++cut) {
+                                if (IS_LOW_SURROGATE(seg.text[cut])) continue;
+                                std::wstring s = L"\x2026" + seg.text.substr(cut);
+                                if (MeasureTextWidth(dw, crumb_fmt, s) <= room) { shown = std::move(s); break; }
+                            }
+                        }
+                        DrawGlassTextEndEllipsis(crumb_fmt, brText_.get(), shown, text_left,
                             seg.rc.top, text_width, seg.rc.bottom - seg.rc.top);
+                    }
                 } else {
                     DrawGlassTextEndEllipsis(crumb_fmt, brText_.get(), seg.text,
                         text_left, seg.rc.top, text_width, seg.rc.bottom - seg.rc.top);

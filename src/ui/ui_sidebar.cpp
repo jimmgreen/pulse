@@ -520,7 +520,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         if (slot.content_bottom > 0.0f) { content_bottom = slot.content_bottom; break; }
     const bool content_clip = !compact && !folding && content_bottom > sb_clip.top && content_bottom < sb_clip.bottom;
     const D2D1_RECT_F content_rc = D2D1::RectF(sb_clip.left, sb_clip.top, sb_clip.right, content_bottom);
-    // A row cut by that edge fades out over the last 20 DIP, so it reads as
+    // A row cut by that edge fades out over the last 32 DIP (约一行高，半截字不再突兀), so it reads as
     // going on under the tray rather than a box clipped flush against its card.
     ComPtr<ID2D1LinearGradientBrush> content_fade;
     bool content_cut = false;
@@ -535,7 +535,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         ComPtr<ID2D1GradientStopCollection> stop_set;
         if (FAILED(dc->CreateGradientStopCollection(stops, 2, &stop_set)) || !stop_set.get() ||
             FAILED(dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, content_bottom - 20.0f * scale_),
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, content_bottom - 32.0f * scale_),
                                                     D2D1::Point2F(0.0f, content_bottom)),
                 stop_set.get(), &content_fade)))
             content_fade.reset();
