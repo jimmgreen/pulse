@@ -183,8 +183,9 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         // Vector chevron: icon fonts on some machines lack the right-chevron glyph.
         const bool collapsed = isSectionCollapsed(id);
         const bool sec_glass = painter_.GlassMode();
+        const bool sec_liquid = (glass_style_.Active() && !IsHighContrast());
         const D2D1_COLOR_F chev_ink = sec_glass ? theme.text : theme.text_secondary;
-        const D2D1_COLOR_F title_ink = sec_glass
+        const D2D1_COLOR_F title_ink = sec_liquid ? theme.text : sec_glass
             ? (dark_ui ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.44f)
                        : MixColor(theme.accent, HexColor(0x04070D), 0.36f))
             : theme.accent;
@@ -218,13 +219,25 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         fmt->SetTextAlignment(oldAlignment);
     };
     auto& controls = glass_style_.Active() ? glass_style_ : painter_.Glass();
+    // 液态玻璃：面板里的按钮是柔和的胶囊（浅白底、无描边），和画廊的 clear 按钮一致。
+    const bool liquid_btn = (glass_style_.Active() && !IsHighContrast());
+    const auto soft_pill = [&](const D2D1_RECT_F& rc, bool hot) {
+        const float rr = (std::min)(16.0f * s, 0.5f * (rc.bottom - rc.top));
+        const D2D1_COLOR_F f = dark_ui ? D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.12f : 0.06f)
+                                       : D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.92f : 0.62f);
+        painter_.FillRoundedRect(rc, rr, f);
+        if (!dark_ui) painter_.StrokeRoundedRect(rc, rr, D2D1::ColorF(0.10f, 0.20f, 0.40f, hot ? 0.10f : 0.06f), 1.0f);
+    };
     const auto glass_action = [&](D2D1_RECT_F rc, bool hot, bool primary = false) {
         return controls.Widget(primary ? GlassWidget::Accent : GlassWidget::Button,
             rc, {.hovered = hot}, primary ? theme.accent : D2D1_COLOR_F{});
     };
     auto ghostButton = [&](const D2D1_RECT_F& rc, const wchar_t* glyph,
                            const std::wstring& label, bool hovered) {
-        if (!glass_action(rc, hovered)) {
+        const bool ghost_glass = glass_action(rc, hovered);
+        if (!ghost_glass && liquid_btn) {
+            soft_pill(rc, hovered);
+        } else if (!ghost_glass) {
             if (hovered) {
                 MakeBrush(dc, theme.fill_hover, brFillHover_);
                 FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
@@ -658,6 +671,12 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             D2D1_COLOR_F primary_fg = theme.accent_text;
             if (glass_action(rc, hovered, primary)) {
                 if (primary) primary_fg = AutoAccentText(theme.accent);
+            } else if (primary && liquid_btn) {
+                const float rr = (std::min)(16.0f * s, 0.5f * (rc.bottom - rc.top));
+                painter_.FillRoundedRect(rc, rr, hovered ? theme.accent_hover : theme.accent);
+                primary_fg = AutoAccentText(theme.accent);
+            } else if (!primary && liquid_btn) {
+                soft_pill(rc, hovered);
             } else if (primary) {
                 const bool glass_btn = painter_.GlassMode();
                 const D2D1_COLOR_F fill = glass_btn

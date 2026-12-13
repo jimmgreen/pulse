@@ -347,7 +347,8 @@ void MainRenderer::DrawThemedSidebarIcon(command_icons::Icon icon, const D2D1_RE
     auto* dc = compositor_ ? compositor_->Dc() : nullptr;
     if (!dc || icon == command_icons::Icon::None) return;
     MakeBrush(dc, ink, brThemedIcon_);
-    MakeBrush(dc, theme.accent, brThemedIconAccent_);
+    // 液态玻璃：图标单色（不再一笔强调色），和画廊的线性图标一致。
+    MakeBrush(dc, glass_style_.Workspace() && !IsHighContrast() ? ink : theme.accent, brThemedIconAccent_);
     command_icons::DrawTwoTone(dc, brThemedIcon_.get(), brThemedIconAccent_.get(), paneHeaderStroke_.get(), icon,
                                command_icons::CenteredBounds(rc, 16.0f * scale_), 1.0f,
                                command_icons::kStroke * scale_);
@@ -1198,7 +1199,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             } else if (!bitmap && themed_rail != command_icons::Icon::None) {
                 const bool star = themed_rail == command_icons::Icon::StarFilled || themed_rail == command_icons::Icon::Star;
                 DrawThemedSidebarIcon(star ? command_icons::Icon::Star : themed_rail, icon_rc,
-                                      star ? SectionTone(7, theme) : theme.accent, theme);
+                                      star ? SectionTone(7, theme)
+                                           : glass_style_.Workspace() ? theme.text_secondary : theme.accent, theme);
             } else if (!bitmap && (IsHighContrast() || svg_id == 0 ||
                 !DrawFluentSvg(svg_id, icon_rc, 1.0f, nullptr, true))) {
                 DrawIconText(slot.rc.left, slot.rc.top, slot.rc.right - slot.rc.left,
@@ -1416,7 +1418,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 DrawExtensionIcon(dc, group.extension_icon_id, sq, ext_ink, &theme, std::max(1.0f, 1.2f * scale_));
             } else if (themed_header) {
                 DrawThemedSidebarIcon(SectionIcon(group.id), painter_.SidebarSectionHeaderIconRect(slot.rc),
-                                      SectionTone(group.id, theme), theme);
+                                      glass_style_.Workspace() && group.id != 7 ? theme.text_secondary
+                                                                                : SectionTone(group.id, theme), theme);
             } else if (header.skip_glyph) {
                 DrawFluentSvg(header_svg, painter_.SidebarSectionHeaderIconRect(slot.rc),
                               1.0f, nullptr, true);
@@ -1904,7 +1907,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 // One ink, as the mockup; 收藏夹 (its own row) keeps its section's gold outline star.
                 const bool star = themed_row == command_icons::Icon::StarFilled || themed_row == command_icons::Icon::Star;
                 DrawThemedSidebarIcon(star ? command_icons::Icon::Star : themed_row, row_icon_rc,
-                                      star ? SectionTone(7, theme) : theme.accent, theme);
+                                      star ? SectionTone(7, theme)
+                                           : glass_style_.Workspace() ? theme.text_secondary : theme.accent, theme);
             } else if (row_shell_icon) {
                 const auto size = row_shell_icon->GetPixelSize();
                 const auto fitted = ContainedThumbnailRect(row_icon_rc, size.width, size.height, {}, false);

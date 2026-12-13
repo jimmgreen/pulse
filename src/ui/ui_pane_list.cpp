@@ -5351,7 +5351,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 // the header does not become opaque by stacking the same tint twice;
                 // otherwise blend over the existing card, never making it clearer.
                 // As the card's top row (the strip above is on the sheet) it follows the card's corners.
-                MakeBrush(dc, pane_cut ? pane_color_ : WithAlpha(theme.fill_input, theme.fill_input.a * card_alpha_),
+                MakeBrush(dc, pane_cut ? pane_color_ : WithAlpha(theme.fill_input, (glass_style_.Active() && !IsHighContrast()) ? 0.0f : theme.fill_input.a * card_alpha_),
                           brFillInput_);
                 if (pane_cut) dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
                 if (std::abs(y - card_top) < 0.5f && std::abs(x - pane_rect.left) < 0.5f) {
@@ -5414,12 +5414,13 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             const D2D1_COLOR_F col_ink = split
                 ? (active ? lerp_rgba(ct.text_secondary, ct.text, focus_t)
                           : lerp_rgba(ct.text_disabled, ct.text_secondary, focus_t))
+                : (glass_style_.Active() && !IsHighContrast()) ? (active ? ct.text : ct.text_secondary)   // 画廊表头：灰色小字，当前排序列加深
                 : (active ? ct.accent : ct.text);
             MakeBrush(dc, col_ink, brText_);
             IDWriteTextFormat* fmt = split
                 ? (active ? (compositor_->TabActiveFormat() ? compositor_->TabActiveFormat() : compositor_->HeaderFormat())
                           : (compositor_->TabFormat() ? compositor_->TabFormat() : compositor_->FileNameFormat()))
-                : compositor_->HeaderFormat();
+                : ((glass_style_.Active() && !IsHighContrast()) && compositor_->SmallFormat() ? compositor_->SmallFormat() : compositor_->HeaderFormat());
             const float textInset = 8.0f * scale_;
             const float lead = col == SortColumn::Name ? nameLead : 0.0f;
             const float contentLeft = cx + textInset + lead;
@@ -5455,7 +5456,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                              pane.sort_direction == SortDirection::Asc
                                  ? kIconChevronUp : kIconChevronDown,
                              pane.sort_direction == SortDirection::Asc ? L"^" : L"v",
-                             split ? col_ink : ct.accent, 0.75f);
+                             split || (glass_style_.Active() && !IsHighContrast()) ? col_ink : ct.accent, 0.75f);
             }
             fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             cx += cw;
@@ -8037,7 +8038,8 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 : sysBadgeW;
             // 今天修改的名称加粗: measured and drawn at semibold, so tags and pills still follow it.
             IDWriteTextFormat* nameFormat = compositor_->FileNameFormat();
-            if (mtimeFresh && !iconGrid && !wallPic && !has_alias && src != vm.rename_index)
+            // 液态玻璃：今天改过的文件只靠日期前的小圆点提示，文件名不再加粗，列表更安静。
+            if (mtimeFresh && !iconGrid && !wallPic && !has_alias && src != vm.rename_index && !(glass_style_.Active() && !IsHighContrast()))
                 if (IDWriteTextFormat* semibold = NameSemiboldFormat()) nameFormat = semibold;
             // List rows: [mark] alias  real name.
             const bool show_mark = has_alias && app::AliasStore::Instance().ShowMark();
@@ -8689,7 +8691,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         }
                         if (mtimeFresh && mtAvail > 1.0f) {
                             // Changed today: semibold in the text color.
-                            IDWriteTextFormat* mtBold = NameSemiboldFormat();
+                            IDWriteTextFormat* mtBold = (glass_style_.Active() && !IsHighContrast()) ? compositor_->FileNameFormat() : NameSemiboldFormat();
                             const std::wstring mtShown = fit(date, mtAvail * 0.94f);
                             const D2D1_RECT_F mtRc = D2D1::RectF(mtLeft, cell.top + scale_, mtLeft + mtAvail, cell.bottom - scale_);
                             const D2D1_COLOR_F bold_ink = cut ? WithAlpha(col_t.text, 0.55f) : col_t.text;

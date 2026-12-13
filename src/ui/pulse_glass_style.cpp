@@ -238,6 +238,19 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
                              D2D1_COLOR_F color, float position, int stops, std::wstring_view label) {
     if (!state_ || rect.right <= rect.left || rect.bottom <= rect.top) return false;
     auto& s = *state_;
+    if (kind == GlassWidget::Card && InsideSlab(s.slabs, ToDip(rect, s.scale))) {
+        // 玻璃面板里的卡片（预览框、标签框）：画成柔和的浅色凹槽，不再叠一层玻璃。
+        PaintScope well_scope(s.painter, s.dc.Get(), s.scale);
+        const lg::Rect box = ToDip(rect, s.scale);
+        const float r = std::min(18.0f, 0.5f * std::min(box.w, box.h));
+        const float hot = state.hovered ? 1.0f : 0.0f;
+        s.painter.FillRoundedRect(box, r, lg::Color::Hex(0xffffff, s.dark ? 0.045f + 0.04f * hot : 0.46f + 0.24f * hot));
+        const float line = 1.0f / s.scale;
+        const lg::Rect in{box.x + line * 0.5f, box.y + line * 0.5f, box.w - line, box.h - line};
+        s.painter.StrokeRoundedRect(in, std::max(0.0f, r - line * 0.5f),
+                                    lg::Color::Hex(s.dark ? 0xffffff : 0x1d3c6e, s.dark ? 0.08f : 0.07f), line);
+        return true;
+    }
     switch (kind) {
     case GlassWidget::Menu: case GlassWidget::Tooltip: case GlassWidget::Sheet:
         s.slabs.clear();   // 浮层盖在板上，浮层里的东西归浮层自己管
