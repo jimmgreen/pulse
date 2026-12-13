@@ -124,6 +124,7 @@ public:
     // A retry started from the failed-items list: its outcome is shown in the
     // list (no separate locked-item prompt).
     bool TracksRetry(uint64_t task_id) const;
+    uint64_t DisplayedTaskId() const { return status_.task_id; }
 private:
     size_t VisibleFailureRows() const;
     float FailureBlockDip() const;

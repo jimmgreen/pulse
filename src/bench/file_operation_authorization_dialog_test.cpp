@@ -343,6 +343,68 @@ int TaskHandoffCases() {
     std::printf("TASK_HANDOFF_RESULT failures=%d\n", failures);
     return failures ? 1 : 0;
 }
+int FailureActions(const std::filesystem::path& output) {
+    using namespace pulse;
+    using Access = ui::FileOperationWindowTestAccess;
+    if (!output.empty()) std::filesystem::create_directories(output);
+    uint64_t dismissed = 0, retried = 0;
+    std::vector<uint64_t> cancelled;
+    ui::FileOperationCallbacks callbacks;
+    callbacks.open_folder = [](const std::wstring&) {};
+    callbacks.dismiss_task = [&](uint64_t task) { dismissed = task; };
+    callbacks.cancel_task = [&](uint64_t task) { cancelled.push_back(task); };
+    callbacks.retry_failed = [&](uint64_t task, const std::vector<size_t>& rows) {
+        retried = task;
+        return std::vector<ops::OpsManager::RetrySpawn>{{task + 1, rows}};
+    };
+    ui::FileOperationWindow window;
+    Check(window.Create(nullptr, std::move(callbacks)), "create failure dialog on isolated desktop");
+    Access::NoFlight(window);
+    ops::OpStatus status;
+    status.phase = ops::OpPhase::Failed;
+    status.total_items = status.failed_items = 2;
+    status.failures = {{L"report.txt", {}, L"Access denied", E_ACCESSDENIED},
+                       {L"notes.txt", {}, L"Access denied", E_ACCESSDENIED}};
+    for (const wchar_t* locale : {L"zh-CN", L"en-US", L"zh-TW"}) {
+        l10n::SetLanguage(locale);
+        for (const auto type : {ops::OpType::RealDelete, ops::OpType::RecycleDelete, ops::OpType::Move, ops::OpType::Copy}) {
+            const bool transfer = type == ops::OpType::Copy || type == ops::OpType::Move;
+            status.type = type;
+            status.destination_dir = transfer ? L"D:\\Backup" : L"";
+            status.task_id += 10;
+            window.Update(status);
+            window.Show(false);
+            for (UINT dpi : {96u, 144u, 192u}) {
+                window.SetTheme(dpi == 144, ui::HexColor(0x0078D4));
+                Access::Size(window, dpi);
+                int cancel = 0, retry = 0, open = 0;
+                Access::Button(window, 4, &cancel);
+                Access::Button(window, 6, &retry);
+                Access::Button(window, 8, &open);
+                const auto id = type == ops::OpType::Move ? l10n::StringId::OpCancelMove :
+                    type == ops::OpType::Copy ? l10n::StringId::OpCancelCopy : l10n::StringId::OpCancelDelete;
+                Check(cancel >= std::floor(Access::Width(window, id)) &&
+                      retry >= std::floor(Access::Width(window, l10n::StringId::OpRetryFailedItems)) &&
+                      (!transfer || open >= std::floor(Access::Width(window, l10n::StringId::OpOpenDestination))),
+                      "failure footer fits independent cancel, retry and destination buttons");
+                if (!output.empty()) Check(Access::Snapshot(window, output / (std::wstring(locale) + L"-" +
+                    std::to_wstring(status.task_id) + L"-" + std::to_wstring(dpi) + L".png")), "save failure dialog");
+            }
+            cancelled.clear();
+            retried = 0;
+            Click(window, Access::Button(window, 4));
+            Check(!window.IsVisible() && dismissed == status.task_id && !retried && cancelled.empty(),
+                  "cancel on a finished operation dismisses without retrying or cancelling other work");
+            window.Show(false);
+            Click(window, Access::Button(window, 6));
+            Check(window.IsVisible() && retried == status.task_id, "retry remains available as a separate action");
+            Click(window, Access::Button(window, 4));
+            Check(!window.IsVisible() && cancelled == std::vector<uint64_t>{status.task_id + 1},
+                  "cancel stops the shared pending retry exactly once");
+        }
+    }
+    return failures ? 1 : 0;
+}
 int TerminalCases(const std::filesystem::path& output) {
     using namespace pulse;
     using Access = ui::FileOperationWindowTestAccess;
@@ -585,7 +647,7 @@ int wmain(int argc, wchar_t** argv) {
     using namespace pulse;
     using Access = ui::FileOperationWindowTestAccess;
     compat::EnableDpiAwareness();
-    if (argc > 1 && (std::wstring_view(argv[1]) == L"--recursive-eta" || std::wstring_view(argv[1]) == L"--terminal" || std::wstring_view(argv[1]) == L"--task-binding" || std::wstring_view(argv[1]) == L"--task-handoff" || std::wstring_view(argv[1]) == L"--diagnostics" || std::wstring_view(argv[1]) == L"--starvation")) {
+    if (argc > 1 && (std::wstring_view(argv[1]) == L"--failure-actions" || std::wstring_view(argv[1]) == L"--recursive-eta" || std::wstring_view(argv[1]) == L"--terminal" || std::wstring_view(argv[1]) == L"--task-binding" || std::wstring_view(argv[1]) == L"--task-handoff" || std::wstring_view(argv[1]) == L"--diagnostics" || std::wstring_view(argv[1]) == L"--starvation")) {
         const std::filesystem::path output = argc > 2 ? argv[2] : L"";
         const auto name = L"PulseTransferTerminal-" + std::to_wstring(GetCurrentProcessId());
         HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
@@ -595,7 +657,8 @@ int wmain(int argc, wchar_t** argv) {
             if (!SetThreadDesktop(desktop)) return;
             CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
-            result = std::wstring_view(argv[1]) == L"--recursive-eta" ? RecursiveEtaDisplayCases() :
+            result = std::wstring_view(argv[1]) == L"--failure-actions" ? FailureActions(output) :
+                std::wstring_view(argv[1]) == L"--recursive-eta" ? RecursiveEtaDisplayCases() :
                 std::wstring_view(argv[1]) == L"--task-handoff" ? TaskHandoffCases() :
                 std::wstring_view(argv[1]) == L"--starvation" ? PresentationStarvation() :
                 std::wstring_view(argv[1]) == L"--diagnostics" ? PresentationDiagnostics(output) :

@@ -6687,5 +6687,8 @@
 #define IDS_STORE_INSTALL_STORE_BUILD                                                    8068
 #define IDS_SHORTCUT_PREVIOUS_TAB                                                        8069
 #define IDS_SHORTCUT_NEXT_TAB                                                            8070
+#define IDS_OP_CANCEL_DELETE                                                             8071
+#define IDS_OP_CANCEL_MOVE                                                               8072
+#define IDS_OP_CANCEL_COPY                                                               8073
 
 #endif  // PULSE_STRING_IDS_H

@@ -9,6 +9,20 @@ struct OpsManagerReviewTestAccess {
     }
 };
 }
+namespace pulse::ui {
+struct FileOperationWindowTestAccess {
+    static HWND Retry(FileOperationWindow& window, uint64_t retry) {
+        window.flight_animations_override_ = false;
+        auto original = std::move(window.callbacks_.retry_failed);
+        window.callbacks_.retry_failed = [retry](uint64_t, const std::vector<size_t>& rows) {
+            return std::vector<ops::OpsManager::RetrySpawn>{{retry, rows}};
+        };
+        window.RetryFailureRows({0});
+        window.callbacks_.retry_failed = std::move(original);
+        return window.hwnd_;
+    }
+};
+}
 int main() {
     using namespace pulse;
     OleInitialize(nullptr);
@@ -193,6 +207,35 @@ int main() {
             check(!visible() && !state.operationAutoShown,
                 "DeferOperationAutoShow restarts auto-show timer across extension modal prompts");
         }
+        SetWindowLongPtrW(state.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
+        for (auto type : {ops::OpType::RealDelete, ops::OpType::RecycleDelete, ops::OpType::Move, ops::OpType::Copy}) {
+            const uint64_t task = status.task_id + 1;
+            status = {};
+            status.task_id = task;
+            status.type = type;
+            status.phase = ops::OpPhase::Failed;
+            status.failed_items = 1;
+            status.last_error = L"Access denied";
+            status.failures.push_back({L"sample.txt", {}, status.last_error, E_ACCESSDENIED});
+            apply();
+            check(visible(), "a different failed operation still opens its own card");
+            const HWND card = ui::FileOperationWindowTestAccess::Retry(*state.operationWindow, task + 1);
+            ++status.task_id;
+            apply();
+            check(state.operationWindow->TracksRetry(status.task_id), "retry failure stays on the original card");
+            SendMessageW(card, WM_CLOSE, 0, 0);
+            check(!visible(), "closing the retry result hides the card");
+            apply();
+            UpdateOperationWindow(state, true);
+            check(!visible(), "neither polling nor notification reopens the dismissed retry failure");
+            PinAndShowOperationWindow(state);
+            apply();
+            check(visible(), "the user can explicitly reopen a dismissed retry result");
+            SendMessageW(card, WM_KEYDOWN, VK_ESCAPE, 0);
+            apply();
+            check(!visible(), "Escape dismisses the reopened failure");
+        }
+        SetWindowLongPtrW(state.hwnd, GWLP_USERDATA, 0);
         state.operationWindow.reset();
         DestroyWindow(state.hwnd);
         state.hwnd = nullptr;

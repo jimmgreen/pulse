@@ -25,6 +25,7 @@
 #include <cwctype>
 #include <deque>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -224,11 +225,9 @@ struct TransferLabels {
     bool actions_enabled = true;   // false while a retry is in flight
     std::wstring retry_reserve;    // widest retry label, keeps the layout fixed
     bool show_pause = true;
-    // Partial failure: 打开目标文件夹, and the cancel slot becomes 重试失败项.
     bool show_open = false;
     std::wstring open;
     bool cancel_primary = false;
-    bool cancel_retries = false;
     // An ended plugin task's own buttons, left to right; primary = accent.
     std::vector<std::wstring> actions;
     int primary_action = -1;
@@ -291,12 +290,22 @@ TransferLabels MakeTransferLabels(const ops::OpStatus& status, bool detailed,
     labels.cancel = status.active && !emptying
         ? l10n::Get(l10n::StringId::Cancel) : l10n::Get(l10n::StringId::Close);
     labels.cancel_primary = !status.active && status.phase == ops::OpPhase::Completed;
+    if (!status.active && status.phase == ops::OpPhase::Failed) {
+        switch (status.type) {
+        case ops::OpType::RecycleDelete:
+        case ops::OpType::RealDelete: labels.cancel = l10n::Get(l10n::StringId::OpCancelDelete); break;
+        case ops::OpType::Move: labels.cancel = l10n::Get(l10n::StringId::OpCancelMove); break;
+        case ops::OpType::Copy: labels.cancel = l10n::Get(l10n::StringId::OpCancelCopy); break;
+        default: break;
+        }
+    }
     if (partial.on && !status.active) {
         labels.show_open = partial.can_open;
         labels.open = l10n::Get(l10n::StringId::OpOpenDestination);
-        labels.cancel_retries = partial.can_retry;
-        labels.cancel_primary = partial.can_retry;
-        if (partial.can_retry) labels.cancel = l10n::Get(l10n::StringId::OpRetryFailedItems);
+        if (partial.can_retry) {
+            labels.show_retry = true;
+            labels.retry = labels.retry_reserve = l10n::Get(l10n::StringId::OpRetryFailedItems);
+        }
     } else if (!status.active && partial.can_open &&
                (status.type == ops::OpType::Copy || status.type == ops::OpType::Move) &&
                (status.phase == ops::OpPhase::Completed || status.phase == ops::OpPhase::Failed)) {
@@ -313,7 +322,6 @@ TransferLabels MakeTransferLabels(const ops::OpStatus& status, bool detailed,
         labels.show_background = status.active && status.phase != ops::OpPhase::Cancelling;
         labels.show_copy_details = ShowsTaskCallout(status);
         labels.show_pause = labels.show_retry = labels.show_skip = labels.show_open = false;
-        labels.cancel_retries = false;
         labels.cancel = l10n::Get(status.active ? l10n::StringId::Cancel : l10n::StringId::Close);
         if (ShowsTaskActions(status)) {
             for (size_t i = 0; i < status.external_actions.size() && i < 3; ++i) {
@@ -3791,7 +3799,14 @@ void FileOperationWindow::RequestCancel() {
     const bool emptying = status_.type == ops::OpType::EmptyRecycle;
     const bool cancelling = status_.active && status_.phase != ops::OpPhase::Completed &&
         status_.phase != ops::OpPhase::Failed && !emptying;
-    if (cancelling && callbacks_.cancel_task) callbacks_.cancel_task(status_.task_id);
+    if (board_ && callbacks_.cancel_task) {
+        // A single retry may cover multiple rows. Never cancel the current
+        // global task: it may be unrelated to this failure list.
+        std::set<uint64_t> pending;
+        for (const auto& row : board_->rows)
+            if (row.state == FailureRow::State::Retrying) pending.insert(row.retry_task);
+        for (const auto task : pending) callbacks_.cancel_task(task);
+    } else if (cancelling && callbacks_.cancel_task) callbacks_.cancel_task(status_.task_id);
     else if (cancelling && callbacks_.cancel) callbacks_.cancel();
     // A cancelled task leaves nothing in the pill to go to; 关闭 on a finished
     // card returns it to the pill like the title-bar buttons.
@@ -5041,7 +5056,7 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
             } else if (hit == kHitKeepOpen) {
                 keep_open_requested_ = true;
                 SetAutoClose(false);
-            } else if (hit == 4 && labels.cancel_retries && board_) {
+            } else if (hit == 6 && labels.show_retry && board_) {
                 std::vector<size_t> rows(board_->rows.size());
                 for (size_t i = 0; i < rows.size(); ++i) rows[i] = i;
                 RetryFailureRows(rows);

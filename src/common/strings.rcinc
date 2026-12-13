@@ -6667,6 +6667,9 @@ BEGIN
     IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
     IDS_SHORTCUT_PREVIOUS_TAB "上一个标签页"
     IDS_SHORTCUT_NEXT_TAB "下一个标签页"
+    IDS_OP_CANCEL_DELETE "取消删除"
+    IDS_OP_CANCEL_MOVE "取消移动"
+    IDS_OP_CANCEL_COPY "取消复制"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13333,6 +13336,9 @@ BEGIN
     IDS_STORE_INSTALL_STORE_BUILD "Install store build"
     IDS_SHORTCUT_PREVIOUS_TAB "Previous Tab"
     IDS_SHORTCUT_NEXT_TAB "Next Tab"
+    IDS_OP_CANCEL_DELETE "Cancel deletion"
+    IDS_OP_CANCEL_MOVE "Cancel move"
+    IDS_OP_CANCEL_COPY "Cancel copy"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

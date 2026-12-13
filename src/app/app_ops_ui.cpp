@@ -1915,8 +1915,10 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         return;
     }
 
-    if (status.task_id != 0 && status.task_id == s.operationDismissedTaskId &&
-        !s.operationPinnedByUser) {
+    // A retry reports its own task ID, but the card (and its dismissal)
+    // still belongs to the original failed operation.
+    const auto card_task = tracked_retry ? s.operationWindow->DisplayedTaskId() : status.task_id;
+    if (card_task != 0 && card_task == s.operationDismissedTaskId && !s.operationPinnedByUser) {
         HideOperationWindow(s);
         return;
     }
