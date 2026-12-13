@@ -37,11 +37,28 @@ public:
             const auto publish = bus_.Publish("classified", reply, "probe.provider", &delivered);
             std::ofstream(root_ / L"requester.txt", std::ios::binary)
                 << call << "/" << publish << "/" << delivered << "/" << reply;
+            std::vector<MessageServiceInfo> providers;
+            if (!bus_.SupportsV2() || bus_.Discover(providers, {}, "classify") != PULSE_OK ||
+                providers.size() != 1 || providers[0].package_id != "probe.provider" ||
+                providers[0].name != "classify") return;
+            const auto& provider = providers.front();
+            const auto cancelled = bus_.CallAsync(provider.package_id, provider.name, "cancel",
+                [this](PulseStatus, std::string_view) {
+                    std::ofstream(root_ / L"cancelled.txt") << "unexpected callback";
+                }, request_);
+            if (cancelled != PULSE_OK || !request_.Pending() || request_.Cancel() != PULSE_OK) return;
+            const auto accepted = bus_.CallAsync(provider.package_id, provider.name, "异步.csv",
+                [this](PulseStatus result, std::string_view value) {
+                    std::ofstream(root_ / L"async.txt", std::ios::binary)
+                        << result << "/" << deferred_ << "/" << request_.Pending() << "/" << value;
+                }, request_);
+            deferred_ = accepted == PULSE_OK && request_.Pending();
         });
 #endif
     }
 
     void OnStop() override {
+        if (request_.Pending()) request_.Cancel();
         event_.Reset();
         service_.Reset();
     }
@@ -49,6 +66,8 @@ public:
 private:
     std::filesystem::path root_;
     Messaging bus_;
+    MessageRequest request_;
+    bool deferred_ = false;
     MessageRegistration service_, event_;
 };
 

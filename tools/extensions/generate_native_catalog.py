@@ -540,13 +540,20 @@ def outputs():
         "lifetime": "Event strings are borrowed for the callback; unsubscribe returns after a running callback for the subscription returned; session close removes every subscription.",
         "documentation": "sdk/native/include/pulse/fileevents.h"
     })
-    messaging = header_interface("messaging.h", "pulse.messaging", "PulseMessagingV1",
+    messaging_v1 = header_interface("messaging.h", "pulse.messaging", "PulseMessagingV1",
                                  "PULSE_MESSAGING_INTERFACE_NAME", "PULSE_MESSAGING_VERSION_1",
                                  ["register_service", "unregister_service", "call", "subscribe", "unsubscribe", "publish"])
+    messaging = header_interface("messaging.h", "pulse.messaging", "PulseMessagingV2",
+                                 "PULSE_MESSAGING_INTERFACE_NAME", "PULSE_MESSAGING_VERSION_2",
+                                 messaging_v1["operations"] + ["discover", "call_async", "cancel"], version=2)
     messaging.update({
-        "thread": "Synchronous on the owner UI thread. Register during activation, send after activation.",
+        "supportedVersions": [{"version": 1, "table": "PulseMessagingV1", "operations": messaging_v1["operations"]},
+                              {"version": 2, "table": "PulseMessagingV2", "operations": messaging["operations"]}],
+        "thread": "Owner UI thread. Register during activation, send after activation. V2 call_async defers a synchronous provider to a later host turn. Keep callbacks short.",
+        "discovery": "V2 lists services of active peers, optionally filtered by package and service name. No package is started.",
+        "cancellation": "Cancellation or requester stop suppresses pending replies. Provider replacement fails a queued call with UNAVAILABLE.",
         "scope": "Different active packages in one owner window. Explicit service and topic registration only. Sender identity is supplied by Pulse.",
-        "limits": {"services": 16, "subscriptions": 32, "nameBytes": 64, "payloadBytes": 65536},
+        "limits": {"services": 16, "subscriptions": 32, "nameBytes": 64, "payloadBytes": 65536, "pendingCalls": 16},
         "documentation": "sdk/native/include/pulse/messaging.h"
     })
     actions_v1 = header_interface("actions.h", "pulse.actions", "PulseActionsV1",
@@ -560,20 +567,26 @@ def outputs():
     actions_v2 = header_interface("actions.h", "pulse.actions", "PulseActionsV2",
                                "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_2",
                                actions_v1["operations"] + ["view_read", "view_reveal", "selection_apply"], version=2)
-    actions = header_interface("actions.h", "pulse.actions", "PulseActionsV3",
+    actions_v3 = header_interface("actions.h", "pulse.actions", "PulseActionsV3",
                                "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_3", actions_v2["operations"] +
                                ["workspace_read", "pane_read", "view_set_filter", "view_set_group"], version=3)
+    actions = header_interface("actions.h", "pulse.actions", "PulseActionsV4",
+                               "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_4",
+                               actions_v3["operations"] + ["workspace_subscribe", "workspace_unsubscribe"], version=4)
     actions.update({
+        "workspaceEvents": "V4 coalesces changes to tabs, layouts, focus, navigation, selection and view across the owner window. Initial event is deferred. Reread the affected tab or all tabs for UINT32_MAX. Sequence numbers are not page revisions.",
         "workspace": "V3 reads one tab in screen order or a paged listing without changing focus. Each attachment has a separate read-only pane revision. Filter and group changes consume a focused view_read revision. Custom groups use a visible column owned by the caller.",
         "supportedVersions": [{"version": 1, "table": "PulseActionsV1", "operations": actions_v1["operations"]},
                               {"version": 2, "table": "PulseActionsV2", "operations": actions_v2["operations"]},
-                              {"version": 3, "table": "PulseActionsV3", "operations": actions["operations"]}],
+                              {"version": 3, "table": "PulseActionsV3", "operations": actions_v3["operations"]},
+                              {"version": 4, "table": "PulseActionsV4", "operations": actions["operations"]}],
         "view": "V2 pages the focused ordinary listing after filtering and group collapse. Start at revision=0/offset=0. Reuse the returned revision for further pages, reveal without selecting, or one atomic selection (replace/add/remove/toggle). Re-read on ERROR_STATE. Borrowed callback data expires on return.",
         "resourceDeclarations": {op: ["context.read", "files.readCurrentDirectory"]
                                  for op in ("view_read", "view_reveal", "selection_apply", "view_set_filter", "view_set_group")}
-                                | {op: ["context.read", "files.readDirectory"] for op in ("workspace_read", "pane_read")},
-        "resourceDeclarationPolicy": "V1 operations are unchanged. Each new V2/V3 operation requires both declarations in the caller's manifest and returns PULSE_ERROR_PERMISSION if either is absent.",
-        "limits": {"viewPageRows": 256, "selectionRows": 4096, "activeViewRevisionsPerAttachment": 1},
+                                | {op: ["context.read", "files.readDirectory"] for op in ("workspace_read", "pane_read")}
+                                | {"workspace_subscribe": ["context.read", "files.readDirectory", "context.events"]},
+        "resourceDeclarationPolicy": "V1 operations are unchanged. V2 through V4 check all resources listed per operation and return PULSE_ERROR_PERMISSION when missing. Unsubscribe needs only the original attachment and its subscription ID.",
+        "limits": {"viewPageRows": 256, "selectionRows": 4096, "activeViewRevisionsPerAttachment": 1, "workspaceSubscriptions": 16},
         "thread": "Owner UI thread for all calls",
         "presentation": "Strictly typed workspace action bridge bound to the calling plugin's owner window and CallerBinding generation: navigation (back/forward/up/refresh), tab management (new/close/duplicate/activate/pin/color/query, protecting last and pinned tabs), pane layout & focus (presets 0..4, focus, query), view mode/sort, and selection manipulation on loaded ordinary directories.",
         "lifetime": "All calls execute synchronously on the owner UI thread and reject stale CallerBinding generations or closed sessions with PULSE_ERROR_STATE.",
@@ -695,8 +708,8 @@ def outputs():
     schema = json.loads((ROOT / "schemas/extensions/manifest.schema.json").read_text(encoding="utf-8"))
     catalog.pop("resourcePermissions", None)
     catalog["resourceDeclarations"] = copy.deepcopy(schema["properties"]["resources"])
-    catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The new pulse.actions V2/V3 "
-                                            "view, workspace and selection operations check both declared resources. "
+    catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The new pulse.actions V2-V4 "
+                                            "view, workspace and selection operations check the resources listed for each call. "
                                             "Native DLLs run in process with the user's privileges.")
     for interface in catalog["interfaces"]:
         iface_name = interface.get("name")

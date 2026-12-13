@@ -80,8 +80,9 @@ Put user-visible text in `<project>/strings.tsv` (UTF-8, tab-separated, header `
 |---|---|---|
 | `pulse.context` (`get`, `get_selection`) | `context.read` | `frozen` |
 | `pulse.context` (`subscribe`) | `context.read`, `context.events` | `frozen` |
-| `pulse.actions` V3 (`workspace_read`, `pane_read`) | `context.read`, `files.readDirectory` | `experimental` |
-| `pulse.actions` V2/V3 (`view_read`, `view_reveal`, `selection_apply`, `view_set_filter`, `view_set_group`) | `context.read`, `files.readCurrentDirectory` | `experimental` |
+| `pulse.actions` V4 (`workspace_subscribe`) | `context.read`, `files.readDirectory`, `context.events` | `experimental` |
+| `pulse.actions` V3+ (`workspace_read`, `pane_read`) | `context.read`, `files.readDirectory` | `experimental` |
+| `pulse.actions` V2+ (`view_read`, `view_reveal`, `selection_apply`) and V3+ (`view_set_filter`, `view_set_group`) | `context.read`, `files.readCurrentDirectory` | `experimental` |
 | `pulse.files` (`current_directory`, `list_entries`) | `files.readCurrentDirectory` | `frozen` |
 | `pulse.files` (`prepare_rename`, `commit_rename`) | `files.readCurrentDirectory`, `files.renameCurrentDirectory`, `operations.own` | `frozen` |
 | `pulse.files` (`task_get`, `task_cancel`) / `pulse.tasks` / `pulse.staging` | `operations.own` | `frozen` |
@@ -121,7 +122,9 @@ Put user-visible text in `<project>/strings.tsv` (UTF-8, tab-separated, header `
   - `directory-workbench` — dockable/windowed `pulse.ui.mount` + dual-directory transfer.
 - **Reference Samples** (inspect/copy directly; not `pulse_ext.py new` templates):
   - [`samples/view-selection`](samples/view-selection/README.md) — `App::SelectMatching` pages the focused list and applies one revision-checked batch. Use `ActionsClient::ViewRead`, `ViewReveal` and `SelectionApply` for explicit row control. Handle a missing V2 table and stale revisions.
-  - [`samples/workspace-tools/`](samples/workspace-tools/README.md) — read pane totals, toggle filtering and group by a plugin column.
+  - [`samples/workspace-tools/`](samples/workspace-tools/README.md) — read pane totals, toggle filtering and group by a plugin column. On V4, retain a `WorkspaceSubscription` for the coalesced initial and change notifications. Re-read only the state you need.
+  - `Messaging::Discover` and `CallAsync` require V2. Keep the `MessageRequest` alive and cancel it on the UI thread before teardown. Deferred delivery still runs the provider on that thread.
+  - Use `FileWriter::WriteBatch` inside a worker for one staged directory tree. Cancellation during delivery may leave partial output.
   - [`samples/sandboxed-worker/`](samples/sandboxed-worker/README.md) — Stage D out-of-process worker (`pulse.commands` + `pulse.tasks` + Job Object + pipe IPC + `native.files` sidecar `.exe`).
   - [`samples/archive/`](samples/archive/plugin.cpp) — multi-file archive preview, extraction staging, settings page, and 7z/ZIP writer.
 

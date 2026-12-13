@@ -241,6 +241,8 @@ static_assert(PULSE_COLUMN_VALUE_V2_SIZE == sizeof(PulseColumnValue));
 static_assert(offsetof(PulseActionsV3, workspace_read) == sizeof(PulseActionsV2));
 static_assert(offsetof(PulseUiMountV3, get_bounds) == sizeof(PulseUiMountV2));
 static_assert(alignof(PulseMessagingV1) == 8);
+static_assert(offsetof(PulseActionsV4, workspace_subscribe) == sizeof(PulseActionsV3));
+static_assert(offsetof(PulseMessagingV2, discover) == sizeof(PulseMessagingV1));
 static_assert(alignof(PulseUiMountV2) == 8);
 static_assert(offsetof(PulseUiMountV2, unsubscribe) == offsetof(PulseUiMountV1, unsubscribe));
 static_assert(offsetof(PulseUiMountV2, supported_placements) == sizeof(PulseUiMountV1));
@@ -347,7 +349,7 @@ static_assert(alignof(PulseDispatchV1) == 8);
 static_assert(offsetof(PulseUiModelString, value) == 8);
 int main() { return 0; }
 ''', encoding="utf-8")
-            (abi / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.25)\nproject(NativeAbiCheck LANGUAGES CXX)\nadd_executable(abi_check main.cpp)\ntarget_compile_features(abi_check PRIVATE cxx_std_20)\ntarget_include_directories(abi_check PRIVATE "${PULSE_SDK_INCLUDE}")\n', encoding="utf-8")
+            (abi / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.25)\nproject(NativeAbiCheck LANGUAGES CXX)\nadd_executable(abi_check main.cpp)\ntarget_compile_features(abi_check PRIVATE cxx_std_20)\ntarget_compile_options(abi_check PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)\ntarget_include_directories(abi_check PRIVATE "${PULSE_SDK_INCLUDE}")\n', encoding="utf-8")
             for command in (["cmake", "-S", str(abi.resolve()), "-B", str((abi / "build").resolve()), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DPULSE_SDK_INCLUDE=" + str(root / "sdk/native/include")], ["cmake", "--build", str((abi / "build").resolve())]):
                 subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
             for example in ("basic", "quickstart", "file-columns", "archive-dialog", "rename-panel", "inspector", "reactive-panel", "live-data", "directory-browser", "file-operations", "directory-transfer", "directory-workbench"):

@@ -3,7 +3,9 @@
 #include "diagnostics_adapter.h"
 #include <windows.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <map>
 #include <cstddef>
 #include <cstring>
 #include <string_view>
@@ -24,6 +26,11 @@ bool AllowsActionWorkspace(const Manifest& manifest) noexcept {
            std::find(resources.begin(), resources.end(), "files.readDirectory") != resources.end();
 }
 
+bool AllowsWorkspaceEvents(const Manifest& manifest) noexcept {
+    return AllowsActionWorkspace(manifest) &&
+           std::find(manifest.resources.begin(), manifest.resources.end(), "context.events") != manifest.resources.end();
+}
+
 struct ActionsAdapter::State : std::enable_shared_from_this<State> {
     CallerBinding caller;
     ActionsBackend backend;
@@ -31,6 +38,16 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
     DWORD thread = GetCurrentThreadId();
     bool closed = false;
     bool reading = false;
+    bool delivering = false;
+    struct Subscription {
+        uint32_t mask;
+        PulseWorkspaceChangeFn callback;
+        void* user;
+        bool initial = true;
+    };
+    std::map<PulseWorkspaceSubscriptionId, Subscription> observers;
+    std::function<void()> wake;
+    uint64_t sequence = 0;
     uint64_t view_revision = 0, pane_revision = 0;
     uint32_t read_tab = 0, read_pane = 0;
 
@@ -345,6 +362,85 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
         return PULSE_OK;
     }
 
+    void ClearObservers() noexcept {
+        observers.clear();
+        try { if (backend.clear_workspace_changes) backend.clear_workspace_changes(); }
+        catch (...) {}
+    }
+
+    static PulseStatus PULSE_CALL Subscribe(void* context, uint32_t mask, PulseWorkspaceChangeFn callback,
+                                           void* user, PulseWorkspaceSubscriptionId* out) noexcept {
+        if (out) *out = 0;
+        return Guard(context, "workspace_subscribe", [&](State& self) -> PulseStatus {
+            if (!callback || !out || !mask || (mask & ~static_cast<uint32_t>(PULSE_WORKSPACE_ALL)))
+                return PULSE_ERROR_ARGUMENT;
+            if (!self.backend.can_watch_workspace || !self.backend.workspace_changes) return PULSE_ERROR_UNAVAILABLE;
+            if (!self.backend.can_watch_workspace(self.caller))
+                return self.Fail(PULSE_ERROR_PERMISSION, "workspace_subscribe", "resources",
+                                 "requires context.read, context.events and files.readDirectory");
+            if (self.observers.size() >= PULSE_WORKSPACE_SUBSCRIPTION_LIMIT) return PULSE_ERROR_UNAVAILABLE;
+            static std::atomic<uint64_t> next{1};
+            const auto id = next.fetch_add(1, std::memory_order_relaxed);
+            self.observers.emplace(id, Subscription{mask, callback, user});
+            *out = id;
+            try { if (self.wake) self.wake(); }
+            catch (...) {
+                self.observers.erase(id);
+                *out = 0;
+                return PULSE_ERROR_STATE;
+            }
+            return PULSE_OK;
+        });
+    }
+
+    static PulseStatus PULSE_CALL Unsubscribe(void* context, PulseWorkspaceSubscriptionId id) noexcept {
+        if (!context || !id) return PULSE_ERROR_ARGUMENT;
+        auto* self = static_cast<State*>(context);
+        if (GetCurrentThreadId() != self->thread || self->closed) return PULSE_ERROR_STATE;
+        if (!self->observers.erase(id)) return PULSE_ERROR_STATE;
+        if (self->observers.empty() && !self->delivering) self->ClearObservers();
+        return PULSE_OK;
+    }
+
+    void Poll() {
+        if (GetCurrentThreadId() != thread || observers.empty() || reading || delivering) return;
+        if (!Valid() || !backend.can_watch_workspace(caller)) {
+            ClearObservers();
+            return;
+        }
+        PulseActionWorkspaceEvent event{};
+        if (backend.workspace_changes(caller, event) != PULSE_OK) return;
+        std::array<PulseWorkspaceSubscriptionId, PULSE_WORKSPACE_SUBSCRIPTION_LIMIT> pending{};
+        size_t count = 0;
+        for (const auto& [id, observer] : observers) {
+            if (observer.initial || (observer.mask & event.changes)) pending[count++] = id;
+        }
+        if (!count) return;
+        event.size = sizeof(event);
+        event.sequence = ++sequence;
+        delivering = true;
+        for (size_t i = 0; i < count && Valid(); ++i) {
+            auto found = observers.find(pending[i]);
+            if (found == observers.end()) continue;
+            // A handler may unsubscribe itself or a later handler, register
+            // again, read the current view, or stop the whole attachment.
+            const auto observer = found->second;
+            found->second.initial = false;
+            auto current = event;
+            if (observer.initial) {
+                current.changes = PULSE_WORKSPACE_INITIAL;
+                current.changed_tab = UINT32_MAX;
+            } else {
+                current.changes &= observer.mask;
+            }
+            const crash_guard::CallScope scope(caller.Package().id.c_str());
+            try { observer.callback(observer.user, &current); }
+            catch (...) { observers.erase(pending[i]); }
+        }
+        delivering = false;
+        if (observers.empty() && !closed) ClearObservers();
+    }
+
     static PulseStatus PULSE_CALL WorkspaceRead(void* context, uint32_t tab, PulseActionWorkspaceFn callback,
                                                void* user) noexcept {
         return Guard(context, "workspace_read", [&](State& self) -> PulseStatus {
@@ -524,6 +620,19 @@ PulseActionsV1 ActionsAdapter::Table() const noexcept {
 PulseStatus ActionsAdapter::Query(uint32_t version, void* out_table, uint32_t out_size) const noexcept {
     try {
         if (!state_ || !state_->Valid()) return PULSE_ERROR_STATE;
+        if (version == PULSE_ACTIONS_VERSION_4) {
+            if (!out_table || out_size < sizeof(PulseActionsV4)) return PULSE_ERROR_ARGUMENT;
+            static_assert(offsetof(PulseActionsV4, workspace_subscribe) == sizeof(PulseActionsV3));
+            PulseActionsV4 table{};
+            const auto status = Query(PULSE_ACTIONS_VERSION_3, &table, sizeof(table));
+            if (status != PULSE_OK) return status;
+            table.size = sizeof(table);
+            table.version = version;
+            table.workspace_subscribe = State::Subscribe;
+            table.workspace_unsubscribe = State::Unsubscribe;
+            std::memcpy(out_table, &table, sizeof(table));
+            return PULSE_OK;
+        }
         if (version == PULSE_ACTIONS_VERSION_3) {
             if (!out_table || out_size < sizeof(PulseActionsV3)) return PULSE_ERROR_ARGUMENT;
             static_assert(offsetof(PulseActionsV3, workspace_read) == sizeof(PulseActionsV2));
@@ -563,13 +672,28 @@ PulseStatus ActionsAdapter::Query(uint32_t version, void* out_table, uint32_t ou
     }
 }
 
+void ActionsAdapter::SetWake(std::function<void()> wake) {
+    state_->wake = std::move(wake);
+}
+
+bool ActionsAdapter::HasSubscriptions() const noexcept {
+    return state_ && !state_->closed && !state_->observers.empty();
+}
+
+void ActionsAdapter::Poll() noexcept {
+    const auto self = state_;
+    try { self->Poll(); }
+    catch (...) { self->delivering = false; self->ClearObservers(); }
+}
+
 bool ActionsAdapter::CallbackActive() const noexcept {
-    return state_ && state_->reading;
+    return state_ && (state_->reading || state_->delivering);
 }
 
 void ActionsAdapter::Close() noexcept {
     if (!state_ || GetCurrentThreadId() != state_->thread || state_->closed) return;
     state_->closed = true;
+    state_->ClearObservers();
 }
 
 } // namespace pulse::extensions::native

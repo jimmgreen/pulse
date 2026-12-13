@@ -293,10 +293,10 @@ class NativeBundleTests(unittest.TestCase):
                 ("pulse.columns", "columns.h", 1, ["register_column", "register_badge", "set_title", "invalidate", "unregister"]),
                 ("pulse.statusbar", "statusbar.h", 1, ["add_item", "update_item", "set_visible", "remove_item"]),
                 ("pulse.fileevents", "fileevents.h", 1, ["subscribe", "unsubscribe"]),
-                ("pulse.messaging", "messaging.h", 1, ["register_service", "unregister_service", "call", "subscribe", "unsubscribe", "publish"]),
+                ("pulse.messaging", "messaging.h", 2, ["register_service", "unregister_service", "call", "subscribe", "unsubscribe", "publish", "discover", "call_async", "cancel"]),
                 ("pulse.ui.mount", "ui_mount.h", 3, ["set", "get", "subscribe", "unsubscribe", "supported_placements",
                     "get_bounds", "set_window_bounds", "activate", "register_drop_target", "unregister_drop_target"]),
-                ("pulse.actions", "actions.h", 3, ["nav_back", "nav_forward", "nav_up", "nav_refresh", "tab_new", "tab_close_active", "tab_duplicate", "tab_activate", "tab_set_pinned", "tab_set_color", "tab_query_state", "set_layout", "pane_focus", "pane_query_state", "view_set_mode", "view_set_sort", "selection_select_all", "selection_invert", "selection_clear", "view_read", "view_reveal", "selection_apply", "workspace_read", "pane_read", "view_set_filter", "view_set_group"]),
+                ("pulse.actions", "actions.h", 4, ["nav_back", "nav_forward", "nav_up", "nav_refresh", "tab_new", "tab_close_active", "tab_duplicate", "tab_activate", "tab_set_pinned", "tab_set_color", "tab_query_state", "set_layout", "pane_focus", "pane_query_state", "view_set_mode", "view_set_sort", "selection_select_all", "selection_invert", "selection_clear", "view_read", "view_reveal", "selection_apply", "workspace_read", "pane_read", "view_set_filter", "view_set_group", "workspace_subscribe", "workspace_unsubscribe"]),
                 ("pulse.decorators", "decorators.h", 1, ["register_item_decorator", "register_details_provider", "invalidate", "unregister"]),
                 ("pulse.sidebar", "sidebar.h", 1, ["register_section", "unregister_section", "upsert_item", "remove_item", "set_item_badge"]),
                 ("pulse.ai.tools", "ai_tools.h", 1, ["register_tool", "unregister_tool", "register_context_provider", "unregister_context_provider"]),
@@ -311,15 +311,24 @@ class NativeBundleTests(unittest.TestCase):
                 self.assertEqual(interface["version"], expected_version)
                 self.assertEqual(interface["status"], "developer-preview")
         actions = next(item for item in catalog["interfaces"] if item["name"] == "pulse.actions")
+        messaging = next(item for item in catalog["interfaces"] if item["name"] == "pulse.messaging")
+        self.assertEqual(messaging["supportedVersions"], [
+            {"version": 1, "table": "PulseMessagingV1", "operations": messaging["operations"][:6]},
+            {"version": 2, "table": "PulseMessagingV2", "operations": messaging["operations"]},
+        ])
+        self.assertEqual(messaging["limits"]["pendingCalls"], 16)
+        self.assertEqual(actions["limits"]["workspaceSubscriptions"], 16)
         self.assertEqual(actions["supportedVersions"], [
             {"version": 1, "table": "PulseActionsV1", "operations": actions["operations"][:19]},
             {"version": 2, "table": "PulseActionsV2", "operations": actions["operations"][:22]},
-            {"version": 3, "table": "PulseActionsV3", "operations": actions["operations"]},
+            {"version": 3, "table": "PulseActionsV3", "operations": actions["operations"][:26]},
+            {"version": 4, "table": "PulseActionsV4", "operations": actions["operations"]},
         ])
         self.assertEqual(actions["resourceDeclarations"], {
             operation: ["context.read", "files.readCurrentDirectory"]
             for operation in ("view_read", "view_reveal", "selection_apply", "view_set_filter", "view_set_group")
-        } | {operation: ["context.read", "files.readDirectory"] for operation in ("workspace_read", "pane_read")})
+        } | {operation: ["context.read", "files.readDirectory"] for operation in ("workspace_read", "pane_read")}
+          | {"workspace_subscribe": ["context.read", "files.readDirectory", "context.events"]})
         directories = next(item for item in catalog["interfaces"] if item["name"] == "pulse.directories")
         self.assertEqual(directories["requestOperations"], {"PULSE_DIRECTORY_OPEN": 1, "PULSE_DIRECTORY_REFRESH": 2, "PULSE_DIRECTORY_LIST": 3, "PULSE_DIRECTORY_OPEN_ENTRY": 4})
         self.assertEqual(directories["changeKinds"], {"PULSE_DIRECTORY_WATCH_READY": 1, "PULSE_DIRECTORY_INVALIDATED": 2, "PULSE_DIRECTORY_WATCH_ERROR": 3})

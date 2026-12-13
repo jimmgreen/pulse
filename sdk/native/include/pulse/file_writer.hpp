@@ -22,8 +22,26 @@ struct FileWriteResult {
     PulseTaskState state = PULSE_TASK_FAILED;
     PulseStatus status = PULSE_ERROR_STATE;
     uint32_t system_error = 0;
-    size_t completed = 0;
+    size_t completed = 0;  // Host delivery count, or completed selection entries for SetAttributes.
     std::string error;  // Host diagnostic, if available. Check state even when status == PULSE_OK.
+};
+
+// Owned UTF-8 paths and payloads can be captured by value in App::RunTask.
+// Directories may be empty. Missing intermediate directories are implicit.
+struct FileWriteEntry {
+    std::string relative_path;
+    std::vector<std::byte> bytes;
+    bool directory = false;
+
+    static FileWriteEntry Directory(std::string_view path) {
+        return {std::string(path), {}, true};
+    }
+    static FileWriteEntry Binary(std::string_view path, std::span<const std::byte> data) {
+        return {std::string(path), {data.begin(), data.end()}, false};
+    }
+    static FileWriteEntry Text(std::string_view path, std::string_view text) {
+        return Binary(path, std::as_bytes(std::span(text)));
+    }
 };
 
 class FileWriter {
@@ -87,30 +105,30 @@ class FileWriter {
     // Keep ancestors pinned against replacement and reparse edits. Attribute-
     // only opens do not enforce sharing, so also request FILE_LIST_DIRECTORY.
     // The host already holds DELETE access to its private stage.
+    static DWORD PinComponent(const std::wstring& path, Handles& pins, bool stage = false) {
+        const DWORD share = FILE_SHARE_READ | (stage ? FILE_SHARE_DELETE : 0);
+        Handle pin(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, share, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (!pin) return GetLastError();
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(pin.Get(), &info)) return GetLastError();
+        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return ERROR_ACCESS_DENIED;
+        pins.push_back(std::move(pin));
+        return ERROR_SUCCESS;
+    }
     static DWORD PinDirectory(const std::wstring& path, Handles& pins, bool stage = false) {
         const auto kind = GetDriveTypeW(path.substr(4, 3).c_str());
         if (kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE && kind != DRIVE_RAMDISK) return ERROR_BAD_DEVICE;
         for (size_t end = 6; end != path.npos; end = path.find(L'\\', end + 1)) {
             const auto part = path.substr(0, end == 6 ? 7 : end);
-            DWORD share = FILE_SHARE_READ;
-            if (stage && end + 1 == path.size()) share |= FILE_SHARE_DELETE;
-            Handle pin(CreateFileW(part.c_str(), FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, share, nullptr, OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-            if (!pin) return GetLastError();
-            BY_HANDLE_FILE_INFORMATION info{};
-            if (!GetFileInformationByHandle(pin.Get(), &info)) return GetLastError();
-            if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-                (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return ERROR_ACCESS_DENIED;
-            pins.push_back(std::move(pin));
+            if (const auto code = PinComponent(part, pins, stage && end + 1 == path.size())) return code;
         }
         return ERROR_SUCCESS;
     }
 
-    static DWORD WriteNew(const TaskProgress& progress, const std::wstring& directory,
-                          const std::wstring& name, std::span<const std::byte> data) {
-        Handles pins;
-        if (const auto code = PinDirectory(directory, pins, true)) return code;
-        Handle file(CreateFileW((directory + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+    static DWORD WriteNew(const TaskProgress& progress, const std::wstring& path, std::span<const std::byte> data) {
+        Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!file) return GetLastError();
         while (!data.empty()) {
@@ -125,7 +143,7 @@ class FileWriter {
         return ERROR_SUCCESS;
     }
 
-    static FileWriteResult Submit(const TaskProgress& progress, StagingClient::Stage& stage) {
+    static FileWriteResult Submit(const TaskProgress& progress, StagingClient::Stage& stage, size_t roots) {
         const auto accepted = stage.Commit();
         if (accepted != PULSE_OK) return {PULSE_TASK_FAILED, accepted, 0, 0, {}};
         bool cancel_sent = false;
@@ -141,31 +159,29 @@ class FileWriter {
                 const PulseTaskState state = snapshot.state == PULSE_STAGE_COMPLETED ? PULSE_TASK_COMPLETED :
                     snapshot.state == PULSE_STAGE_CANCELLED ? PULSE_TASK_CANCELLED :
                     snapshot.state == PULSE_STAGE_PARTIAL ? PULSE_TASK_PARTIAL : PULSE_TASK_FAILED;
-                const size_t count = state == PULSE_TASK_COMPLETED || snapshot.completed_items ? 1u : 0u;
+                const size_t count = state == PULSE_TASK_COMPLETED && !snapshot.completed_items
+                    ? roots : static_cast<size_t>(snapshot.completed_items);
                 return {state, PULSE_OK, 0, count, std::move(snapshot.error)};
             }
             Sleep(20);
         }
     }
 
-public:
-    // Creates a single new file in a host stage. Only the host can deliver it
-    // to the destination, after owner confirmation and conflict handling.
-    static FileWriteResult Write(const TaskProgress& progress, const StagingClient& staging,
-                                 std::string_view destination, std::string_view name,
-                                 std::span<const std::byte> data) {
+    template<class Writer>
+    static FileWriteResult WithStage(const TaskProgress& progress, const StagingClient& staging,
+                                     std::string_view destination, size_t roots, Writer write) {
         const auto& api = staging.Table();
         if (!api.create || !api.commit || !api.get || !api.cancel || !api.release)
             return {PULSE_TASK_FAILED, PULSE_ERROR_UNAVAILABLE, 0, 0, {}};
         const auto parent = LocalPath(destination, true);
-        const auto leaf = Wide(name);
-        if (parent.empty() || !Leaf(leaf)) return Invalid();
+        if (parent.empty()) return Invalid();
         if (progress.Cancelled()) return Cancelled();
         if (parent.size() > 7 && (destination.ends_with('\\') || destination.ends_with('/')))
             destination.remove_suffix(1);
 
         StagingClient::Stage stage;
         std::wstring directory;
+        size_t directory_bytes = 0;
         PulseStatus created = PULSE_ERROR_STATE;
         // Keep the signal alive until notify_one returns, even if the waiter
         // resumes first. Accepted creates always call back, including on stop.
@@ -174,6 +190,7 @@ public:
             [&, ready](PulseStatus status, PulseStageId id, std::string_view path) noexcept {
                 stage = staging.Adopt(id);
                 created = status;
+                directory_bytes = path.size();
                 try { if (status == PULSE_OK) directory = LocalPath(path, true); }
                 catch (...) { created = PULSE_ERROR_STATE; }
                 ready->store(true);
@@ -189,11 +206,125 @@ public:
         }
         if (!directory.starts_with(parent) || directory.size() <= parent.size() ||
             directory.find(L'\\', parent.size()) != directory.size() - 1) return Invalid();
-        const auto code = WriteNew(progress, directory, leaf, data);
-        if (code == ERROR_CANCELLED) return Cancelled();
-        if (code) return Failed(code);
+        {
+            Handles pins;
+            if (const auto code = PinDirectory(directory, pins, true)) return Failed(code);
+            const auto code = write(directory, directory_bytes);
+            if (code == ERROR_CANCELLED) return Cancelled();
+            if (code) return Failed(code);
+        }
         if (progress.Cancelled()) return Cancelled();
-        return Submit(progress, stage);
+        return Submit(progress, stage, roots);
+    }
+
+    struct Part {
+        std::wstring name;
+        size_t prefix_bytes;
+        int Compare(const Part& other) const noexcept {
+            return CompareStringOrdinal(name.c_str(), -1, other.name.c_str(), -1, TRUE);
+        }
+    };
+    struct Output {
+        const FileWriteEntry* entry;
+        std::vector<Part> parts;
+        size_t shared = 0;
+    };
+    struct Batch {
+        std::vector<Output> outputs;
+        size_t roots = 0, nodes = 0, longest = 0;
+        uint64_t path_bytes = 0;
+    };
+
+    // Component ordering puts every parent before its contiguous subtree.
+    // Adjacent paths expose duplicate leaves, case aliases and file parents.
+    static bool Plan(const TaskProgress& progress, std::span<const FileWriteEntry> entries, Batch& batch) {
+        if (entries.empty() || entries.size() > 2000000) return false;
+        batch.outputs.reserve(entries.size());
+        for (const auto& entry : entries) {
+            const std::string_view path = entry.relative_path;
+            if (progress.Cancelled() || path.size() > 131072 || (entry.directory && !entry.bytes.empty())) return false;
+            Output out{&entry, {}};
+            size_t length = 0;
+            for (size_t start = 0;;) {
+                const size_t end = path.find_first_of("/\\", start);
+                auto name = Wide(path.substr(start, end - start));
+                if (!Leaf(name)) return false;
+                length += name.size() + (start ? 1 : 0);
+                if (length > 32766) return false;
+                out.parts.push_back({std::move(name), end == path.npos ? path.size() : end});
+                if (end == path.npos) break;
+                start = end + 1;
+            }
+            batch.longest = (std::max)(batch.longest, length);
+            batch.outputs.push_back(std::move(out));
+        }
+        std::sort(batch.outputs.begin(), batch.outputs.end(), [](const Output& a, const Output& b) {
+            return std::lexicographical_compare(a.parts.begin(), a.parts.end(), b.parts.begin(), b.parts.end(),
+                [](const Part& l, const Part& r) { return l.Compare(r) == CSTR_LESS_THAN; });
+        });
+        const Output* prev = nullptr;
+        for (auto& out : batch.outputs) {
+            if (progress.Cancelled()) return false;
+            if (prev) {
+                while (out.shared < prev->parts.size() && out.shared < out.parts.size()) {
+                    const auto& a = prev->parts[out.shared];
+                    const auto& b = out.parts[out.shared];
+                    if (a.Compare(b) != CSTR_EQUAL) break;
+                    if (a.name != b.name) return false;
+                    ++out.shared;
+                }
+                if (out.shared == out.parts.size() ||
+                    (out.shared == prev->parts.size() && !prev->entry->directory)) return false;
+            }
+            if (!out.shared && ++batch.roots > 4096) return false;
+            batch.nodes += out.parts.size() - out.shared;
+            if (batch.nodes > 2000000) return false;
+            for (size_t i = out.shared; i < out.parts.size(); ++i) batch.path_bytes += out.parts[i].prefix_bytes;
+            prev = &out;
+        }
+        return batch.path_bytes <= (uint64_t{1} << 30);
+    }
+
+    static DWORD WriteTree(const TaskProgress& progress, const Batch& batch, const std::wstring& stage, size_t bytes) {
+        if (stage.size() + batch.longest > 32766 ||
+            batch.path_bytes + uint64_t{bytes + 1} * batch.nodes > (uint64_t{1} << 30)) return ERROR_FILENAME_EXCED_RANGE;
+        Handles parents;
+        size_t done = 0, reported = 0;
+        for (const auto& out : batch.outputs) {
+            parents.resize(out.shared);
+            std::wstring path = stage;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                if (progress.Cancelled()) return ERROR_CANCELLED;
+                if (i) path += L'\\';
+                path += out.parts[i].name;
+                if (i < out.shared) continue;
+                if (i + 1 == out.parts.size() && !out.entry->directory) {
+                    if (const auto code = WriteNew(progress, path, out.entry->bytes)) return code;
+                } else {
+                    if (!CreateDirectoryW(path.c_str(), nullptr)) return GetLastError();
+                    if (const auto code = PinComponent(path, parents)) return code;
+                }
+            }
+            const auto percent = ++done * 90 / batch.outputs.size();
+            if (percent > reported) {
+                progress.Report(static_cast<int>(percent));
+                reported = percent;
+            }
+        }
+        return ERROR_SUCCESS;
+    }
+
+public:
+    // Creates a single new file in a host stage. Only the host can deliver it
+    // to the destination, after owner confirmation and conflict handling.
+    static FileWriteResult Write(const TaskProgress& progress, const StagingClient& staging,
+                                 std::string_view destination, std::string_view name,
+                                 std::span<const std::byte> data) {
+        const auto leaf = Wide(name);
+        if (!Leaf(leaf)) return Invalid();
+        return WithStage(progress, staging, destination, 1, [&](const std::wstring& directory, size_t) {
+            return WriteNew(progress, directory + leaf, data);
+        });
     }
 
     static FileWriteResult Create(const TaskProgress& progress, const StagingClient& staging,
@@ -205,6 +336,26 @@ public:
     static FileWriteResult WriteText(const TaskProgress& progress, const StagingClient& staging,
                                      std::string_view destination, std::string_view name, std::string_view text) {
         return Write(progress, staging, destination, name, std::as_bytes(std::span(text)));
+    }
+
+    // One stage and one host submission for the entire tree. Use relative
+    // components separated by '/' or '\', without leading/trailing separators.
+    // Nothing is submitted on a preparation failure. After submission, ordinary
+    // host conflict handling applies and cancellation can leave partial output.
+    static FileWriteResult WriteBatch(const TaskProgress& progress, const StagingClient& staging,
+                                      std::string_view destination, std::span<const FileWriteEntry> entries) {
+        Batch batch;
+        if (!Plan(progress, entries, batch)) return progress.Cancelled() ? Cancelled() : Invalid();
+        auto result = WithStage(progress, staging, destination, batch.roots,
+            [&](const std::wstring& directory, size_t bytes) { return WriteTree(progress, batch, directory, bytes); });
+        if (result.state == PULSE_TASK_COMPLETED) progress.Report(100);
+        return result;
+    }
+
+    static FileWriteResult CreateFolder(const TaskProgress& progress, const StagingClient& staging,
+                                        std::string_view destination, std::string_view relative_path) {
+        const auto entry = FileWriteEntry::Directory(relative_path);
+        return WriteBatch(progress, staging, destination, std::span(&entry, 1));
     }
 
     // Direct Win32 metadata edits. Obtain confirmation for this exact Selection

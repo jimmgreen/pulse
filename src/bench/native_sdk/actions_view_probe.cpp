@@ -35,6 +35,10 @@ public:
             value.group_label = item.size_bytes ? "Data" : "Empty";
             return value;
         }) == PULSE_OK, "register custom grouping column")) return PULSE_ERROR_STATE;
+        if (!Check(Workspace()->SupportsEvents() &&
+                   Workspace()->Subscribe([this](const PulseActionWorkspaceEvent& event) { OnWorkspace(event); },
+                                          observation_) == PULSE_OK && !initial_,
+                   "register workspace listener without calling it inline")) return PULSE_ERROR_STATE;
         const auto status = OnFolderChange([this](const FolderContext& folder) {
             if (!started_ && !folder.loading) Post([this] { StartWhenReady(); });
         });
@@ -43,6 +47,7 @@ public:
     }
 
     void OnStop() override {
+        observation_.Reset();
         subscription_.Reset();
         if (output_.empty()) return;
         std::ofstream report(output_, std::ios::binary);
@@ -50,6 +55,12 @@ public:
     }
 
 private:
+    enum class Phase { Idle, WaitSplit, WaitFilter };
+    Phase phase_ = Phase::Idle;
+    WorkspaceSubscription observation_;
+    bool initial_ = false;
+    uint64_t sequence_ = 0;
+    uint32_t original_ = 0;
     Messaging messages_;
     MessageRegistration subscription_;
     std::filesystem::path output_;
@@ -70,7 +81,7 @@ private:
     }
 
     void StartWhenReady() {
-        if (started_) return;
+        if (started_ || !initial_) return;
         const auto folder = CurrentFolder();
         if (!folder || folder->loading || folder->directory.empty()) return;
         started_ = true;
@@ -114,25 +125,52 @@ private:
                    workspace->ReadTab(after.active_index, tab) == PULSE_OK && tab.panes.size() == 2 &&
                    tab.panes[0].focused != tab.panes[1].focused,
                    "read both split panes without switching focus")) return;
-        if (!Check(actions->TabActivate(initial.active_index) == PULSE_OK &&
-                   actions->ViewRead(page) == PULSE_OK && workspace->SetFilter(page.revision, "*.csv") == PULSE_OK,
-                   "apply a focused filter")) return;
-        Post([this] {
-            ActionViewPage filtered;
-            const auto read = Actions()->ViewRead(filtered);
-            log_ += "filtered=" + std::to_string(read) + " total=" + std::to_string(filtered.total) + "\n";
-            if (!Check(read == PULSE_OK && filtered.total == 1 && filtered.items.size() == 1 &&
-                       filtered.items.front().name == "nonempty.csv" &&
-                       Workspace()->SetFilter(filtered.revision, {}) == PULSE_OK,
-                       "see the filtered result and clear the filter")) return;
+        original_ = initial.active_index;
+        phase_ = Phase::WaitSplit;
+    }
+
+    void OnWorkspace(const PulseActionWorkspaceEvent& change) {
+        if (!Check(change.sequence > sequence_, "monotonic workspace event sequence")) return;
+        sequence_ = change.sequence;
+        if (change.changes == PULSE_WORKSPACE_INITIAL) {
+            initial_ = true;
+            Check(change.changed_tab == UINT32_MAX, "deferred initial workspace event");
+            Post([this] { StartWhenReady(); });
+        } else if (phase_ == Phase::WaitSplit && (change.changes & PULSE_WORKSPACE_TABS)) {
+            WorkspaceTab current;
+            if (!Check((change.changes & PULSE_WORKSPACE_LAYOUT) && change.tab_count >= 2 &&
+                       change.active_tab != original_ && Workspace()->ReadTab(change.active_tab, current) == PULSE_OK &&
+                       current.panes.size() == 2, "tab and split event can read the new layout")) return;
+            phase_ = Phase::Idle;
             Post([this] {
-                ActionViewPage restored;
-                if (!Check(Actions()->ViewRead(restored) == PULSE_OK && restored.total == 305,
-                           "clear restores all rows")) return;
-                const auto group = Workspace()->SetGroup(restored.revision, PULSE_ACTION_GROUP_COLUMN, "testsize");
-                log_ += "group=" + std::to_string(group) + "\n";
-                done_ = Check(group == PULSE_OK, "apply the plugin column grouping rule");
+                ActionViewPage page;
+                if (!Check(Actions()->TabActivate(original_) == PULSE_OK && Actions()->ViewRead(page) == PULSE_OK &&
+                           Workspace()->SetFilter(page.revision, "*.csv") == PULSE_OK, "apply a focused filter")) return;
+                phase_ = Phase::WaitFilter;
             });
+        } else if (phase_ == Phase::WaitFilter && (change.changes & PULSE_WORKSPACE_VIEW)) {
+            if (!Check(change.active_tab == original_, "filter event reports the active tab")) return;
+            phase_ = Phase::Idle;
+            observation_.Reset();
+            Post([this] { CheckFilter(); });
+        }
+    }
+
+    void CheckFilter() {
+        ActionViewPage filtered;
+        const auto read = Actions()->ViewRead(filtered);
+        log_ += "filtered=" + std::to_string(read) + " total=" + std::to_string(filtered.total) + "\n";
+        if (!Check(read == PULSE_OK && filtered.total == 1 && filtered.items.size() == 1 &&
+                   filtered.items.front().name == "nonempty.csv" &&
+                   Workspace()->SetFilter(filtered.revision, {}) == PULSE_OK,
+                   "see the filtered result and clear the filter")) return;
+        Post([this] {
+            ActionViewPage restored;
+            if (!Check(Actions()->ViewRead(restored) == PULSE_OK && restored.total == 305,
+                       "clear restores all rows")) return;
+            const auto group = Workspace()->SetGroup(restored.revision, PULSE_ACTION_GROUP_COLUMN, "testsize");
+            log_ += "group=" + std::to_string(group) + "\n";
+            done_ = Check(group == PULSE_OK, "apply the plugin column grouping rule");
         });
     }
 

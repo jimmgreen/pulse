@@ -1,7 +1,9 @@
 #include "messaging_adapter.h"
 #include "crash_guard.h"
 #include <atomic>
+#include <cstddef>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <string>
 #include <string_view>
@@ -79,6 +81,15 @@ struct MessagingAdapter::State : std::enable_shared_from_this<State> {
         void* user;
     };
 
+    struct Request {
+        PulseMessageRequest id;
+        PulseMessageRegistration service;
+        std::string name;
+        std::string payload;
+        PulseMessageResultFn callback;
+        void* user;
+    };
+
     // Only the owning UI thread ever touches registrations or plugin callbacks.
     static auto& Entries() {
         static thread_local std::map<uint64_t, Entry> entries;
@@ -91,11 +102,17 @@ struct MessagingAdapter::State : std::enable_shared_from_this<State> {
     const std::string package;
     std::function<bool()> live;
     std::function<bool()> active;
+    std::function<void()> wake;
+    std::deque<Request> requests;
+    PulseMessageRequest running = 0;
     bool closed = false;
     bool busy = false;
+    bool notifying = false;
 
-    State(const CallerBinding& caller, std::function<bool()> valid, std::function<bool()> activated)
-        : owner(caller.Owner()), package(caller.Package().id), live(std::move(valid)), active(std::move(activated)) {}
+    State(const CallerBinding& caller, std::function<bool()> valid, std::function<bool()> activated,
+          std::function<void()> notify)
+        : owner(caller.Owner()), package(caller.Package().id), live(std::move(valid)), active(std::move(activated)),
+          wake(std::move(notify)) {}
 
     bool Live() const { return thread == GetCurrentThreadId() && !closed && live && live(); }
     bool Activated() const { return !active || active(); }
@@ -105,6 +122,39 @@ struct MessagingAdapter::State : std::enable_shared_from_this<State> {
         if (!peer || peer->owner != owner || peer->package == package ||
             (!target.empty() && target != peer->package) || !peer->Live() || !peer->Activated()) return {};
         return peer;
+    }
+
+    PulseMessageRegistration Resolve(std::string_view target, std::string_view name) const {
+        PulseMessageRegistration match = 0;
+        for (const auto& [token, entry] : Entries()) {
+            if (!entry.service || entry.name != name || !Peer(entry, target)) continue;
+            if (match) return 0;
+            match = token;
+        }
+        return match;
+    }
+
+    PulseStatus Invoke(PulseMessageRegistration token, const PulseMessage& message, ReplyBuffer& reply,
+                       bool deferred) {
+        auto& entries = Entries();
+        const auto found = entries.find(token);
+        if (found == entries.end() || !found->second.service) return PULSE_ERROR_UNAVAILABLE;
+        const auto provider = Peer(found->second, {});
+        if (!provider) return PULSE_ERROR_UNAVAILABLE;
+        const auto invoke = found->second.service;
+        void* const instance = found->second.user;
+        PulseStatus status;
+        {
+            const BusyScope hold_provider(provider->busy);
+            const crash_guard::CallScope scope(provider->package.c_str());
+            status = invoke(instance, &message, ReplyBuffer::Write, &reply);
+        }
+        if (deferred && (!entries.contains(token) || !provider->Live() || !provider->Activated()))
+            return PULSE_ERROR_UNAVAILABLE;
+        if (status != PULSE_OK) return status;
+        if (reply.status != PULSE_OK) return reply.status;
+        if (!Live() || !Activated() || !provider->Live() || !provider->Activated()) return PULSE_ERROR_STATE;
+        return PULSE_OK;
     }
 
     template<class F>
@@ -190,29 +240,10 @@ struct MessagingAdapter::State : std::enable_shared_from_this<State> {
         if (!on_reply) return PULSE_ERROR_ARGUMENT;
         return Dispatch(context, target, name, payload,
             [&](State& self, std::string_view destination, const PulseMessage& message) -> PulseStatus {
-                std::shared_ptr<State> provider;
-                PulseMessageServiceFn invoke = nullptr;
-                void* instance = nullptr;
-                for (const auto& [token, entry] : Entries()) {
-                    if (!entry.service || entry.name != Text(message.name)) continue;
-                    auto peer = self.Peer(entry, destination);
-                    if (!peer) continue;
-                    if (provider) return PULSE_ERROR_UNAVAILABLE;
-                    provider = std::move(peer);
-                    invoke = entry.service;
-                    instance = entry.user;
-                }
-                if (!provider) return PULSE_ERROR_UNAVAILABLE;
                 ReplyBuffer reply;
-                {
-                    const BusyScope hold_provider(provider->busy);
-                    const crash_guard::CallScope scope(provider->package.c_str());
-                    const auto status = invoke(instance, &message, ReplyBuffer::Write, &reply);
-                    if (status != PULSE_OK) return status;
-                }
-                if (reply.status != PULSE_OK) return reply.status;
-                if (!self.Live() || !self.Activated() || !provider->Live() || !provider->Activated())
-                    return PULSE_ERROR_STATE;
+                const auto token = self.Resolve(destination, Text(message.name));
+                const auto status = self.Invoke(token, message, reply, false);
+                if (status != PULSE_OK) return status;
                 const crash_guard::CallScope scope(self.package.c_str());
                 return on_reply(user, View(reply.value));
             });
@@ -247,27 +278,135 @@ struct MessagingAdapter::State : std::enable_shared_from_this<State> {
                 return PULSE_OK;
             });
     }
+
+    static PulseStatus PULSE_CALL Discover(void* context, PulseStringView target, PulseStringView service,
+                                           PulseMessageDiscoverFn callback, void* user) noexcept {
+        return Guard(context, [&](State& self) -> PulseStatus {
+            if (dispatching || !self.Activated()) return PULSE_ERROR_STATE;
+            if (!callback || !Name(target, true) || !Name(service, true)) return PULSE_ERROR_ARGUMENT;
+            const BusyScope prevent_recursion(dispatching);
+            const BusyScope hold_sender(self.busy);
+            std::vector<uint64_t> matches;
+            auto& entries = Entries();
+            for (const auto& [token, entry] : entries) {
+                if (entry.service && (!service.length || Text(service) == entry.name) && self.Peer(entry, Text(target)))
+                    matches.push_back(token);
+            }
+            for (const auto token : matches) {
+                const auto found = entries.find(token);
+                if (found == entries.end()) continue;
+                const auto provider = self.Peer(found->second, {});
+                if (!provider) continue;
+                const auto name = found->second.name;
+                const PulseMessageServiceInfo info{sizeof(PulseMessageServiceInfo), 0, View(provider->package), View(name)};
+                const crash_guard::CallScope scope(self.package.c_str());
+                const auto status = callback(user, &info);
+                if (status != PULSE_OK) return status;
+                if (!self.Live() || !self.Activated()) return PULSE_ERROR_STATE;
+            }
+            return PULSE_OK;
+        });
+    }
+
+    void Wake() noexcept {
+        if (!wake || notifying || requests.empty()) return;
+        const BusyScope hold(notifying);
+        try { wake(); } catch (...) {}
+    }
+
+    static PulseStatus PULSE_CALL CallAsync(void* context, PulseStringView target, PulseStringView name,
+                                            PulseStringView payload, PulseMessageResultFn callback,
+                                            void* user, PulseMessageRequest* out) noexcept {
+        if (out) *out = 0;
+        return Guard(context, [&](State& self) -> PulseStatus {
+            if (!self.Activated()) return PULSE_ERROR_STATE;
+            if (!out || !callback || !Name(target, true) || !Name(name) || !Payload(payload)) return PULSE_ERROR_ARGUMENT;
+            if (self.requests.size() + (self.running ? 1u : 0u) >= PULSE_MESSAGING_MAX_PENDING)
+                return PULSE_ERROR_UNAVAILABLE;
+            const auto registration = self.Resolve(Text(target), Text(name));
+            if (!registration) return PULSE_ERROR_UNAVAILABLE;
+            const auto id = NextToken();
+            if (!id) return PULSE_ERROR_UNAVAILABLE;
+            self.requests.push_back({id, registration, std::string(Text(name)), std::string(Text(payload)), callback, user});
+            *out = id;
+            self.Wake();
+            return PULSE_OK;
+        });
+    }
+
+    static PulseStatus PULSE_CALL Cancel(void* context, PulseMessageRequest request) noexcept {
+        return Guard(context, [&](State& self) -> PulseStatus {
+            if (!request) return PULSE_ERROR_ARGUMENT;
+            if (self.running == request) {
+                self.running = 0;
+                return PULSE_OK;
+            }
+            for (auto it = self.requests.begin(); it != self.requests.end(); ++it) {
+                if (it->id != request) continue;
+                self.requests.erase(it);
+                return PULSE_OK;
+            }
+            return PULSE_ERROR_ARGUMENT;
+        });
+    }
+
+    void PumpOne() {
+        if (!Live() || !Activated()) {
+            requests.clear();
+            return;
+        }
+        const BusyScope prevent_recursion(dispatching);
+        const BusyScope hold_sender(busy);
+        auto request = std::move(requests.front());
+        requests.pop_front();
+        running = request.id;
+        const PulseMessage message{sizeof(PulseMessage), 0, View(package), View(request.name), View(request.payload)};
+        ReplyBuffer reply;
+        PulseStatus status = PULSE_ERROR_STATE;
+        try { status = Invoke(request.service, message, reply, true); } catch (...) {}
+        // The provider may have pumped messages, letting the caller cancel or stop.
+        if (!std::exchange(running, 0) || !Live() || !Activated()) return;
+        const crash_guard::CallScope scope(package.c_str());
+        request.callback(request.user, request.id, status, status == PULSE_OK ? View(reply.value) : PulseStringView{});
+    }
 };
 
-MessagingAdapter::MessagingAdapter(const CallerBinding& caller, std::function<bool()> live, std::function<bool()> active)
-    : state_(std::make_shared<State>(caller, std::move(live), std::move(active))) {}
+MessagingAdapter::MessagingAdapter(const CallerBinding& caller, std::function<bool()> live, std::function<bool()> active,
+                                   std::function<void()> wake)
+    : state_(std::make_shared<State>(caller, std::move(live), std::move(active), std::move(wake))) {}
 
 MessagingAdapter::~MessagingAdapter() { Close(); }
 
 PulseStatus MessagingAdapter::Query(uint32_t version, void* out, uint32_t size) const noexcept {
     return State::Guard(state_.get(), [&](State& self) -> PulseStatus {
-        if (version != PULSE_MESSAGING_VERSION_1) return PULSE_ERROR_ABI;
-        if (!out || size < sizeof(PulseMessagingV1)) return PULSE_ERROR_ARGUMENT;
-        const PulseMessagingV1 table{sizeof(PulseMessagingV1), PULSE_MESSAGING_VERSION_1, &self,
-            State::RegisterService, State::UnregisterService, State::Call, State::Subscribe, State::Unsubscribe, State::Publish};
-        std::memcpy(out, &table, sizeof(table));
+        static_assert(offsetof(PulseMessagingV2, discover) == sizeof(PulseMessagingV1));
+        if (version != PULSE_MESSAGING_VERSION_1 && version != PULSE_MESSAGING_VERSION_2) return PULSE_ERROR_ABI;
+        constexpr uint32_t v1_size = sizeof(PulseMessagingV1), v2_size = sizeof(PulseMessagingV2);
+        const uint32_t required = version == PULSE_MESSAGING_VERSION_1 ? v1_size : v2_size;
+        if (!out || size < required) return PULSE_ERROR_ARGUMENT;
+        const PulseMessagingV2 table{required, version, &self, State::RegisterService, State::UnregisterService, State::Call,
+            State::Subscribe, State::Unsubscribe, State::Publish, State::Discover, State::CallAsync, State::Cancel};
+        std::memcpy(out, &table, required);
         return PULSE_OK;
     });
+}
+
+void MessagingAdapter::Poll() noexcept {
+    const auto self = state_;
+    if (!Pending() || self->notifying || State::dispatching) return;
+    try { self->PumpOne(); } catch (...) {}
+    self->Wake();
+}
+
+bool MessagingAdapter::Pending() const noexcept {
+    return GetCurrentThreadId() == state_->thread && !state_->closed && !state_->requests.empty();
 }
 
 void MessagingAdapter::Close() noexcept {
     if (GetCurrentThreadId() != state_->thread || state_->closed) return;
     state_->closed = true;
+    state_->requests.clear();
+    state_->running = 0;
     std::erase_if(State::Entries(), [&](const auto& pair) { return pair.second.session.lock() == state_; });
 }
 

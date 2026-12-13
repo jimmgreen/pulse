@@ -476,7 +476,16 @@
     "PULSE_VFS_ENTRY_HIDDEN": "1u < < 2",
     "PULSE_VFS_ENTRY_READONLY": "1u < < 1",
     "PULSE_VFS_OPEN_CURRENT_TAB": "0u",
-    "PULSE_VFS_OPEN_NEW_TAB": "1u"
+    "PULSE_VFS_OPEN_NEW_TAB": "1u",
+    "PULSE_WORKSPACE_ALL": "63u",
+    "PULSE_WORKSPACE_DIRECTORY": "8u",
+    "PULSE_WORKSPACE_FOCUS": "4u",
+    "PULSE_WORKSPACE_INITIAL": "64u",
+    "PULSE_WORKSPACE_LAYOUT": "2u",
+    "PULSE_WORKSPACE_SELECTION": "16u",
+    "PULSE_WORKSPACE_SUBSCRIPTION_LIMIT": "16u",
+    "PULSE_WORKSPACE_TABS": "1u",
+    "PULSE_WORKSPACE_VIEW": "32u"
   },
   "format": 1,
   "headers": [
@@ -534,6 +543,9 @@
     ],
     "PULSE_ACTIONS_VERSION_3": [
       "3u"
+    ],
+    "PULSE_ACTIONS_VERSION_4": [
+      "4u"
     ],
     "PULSE_AI_CONTEXT_MAX_PROVIDER_BYTES": [
       "2048u"
@@ -766,6 +778,9 @@
     "PULSE_MESSAGING_MAX_PAYLOAD_BYTES": [
       "65536u"
     ],
+    "PULSE_MESSAGING_MAX_PENDING": [
+      "16u"
+    ],
     "PULSE_MESSAGING_MAX_SERVICES": [
       "16u"
     ],
@@ -774,6 +789,9 @@
     ],
     "PULSE_MESSAGING_VERSION_1": [
       "1u"
+    ],
+    "PULSE_MESSAGING_VERSION_2": [
+      "2u"
     ],
     "PULSE_PICKERS_INTERFACE_NAME": [
       "\" pulse . pickers \""
@@ -2362,6 +2380,33 @@
     "constant:PULSE_VFS_OPEN_NEW_TAB": [
       "1"
     ],
+    "constant:PULSE_WORKSPACE_ALL": [
+      "63"
+    ],
+    "constant:PULSE_WORKSPACE_DIRECTORY": [
+      "8"
+    ],
+    "constant:PULSE_WORKSPACE_FOCUS": [
+      "4"
+    ],
+    "constant:PULSE_WORKSPACE_INITIAL": [
+      "64"
+    ],
+    "constant:PULSE_WORKSPACE_LAYOUT": [
+      "2"
+    ],
+    "constant:PULSE_WORKSPACE_SELECTION": [
+      "16"
+    ],
+    "constant:PULSE_WORKSPACE_SUBSCRIPTION_LIMIT": [
+      "16"
+    ],
+    "constant:PULSE_WORKSPACE_TABS": [
+      "1"
+    ],
+    "constant:PULSE_WORKSPACE_VIEW": [
+      "32"
+    ],
     "field:PulseActionPane.directory": [
       "8",
       "16",
@@ -2556,6 +2601,48 @@
     ],
     "field:PulseActionWorkspace.tab_count": [
       "8",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionWorkspaceEvent.active_tab": [
+      "20",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionWorkspaceEvent.changed_tab": [
+      "24",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionWorkspaceEvent.changes": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionWorkspaceEvent.reserved": [
+      "28",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionWorkspaceEvent.sequence": [
+      "8",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseActionWorkspaceEvent.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionWorkspaceEvent.tab_count": [
+      "16",
       "4",
       "4",
       "const char *__cdecl TypeName<unsigned int>(void)"
@@ -3015,6 +3102,192 @@
       "8",
       "8",
       "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,void (__cdecl *)(void *,const struct PulseActionWorkspace *),void *)>(void)"
+    ],
+    "field:PulseActionsV4.context": [
+      "8",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void*>(void)"
+    ],
+    "field:PulseActionsV4.nav_back": [
+      "16",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.nav_forward": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.nav_refresh": [
+      "40",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.nav_up": [
+      "32",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.pane_focus": [
+      "112",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.pane_query_state": [
+      "120",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulsePaneState *)>(void)"
+    ],
+    "field:PulseActionsV4.pane_read": [
+      "200",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,unsigned int,unsigned __int64,unsigned int,unsigned int,void (__cdecl *)(void *,const struct PulseActionViewPage *),void *)>(void)"
+    ],
+    "field:PulseActionsV4.selection_apply": [
+      "184",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,unsigned int,const unsigned int *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.selection_clear": [
+      "160",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.selection_invert": [
+      "152",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.selection_select_all": [
+      "144",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.set_layout": [
+      "104",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionsV4.tab_activate": [
+      "72",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.tab_close_active": [
+      "56",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.tab_duplicate": [
+      "64",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.tab_new": [
+      "48",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV4.tab_query_state": [
+      "96",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseTabState *)>(void)"
+    ],
+    "field:PulseActionsV4.tab_set_color": [
+      "88",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.tab_set_pinned": [
+      "80",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.version": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionsV4.view_read": [
+      "168",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,unsigned int,unsigned int,void (__cdecl *)(void *,const struct PulseActionViewPage *),void *)>(void)"
+    ],
+    "field:PulseActionsV4.view_reveal": [
+      "176",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.view_set_filter": [
+      "208",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,struct PulseStringView)>(void)"
+    ],
+    "field:PulseActionsV4.view_set_group": [
+      "216",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,unsigned int,struct PulseStringView)>(void)"
+    ],
+    "field:PulseActionsV4.view_set_mode": [
+      "128",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.view_set_sort": [
+      "136",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV4.workspace_read": [
+      "192",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,void (__cdecl *)(void *,const struct PulseActionWorkspace *),void *)>(void)"
+    ],
+    "field:PulseActionsV4.workspace_subscribe": [
+      "224",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,void (__cdecl *)(void *,const struct PulseActionWorkspaceEvent *),void *,unsigned __int64 *)>(void)"
+    ],
+    "field:PulseActionsV4.workspace_unsubscribe": [
+      "232",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64)>(void)"
     ],
     "field:PulseAiContextProviderDesc.id": [
       "8",
@@ -6340,6 +6613,30 @@
       "4",
       "const char *__cdecl TypeName<unsigned int>(void)"
     ],
+    "field:PulseMessageServiceInfo.name": [
+      "24",
+      "16",
+      "8",
+      "const char *__cdecl TypeName<struct PulseStringView>(void)"
+    ],
+    "field:PulseMessageServiceInfo.package_id": [
+      "8",
+      "16",
+      "8",
+      "const char *__cdecl TypeName<struct PulseStringView>(void)"
+    ],
+    "field:PulseMessageServiceInfo.reserved": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseMessageServiceInfo.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
     "field:PulseMessagingV1.call": [
       "32",
       "8",
@@ -6389,6 +6686,78 @@
       "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64)>(void)"
     ],
     "field:PulseMessagingV1.version": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseMessagingV2.call": [
+      "32",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseStringView,struct PulseStringView,struct PulseStringView,int (__cdecl *)(void *,struct PulseStringView),void *)>(void)"
+    ],
+    "field:PulseMessagingV2.call_async": [
+      "72",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseStringView,struct PulseStringView,struct PulseStringView,void (__cdecl *)(void *,unsigned __int64,int,struct PulseStringView),void *,unsigned __int64 *)>(void)"
+    ],
+    "field:PulseMessagingV2.cancel": [
+      "80",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64)>(void)"
+    ],
+    "field:PulseMessagingV2.context": [
+      "8",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void*>(void)"
+    ],
+    "field:PulseMessagingV2.discover": [
+      "64",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseStringView,struct PulseStringView,int (__cdecl *)(void *,const struct PulseMessageServiceInfo *),void *)>(void)"
+    ],
+    "field:PulseMessagingV2.publish": [
+      "56",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseStringView,struct PulseStringView,struct PulseStringView,unsigned int *)>(void)"
+    ],
+    "field:PulseMessagingV2.register_service": [
+      "16",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseStringView,int (__cdecl *)(void *,const struct PulseMessage *,int (__cdecl *)(void *,struct PulseStringView),void *),void *,unsigned __int64 *)>(void)"
+    ],
+    "field:PulseMessagingV2.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseMessagingV2.subscribe": [
+      "40",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseStringView,struct PulseStringView,void (__cdecl *)(void *,const struct PulseMessage *),void *,unsigned __int64 *)>(void)"
+    ],
+    "field:PulseMessagingV2.unregister_service": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64)>(void)"
+    ],
+    "field:PulseMessagingV2.unsubscribe": [
+      "48",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64)>(void)"
+    ],
+    "field:PulseMessagingV2.version": [
       "4",
       "4",
       "4",
@@ -11057,6 +11426,11 @@
       "8",
       "const char *__cdecl TypeName<struct PulseActionWorkspace>(void)"
     ],
+    "type:PulseActionWorkspaceEvent": [
+      "32",
+      "8",
+      "const char *__cdecl TypeName<struct PulseActionWorkspaceEvent>(void)"
+    ],
     "type:PulseActionWorkspaceFn": [
       "8",
       "8",
@@ -11076,6 +11450,11 @@
       "224",
       "8",
       "const char *__cdecl TypeName<struct PulseActionsV3>(void)"
+    ],
+    "type:PulseActionsV4": [
+      "240",
+      "8",
+      "const char *__cdecl TypeName<struct PulseActionsV4>(void)"
     ],
     "type:PulseAiContextFn": [
       "8",
@@ -11652,6 +12031,11 @@
       "8",
       "const char *__cdecl TypeName<struct PulseMessage>(void)"
     ],
+    "type:PulseMessageDiscoverFn": [
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,const struct PulseMessageServiceInfo *)>(void)"
+    ],
     "type:PulseMessageEventFn": [
       "8",
       "8",
@@ -11667,10 +12051,25 @@
       "8",
       "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseStringView)>(void)"
     ],
+    "type:PulseMessageRequest": [
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "type:PulseMessageResultFn": [
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void(__cdecl *)(void *,unsigned __int64,int,struct PulseStringView)>(void)"
+    ],
     "type:PulseMessageServiceFn": [
       "8",
       "8",
       "const char *__cdecl TypeName<int(__cdecl *)(void *,const struct PulseMessage *,int (__cdecl *)(void *,struct PulseStringView),void *)>(void)"
+    ],
+    "type:PulseMessageServiceInfo": [
+      "40",
+      "8",
+      "const char *__cdecl TypeName<struct PulseMessageServiceInfo>(void)"
     ],
     "type:PulseMessageSubscription": [
       "8",
@@ -11681,6 +12080,11 @@
       "64",
       "8",
       "const char *__cdecl TypeName<struct PulseMessagingV1>(void)"
+    ],
+    "type:PulseMessagingV2": [
+      "88",
+      "8",
+      "const char *__cdecl TypeName<struct PulseMessagingV2>(void)"
     ],
     "type:PulseNoticeRequest": [
       "56",
@@ -12456,6 +12860,16 @@
       "120",
       "8",
       "const char *__cdecl TypeName<struct PulseWorkbenchV3>(void)"
+    ],
+    "type:PulseWorkspaceChangeFn": [
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void(__cdecl *)(void *,const struct PulseActionWorkspaceEvent *)>(void)"
+    ],
+    "type:PulseWorkspaceSubscriptionId": [
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
     ]
   },
   "status": "preview-snapshot-not-1.0-freeze",
@@ -12552,6 +12966,26 @@
         "layout",
         "count",
         "panes"
+      ]
+    },
+    "PulseActionWorkspaceEvent": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t changes",
+        "uint64_t sequence",
+        "uint32_t tab_count",
+        "uint32_t active_tab",
+        "uint32_t changed_tab",
+        "uint32_t reserved"
+      ],
+      "fields": [
+        "size",
+        "changes",
+        "sequence",
+        "tab_count",
+        "active_tab",
+        "changed_tab",
+        "reserved"
       ]
     },
     "PulseActionWorkspaceFn": {
@@ -12725,6 +13159,74 @@
         "pane_read",
         "view_set_filter",
         "view_set_group"
+      ]
+    },
+    "PulseActionsV4": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t version",
+        "void * context",
+        "PulseStatus ( PULSE_CALL * nav_back ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * nav_forward ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * nav_up ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * nav_refresh ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * tab_new ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * tab_close_active ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * tab_duplicate ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * tab_activate ) ( void * context , uint32_t index )",
+        "PulseStatus ( PULSE_CALL * tab_set_pinned ) ( void * context , uint32_t index , uint32_t pinned )",
+        "PulseStatus ( PULSE_CALL * tab_set_color ) ( void * context , uint32_t index , uint32_t color )",
+        "PulseStatus ( PULSE_CALL * tab_query_state ) ( void * context , PulseTabState * out )",
+        "PulseStatus ( PULSE_CALL * set_layout ) ( void * context , uint32_t layout_preset )",
+        "PulseStatus ( PULSE_CALL * pane_focus ) ( void * context , uint32_t pane_index )",
+        "PulseStatus ( PULSE_CALL * pane_query_state ) ( void * context , PulsePaneState * out )",
+        "PulseStatus ( PULSE_CALL * view_set_mode ) ( void * context , uint32_t mode )",
+        "PulseStatus ( PULSE_CALL * view_set_sort ) ( void * context , uint32_t column , uint32_t descending )",
+        "PulseStatus ( PULSE_CALL * selection_select_all ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * selection_invert ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * selection_clear ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * view_read ) ( void * context , uint64_t revision , uint32_t offset , uint32_t limit , PulseActionViewFn callback , void * user )",
+        "PulseStatus ( PULSE_CALL * view_reveal ) ( void * context , uint64_t revision , uint32_t row )",
+        "PulseStatus ( PULSE_CALL * selection_apply ) ( void * context , uint64_t revision , uint32_t mode , const uint32_t * rows , uint32_t count )",
+        "PulseStatus ( PULSE_CALL * workspace_read ) ( void * context , uint32_t tab , PulseActionWorkspaceFn callback , void * user )",
+        "PulseStatus ( PULSE_CALL * pane_read ) ( void * context , uint32_t tab , uint32_t pane , uint64_t revision , uint32_t offset , uint32_t limit , PulseActionViewFn callback , void * user )",
+        "PulseStatus ( PULSE_CALL * view_set_filter ) ( void * context , uint64_t revision , PulseStringView expression )",
+        "PulseStatus ( PULSE_CALL * view_set_group ) ( void * context , uint64_t revision , uint32_t group , PulseStringView column_id )",
+        "PulseStatus ( PULSE_CALL * workspace_subscribe ) ( void * context , uint32_t mask , PulseWorkspaceChangeFn callback , void * user , PulseWorkspaceSubscriptionId * out_id )",
+        "PulseStatus ( PULSE_CALL * workspace_unsubscribe ) ( void * context , PulseWorkspaceSubscriptionId id )"
+      ],
+      "fields": [
+        "size",
+        "version",
+        "context",
+        "nav_back",
+        "nav_forward",
+        "nav_up",
+        "nav_refresh",
+        "tab_new",
+        "tab_close_active",
+        "tab_duplicate",
+        "tab_activate",
+        "tab_set_pinned",
+        "tab_set_color",
+        "tab_query_state",
+        "set_layout",
+        "pane_focus",
+        "pane_query_state",
+        "view_set_mode",
+        "view_set_sort",
+        "selection_select_all",
+        "selection_invert",
+        "selection_clear",
+        "view_read",
+        "view_reveal",
+        "selection_apply",
+        "workspace_read",
+        "pane_read",
+        "view_set_filter",
+        "view_set_group",
+        "workspace_subscribe",
+        "workspace_unsubscribe"
       ]
     },
     "PulseAiContextFn": {
@@ -14404,6 +14906,9 @@
         "payload"
       ]
     },
+    "PulseMessageDiscoverFn": {
+      "declaration": "PulseStatus ( PULSE_CALL * PulseMessageDiscoverFn ) ( void * user , const PulseMessageServiceInfo * service )"
+    },
     "PulseMessageEventFn": {
       "declaration": "void ( PULSE_CALL * PulseMessageEventFn ) ( void * user , const PulseMessage * event )"
     },
@@ -14413,8 +14918,27 @@
     "PulseMessageReplyFn": {
       "declaration": "PulseStatus ( PULSE_CALL * PulseMessageReplyFn ) ( void * context , PulseStringView payload )"
     },
+    "PulseMessageRequest": {
+      "declaration": "uint64_t PulseMessageRequest"
+    },
+    "PulseMessageResultFn": {
+      "declaration": "void ( PULSE_CALL * PulseMessageResultFn ) ( void * user , PulseMessageRequest request , PulseStatus status , PulseStringView reply )"
+    },
     "PulseMessageServiceFn": {
       "declaration": "PulseStatus ( PULSE_CALL * PulseMessageServiceFn ) ( void * user , const PulseMessage * request , PulseMessageReplyFn reply , void * reply_context )"
+    },
+    "PulseMessageServiceInfo": {
+      "declarations": [
+        "uint32_t size , reserved",
+        "PulseStringView package_id",
+        "PulseStringView name"
+      ],
+      "fields": [
+        "size",
+        "reserved",
+        "package_id",
+        "name"
+      ]
     },
     "PulseMessageSubscription": {
       "declaration": "uint64_t PulseMessageSubscription"
@@ -14440,6 +14964,35 @@
         "subscribe",
         "unsubscribe",
         "publish"
+      ]
+    },
+    "PulseMessagingV2": {
+      "declarations": [
+        "uint32_t size , version",
+        "void * context",
+        "PulseStatus ( PULSE_CALL * register_service ) ( void * context , PulseStringView service , PulseMessageServiceFn callback , void * user , PulseMessageRegistration * out_registration )",
+        "PulseStatus ( PULSE_CALL * unregister_service ) ( void * context , PulseMessageRegistration registration )",
+        "PulseStatus ( PULSE_CALL * call ) ( void * context , PulseStringView target_package , PulseStringView service , PulseStringView payload , PulseMessageReplyFn on_reply , void * user )",
+        "PulseStatus ( PULSE_CALL * subscribe ) ( void * context , PulseStringView topic , PulseStringView sender_package , PulseMessageEventFn callback , void * user , PulseMessageSubscription * out_subscription )",
+        "PulseStatus ( PULSE_CALL * unsubscribe ) ( void * context , PulseMessageSubscription subscription )",
+        "PulseStatus ( PULSE_CALL * publish ) ( void * context , PulseStringView target_package , PulseStringView topic , PulseStringView payload , uint32_t * out_delivered )",
+        "PulseStatus ( PULSE_CALL * discover ) ( void * context , PulseStringView target_package , PulseStringView service , PulseMessageDiscoverFn callback , void * user )",
+        "PulseStatus ( PULSE_CALL * call_async ) ( void * context , PulseStringView target_package , PulseStringView service , PulseStringView payload , PulseMessageResultFn callback , void * user , PulseMessageRequest * out_request )",
+        "PulseStatus ( PULSE_CALL * cancel ) ( void * context , PulseMessageRequest request )"
+      ],
+      "fields": [
+        "size",
+        "version",
+        "context",
+        "register_service",
+        "unregister_service",
+        "call",
+        "subscribe",
+        "unsubscribe",
+        "publish",
+        "discover",
+        "call_async",
+        "cancel"
       ]
     },
     "PulseNoticeRequest": {
@@ -16687,6 +17240,12 @@
         "subscribe_locale",
         "unsubscribe_locale"
       ]
+    },
+    "PulseWorkspaceChangeFn": {
+      "declaration": "void ( PULSE_CALL * PulseWorkspaceChangeFn ) ( void * user , const PulseActionWorkspaceEvent * event )"
+    },
+    "PulseWorkspaceSubscriptionId": {
+      "declaration": "uint64_t PulseWorkspaceSubscriptionId"
     }
   }
 }

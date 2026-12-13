@@ -319,6 +319,14 @@ target_compile_options(pulse_native_preview_thumbnails_test PRIVATE
 target_link_libraries(pulse_native_preview_thumbnails_test PRIVATE user32 shlwapi)
 
 # Loaded only by tools/extensions/test_native_view_selection.py in an isolated host.
+add_library(pulse_native_file_writer_probe SHARED EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/file_writer_probe.cpp")
+target_include_directories(pulse_native_file_writer_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_file_writer_probe PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_file_writer_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_native_file_writer_probe PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_native_file_writer_probe PRIVATE user32 shell32)
+
 add_library(pulse_native_actions_view_probe SHARED EXCLUDE_FROM_ALL
     "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/actions_view_probe.cpp")
 target_include_directories(pulse_native_actions_view_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")

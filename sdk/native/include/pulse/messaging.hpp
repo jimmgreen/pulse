@@ -2,11 +2,15 @@
 
 #include "messaging.h"
 #include "sdk.hpp"
+#include <cstddef>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace pulse::sdk {
 
@@ -84,8 +88,67 @@ private:
         }
     };
 
-    PulseMessagingV1 table_{};
+    PulseMessagingV2 table_{};
     uint64_t token_ = 0;
+    std::shared_ptr<Callback> callback_;
+};
+
+struct MessageServiceInfo {
+    std::string package_id;
+    std::string name;
+};
+
+// UI thread only. Retain the handle until completion. Destruction cancels
+// delivery. The reply view is borrowed only while the result handler runs.
+class MessageRequest {
+public:
+    using Result = std::function<void(PulseStatus, std::string_view)>;
+
+    MessageRequest() = default;
+    ~MessageRequest() { Cancel(); }
+    MessageRequest(const MessageRequest&) = delete;
+    MessageRequest& operator=(const MessageRequest&) = delete;
+    MessageRequest(MessageRequest&&) noexcept = default;
+    MessageRequest& operator=(MessageRequest&& other) noexcept {
+        if (this != &other) {
+            Cancel();
+            callback_ = std::move(other.callback_);
+        }
+        return *this;
+    }
+
+    bool Pending() const noexcept { return callback_ && callback_->id != 0; }
+    PulseStatus Cancel() noexcept {
+        if (!Pending() || std::this_thread::get_id() != callback_->thread) return PULSE_ERROR_STATE;
+        auto current = std::move(callback_);
+        return current->cancel(current->context, current->id);
+    }
+
+private:
+    friend class Messaging;
+    struct Callback : std::enable_shared_from_this<Callback> {
+        PulseMessageRequest id = 0;
+        const std::thread::id thread = std::this_thread::get_id();
+        void* context = nullptr;
+        decltype(PulseMessagingV2::cancel) cancel = nullptr;
+        Result result;
+
+        static void PULSE_CALL Complete(void* user, PulseMessageRequest request, PulseStatus status,
+                                        PulseStringView reply) noexcept {
+            if (!user || !request) return;
+            try {
+                const auto self = static_cast<Callback*>(user)->shared_from_this();
+                if (self->id != request) return;
+                // The handler can reuse or destroy its handle.
+                self->id = 0;
+                auto handler = std::move(self->result);
+                if (reply.length > PULSE_MESSAGING_MAX_PAYLOAD_BYTES || (reply.length && !reply.data))
+                    status = PULSE_ERROR_ABI;
+                handler(status, status == PULSE_OK && reply.length
+                    ? std::string_view{reply.data, reply.length} : std::string_view{});
+            } catch (...) {}
+        }
+    };
     std::shared_ptr<Callback> callback_;
 };
 
@@ -94,13 +157,56 @@ public:
     PulseStatus Open(const PulseHostV1& host) noexcept { return Open(Host(host)); }
     PulseStatus Open(const Host& host) noexcept {
         table_ = {};
-        PulseMessagingV1 table{};
-        const auto status = host.Query(PULSE_MESSAGING_INTERFACE_NAME, PULSE_MESSAGING_VERSION_1, table);
-        if (status != PULSE_OK) return status;
-        if (table.size < sizeof(table) || table.version != PULSE_MESSAGING_VERSION_1 ||
-            !table.register_service || !table.unregister_service || !table.call ||
+        PulseMessagingV2 table{};
+        const auto status = host.Query(PULSE_MESSAGING_INTERFACE_NAME, PULSE_MESSAGING_VERSION_2, table);
+        if (status == PULSE_OK) {
+            if (table.size < sizeof(table) || table.version != PULSE_MESSAGING_VERSION_2 ||
+                !table.discover || !table.call_async || !table.cancel) return PULSE_ERROR_ABI;
+        } else {
+            if (status != PULSE_ERROR_ABI && status != PULSE_ERROR_UNAVAILABLE) return status;
+            PulseMessagingV1 legacy{};
+            const auto fallback = host.Query(PULSE_MESSAGING_INTERFACE_NAME, PULSE_MESSAGING_VERSION_1, legacy);
+            if (fallback != PULSE_OK) return fallback;
+            if (legacy.size < sizeof(legacy) || legacy.version != PULSE_MESSAGING_VERSION_1) return PULSE_ERROR_ABI;
+            static_assert(offsetof(PulseMessagingV2, discover) == sizeof(PulseMessagingV1));
+            table = {};
+            std::memcpy(&table, &legacy, sizeof(legacy));
+        }
+        if (!table.register_service || !table.unregister_service || !table.call ||
             !table.subscribe || !table.unsubscribe || !table.publish) return PULSE_ERROR_ABI;
         table_ = table;
+        return PULSE_OK;
+    }
+
+    bool SupportsV2() const noexcept { return table_.version == PULSE_MESSAGING_VERSION_2; }
+
+    PulseStatus Discover(std::vector<MessageServiceInfo>& out, std::string_view target_package = {},
+                         std::string_view service = {}) const noexcept {
+        if (!table_.discover) return PULSE_ERROR_UNAVAILABLE;
+        if (target_package.size() > PULSE_MESSAGING_MAX_NAME_BYTES || service.size() > PULSE_MESSAGING_MAX_NAME_BYTES)
+            return PULSE_ERROR_ARGUMENT;
+        std::vector<MessageServiceInfo> result;
+        const auto status = table_.discover(table_.context, View(target_package), View(service), Collect, &result);
+        if (status == PULSE_OK) out.swap(result);
+        return status;
+    }
+
+    PulseStatus CallAsync(std::string_view target_package, std::string_view service, std::string_view payload,
+                          MessageRequest::Result fn, MessageRequest& out) const {
+        if (!table_.call_async) return PULSE_ERROR_UNAVAILABLE;
+        if (out.Pending()) return PULSE_ERROR_STATE;
+        if (!fn || target_package.size() > PULSE_MESSAGING_MAX_NAME_BYTES || service.empty() ||
+            service.size() > PULSE_MESSAGING_MAX_NAME_BYTES || payload.size() > PULSE_MESSAGING_MAX_PAYLOAD_BYTES)
+            return PULSE_ERROR_ARGUMENT;
+        auto callback = std::make_shared<MessageRequest::Callback>();
+        callback->context = table_.context;
+        callback->cancel = table_.cancel;
+        callback->result = std::move(fn);
+        const auto status = table_.call_async(table_.context, View(target_package), View(service), View(payload),
+                                              MessageRequest::Callback::Complete, callback.get(), &callback->id);
+        if (status != PULSE_OK) return status;
+        if (!callback->id) return PULSE_ERROR_ABI;
+        out.callback_ = std::move(callback);
         return PULSE_OK;
     }
 
@@ -163,6 +269,21 @@ public:
     }
 
 private:
+    static PulseStatus PULSE_CALL Collect(void* user, const PulseMessageServiceInfo* service) noexcept {
+        if (!user || !service || service->size < sizeof(PulseMessageServiceInfo) ||
+            !service->package_id.data || !service->package_id.length ||
+            service->package_id.length > PULSE_MESSAGING_MAX_NAME_BYTES || !service->name.data ||
+            !service->name.length || service->name.length > PULSE_MESSAGING_MAX_NAME_BYTES) return PULSE_ERROR_ABI;
+        try {
+            static_cast<std::vector<MessageServiceInfo>*>(user)->push_back({
+                std::string(MessageRegistration::Text(service->package_id)),
+                std::string(MessageRegistration::Text(service->name))});
+            return PULSE_OK;
+        } catch (...) {
+            return PULSE_ERROR_STATE;
+        }
+    }
+
     static PulseStatus PULSE_CALL Receive(void* user, PulseStringView value) noexcept {
         if (!user || (value.length && !value.data) || value.length > PULSE_MESSAGING_MAX_PAYLOAD_BYTES)
             return PULSE_ERROR_ARGUMENT;
@@ -174,7 +295,7 @@ private:
         }
     }
 
-    PulseMessagingV1 table_{};
+    PulseMessagingV2 table_{};
 };
 
 } // namespace pulse::sdk

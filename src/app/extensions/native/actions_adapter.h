@@ -26,6 +26,7 @@ struct ActionViewResult {
 bool AllowsActionView(const Manifest& manifest) noexcept;
 
 bool AllowsActionWorkspace(const Manifest& manifest) noexcept;
+bool AllowsWorkspaceEvents(const Manifest& manifest) noexcept;
 
 struct ActionWorkspaceResult {
     PulseActionWorkspace info{};
@@ -34,6 +35,9 @@ struct ActionWorkspaceResult {
 };
 
 struct ActionsBackend {
+    std::function<bool(const CallerBinding&)> can_watch_workspace;
+    std::function<PulseStatus(const CallerBinding&, PulseActionWorkspaceEvent&)> workspace_changes;
+    std::function<void()> clear_workspace_changes;
     std::function<bool(const CallerBinding&)> can_read_workspace;
     std::function<PulseStatus(const CallerBinding&, uint32_t, ActionWorkspaceResult&)> workspace_read;
     std::function<PulseStatus(const CallerBinding&, uint32_t, uint32_t, bool, uint32_t, uint32_t,
@@ -79,6 +83,9 @@ public:
     void SetDiagnostics(std::shared_ptr<DiagnosticsSink> sink);
     PulseActionsV1 Table() const noexcept;
     PulseStatus Query(uint32_t version, void* out_table, uint32_t out_size) const noexcept;
+    void SetWake(std::function<void()> wake);
+    bool HasSubscriptions() const noexcept;
+    void Poll() noexcept;
     bool CallbackActive() const noexcept;
     void Close() noexcept;
 

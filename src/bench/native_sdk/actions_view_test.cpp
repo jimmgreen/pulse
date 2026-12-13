@@ -1,4 +1,5 @@
 #include "../../app/extensions/native/actions_workspace.h"
+#include "../../app/extensions/native/actions_workspace_events.h"
 #include "../../app/entry_group.h"
 #include <pulse/workspace.hpp>
 #include <array>
@@ -27,7 +28,10 @@ struct Fixture {
     ActionsView view, other_view;
     app::Pane other;
     int revealed = -1;
-    bool live = true, legacy = false;
+    bool live = true, legacy = false, v3 = false;
+    app::WindowTabs tabs;
+    ActionWorkspaceTracker tracker;
+    int scans = 0;
     ActionsAdapter adapter;
     sdk::ActionsClient client;
 
@@ -41,6 +45,13 @@ struct Fixture {
         ActionsBackend backend;
         backend.live = [this](const CallerBinding& caller) { return live && registry.ValidateBinding(caller); };
         backend.can_read_view = [this](const CallerBinding&) { return AllowsActionView(manifest); };
+        backend.can_watch_workspace = [this](const CallerBinding&) { return AllowsWorkspaceEvents(manifest); };
+        backend.workspace_changes = [this](const CallerBinding&, PulseActionWorkspaceEvent& event) {
+            ++scans;
+            tracker.Observe(tabs, tabs.Active() ? tabs.Active()->FocusedPane() : nullptr, event);
+            return PULSE_OK;
+        };
+        backend.clear_workspace_changes = [this] { tracker = {}; };
         backend.can_read_workspace = [this](const CallerBinding&) { return AllowsActionWorkspace(manifest); };
         backend.workspace_read = [this](const CallerBinding&, uint32_t index, ActionWorkspaceResult& result) -> PulseStatus {
             if (index != 0) return PULSE_ERROR_ARGUMENT;
@@ -76,7 +87,7 @@ struct Fixture {
             [](void* ctx, PulseStringView name, uint32_t version, void* table, uint32_t size) -> PulseStatus {
                 auto& f = *static_cast<Fixture*>(ctx);
                 if (std::string_view(name.data, name.length) != PULSE_ACTIONS_INTERFACE) return PULSE_ERROR_UNAVAILABLE;
-                if (f.legacy && version != 1) return PULSE_ERROR_ABI;
+                if ((f.legacy && version != 1) || (f.v3 && version > 3)) return PULSE_ERROR_ABI;
                 return f.adapter.Query(version, table, size);
             }});
     }
@@ -153,6 +164,140 @@ void Workspace() {
           "group by an owned visible column or a built-in rule");
     f.legacy = true;
     Check(!sdk::WorkspaceClient::TryQuery(f.Host()), "unavailable on V1");
+}
+
+void WorkspaceEvents() {
+    Fixture f;
+    f.tabs.NewTab(L"C:\\first");
+    f.tabs.NewTab(L"C:\\second");
+    f.tabs.SwitchTab(0);
+    auto& other = *f.tabs.items[1]->FocusedPane();
+    auto& foreground = *f.tabs.Active()->FocusedPane();
+    f.manifest.resources.push_back("files.readDirectory");
+    auto api = sdk::WorkspaceClient::TryQuery(f.Host());
+    if (!api) { Check(false, "events interface available"); return; }
+    sdk::WorkspaceSubscription sub, filtered;
+    f.adapter.Poll();
+    Check(!f.scans && !f.adapter.HasSubscriptions(), "idle attachment skips workspace scans");
+    auto ignore = [](const PulseActionWorkspaceEvent&) {};
+    Check(api->SupportsEvents() && api->Subscribe(ignore, sub) == PULSE_ERROR_PERMISSION && !sub.Id(),
+          "workspace watching needs context.events in addition to pane read permissions");
+    f.manifest.resources.push_back("context.events");
+    std::vector<PulseActionWorkspaceEvent> events;
+    int wakes = 0, selections = 0;
+    f.adapter.SetWake([&] { ++wakes; });
+    auto record = [&](const PulseActionWorkspaceEvent& event) { events.push_back(event); };
+    Check(api->Subscribe(record, sub, 0) == PULSE_ERROR_ARGUMENT &&
+          api->Subscribe(record, sub, PULSE_WORKSPACE_INITIAL) == PULSE_ERROR_ARGUMENT &&
+          api->Subscribe(record, sub) == PULSE_OK && sub.Id() && f.adapter.HasSubscriptions() &&
+          f.scans == 0 && events.empty() && wakes == 1, "valid masks only, initial delivery deferred");
+    Check(api->Subscribe([&](const PulseActionWorkspaceEvent&) { ++selections; }, filtered,
+          PULSE_WORKSPACE_SELECTION) == PULSE_OK, "selection-only subscription");
+    f.adapter.Poll();
+    f.adapter.Poll();
+    Check(events.size() == 1 && selections == 1 && events[0].changes == PULSE_WORKSPACE_INITIAL &&
+          events[0].tab_count == 2 && events[0].active_tab == 0 && events[0].changed_tab == UINT32_MAX,
+          "single initial snapshot, no idle deliveries");
+    other.view.filter_text = L"*.zip";
+    ++other.view.group_collapse_rev;
+    other.view.show_hidden_files = true;
+    f.adapter.Poll();
+    Check(events.size() == 2 && events.back().changes == PULSE_WORKSPACE_VIEW &&
+          events.back().changed_tab == 1 && selections == 1, "inactive tab view changes coalesce without focus");
+    auto entries = std::make_shared<std::vector<fs::DirEntry>>(2);
+    std::weak_ptr<std::vector<fs::DirEntry>> weak = entries;
+    other.view.SetSnapshot(entries);
+    other.view.SelectOnly(0);
+    f.adapter.Poll();
+    Check(events.size() == 3 && (events.back().changes & PULSE_WORKSPACE_DIRECTORY) &&
+          (events.back().changes & PULSE_WORKSPACE_SELECTION) && selections == 2,
+          "inactive directory and selection update share a notification");
+    entries.reset();
+    other.view.SelectOnly(1);
+    foreground.view.filter_text = L"*.csv";
+    f.adapter.Poll();
+    Check(events.size() == 4 && events.back().changed_tab == UINT32_MAX && selections == 3 &&
+          events[2].sequence < events[3].sequence, "equal-count selection change across multiple tabs has no single hint");
+    other.view.SetSnapshot({});
+    f.adapter.Poll();
+    Check(weak.expired(), "watcher never retains directory snapshots");
+    f.tabs.SwitchTab(1);
+    f.tabs.Active()->marker_rgb = 0x112233u;
+    f.tabs.Active()->pinned = true;
+    f.adapter.Poll();
+    Check(!events.empty() && (events.back().changes & PULSE_WORKSPACE_FOCUS) &&
+          (events.back().changes & PULSE_WORKSPACE_TABS) && events.back().active_tab == 1,
+          "tab switch, marker and pin observed");
+    auto* layout = f.tabs.Active();
+    layout->panes.push_back(std::make_unique<app::Pane>());
+    layout->layout = app::LayoutPreset::TwoVertical;
+    layout->root = app::MakePresetTree(layout->layout, {&other, layout->panes.back().get()});
+    f.adapter.Poll();
+    Check(!events.empty() && (events.back().changes & PULSE_WORKSPACE_LAYOUT), "split panes observed");
+    const auto before = events.size();
+    layout->root->ratio = 0.75f;
+    layout->focused_index = 1;
+    f.adapter.Poll();
+    Check(events.size() == before + 1 && (events.back().changes & PULSE_WORKSPACE_LAYOUT) &&
+          (events.back().changes & PULSE_WORKSPACE_FOCUS), "divider and focus changes observed");
+    f.tabs.CloseTab(0);
+    f.adapter.Poll();
+    Check(!events.empty() && events.back().tab_count == 1 && (events.back().changes & PULSE_WORKSPACE_TABS),
+          "closing a background tab is structural");
+    filtered.Reset();
+    sub.Reset();
+    const int scans = f.scans;
+    f.adapter.Poll();
+    Check(f.scans == scans && !f.adapter.HasSubscriptions(), "last unsubscribe stops scans");
+
+    sdk::WorkspaceSubscription next, removed;
+    int first = 0, second = 0, third = 0;
+    bool active = false;
+    auto callback = [&](const PulseActionWorkspaceEvent&) {
+        ++first;
+        active = f.adapter.CallbackActive();
+        sub.Reset();
+        removed.Reset();
+        api->Subscribe([&](const PulseActionWorkspaceEvent&) { ++third; }, next);
+        f.adapter.Poll();
+    };
+    Check(api->Subscribe(callback, sub) == PULSE_OK &&
+          api->Subscribe([&](const PulseActionWorkspaceEvent&) { ++second; }, removed) == PULSE_OK,
+          "register two observers");
+    f.adapter.Poll();
+    Check(first == 1 && !second && !third && active && !f.adapter.CallbackActive(),
+          "callback can unsubscribe, suppress a later observer and block nested poll");
+    sdk::WorkspaceSubscription moved = std::move(next);
+    f.adapter.Poll();
+    Check(third == 1 && moved.Id() && !next.Id(), "new observer starts on the next tick after move");
+    f.manifest.resources.pop_back();
+    f.adapter.Poll();
+    Check(!f.adapter.HasSubscriptions(), "loss of permission revokes observations");
+    f.manifest.resources.push_back("context.events");
+    f.v3 = true;
+    auto old = sdk::WorkspaceClient::TryQuery(f.Host());
+    sdk::WorkspaceTab tab;
+    Check(old && !old->SupportsEvents() && old->ReadTab(0, tab) == PULSE_OK &&
+          old->Subscribe(ignore, sub) == PULSE_ERROR_UNAVAILABLE, "V3 workspace reads survive event fallback");
+    f.v3 = false;
+
+    std::array<sdk::WorkspaceSubscription, PULSE_WORKSPACE_SUBSCRIPTION_LIMIT> full;
+    for (auto& item : full) (void)api->Subscribe(ignore, item);
+    Check(full.back().Id() && api->Subscribe(ignore, sub) == PULSE_ERROR_UNAVAILABLE,
+          "bounded registration count");
+    for (auto& item : full) item.Reset();
+    PulseStatus worker = PULSE_OK;
+    std::thread off_thread([&] { worker = api->Subscribe(ignore, sub); });
+    off_thread.join();
+    Check(worker == PULSE_ERROR_STATE && !f.adapter.HasSubscriptions(), "off-thread subscribe rejected");
+    bool closing = false;
+    Check(api->Subscribe([&](const PulseActionWorkspaceEvent&) {
+              f.adapter.Close();
+              closing = f.adapter.CallbackActive();
+          }, sub) == PULSE_OK, "register a shutdown callback");
+    f.adapter.Poll();
+    Check(closing && !f.adapter.CallbackActive() && !f.adapter.HasSubscriptions() &&
+          api->Subscribe(ignore, filtered) == PULSE_ERROR_STATE, "drain waits for the current event only");
 }
 
 void PagesAndSelection() {
@@ -293,7 +438,8 @@ void Contract() {
     PulseActionsV2 api{};
     Check(f.adapter.Query(2, &api, sizeof(PulseActionsV1)) == PULSE_ERROR_ARGUMENT &&
           f.adapter.Query(3, &api, sizeof(api)) == PULSE_ERROR_ARGUMENT &&
-          f.adapter.Query(4, &api, sizeof(api)) == PULSE_ERROR_ABI &&
+          f.adapter.Query(4, &api, sizeof(api)) == PULSE_ERROR_ARGUMENT &&
+          f.adapter.Query(5, &api, sizeof(api)) == PULSE_ERROR_ABI &&
           f.adapter.Query(2, &api, sizeof(api)) == PULSE_OK && api.version == 2 && api.size == sizeof(api) &&
           api.nav_back(api.context) == PULSE_OK, "V2 size negotiation and V1 prefix");
     sdk::ActionViewPage page;
@@ -351,6 +497,7 @@ void Contract() {
 
 int main() {
     Workspace();
+    WorkspaceEvents();
     PagesAndSelection();
     DetailsTree();
     StaleAndFiltered();

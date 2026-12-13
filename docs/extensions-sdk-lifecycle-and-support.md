@@ -52,8 +52,8 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 
 | `pulse.columns` | `include/pulse/columns.h` | `1` | `PulseColumnsV1` | Owner UI thread (provider query batches on background worker) | `experimental` |
 | `pulse.statusbar` | `include/pulse/statusbar.h` | `1` | `PulseStatusBarV1` | Owner UI thread (click callbacks on the owner UI thread) | `experimental` |
 | `pulse.fileevents` | `include/pulse/fileevents.h` | `1` | `PulseFileEventsV1` | Owner UI thread (event callbacks on the owner UI thread) | `experimental` |
-| `pulse.messaging` | `include/pulse/messaging.h` | `1` | `PulseMessagingV1` | Owner UI thread, synchronous, active peers within one window | `experimental` |
-| `pulse.actions` | `include/pulse/actions.h` | `1`, `2`, `3` | `PulseActionsV1` ⊂ `PulseActionsV2` ⊂ `PulseActionsV3` | Owner UI thread | `experimental` |
+| `pulse.messaging` | `include/pulse/messaging.h` | `1`, `2` | `PulseMessagingV1` ⊂ `PulseMessagingV2` | Owner UI thread, active peers in one window, V2 adds discovery and deferred calls | `experimental` |
+| `pulse.actions` | `include/pulse/actions.h` | `1`, `2`, `3`, `4` | `PulseActionsV1` ⊂ `PulseActionsV2` ⊂ `PulseActionsV3` ⊂ `PulseActionsV4` | Owner UI thread, including coalesced workspace events | `experimental` |
 | `pulse.decorators` | `include/pulse/decorators.h` | `1` | `PulseDecoratorsV1` | Owner UI thread (item/details queries on dedicated host workers) | `experimental` |
 | `pulse.sidebar` | `include/pulse/sidebar.h` | `1` | `PulseSidebarV1` | Owner UI thread (`set_item_badge` is any-thread safe) | `experimental` |
 | `pulse.ai.tools` | `include/pulse/ai_tools.h` | `1` | `PulseAiToolsV1` | Owner UI thread (tool invoke & context providers on background workers) | `experimental` |

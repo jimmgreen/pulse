@@ -15,7 +15,15 @@ public:
         if (counts != PULSE_OK) return counts;
         const auto filter = Command("toggle-csv", strings::Csv()).Anything().Background()
             .Run([this](const Selection&) { Filter(); });
-        if (filter != PULSE_OK || !Columns()) return filter;
+        if (filter != PULSE_OK) return filter;
+        if (Workspace()->SupportsEvents()) {
+            // V3 hosts and headless fixtures can still use the commands without live updates.
+            (void)Workspace()->Subscribe([this](const PulseActionWorkspaceEvent& event) {
+                SyncCommands(event.active_tab);
+            }, observation_, PULSE_WORKSPACE_TABS | PULSE_WORKSPACE_LAYOUT |
+                              PULSE_WORKSPACE_FOCUS | PULSE_WORKSPACE_DIRECTORY);
+        }
+        if (!Columns()) return PULSE_OK;
 
         ColumnSpec spec;
         spec.id = "range";
@@ -40,7 +48,26 @@ public:
             });
     }
 
+    void OnStop() override { observation_.Reset(); }
+
 private:
+    WorkspaceSubscription observation_;
+    bool enabled_ = true;
+
+    void SyncCommands(uint32_t active_tab) {
+        WorkspaceTab tab;
+        if (active_tab == UINT32_MAX || Workspace()->ReadTab(active_tab, tab) != PULSE_OK) return;
+        for (const auto& pane : tab.panes) {
+            if (!pane.focused) continue;
+            const bool ready = pane.loaded_directory && !pane.loading;
+            if (ready == enabled_) return;
+            if (auto* filter = FindCommand("toggle-csv")) filter->SetEnabled(ready);
+            if (auto* group = FindCommand("by-range")) group->SetEnabled(ready);
+            enabled_ = ready;
+            return;
+        }
+    }
+
     void Counts() {
         PulseTabState current{};
         WorkspaceTab tab;

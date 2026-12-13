@@ -52,13 +52,16 @@ def main():
     startup.wShowWindow = 0
     subprocess.run([pulse, "--test-instance", "--extension-store", store, "--shot", work / "host.png", folder],
                    env=env, startupinfo=startup, timeout=60, check=True)
+    if (profile / "cancelled.txt").exists():
+        raise SystemExit("Cancelled call delivered a result")
     for role, expected in (("requester", "0/0/1/probe.requester/例子.txt"),
+                           ("async", "0/1/0/probe.requester/异步.csv"),
                            ("provider", "probe.requester/probe.requester/例子.txt")):
         report = profile / (role + ".txt")
         actual = report.read_text(encoding="utf-8") if report.is_file() else "missing report"
         if actual != expected:
             raise SystemExit(f"{role}: expected {expected!r}, got {actual!r}")
-        print(f"[PASS] {role} received {actual}")
+        print(f"[PASS] {role} payload and sender matched")
 
 
 if __name__ == "__main__":

@@ -386,6 +386,8 @@ struct Session : std::enable_shared_from_this<Session> {
         if (closing) return true;
         if (staging && staging->HasPendingWork()) return true;
         if (context && context->HasSubscriptions()) return true;
+        if (actions && actions->HasSubscriptions()) return true;
+        if (messaging && messaging->Pending()) return true;
         if (workbench && workbench->HasSubscriptions()) return true;
         if (tray && tray->HasSubscriptions()) return true;
         if (search && search->HasPendingWork()) return true;
@@ -623,6 +625,8 @@ void PumpSession(const std::shared_ptr<Session>& current) {
         if (!current->closing && current->associations) current->associations->Poll();
         if (!current->closing && current->previews) current->previews->Poll();
         if (!current->closing && current->context) current->context->Poll();
+        if (!current->closing && current->actions) current->actions->Poll();
+        if (!current->closing && current->messaging) current->messaging->Poll();
         if (!current->closing && current->directories) current->directories->Poll();
         if (!current->closing && current->projection_eligible && current->projection_dirty &&
             GetTickCount64() - current->projection_dirty_since >= 150) {
@@ -794,7 +798,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->messaging = std::make_unique<MessagingAdapter>(*binding, is_live, [weak] {
         const auto value = weak.lock();
         return value && value->module && value->module->Active();
-    });
+    }, wake);
     session->icons = std::make_unique<IconsAdapter>(manifest->id, is_live);
     session->files = std::make_unique<FilesAdapter>(owner, *binding);
     session->resources = std::make_unique<ResourcesAdapter>(owner, *binding);
@@ -817,6 +821,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->directories->SetWake(wake, manifest->id);
     session->fileops = std::make_unique<FileOpsAdapter>(owner, *binding, *session->directories);
     session->actions = std::make_unique<ActionsAdapter>(owner, *binding, session->diagnostics_sink);
+    session->actions->SetWake(wake);
     session->dispatch = std::make_unique<DispatchAdapter>(is_live, manifest->id);
     session->module = std::make_unique<Module>();
     session->module->SetPackageId(manifest->id);

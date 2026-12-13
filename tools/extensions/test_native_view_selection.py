@@ -1,4 +1,4 @@
-"""Exercise the public Actions V2/V3, messaging and panel contracts in an isolated, hidden Pulse instance."""
+"""Exercise the public Actions V2/V3/V4, messaging and panel contracts in an isolated, hidden Pulse instance."""
 import argparse
 import json
 import os
@@ -29,7 +29,7 @@ def main():
         "resources": ["context.read", "context.events", "files.readCurrentDirectory", "files.readDirectory"],
     }), encoding="utf-8")
     env = dict(os.environ, PULSE_TEST_HIDDEN_SHOT="1", PULSE_TEST_DATA_DIR=str(profile),
-               PULSE_TEST_VIEW_SELECTION="1", PULSE_TEST_SHOT_SETTLE_MS="800")
+               PULSE_TEST_VIEW_SELECTION="1", PULSE_TEST_SHOT_SETTLE_MS="1500")
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0

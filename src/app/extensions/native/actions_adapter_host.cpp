@@ -1,5 +1,6 @@
 #include "actions_adapter_host.h"
 #include "actions_workspace.h"
+#include "actions_workspace_events.h"
 #include "../../actions/action_state.h"
 #include "../../app_commands.h"
 #include "../../app_input.h"
@@ -308,6 +309,18 @@ ActionsBackend MakeActionsBackend(HWND owner) {
         InvalidateRect(owner, nullptr, FALSE);
         return PULSE_OK;
     };
+    const auto tracker = std::make_shared<ActionWorkspaceTracker>();
+    backend.can_watch_workspace = [](const CallerBinding& caller) {
+        const auto* manifest = PackageManifest(caller.Package().slot);
+        return manifest && AllowsWorkspaceEvents(*manifest);
+    };
+    backend.workspace_changes = [owner, tracker](const CallerBinding& caller, PulseActionWorkspaceEvent& out) {
+        const auto* state = ResolveLiveOwner(owner, caller);
+        if (!state) return PULSE_ERROR_STATE;
+        tracker->Observe(state->window_tabs, state->pane, out);
+        return PULSE_OK;
+    };
+    backend.clear_workspace_changes = [tracker] { *tracker = {}; };
     backend.can_read_workspace = [](const CallerBinding& caller) {
         const auto* manifest = PackageManifest(caller.Package().slot);
         return manifest && AllowsActionWorkspace(*manifest);
