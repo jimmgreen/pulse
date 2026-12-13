@@ -34,6 +34,8 @@ public:
                 std::wstring_view label = {});
     bool DrawBackdrop(D2D1_RECT_F bounds);
     bool Draw(GlassPart part, D2D1_RECT_F rect, bool hot = false, float alpha = 1.0f);
+    // 这块区域是否落在本帧已经画下的一块玻璃上（落在上面的东西不再叠玻璃）。
+    bool OnGlass(D2D1_RECT_F rect) const;
     void Reset() noexcept { state_.reset(); }
     bool Active() const noexcept { return !!state_; }
     bool Workspace() const noexcept;
@@ -45,6 +47,7 @@ public:
                 D2D1_COLOR_F = {}, float = 0.0f, int = 0, std::wstring_view = {}) { return false; }
     bool DrawBackdrop(D2D1_RECT_F) { return false; }
     bool Draw(GlassPart, D2D1_RECT_F, bool = false, float = 1.0f) { return false; }
+    bool OnGlass(D2D1_RECT_F) const { return false; }
     void Reset() noexcept {}
     bool Active() const noexcept { return false; }
     bool Workspace() const noexcept { return false; }

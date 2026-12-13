@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 #include <lg/GlassHost.h>
 #include <lg/GlassPaint.h>
+#include <lg/Draw.h>
 #include <lg/Shader.h>
 #include <algorithm>
 #include <vector>
@@ -88,7 +89,7 @@ struct Surface {
 
 Surface SurfaceFor(GlassPart part) {
     switch (part) {
-    case GlassPart::Pane:       return {30, 0.80f, 0.77f, true};
+    case GlassPart::Pane:       return {30, 0.66f, 0.72f, true};
     case GlassPart::Inspector:  return {28, 0.63f, 0.67f, true};
     case GlassPart::Tab:        return {99, 0.62f, 0.60f, true};
     case GlassPart::Navigation: return {24, 0.28f, 0.36f, true};
@@ -211,6 +212,7 @@ void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float sca
     }
     auto& s = *state_;
     s.scale = scale;
+    s.slabs.clear();   // 每一帧（含独立弹出窗口）重新记录玻璃
     s.painted = false;
     s.refracting = false;
     s.controls_ready = false;
@@ -223,8 +225,8 @@ void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float sca
         s.theme = lg::rt::MakeGlassTheme(dark);
         // Static, defocused daylight and moonlight from the desktop kit. Its
         // glass host samples the same scene for all lenses in the window.
-        auto shader = lg::SaplingsBackdrop(dark);
-        shader.grain = 0.023f;
+        // 与画廊默认的 Mesh 背景相同：淡蓝、淡紫的柔和渐变，镜片边缘的折射看得见。
+        auto shader = lg::WorkspaceBackdrop(dark);
         s.host.BackdropColor(s.theme.bg).BackdropShader(shader);
         const auto finish = SelectedFinish();
         s.material = finish == Finish::Clear ? lg::Material::Clear()
@@ -287,8 +289,17 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
         s.controls_ready = true;
     }
     if (kind == GlassWidget::Menu || kind == GlassWidget::Tooltip) position /= scale;
-    return s.controls->Paint(s.painter, s.theme, s.material, kind, ToDip(rect, scale), state,
-                             {color.r, color.g, color.b, color.a}, position, stops, label);
+    const bool drawn = s.controls->Paint(s.painter, s.theme, s.material, kind, ToDip(rect, scale), state,
+                                         {color.r, color.g, color.b, color.a}, position, stops, label);
+    switch (kind) {
+    case GlassWidget::Button: case GlassWidget::Quiet: case GlassWidget::Accent: case GlassWidget::Field:
+    case GlassWidget::Search: case GlassWidget::Segment: case GlassWidget::Segmented: case GlassWidget::Chip:
+        if (drawn) s.slabs.push_back(ToDip(rect, s.scale));   // 它上面不再叠玻璃
+        break;
+    default:
+        break;
+    }
+    return drawn;
 }
 
 bool PulseGlassStyle::DrawBackdrop(D2D1_RECT_F bounds) {
@@ -301,6 +312,11 @@ bool PulseGlassStyle::DrawBackdrop(D2D1_RECT_F bounds) {
 }
 
 bool PulseGlassStyle::Workspace() const noexcept { return Active(); }
+
+bool PulseGlassStyle::OnGlass(D2D1_RECT_F rect) const {
+    if (!state_ || rect.right <= rect.left || rect.bottom <= rect.top) return false;
+    return InsideSlab(state_->slabs, ToDip(rect, state_->scale));
+}
 
 bool PulseGlassStyle::Refracting() const noexcept {
     return state_ && state_->refracting;
@@ -331,15 +347,13 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
     using C = lg::Color;
     PaintScope scope(s.painter, s.dc.Get(), s.scale);
     if (!trim && panel) {
-        // 大板的柔和投影：几层逐渐放大、逐渐变淡的圆角矩形，像画廊里的卡片浮在背景上。
-        for (int i = 1; i <= 4; ++i) {
-            const float g = 3.0f * static_cast<float>(i);
-            const lg::Rect halo{box.x - g * 0.5f, box.y + g * 0.7f, box.w + g, box.h + g * 0.4f};
-            s.painter.FillRoundedRect(halo, r + g * 0.5f,
-                                      C::Hex(0x1d3c6e, amount * (dark ? 0.06f : 0.022f)));
-        }
+        // 画廊卡片同款的模糊投影（CSS box-shadow 的做法）：一层宽而淡，一层贴边的接触影。
+        // 用真正的高斯模糊，没有分层的等高线，也没有方形阴影带。
+        const auto shade = C::Hex(dark ? 0x000814 : 0x1d3c6e, amount * (dark ? 0.30f : 0.075f));
+        lg::DrawBoxShadow(s.painter, box, r, 12.0f, 34.0f, shade);
+        lg::DrawBoxShadow(s.painter, box, r, 1.5f, 5.0f, C::Hex(dark ? 0x000814 : 0x1d3c6e, amount * (dark ? 0.22f : 0.045f)));
     }
-    if (!trim && !nested && part != GlassPart::File && part != GlassPart::Hover) {
+    if (!trim && !nested && !panel && part != GlassPart::File && part != GlassPart::Hover) {
         const lg::Rect shadow{box.x, box.y + 1.5f, box.w, box.h};
         s.painter.FillRoundedRect(shadow, r, C::Hex(0x102b51, amount * (dark ? 0.15f : 0.07f)));
     }
@@ -374,6 +388,10 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
             top = {std::lerp(s.accent.r, 1.0f, highlight), std::lerp(s.accent.g, 1.0f, highlight),
                    std::lerp(s.accent.b, 1.0f, highlight), 1.0f};
             bottom = s.accent;
+            if (nested && !dark) {   // 面板里的选中行：通透的浅色，不压成一块深蓝
+                bottom = {std::lerp(s.accent.r, 1.0f, 0.62f), std::lerp(s.accent.g, 1.0f, 0.62f),
+                          std::lerp(s.accent.b, 1.0f, 0.62f), 1.0f};
+            }
         }
         top.a = a;
         bottom.a = a * (panel ? 0.96f : 0.81f);
@@ -384,10 +402,10 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
     const float rim = part == GlassPart::Hover ? amount * 0.42f : amount;
     s.painter.StrokeRoundedRect(inset, std::max(0.0f, r - line * 0.5f),
         C::Hex(0xffffff, rim * (dark ? 0.20f : 0.70f)), line);
-    if (panel) s.slabs.push_back(box);
+    if (panel || (style.lens && !nested)) s.slabs.push_back(box);
     if (part != GlassPart::Hover && !nested) {
         s.painter.DrawInnerLight(box, r, C::Hex(0xffffff, amount * (dark ? 0.21f : 0.74f)),
-                                 C::Hex(0x284f8e, amount * (dark ? 0.19f : 0.12f)));
+                                 C::Hex(0x284f8e, amount * (panel ? (dark ? 0.10f : 0.04f) : (dark ? 0.19f : 0.12f))));
     }
     return true;
 }

@@ -4567,6 +4567,8 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             card_radius + halo_half, card_radius + halo_half), brAccent_.get(), halo_w);
     }
 
+    // 玻璃面板和它的柔和阴影画在方形裁剪之外，否则阴影在圆角处会被切成方块。
+    const bool styled = native_card && glass_style_.Draw(GlassPart::Pane, pane_rect);
     dc->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     // In split mode the header lives inside each pane's rounded card (card_top = pane_rect.top);
@@ -4578,7 +4580,6 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     const D2D1_COLOR_F resolved_card_rgb = (multi_pane && dim_inactive_panes_ && !IsHighContrast())
         ? MixColor(dim_card, theme.surface_card, focus_t)
         : theme.surface_card;
-    const bool styled = native_card && glass_style_.Draw(GlassPart::Pane, pane_rect);
     if (glass_pane || styled) {
         if (multi_pane && dim_inactive_panes_ && focus_t < 0.996f) {
             const float dim_a = (dark_ui ? 0.10f : 0.055f) * (1.0f - focus_t);

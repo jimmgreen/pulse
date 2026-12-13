@@ -1480,6 +1480,12 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 painter_.FillRoundedRect(slot.rc, 8.0f * scale_, card_fill);
                 painter_.StrokeRoundedRect(slot.rc, 8.0f * scale_, theme.stroke_card);
                 DrawGlassCapsuleSpecularRim(dc, slot.rc, 8.0f * scale_, scale_, dark_ui, false);
+            } else if (glass_style_.Active() && !IsHighContrast()) {
+                // 画廊式的浅描边分区：它不是玻璃，里面的“保存当前分栏”按钮才是唯一一层玻璃。
+                painter_.FillRoundedRect(slot.rc, 18.0f * scale_, dark_ui ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.035f)
+                                                                           : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
+                painter_.StrokeRoundedRect(slot.rc, 18.0f * scale_, dark_ui ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
+                                                                             : D2D1::ColorF(0.10f, 0.20f, 0.40f, 0.10f));
             } else if (!glass_style_.Widget(GlassWidget::Card, slot.rc, {})) {
                 painter_.StrokeRoundedRect(slot.rc, 8.0f * scale_, theme.stroke_card);
             }

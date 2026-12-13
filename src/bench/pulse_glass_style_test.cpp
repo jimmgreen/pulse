@@ -162,9 +162,9 @@ void ExerciseWidgets(PulseGlassStyle& style, float scale) {
           draw(GlassWidget::Progress, 140, 250, 105, 6, 0) &&
           draw(GlassWidget::Badge, 266, 242, 50, 20, 0), "focused input, progress, badge");
     Check(draw(GlassWidget::Search, 26, 8, 230, 40, 2) &&
-          style.Widget(GlassWidget::Chip, {20, 60, 170, 84}, {}, {}, 0, 0, L"Ctrl + K") &&
-          style.Widget(GlassWidget::Count, {177, 60, 212, 82}, {}, tint, 0, 0, L"2") &&
-          style.Widget(GlassWidget::Divider, {12, 88, 285, 120}, {}, {}, 0, 0, L"Navigation"),
+          style.Widget(GlassWidget::Chip, {20 * scale, 60 * scale, 170 * scale, 84 * scale}, {}, {}, 0, 0, L"Ctrl + K") &&
+          style.Widget(GlassWidget::Count, {177 * scale, 60 * scale, 212 * scale, 82 * scale}, {}, tint, 0, 0, L"2") &&
+          style.Widget(GlassWidget::Divider, {12 * scale, 88 * scale, 285 * scale, 120 * scale}, {}, {}, 0, 0, L"Navigation"),
           "search, shortcut chip, count and caption divider");
     for (int count : {2, 3, 4}) {
         for (int i = 0; i < count; ++i)
@@ -256,7 +256,12 @@ bool Run() {
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
         Check(style.DrawBackdrop(full), "LiquidGlassUI host drew backdrop");
         Check(style.Draw(GlassPart::Pane, {16, 90, 420, 404}) && style.Refracting(), "real panel refraction");
+        Check(!style.Widget(GlassWidget::Button, {100, 200, 160, 226}, {}) &&
+              !style.Widget(GlassWidget::Chip, {180, 200, 240, 222}, {}, {}, 0, 0, L"main"),
+              "controls on panel glass stay plain (no glass on glass)");
         ExerciseSwitchers(dc.Get(), style, theme);
+        // The switchers are a top layer; the widget gallery below starts a fresh sheet.
+        Check(style.Widget(GlassWidget::Sheet, full, {}), "fresh sheet layer");
         ExerciseWidgets(style, pass ? 1.5f : 1.0f);
         ExerciseColorPicker(dc.Get(), vm->dark, pass ? 1.5f : 1.0f);
         dc->SetTransform(D2D1::Matrix3x2F::Translation(2, 3));

@@ -1092,7 +1092,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     ToolbarLayout out = MakeToolbarLayout(right, scale_, command_row_top, margin_,
                                           create_width, left, filter_expand, 0.0f, group_width, sort_width,
                                           filter_width, pin_count_, selection_span, pins, true, 0.0f, BarHeightDip());
-    const TitleChrome chrome = MakeTitleChrome(w, scale_, title_bar_height_, ui_chrome_.title_buttons);
+    const TitleChrome chrome = MakeTitleChrome(w, scale_, title_bar_height_, ui_chrome_.title_buttons, CaptionCellDip(glass_style_.Active() && !IsHighContrast()));
     const float row_top = (title_bar_height_ - 36.0f * scale_) * 0.5f - 4.0f * scale_;
     // After the brand: aligned with the sidebar (vertical tabs) or right after
     // the compact mark + name + toggle (地址栏并入标题栏).
@@ -1185,7 +1185,7 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
     }
     natural += (std::max)(0, count - 1) * 2 * scale_ + groups;
     minimum += (std::max)(0, count - 1) * control_gap_ + groups;
-    const float right = MakeTitleChrome(w, scale_, TitleControlsHeight(), ui_chrome_.title_buttons).windows_left - (8 + 56 + 36) * scale_;
+    const float right = MakeTitleChrome(w, scale_, TitleControlsHeight(), ui_chrome_.title_buttons, CaptionCellDip(glass_style_.Active() && !IsHighContrast())).windows_left - (8 + 56 + 36) * scale_;
 
     if ((vm.tab_layout != 0 && natural <= right - named - margin_) || minimum <= right - named - margin_)
         return title_brand_width_ = named;
@@ -3921,8 +3921,8 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
     const float y = 0.0f;
     const float h = TitleControlsHeight();
     const float right = rect.right;
-    const float ctrlW = 46.0f * scale_;
-    const TitleChrome chrome = MakeTitleChrome(right, scale_, h, ui_chrome_.title_buttons);
+    const float ctrlW = CaptionCellDip(glass_style_.Active() && !IsHighContrast()) * scale_;
+    const TitleChrome chrome = MakeTitleChrome(right, scale_, h, ui_chrome_.title_buttons, CaptionCellDip(glass_style_.Active() && !IsHighContrast()));
 
     Theme theme = in_theme;
     bool dark_ui = ThemeIsDark(theme);
@@ -4941,9 +4941,11 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
         // 液态悬停：一枚镜片在三个按钮间滑动并拉伸（GlidePlate），从无到有时由小鼓起，
         // 离开时缩回消失，按下时略微压扁；滑近关闭时逐渐染成红色玻璃，叉号随之变白。
+        // 圆珠整体离窗口右边缘留出空隙；点击区仍然贴到角落（最大化时甩到右上角照样能关）。
+        const float bead_shift = 8.0f * scale_;
         D2D1_RECT_F lenses[3];
         for (int i = 0; i < 3; ++i) {
-            const float cx = right - ctrlW * (2.5f - static_cast<float>(i)) - 0.0f;
+            const float cx = right - ctrlW * (2.5f - static_cast<float>(i)) - bead_shift;
             const float rr = (bottom - top) * 0.5f - 2.0f * pad;
             const float cyy = (top + bottom) * 0.5f;
             lenses[i] = D2D1::RectF(cx - rr, cyy - rr, cx + rr, cyy + rr);
@@ -4966,32 +4968,36 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         if (plate.Step(hot_i, hot_i >= 0 ? &lenses[hot_i] : nullptr, (lenses[0].bottom - lenses[0].top) * 0.5f,
                        motion_frame_, motion_now_, motion::SystemAnimationsEnabled() && !IsHighContrast(), cap_pressed))
             RequestMotionFrame();
-        const float close_cx = (lenses[2].left + lenses[2].right) * 0.5f;
+        // 画廊的窗口珠：三颗圆形玻璃珠常驻；看不见的悬停镜片滑到哪颗，哪颗就鼓起，
+        // 邻居跟着微微鼓起；滑近关闭时关闭珠染成红色玻璃，叉号变白。
         float redness = 0.0f;
-        if (plate.alpha > 0.0f) {
-            const D2D1_RECT_F pr = plate.rect;
-            const float cx = (pr.left + pr.right) * 0.5f, cy = (pr.top + pr.bottom) * 0.5f;
-            const float a = plate.alpha;
-            const float swell = 0.55f + 0.45f * a * (2.0f - a);
-            const float hw = (pr.right - pr.left) * 0.5f * swell, hh = (pr.bottom - pr.top) * 0.5f * swell;
-            const D2D1_RECT_F drop = D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh);
-            redness = std::clamp(1.0f - std::fabs(cx - close_cx) / cell, 0.0f, 1.0f) * a;
+        const float plate_cx = (plate.rect.left + plate.rect.right) * 0.5f;
+        for (int i = 0; i < 3; ++i) {
+            const D2D1_RECT_F& lens = lenses[i];
+            const float bx = (lens.left + lens.right) * 0.5f, by = (lens.top + lens.bottom) * 0.5f;
+            const float prox = plate.alpha > 0.0f
+                ? std::clamp(1.0f - std::fabs(plate_cx - bx) / cell, 0.0f, 1.0f) * plate.alpha : 0.0f;
+            const float squash = cap_pressed && hot_i == i ? 0.92f : 1.0f;
+            const float br = 11.0f * scale_ * (1.0f + 0.18f * prox) * squash;
+            const D2D1_RECT_F bead = D2D1::RectF(bx - br, by - br, bx + br, by + br);
             fluent::ControlState st;
             st.hovered = true;
-            st.pressed = cap_pressed;
-            D2D1_COLOR_F tint = CaptionCloseFill(theme.danger, theme.danger_hover, cap_pressed);
-            tint.a *= redness;
-            const bool red = redness > 0.02f;
-            if (!glass_style_.Widget(red ? GlassWidget::Accent : GlassWidget::Quiet, drop, st,
-                                     red ? tint : D2D1_COLOR_F{}))
-                painter_.FillRoundedRect(drop, (std::min)(hw, hh), red ? tint : theme.fill_hover);
+            st.pressed = cap_pressed && hot_i == i;
+            const float red = i == 2 ? prox : 0.0f;
+            if (i == 2) redness = red;
+            D2D1_COLOR_F tint = CaptionCloseFill(theme.danger, theme.danger_hover, st.pressed);
+            tint.a *= red;
+            const bool tinted = red > 0.02f;
+            if (!glass_style_.Widget(tinted ? GlassWidget::Accent : GlassWidget::Quiet, bead, st,
+                                     tinted ? tint : D2D1_COLOR_F{}))
+                painter_.FillRoundedRect(bead, br, tinted ? tint : theme.fill_hover);
         }
         const wchar_t* cap_glyphs[3] = {command_icons::kGlyphCapMinimize,
             vm.maximized ? command_icons::kGlyphCapRestore : command_icons::kGlyphCapMaximize,
             command_icons::kGlyphCapClose};
         const wchar_t* cap_fallbacks[3] = {L"_", vm.maximized ? L"[]" : L"\u25A1", L"x"};
         for (int i = 0; i < 3; ++i) {
-            const float l = right - ctrlW * (3.0f - static_cast<float>(i));
+            const float l = right - ctrlW * (3.0f - static_cast<float>(i)) - bead_shift;
             D2D1_COLOR_F ink = theme.text;
             if (i == 2) {
                 const float k = std::clamp(redness * 1.4f, 0.0f, 1.0f);
@@ -5038,15 +5044,18 @@ void MainRenderer::DrawTeachBubble(const WindowViewModel& vm, const D2D1_RECT_F&
     if (!dc) return;
     const TeachBubbleLayout t = TeachBubbleIn(rect, ContentRect(rect.right, rect.bottom), status_height_, scale_);
     if (t.card.right - t.card.left < 200.0f * scale_) return;
-    const float r = 8.0f * scale_;
+    const bool liquid = glass_style_.Active() && !IsHighContrast();
+    const float r = (liquid ? 22.0f : 8.0f) * scale_;   // 液态玻璃：大圆角气泡
     auto theme = base_theme;
     if (!DrawInFrameFlyout(t.card, r, theme)) {
         MakeBrush(dc, theme.surface_flyout, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), t.card.left, t.card.top,
                         t.card.right - t.card.left, t.card.bottom - t.card.top, r);
     }
-    MakeBrush(dc, WithAlpha(theme.accent, 0.55f), brStrokeCard_);
-    dc->DrawRoundedRectangle(D2D1::RoundedRect(t.card, r, r), brStrokeCard_.get(), 1.0f * scale_);
+    if (!liquid) {   // 玻璃气泡自带亮边，不再加强调色描边
+        MakeBrush(dc, WithAlpha(theme.accent, 0.55f), brStrokeCard_);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(t.card, r, r), brStrokeCard_.get(), 1.0f * scale_);
+    }
     const D2D1_COLOR_F saved_bg = text_background_;
     text_background_ = BlendOver(theme.surface_flyout, theme.bg);
     DrawIconText(t.icon.left, t.icon.top, t.icon.right - t.icon.left, t.icon.bottom - t.icon.top,
@@ -5714,7 +5723,7 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
     const WindowViewModel& vm, float window_w) const {
     TabStripMetrics m;
 
-    const TitleChrome chrome = MakeTitleChrome(window_w, scale_, title_bar_height_, ui_chrome_.title_buttons);
+    const TitleChrome chrome = MakeTitleChrome(window_w, scale_, title_bar_height_, ui_chrome_.title_buttons, CaptionCellDip(glass_style_.Active() && !IsHighContrast()));
     m.x0 = TitleBrandWidth(vm, window_w) + margin_;
     // However many tabs are open, a stretch of title bar right of the "+"
     // button stays empty so the window can still be grabbed there; tabs
@@ -6076,7 +6085,7 @@ D2D1_RECT_F MainRenderer::TitleTabListRect(const WindowViewModel& vm, float widt
 
 bool MainRenderer::PointInTabStrip(const WindowViewModel& vm, float window_w, float x, float y) const {
     if (!TabStripShown() || embedded_ || y < 0.0f || y >= title_bar_height_) return false;
-    const TitleChrome chrome = MakeTitleChrome(window_w, scale_, title_bar_height_, ui_chrome_.title_buttons);
+    const TitleChrome chrome = MakeTitleChrome(window_w, scale_, title_bar_height_, ui_chrome_.title_buttons, CaptionCellDip(glass_style_.Active() && !IsHighContrast()));
     const float left = TitleBrandWidth(vm, window_w);
     return x >= left && x < chrome.group_left;
 }

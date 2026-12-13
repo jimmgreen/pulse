@@ -188,8 +188,8 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             (vm.address_searching && ContainsPt(SearchBarRect(rect.right), x, y));
     }
     if (y < title_bar_height_ && !titleToolbar) {
-        const float ctrlW = 46.0f * scale_;
-        const TitleChrome chrome = MakeTitleChrome(rect.right, scale_, title_bar_height_, ui_chrome_.title_buttons);
+        const float ctrlW = CaptionCellDip(glass_style_.Active() && !IsHighContrast()) * scale_;
+        const TitleChrome chrome = MakeTitleChrome(rect.right, scale_, title_bar_height_, ui_chrome_.title_buttons, CaptionCellDip(glass_style_.Active() && !IsHighContrast()));
         TitleBrandWidth(vm, rect.right);
         // Before the toggle: on the rail the window dot sits on its corner (M7c).
         if (ContainsPt(WindowIdentityRect(vm, rect.right), x, y)) {

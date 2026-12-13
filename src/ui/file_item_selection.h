@@ -104,9 +104,9 @@ public:
             // The glass selection still honours Bar vs Fill. Keep the mark
             // short, centred and inside the leading edge of the curved lens.
             if (glass) {
-                const float h = (std::min)(16.0f * scale_, (sel.bottom - sel.top) * 0.40f);
+                const float h = (std::min)(14.0f * scale_, (sel.bottom - sel.top) * 0.36f);
                 const float y = (sel.top + sel.bottom - h) * 0.5f;
-                const float x = sel.left + (glass_grid_ ? 0.5f : 1.5f) * scale_;
+                const float x = sel.left + (glass_grid_ ? 0.5f : 3.0f) * scale_;   // 圆弧内侧，又不碰展开箭头
                 if (sel.right - sel.left > 8.0f * scale_)
                     dc_->FillRoundedRectangle(D2D1::RoundedRect({x, y, x + 2.0f * scale_, y + h},
                         scale_, scale_), accent_.Get());

@@ -2878,9 +2878,13 @@ struct TitleChrome {
 };
 
 // `buttons`: kinds left to right, -1 a divider (kept only between two buttons).
-TitleChrome MakeTitleChrome(float window_w, float scale, float title_h, const std::vector<int>& buttons) {
+// 液态玻璃标题栏：三颗圆珠排得更紧（画廊约 34 DIP 一格）；经典样式保持 Win11 的 46 DIP。
+inline float CaptionCellDip(bool liquid) { return liquid ? 34.0f : 46.0f; }
+
+TitleChrome MakeTitleChrome(float window_w, float scale, float title_h, const std::vector<int>& buttons,
+                            float cell_dip = 46.0f) {
     TitleChrome c;
-    const float ctrl_w = 46.0f * scale;
+    const float ctrl_w = cell_dip * scale;
     c.chrome_left = window_w - ctrl_w * 3.0f;
     c.windows_left = c.group_left = c.group_right = c.cmd_left = c.chrome_left;
     const float cmd_pad = 8.0f * scale;

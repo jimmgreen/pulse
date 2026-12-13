@@ -2,6 +2,7 @@
 #include "command_icons.h"
 #include "../common/localization.h"
 #include "fluent_components.h"
+#include "pulse_glass_style.h"
 #include "window_glass_theme.h"
 #include "window_action_icon.h"
 #include "tab_shape.h"
@@ -2348,7 +2349,11 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
         const float badge_top = content.top + (Height(content) - badge_height) * 0.5f;
         const auto badge_bounds = D2D1::RectF(content.right - badge_width, badge_top,
                                               content.right, badge_top + badge_height);
-        if (spec.custom_badge_color && spec.badge_color.a > 0.0f) {
+        if (scene_glass_ && !high_contrast_ && scene_glass_->OnGlass(badge_bounds)) {
+            const D2D1_COLOR_F ink = spec.custom_badge_color && spec.badge_color.a > 0.0f ? spec.badge_color
+                : dark_ ? HexColor(0x7CE9BE) : HexColor(0x0A6B47);
+            DrawText(badge_label, badge_bounds, CaptionFormat(), ink, HorizontalAlignment::Right);
+        } else if (spec.custom_badge_color && spec.badge_color.a > 0.0f) {
             DrawTag({badge_bounds, spec.badge_text, spec.badge_color});
         } else {
             BadgeSpec badge;
