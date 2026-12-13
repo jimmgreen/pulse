@@ -58,19 +58,6 @@ HoverLook MakeHoverLook(bool glass, float s) {
     l.pad = (glass ? 5.0f : 4.0f) * s;   // a picture's square corners stay inside the 16 DIP well
     return l;
 }
-// The card keeps the theme's polarity (as dialogs do): when the backdrop pulled
-// the flyout glass to the other one, a veil of the theme's tone goes over it.
-bool HoldHoverPolarity(ID2D1DeviceContext* dc, const D2D1_RECT_F& card, float radius,
-                       const Theme& theme, Theme& surface) {
-    const bool want_dark = SnackLuma(theme.bg) < 0.5f;
-    if ((SnackLuma(surface.bg) < 0.5f) == want_dark) return false;
-    ComPtr<ID2D1SolidColorBrush> veil;
-    if (SUCCEEDED(dc->CreateSolidColorBrush(want_dark ? D2D1::ColorF(0x141A24, 0.78f)
-                                                      : D2D1::ColorF(0xF6F8FC, 0.84f), &veil)) && veil.get())
-        dc->FillRoundedRectangle(D2D1::RoundedRect(card, radius, radius), veil.get());
-    surface = theme;
-    return true;
-}
 void TintHoverLook(HoverLook& l, const SnackPalette& p) {
     if (!l.glass) { l.well = l.tile = p.hover; l.rim = p.stroke; return; }
     const bool dark = p.text.r + p.text.g + p.text.b > 1.5f;   // light ink: a dark card
@@ -513,7 +500,6 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     auto surface = theme;
     auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
     const bool optical = DrawInFrameFlyout(card, look.card_r, surface);
-    if (optical && !high_contrast) HoldHoverPolarity(dc, card, look.card_r, theme, surface);
     const auto palette = MakeSnackPalette(surface, high_contrast);
     if (!optical) DrawSnackPlate(dc, card, look.card_r, palette, s, high_contrast);
     TintHoverLook(look, palette);
@@ -967,7 +953,6 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
     auto surface = theme;
     auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
     const bool optical = DrawInFrameFlyout(card, look.card_r, surface);
-    if (optical && !high_contrast) HoldHoverPolarity(dc, card, look.card_r, theme, surface);
     const auto palette = MakeSnackPalette(surface, high_contrast);
     if (!optical) DrawSnackPlate(dc, card, look.card_r, palette, s, high_contrast);
     TintHoverLook(look, palette);

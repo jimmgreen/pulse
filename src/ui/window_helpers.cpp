@@ -685,13 +685,6 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         if (optical_veil.a <= 0.001f) {
             optical_veil = AdaptiveGlassInkField::MakeSurfaceVeilColor(light_ink, 0.16f);
         }
-        // The dialog keeps the user's theme, like the stable plate and the
-        // transfer window: a backdrop of the other polarity gets a thicker
-        // veil of the theme's tone, not a dark-theme dialog flipped to white.
-        if (light_ink != dark) {
-            light_ink = dark;
-            optical_veil = AdaptiveGlassInkField::MakeSurfaceVeilColor(dark, dark ? 0.74f : 0.82f);
-        }
         theme = MakeTheme(light_ink, theme.accent);
         ApplyGlass(theme, light_ink);
         // The ordinary theme's focused-field token is opaque white/#1e1e1e.
