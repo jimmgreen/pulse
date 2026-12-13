@@ -1009,9 +1009,9 @@ int RunTaskPrefetchTest(const std::filesystem::path& base) {
                 const char* sql = sqlite3_sql(static_cast<sqlite3_stmt*>(statement));
                 if (!sql) return 0;
                 const std::string_view query(sql);
-                if (event == SQLITE_TRACE_STMT && query == "SELECT size,modified,version FROM documents WHERE path=?1")
+                if (event == SQLITE_TRACE_STMT && query == "SELECT size,modified,version,root FROM documents WHERE path=?1")
                     trace.positive = static_cast<sqlite3*>(context);
-                if (query == "SELECT path,size,modified,version FROM documents") {
+                if (query == "SELECT path,size,modified,version FROM documents WHERE root=?1") {
                     if (event == SQLITE_TRACE_STMT) trace.metadata = static_cast<sqlite3*>(context);
                     if (event == SQLITE_TRACE_ROW) ++trace.rows;
                     if (event == SQLITE_TRACE_PROFILE) trace.finished = true;

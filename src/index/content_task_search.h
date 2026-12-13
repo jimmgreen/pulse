@@ -9,6 +9,8 @@ struct ContentTaskCache {
     std::function<bool(const std::wstring &)> excluded;
     std::function<bool(const std::wstring &, uint64_t, uint64_t, const std::wstring &)> fresh;
     bool native_version = false;
+    // Cached files can validate metadata and identity using a single handle.
+    std::wstring (*probe)(const std::wstring&, uint64_t*, uint64_t*) = nullptr;
 };
 using ContentTaskReader = std::function<bool(const std::wstring &, uint64_t, std::wstring &, uint64_t &, DWORD *,
                                              text::Encoding, const std::function<bool()> &)>;

@@ -322,9 +322,33 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                     }
                     do {
                         uint64_t revision = request.after_revision;
+                        std::vector<std::wstring> elected;
+                        const auto refresh = [&](const std::vector<std::wstring>& changed) {
+                            if (elected.empty() || *cancel || stopping) return;
+                            std::vector<std::wstring> requested;
+                            std::erase_if(elected, [&](const auto& root) {
+                                if (!changed.empty() && std::none_of(changed.begin(), changed.end(), [&](const auto& path) {
+                                    return ContentPathUnder(ContentScopeKey(path), ContentScopeKey(root));
+                                })) return false;
+                                requested.push_back(root);
+                                return true;
+                            });
+                            if (requested.empty()) return;
+                            std::lock_guard lock(folders_mu);
+                            if (!folders) folders = std::make_unique<ContentIndex>(
+                                folder_db, ContentAgentMode::LegacyWriter, requested);
+                            else folders->RefreshRoots(requested);
+                        };
                         const auto send = [&](const auto& progress, auto hits) {
                             if (progress.done) revision = progress.index_revision;
-                            return SendBatch(pipe, progress, hits);
+                            // A live deletion can arrive without another SearchTask.
+                            const bool sent = SendBatch(pipe, progress, hits);
+                            if (sent && progress.delta && !elected.empty() && !hits.empty()) {
+                                std::vector<std::wstring> paths;
+                                for (const auto& hit : hits) paths.push_back(hit.path);
+                                refresh(paths);
+                            }
+                            return sent;
                         };
                         if (mode == ContentAgentMode::Instant) {
                             ContentIndex query({}, ContentAgentMode::Instant);
@@ -335,17 +359,14 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                                 const auto live = query.Configuration();
                                 const auto allowed = SelectedContentFolders(live, selected);
                                 if (config_storage::SameConfig(selected, allowed)) {
-                                    query.UseFolderCache(folder_db);
                                     const auto roots = ContentTaskRoots(live, request);
-                                    if (std::any_of(allowed.roots.begin(), allowed.roots.end(), [&](const auto& root) {
+                                    for (const auto& root : allowed.roots) {
                                         const auto key = ContentScopeKey(root.path);
-                                        return std::any_of(roots.begin(), roots.end(), [&](const auto& path) {
+                                        if (std::any_of(roots.begin(), roots.end(), [&](const auto& path) {
                                             return ContentPathUnder(key, path) || ContentPathUnder(path, key);
-                                        });
-                                    })) {
-                                        std::lock_guard lock(folders_mu);
-                                        if (!folders) folders = std::make_unique<ContentIndex>(folder_db);
+                                        })) elected.push_back(root.path);
                                     }
+                                    query.UseFolderCache(folder_db, refresh);
                                 }
                             }
                             RunInstantContentSession(query, request, *cancel, send);

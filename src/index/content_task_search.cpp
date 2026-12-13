@@ -337,22 +337,26 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                                 WIN32_FILE_ATTRIBUTE_DATA data{};
                                 // Metadata opens may block on a device. They belong to
                                 // workers, never the single candidate enumerator.
-                                bool read = GetFileAttributesExW(native.c_str(), GetFileExInfoStandard, &data) != FALSE;
-                                if (!read) read_error = GetLastError();
-                                constexpr DWORD unsafe = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
-                                    FILE_ATTRIBUTE_DEVICE | ::pulse::fs::kCloudPlaceholderAttrs;
-                                read = read && !(data.dwFileAttributes & unsafe);
-                                job.size = (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-                                job.modified = Time(data.ftLastWriteTime);
+                                if (cache.probe) job.version = cache.probe(job.path, &job.size, &job.modified);
+                                bool read = true;
+                                if (job.version.empty()) {
+                                    read = GetFileAttributesExW(native.c_str(), GetFileExInfoStandard, &data) != FALSE;
+                                    if (!read) read_error = GetLastError();
+                                    constexpr DWORD unsafe = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                                        FILE_ATTRIBUTE_DEVICE | ::pulse::fs::kCloudPlaceholderAttrs;
+                                    read = read && !(data.dwFileAttributes & unsafe);
+                                    job.size = (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+                                    job.modified = Time(data.ftLastWriteTime);
+                                }
                                 read = read && job.size >= request.minimum_file_bytes &&
                                     MatchContentFilename(job.path, job.size, job.modified, filename);
                                 oversize = read && job.size > job.maximum;
                                 read = read && !oversize;
                                 const bool literal_text = default_reader && !hint.empty() &&
                                     !IsExtractedDocumentExtension(std::filesystem::path(job.path).extension().wstring());
-                                const bool handle_preflight = literal_text && cache.native_version;
+                                const bool handle_preflight = literal_text && cache.native_version && job.version.empty();
                                 if (read && !handle_preflight) {
-                                    job.version = cache.version(job.path);
+                                    if (job.version.empty()) job.version = cache.version(job.path);
                                     if (job.version.empty()) { read = false; read_error = ERROR_ACCESS_DENIED; }
                                     else if (cache.fresh(job.path, job.size, job.modified, job.version)) {
                                         timing.ReuseCachedFile(static_cast<ContentTimingLane>(work_lane));

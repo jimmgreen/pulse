@@ -53,12 +53,15 @@ bool IsInternalContentPath(const std::wstring& path);
 class ContentIndex {
 public:
     explicit ContentIndex(std::wstring database_path = {}, bool read_only = false);
-    ContentIndex(std::wstring database_path, ContentAgentMode mode);
+    ContentIndex(std::wstring database_path, ContentAgentMode mode,
+                 const std::vector<std::wstring>& refresh_roots = {});
+    void RefreshRoots(const std::vector<std::wstring>& roots);
     ~ContentIndex();
     // Bind only on the instant agent's per-request index, before running any search.
     void BindSessionOfficeCache(std::shared_ptr<ContentSessionOfficeCache> cache);
     void BindChangeTracker(std::shared_ptr<ContentChangeTracker> tracker);
-    void UseFolderCache(const std::wstring& database);
+    using FolderRefresh = std::function<void(const std::vector<std::wstring>&)>;
+    void UseFolderCache(const std::wstring& database, FolderRefresh refresh);
     ContentIndex(const ContentIndex&) = delete;
     ContentIndex& operator=(const ContentIndex&) = delete;
     bool Configure(const ContentIndexConfig& config);

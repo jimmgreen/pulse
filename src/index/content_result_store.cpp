@@ -4,6 +4,7 @@
 #include "../../third_party/sqlite/sqlite3.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -63,9 +64,11 @@ struct ContentResultStore::Impl {
     std::wstring path;
     std::mutex io, mu;
     std::condition_variable wake;
+    uint64_t trim_at = 0; // Protected by mu. Zero after the one-shot idle trim.
     std::deque<std::function<void()>> tasks;
     std::map<size_t,std::vector<Row>> pages;
     std::deque<size_t> lru;
+    size_t displayed = SIZE_MAX, previous_displayed = SIZE_MAX;
     std::set<size_t> pending;
     std::atomic<size_t> count{0}, raw{0};
     std::atomic<uint64_t> revision{0}, filter_epoch{0}, page_epoch{0};
@@ -131,6 +134,11 @@ struct ContentResultStore::Impl {
         return true;
     }
     bool Open() {
+        {
+            std::lock_guard lock(mu);
+            if (!trim_at) wake.notify_one();
+            trim_at = GetTickCount64() + 30000;
+        }
         if(db) return true;
         wchar_t directory[32768]{};
         if(!GetTempPathW(ARRAYSIZE(directory),directory)) return false;
@@ -154,7 +162,29 @@ struct ContentResultStore::Impl {
         for (;;) {
             std::function<void()> task;
             {
-                std::unique_lock lock(mu); wake.wait(lock,[&]{return stopping || !tasks.empty();});
+                std::unique_lock lock(mu);
+                if (!stopping && tasks.empty()) {
+                    const auto now = GetTickCount64();
+                    if (!trim_at) { wake.wait(lock); continue; }
+                    if (now < trim_at) { wake.wait_for(lock, std::chrono::milliseconds(trim_at - now)); continue; }
+                    // A viewport can straddle a page boundary. Speculative loads
+                    // must not displace the last two pages actually read.
+                    lock.unlock();
+                    decltype(pages) retired;
+                    std::lock_guard database(io);
+                    lock.lock();
+                    if (stopping || !tasks.empty() || GetTickCount64() < trim_at) continue;
+                    trim_at = 0;
+                    std::erase_if(lru, [&](size_t page) {
+                        if (page == displayed || page == previous_displayed) return false;
+                        retired.insert(pages.extract(page));
+                        return true;
+                    });
+                    lock.unlock();
+                    // Retire strings off the paint lock and keep the disk spool.
+                    if (db) sqlite3_db_release_memory(db);
+                    continue;
+                }
                 if(stopping) { tasks.clear(); return; }
                 task=std::move(tasks.front()); tasks.pop_front();
             }
@@ -212,7 +242,10 @@ struct ContentResultStore::Impl {
 ContentResultStore::ContentResultStore(HWND notify,UINT message):impl_(std::make_shared<Impl>(notify,message)) {
     std::thread([state=impl_]{state->Run();}).detach();
 }
-ContentResultStore::~ContentResultStore() { impl_->stopping=true; impl_->wake.notify_all(); }
+ContentResultStore::~ContentResultStore() {
+    { std::lock_guard lock(impl_->mu); impl_->stopping=true; }
+    impl_->wake.notify_one();
+}
 bool ContentResultStore::Append(const std::vector<ContentHit>& hits) {
     if(hits.empty()) return true;
     auto& p=*impl_; std::lock_guard lock(p.io);
@@ -396,6 +429,10 @@ bool ContentResultStore::Get(size_t index,Row& row) const {
         std::lock_guard lock(impl_->mu);
         const auto found=impl_->pages.find(index/kPageSize);
         if(found!=impl_->pages.end() && index%kPageSize<found->second.size()) {
+            if (found->first != impl_->displayed) {
+                impl_->previous_displayed = impl_->displayed;
+                impl_->displayed = found->first;
+            }
             row=found->second[index%kPageSize]; return true;
         }
     }

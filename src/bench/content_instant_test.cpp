@@ -6,6 +6,7 @@
 #include "../index/content_search_protocol.h"
 #include "../index/content_folders.h"
 #include "../app/search_response.h"
+#include "../../third_party/sqlite/sqlite3.h"
 #include <thread>
 #include <filesystem>
 #include <fstream>
@@ -289,6 +290,20 @@ bool VerifyClosedInstantQueue() {
         !client.TakeUpdate(update);
 }
 
+static sqlite3_int64 FolderEpoch(const std::filesystem::path& database, const std::filesystem::path& file) {
+    const auto name = database.u8string();
+    sqlite3* db = nullptr;
+    sqlite3_stmt* row = nullptr;
+    sqlite3_int64 epoch = -1;
+    if (sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "SELECT epoch FROM documents WHERE path=?1", -1, &row, nullptr) == SQLITE_OK &&
+        sqlite3_bind_text16(row, 1, file.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_step(row) == SQLITE_ROW) epoch = sqlite3_column_int64(row, 0);
+    sqlite3_finalize(row);
+    sqlite3_close(db);
+    return epoch;
+}
+
 static int CheckFolderCache(ContentSearchClient& client, const std::filesystem::path& files) {
     using pulse::app::SearchInputDelay;
     Check(SearchInputDelay(false, 4, false) < 50 && SearchInputDelay(true, 4, true) < 50 &&
@@ -309,6 +324,8 @@ static int CheckFolderCache(ContentSearchClient& client, const std::filesystem::
     }, 30000);
     Check(built && client.HasContentFolder((files / L"parent").wstring()), "explicit folder build exits and records only the requested scope");
     if (!built) return 1;
+    ContentIndexStatus initial;
+    Check(config_storage::ReadStatusFile(db, initial), "record the completed folder revision before the first search");
     ContentSearchRequest query;
     query.session_id = 73; query.generation = 100; query.root = files.wstring();
     query.task_scan = true;
@@ -338,6 +355,10 @@ static int CheckFolderCache(ContentSearchClient& client, const std::filesystem::
     Check(search(L"not_in_any_file", {}) == 0, "unchanged replacement has no directory supplement");
     ContentIndexStatus previous;
     Check(config_storage::ReadStatusFile(db, previous), "read the folder index revision before editing");
+    Check(!Await([&] {
+        ContentIndexStatus observed;
+        return config_storage::ReadStatusFile(db, observed) && observed.revision != initial.revision;
+    }, 1000), "unchanged cold and warm searches leave the folder writer asleep");
     const auto original = std::filesystem::last_write_time(files / L"b.txt");
     Write(files / L"b.txt", "quartz");
     std::filesystem::last_write_time(files / L"b.txt", original);
@@ -375,6 +396,13 @@ static int CheckFolderCache(ContentSearchClient& client, const std::filesystem::
         "folder rebuild includes the added document");
     Check(Await([] { return Children().empty(); }, 3500), "rebuilding alone does not reactivate a retired result page");
     search(L"instant_marker", {L"a.txt"});
+    std::filesystem::remove(files / L"moved" / L"sub" / L"untouched-0.txt");
+    search(L"absent_marker", {});
+    Check(Await([&] {
+        ContentIndexStatus current;
+        return config_storage::ReadStatusFile(db, current) && !current.indexing && current.indexed_files == 130;
+    }, 10000), "a deletion outside the hits wakes maintenance and prunes the stale body");
+    search(L"quartz", {L"renamed.txt"});
     client.Cancel(query.session_id);
     client.SetContentFolders({});
     Check(Await([&] { return client.GetContentFolders().roots.empty() && !client.GetStatus().indexing &&
@@ -382,6 +410,36 @@ static int CheckFolderCache(ContentSearchClient& client, const std::filesystem::
         "removing the final scope empties the cache and retires the agent");
     Check(client.GetConfig().roots.size() == 1 && std::filesystem::exists(files / L"renamed.txt"),
         "removing an index preserves files and normal search scope");
+    const auto first = files / L"first" / L"one.txt", second = files / L"second" / L"two.txt";
+    std::filesystem::create_directories(first.parent_path());
+    std::filesystem::create_directories(second.parent_path());
+    Write(first, "alpine");
+    Write(second, "alpine");
+    auto selected = config;
+    selected.roots = {{first.parent_path().wstring()}, {second.parent_path().wstring()}};
+    client.SetContentFolders(selected);
+    Check(Await([&] {
+        const auto status = client.GetStatus();
+        return !status.indexing && !status.error && status.indexed_files == 2 && Children().empty();
+    }, 15000), "two elected folders finish building before an offline edit");
+    const auto before_first = FolderEpoch(db, first), before_second = FolderEpoch(db, second);
+    Check(before_first > 0 && before_second > 0, "both folders have persisted scan epochs");
+    const auto stamp = std::filesystem::last_write_time(first);
+    Write(first, "orange");
+    std::filesystem::last_write_time(first, stamp);
+    query.root = files.wstring();
+    search(L"orange", {L"one.txt"});
+    Check(Await([&] {
+        ContentIndexStatus status;
+        return FolderEpoch(db, first) > before_first && config_storage::ReadStatusFile(db, status) &&
+            !status.indexing && !status.error && status.indexed_files == 2;
+    }, 15000), "a parent search reconciles the changed folder after a same-stamp edit");
+    client.Cancel(query.session_id);
+    Check(Await([] { return Children().empty(); }) && FolderEpoch(db, second) == before_second,
+        "maintenance leaves the clean sibling's scan epoch unchanged through shutdown");
+    client.SetContentFolders({});
+    Check(Await([&] { return client.GetContentFolders().roots.empty() && !client.GetStatus().indexed_files &&
+        Children().empty(); }, 15000), "removing both folder indexes retires the writer");
     client.Stop();
     return failures ? 1 : 0;
 }

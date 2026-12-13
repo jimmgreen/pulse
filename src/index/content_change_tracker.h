@@ -11,7 +11,7 @@ namespace pulse::index {
 // continuity proof and always reconciles the directory before reuse.
 class ContentChangeTracker {
 public:
-    std::mutex mutex;
+    std::timed_mutex mutex;
     uint64_t Sequence() const { return sequence_; }
 
     bool Prepare(const ContentIndexConfig& live, const ContentIndexConfig& indexed,
@@ -97,6 +97,7 @@ public:
         overflow_ = dirty_.size() > max_paths || path_chars_ > max_chars;
     }
     std::vector<std::wstring> Candidates() const { return {dirty_.begin(), dirty_.end()}; }
+    bool HasChanges() const { return !dirty_.empty() || overflow_; }
     bool Overflowed() const { return overflow_; }
     void Confirm(const std::wstring& path) {
         if (dirty_.erase(path)) path_chars_ -= path.size();

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cstdio>
+#include <psapi.h>
 using namespace pulse;
 namespace {
 int failures=0;
@@ -19,8 +20,52 @@ bool WaitRow(const std::shared_ptr<index::ContentResultStore>& store,size_t i,in
     return false;
 }
 std::wstring Name(int i) { wchar_t name[40]{}; swprintf_s(name,L"f%05d.%s",i,i%2 ? L"txt":L"md"); return name; }
+int IdleDisplayPages() {
+    using Store = index::ContentResultStore;
+    auto store = std::make_shared<Store>(nullptr, 0);
+    constexpr size_t page = Store::kPageSize;
+    for (size_t p = 0; p < Store::kCachePages; ++p) {
+        std::vector<index::ContentHit> batch(page);
+        for (size_t j = 0; j < page; ++j) {
+            auto& hit = batch[j];
+            hit.file_id = p * page + j + 1;
+            hit.name = Name(static_cast<int>(hit.file_id));
+            hit.path = L"C:\\results\\" + hit.name;
+            hit.snippet.assign(2048, static_cast<wchar_t>(L'a' + p));
+        }
+        if (!store->Append(batch)) { Check(false, "initialize paged spool"); return 1; }
+    }
+    Store::Row row;
+    const auto read = [&](size_t i) {
+        return WaitRow(store, i, row) && row.file_id == i + 1 && row.entry.name == Name(static_cast<int>(i + 1)) &&
+            row.snippet == std::wstring(2048, static_cast<wchar_t>(L'a' + i / page));
+    };
+    for (size_t p = 0; p < Store::kCachePages; ++p)
+        Check(read(p * page), "scroll loads a complete row with its snippet");
+    Check(store->CachedRows() == page * Store::kCachePages, "scroll fills the normal display cache");
+    Check(read(2 * page - 1) && read(2 * page), "return to a viewport crossing two older pages");
+    const auto sample = [&] {
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+        printf("rows=%zu private=%zu working=%zu\n", store->CachedRows(), memory.PrivateUsage, memory.WorkingSetSize);
+        fflush(stdout);
+    };
+    const auto order = store->OrderRevision();
+    sample();
+    const auto until = GetTickCount64() + 35000;
+    while (store->CachedRows() > 2 * page && GetTickCount64() < until) Sleep(100);
+    sample();
+    Check(store->CachedRows() == 2 * page && !store->Ready(0), "idle releases distant pages");
+    Check(store->Ready(2 * page - 1) && store->Ready(2 * page) && read(2 * page - 1) && read(2 * page),
+          "both sides of the current viewport remain immediately available");
+    Check(read(0) && read(Store::kCachePages * page - 1), "evicted pages reload intact");
+    Check(store->OrderRevision() == order && store->Count() == page * Store::kCachePages && !store->Error(),
+          "idle trim preserves result order and membership");
+    return failures ? 1 : 0;
+}
 }
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--idle-display-pages") return IdleDisplayPages();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--store-filter-metadata") {
         constexpr size_t count=12000, snippet_chars=512;
         auto store=std::make_shared<index::ContentResultStore>(nullptr,0);
