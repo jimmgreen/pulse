@@ -294,10 +294,12 @@ int main(int argc, char** argv) {
     {
         // Inside a phone: Explorer's file commands, run on the shell ids.
         fs::DirEntry photo = Entry(L"IMG_1.jpg", L"pulse:device:0123456789ab\\Internal\\DCIM\\IMG_1.jpg");
+        photo.shell_id = L"::pidl:02000000";
         photo.is_dir = false;
         photo.attrs = FILE_ATTRIBUTE_NORMAL;
         fs::DirEntry video = photo;
         video.name = L"VID_2.mp4";
+        video.shell_id = L"::pidl:0400ABCD0000";
         video.full_path = L"pulse:device:0123456789ab\\Internal\\DCIM\\VID_2.mp4";
         Fill(tab, L"pulse:device:0123456789ab\\Internal\\DCIM", {photo, video});
         tab.ToggleSelect(0);
@@ -307,6 +309,40 @@ int main(int argc, char** argv) {
         tab.ToggleSelect(1);
         caps = ComputeSelectionCaps(tab, &places);
         Check(caps.cut && caps.copy && caps.del && !caps.rename, "two phone files: no single rename");
+
+        std::vector<std::wstring> ids;
+        Check(ReadDeviceSelection(tab, &ids) == DeviceSelectionAccess::Writable &&
+              ids == std::vector<std::wstring>{photo.shell_id, video.shell_id}, "phone: execution uses the complete selection");
+        const auto blocked = [&] {
+            ids = {L"old"};
+            const auto commands = ComputeSelectionCaps(tab, &places);
+            return commands.kind == SelectionKind::Device && !commands.cut && !commands.copy &&
+                !commands.rename && !commands.del &&
+                ReadDeviceSelection(tab, &ids) == DeviceSelectionAccess::Unavailable && ids.empty();
+        };
+        auto missing = video;
+        missing.shell_id = L"";
+        Fill(tab, L"pulse:device:0123456789ab\\Internal\\DCIM", {photo, missing});
+        tab.SelectAll();
+        Check(blocked(), "phone: missing ID never exports an actionable subset");
+        tab.SelectOnly(1);
+        Check(blocked(), "phone: single unresolved row has no file commands");
+        Check(ReadDeviceSelectionRows(tab, {0}, &ids) == DeviceSelectionAccess::Writable &&
+              ids == std::vector<std::wstring>{photo.shell_id}, "phone: hover checks its own unselected row");
+        Check(ReadDeviceSelectionRows(tab, {0, -1}, &ids) == DeviceSelectionAccess::Unavailable &&
+              ids.empty(), "phone: stale context row cannot expose a partial menu target");
+        tab.SelectOnly(0);
+        Check(ComputeSelectionCaps(tab, &places).copy && ReadDeviceSelection(tab, &ids) == DeviceSelectionAccess::Writable &&
+              ids == std::vector<std::wstring>{photo.shell_id}, "phone: reselecting resolved item restores commands");
+        tab.selected.insert(9); // Simulate the selected index becoming stale after a listing change.
+        Check(blocked(), "phone: stale index cannot start a partial transfer");
+        auto stale_recycle = video;
+        stale_recycle.recycle_path = L"C:\\fixture\\recycled";
+        Fill(tab, L"pulse:device:0123456789ab\\Internal\\DCIM", {photo, stale_recycle});
+        tab.SelectAll();
+        Check(blocked(), "phone: mixed recycle row is never submitted");
+        tab.SelectOnly(1);
+        Check(blocked(), "phone: a stale recycle row never offers permanent deletion");
 
         // An iPhone (or a file the shell will not delete): copy only.
         fs::DirEntry locked_photo = photo;
@@ -318,7 +354,9 @@ int main(int argc, char** argv) {
               "read-only phone file: copy only");
 
         // A device root lists storages: copy only, never delete / rename.
-        Fill(tab, L"pulse:device:0123456789ab", {Entry(L"Internal", L"pulse:device:0123456789ab\\Internal")});
+        auto storage = Entry(L"Internal", L"pulse:device:0123456789ab\\Internal");
+        storage.shell_id = L"::pidl:0400EF010000";
+        Fill(tab, L"pulse:device:0123456789ab", {storage});
         tab.ToggleSelect(0);
         caps = ComputeSelectionCaps(tab, &places);
         Check(caps.kind == SelectionKind::Device && caps.copy && !caps.cut && !caps.del && !caps.rename,
@@ -330,6 +368,15 @@ int main(int argc, char** argv) {
         tab.ToggleSelect(1);
         caps = ComputeSelectionCaps(tab, &places);
         Check(caps.copy && !caps.del && !caps.cut, "read-only + writable phone files: copy only");
+        Check(ReadDeviceSelection(tab, &ids) == DeviceSelectionAccess::CopyOnly && ids.size() == 2,
+              "phone: read-only batch retains both copyable IDs");
+        Fill(tab, L"pulse:device:0123456789ab\\Internal\\DCIM", {locked_photo, missing});
+        tab.SelectAll();
+        Check(blocked(), "phone: read-only first row cannot mask later missing ID");
+        storage.shell_id = L"";
+        Fill(tab, L"pulse:device:0123456789ab", {storage});
+        tab.SelectOnly(0);
+        Check(blocked(), "phone: unresolved storage root cannot be copied");
     }
 
     std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "OK", g_failures, g_failures == 1 ? "" : "s");
