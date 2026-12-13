@@ -109,7 +109,7 @@ private:
         return self ? self->Handle(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
     }
 
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kDlgW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kTitleH); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kDlgW - kCaptionBeadEdge - kCaptionBeadWidth, 0, kCaptionBeadWidth, kTitleH); }
     D2D1_RECT_F LabelRect() const { return Rect(scale_, 20, 54, 480, 20); }
     D2D1_RECT_F Field() const { return Rect(scale_, 20, 76, 480, 34); }
     D2D1_RECT_F PreviewRect() const { return Rect(scale_, 20, 114, 480, 22); }

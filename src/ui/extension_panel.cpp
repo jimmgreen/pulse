@@ -112,7 +112,7 @@ struct ExtensionPanel::Impl {
         // The tree owns its viewports; a second panel scrollbar has no content to move.
         return spec.tree ? 0.0f : (std::max)(0.0f, ContentBottom() - Height());
     }
-    D2D1_RECT_F CloseRect() const { return HideHeaderChrome() ? D2D1_RECT_F{} : D2D1_RECT_F{Width() - kCaptionButtonWidth * scale, 0, Width(), kDialogTitleBarHeight * scale}; }
+    D2D1_RECT_F CloseRect() const { return HideHeaderChrome() ? D2D1_RECT_F{} : D2D1_RECT_F{Width() - (kCaptionBeadEdge + kCaptionBeadWidth) * scale, 0, Width() - kCaptionBeadEdge * scale, kDialogTitleBarHeight * scale}; }
     D2D1_RECT_F ButtonRect(size_t index) const {
         if (index >= button_bounds.size()) return {};
         auto rect = button_bounds[index];

@@ -1863,7 +1863,7 @@ private:
              R(x, y, X(360), X(kTitleH)), pal_.text3);
 
         // Close: the dialogs' caption button, at the top of the taller header.
-        const D2D1_RECT_F close = R(W_ - X(kCaptionButtonWidth), 0, X(kCaptionButtonWidth), X(kDialogTitleBarHeight));
+        const D2D1_RECT_F close = R(W_ - X(kCaptionBeadEdge + kCaptionBeadWidth), 0, X(kCaptionBeadWidth), X(kDialogTitleBarHeight));
         fluent::ControlState close_state{};
         close_state.hovered = Hov({H::Close});
         close_state.pressed = press_ == Hit{H::Close} && Hov({H::Close});

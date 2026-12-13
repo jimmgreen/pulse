@@ -141,8 +141,8 @@ ShortcutHelpLayout LayoutShortcutHelp(float width, float height, float scale) {
     const float wanted = (header + content + kFooter) * scale;
     const float h = std::max(0.0f, std::min(wanted, height - 32 * scale));
     l.card = D2D1::RectF((width-w)/2, (height-h)/2, (width+w)/2, (height+h)/2);
-    l.close = D2D1::RectF(l.card.right-kCaptionButtonWidth*scale, l.card.top,
-                         l.card.right, l.card.top+kDialogTitleBarHeight*scale);
+    l.close = D2D1::RectF(l.card.right-(kCaptionBeadEdge+kCaptionBeadWidth)*scale, l.card.top,
+                         l.card.right-kCaptionBeadEdge*scale, l.card.top+kDialogTitleBarHeight*scale);
     l.body = D2D1::RectF(l.card.left+kPad*scale, l.card.top+header*scale,
                         l.card.right-kPad*scale, l.card.bottom-kFooter*scale);
     l.max_scroll = std::max(0.0f, l.content_height-(l.body.bottom-l.body.top));

@@ -661,7 +661,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 toolbar_glass_zones_cache_->address_edit_ink = address_colors.text;
                 painter_.DrawTextFieldFrame(layout.address, address_state, true);
             } else if (clear_address) {
-                const float r = 6.0f * scale_;
+                // Liquid glass: the address bar is a capsule like every other glass control.
+                const float r = glass_style_.Active() && !IsHighContrast()
+                    ? (std::max)(6.0f * scale_, (layout.address.bottom - layout.address.top) * 0.5f) : 6.0f * scale_;
                 painter_.FillRoundedRect(layout.address, r, address_colors.plate);
                 if (!AddressTitleStyle()) {
                     painter_.StrokeRoundedRect(layout.address, r, left_theme.stroke_card, (std::max)(1.f, std::round(scale_)));
@@ -670,7 +672,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             } else if (AddressTitleStyle() && !address_state.focused) {
                 // 标题式地址栏: a title, not a field; the crumbs keep their own hover.
             } else if (tb_glass && left_m.light_ink != addr_r_m.light_ink && !address_state.focused) {
-                const float r = 6.0f * scale_;
+                // Liquid glass: the address bar is a capsule like every other glass control.
+                const float r = glass_style_.Active() && !IsHighContrast()
+                    ? (std::max)(6.0f * scale_, (layout.address.bottom - layout.address.top) * 0.5f) : 6.0f * scale_;
                 const D2D1_COLOR_F c_l = address_state.hovered ? left_theme.fill_input_hover : left_theme.fill_input;
                 const D2D1_COLOR_F c_r = address_state.hovered ? addr_r_theme.fill_input_hover : addr_r_theme.fill_input;
                 const float addr_mid_x = (layout.address.left + layout.address.right) * 0.5f;

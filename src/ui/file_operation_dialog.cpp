@@ -1058,7 +1058,7 @@ private:
         return leaf + L" (2)";
     }
 
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kConflictW - kCaptionButtonWidth, 0.0f, kCaptionButtonWidth, kDialogTitleBarHeight); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kConflictW - kCaptionBeadEdge - kCaptionBeadWidth, 0.0f, kCaptionBeadWidth, kDialogTitleBarHeight); }
     D2D1_RECT_F CompareCardRect() const {
         return Rect(scale_, kPad, kCompareTop, kConflictW - kPad * 2.0f, kCompareH);
     }
@@ -2024,7 +2024,7 @@ private:
         (Counts().empty() ? 20.0f : 42.0f); }
     float HeightDip() const { return FooterTop() + kFooterH; }
 
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kDialogTitleBarHeight); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - kCaptionBeadEdge - kCaptionBeadWidth, 0, kCaptionBeadWidth, kDialogTitleBarHeight); }
     // 0 改为移到回收站 (left, flush with the text after its padding), 1 cancel, 2 delete.
     D2D1_RECT_F ButtonRect(int which) const {
         const float h = painter_.MeasureButtonHeight();
@@ -2442,7 +2442,7 @@ private:
     float OwnerTop() const { return kListTop + (painter_.GlassWorkspace() ? 40.0f : 0.0f); }
     float FooterTop() const { return kListTop + ListH() + 52.0f; }
     float HeightDip() const { return FooterTop() + 64.0f; }
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kDialogTitleBarHeight); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - kCaptionBeadEdge - kCaptionBeadWidth, 0, kCaptionBeadWidth, kDialogTitleBarHeight); }
     float ButtonTop() const { return (FooterTop() + 32.0f) * scale_ - painter_.MeasureButtonHeight() * 0.5f; }
     float ButtonW(l10n::StringId id) const {
         return (std::max)(painter_.MeasureButtonWidth(l10n::Get(id)), ScaleDip(scale_, 80.0f));

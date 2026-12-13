@@ -240,7 +240,7 @@ public:
     }
 
 private:
-    D2D1_RECT_F CloseRect() const { return DipRect(scale_, kDlgW - kCaptionButtonWidth, 0.0f, kCaptionButtonWidth, kTitleH); }
+    D2D1_RECT_F CloseRect() const { return DipRect(scale_, kDlgW - kCaptionBeadEdge - kCaptionBeadWidth, 0.0f, kCaptionBeadWidth, kTitleH); }
     D2D1_RECT_F FieldRect() const { return DipRect(scale_, kPad, kSearchTop, kDlgW - 2.0f * kPad, kSearchH); }
     D2D1_RECT_F ListViewport() const { return DipRect(scale_, kPad, kListTop, kDlgW - 2.0f * kPad, list_h_); }
 

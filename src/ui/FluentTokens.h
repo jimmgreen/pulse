@@ -129,6 +129,10 @@ inline constexpr float kTabRowHeight = 44.0f;
 // toolbar in the header) keep the buttons this size, at the top.
 inline constexpr float kDialogTitleBarHeight = 40.0f;
 inline constexpr float kCaptionButtonWidth = 46.0f;
+// Every window's top-right caption buttons (liquid beads): a 32 DIP cell per
+// button, the last bead 6 DIP clear of the right edge, so beads sit close.
+inline constexpr float kCaptionBeadWidth = 32.0f;
+inline constexpr float kCaptionBeadEdge = 6.0f;
 
 // ---------------------------------------------------------------------------
 // Resolved runtime theme (colors already premultiplied by desired alpha).

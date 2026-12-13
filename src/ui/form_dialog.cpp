@@ -93,7 +93,7 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
     float FooterTop() const { return FormTop() + (spec.form ? FormHeight() + 16.0f : 4.0f) + (Banded() ? 12.0f : 0.0f); }
     // The newer layout (heading or card) sets the buttons on a shaded band.
     bool Banded() const { return HasHeading() || HasSubject(); }
-    D2D1_RECT_F CloseRect() const { return DipRect(scale, Width() - kCaptionButtonWidth, 0, kCaptionButtonWidth, kTitleH); }
+    D2D1_RECT_F CloseRect() const { return DipRect(scale, Width() - kCaptionBeadEdge - kCaptionBeadWidth, 0, kCaptionBeadWidth, kTitleH); }
     D2D1_RECT_F ButtonRect(size_t index) const {
         float right = Width() - kPad;
         for (size_t i = spec.buttons.size(); i-- > index;) {

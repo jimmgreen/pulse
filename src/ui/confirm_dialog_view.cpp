@@ -242,7 +242,7 @@ ConfirmDialogLayout LayoutConfirmDialog(const ConfirmDialogSpec& spec,
     const float text_w = width - text_x - pad;
 
     l.title_bar = Dip(scale, kTitleBar);
-    l.close = D2D1::RectF(width - Dip(scale, kCaptionButtonWidth), 0.0f, width, l.title_bar);
+    l.close = D2D1::RectF(width - Dip(scale, kCaptionBeadEdge + kCaptionBeadWidth), 0.0f, width - Dip(scale, kCaptionBeadEdge), l.title_bar);
     l.icon = D2D1::RectF(0, 0, 0, 0);
     // The headline keeps clear of the close button.
     float y = Dip(scale, 18.0f);

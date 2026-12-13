@@ -305,7 +305,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             r.region = kRegions[static_cast<size_t>(std::clamp(slot.kind, 0, kTitleButtonKinds - 1))];
             return r;
         }
-        float ctrlX = rect.right - ctrlW;
+        // Liquid beads sit 6 DIP clear of the edge (as drawn); the edge itself
+        // still closes, so the corner stays an easy target.
+        float ctrlX = rect.right - ctrlW -
+            ((glass_style_.Active() && !IsHighContrast()) ? 6.0f * scale_ : 0.0f);
         if (x >= ctrlX) { r.region = HitTestResult::Close; return r; }
         ctrlX -= ctrlW;
         if (x >= ctrlX) { r.region = HitTestResult::Maximize; return r; }
