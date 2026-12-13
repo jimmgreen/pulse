@@ -2102,7 +2102,19 @@ void GitWindow::Render() {
     auto* dc = compositor_.Dc();
     auto* factory = compositor_.DwriteFactory();
     const bool hc = GitHighContrast();
-    const Theme theme = CurrentTheme();
+    Theme theme = CurrentTheme();
+    // LiquidGlassUI: the window paints the shared backdrop; the change list and
+    // the diff become glass cards, and the small cards of the history and
+    // conflict views turn frosted instead of opaque.
+    auto& glass = painter_.Glass();
+    glass.BeginControls(dc, dark_, scale_, hc);
+    const bool glassy = glass.Active();
+    if (glassy) {
+        ApplyGlassWindowTheme(theme, dark_);
+        theme.bg.a = 0.0f;
+        theme.surface_card.a = 0.58f;
+        theme.surface_sheet.a = 0.44f;
+    }
     Palette pal = MakePalette(dark_);
     // Pulse's own surfaces: the window colour, and the white (dark: raised) card.
     pal.panel = theme.bg;
@@ -2128,6 +2140,14 @@ void GitWindow::Render() {
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
     const bool painter_ok = painter_.BeginFrame(theme, hc);
+    if (glassy) {
+        glass.DrawBackdrop(D2D1::RectF(0, 0, w, static_cast<float>(compositor_.Height())));
+        glass.Draw(GlassPart::Toolbar, D2D1::RectF(6.0f * s, toolbar_.top + 3.0f * s, w - 6.0f * s,
+                                                   toolbar_.bottom - 3.0f * s));
+        if (active_tab_ == GitViewTab::Changes)
+            glass.Draw(GlassPart::Sidebar, D2D1::RectF(6.0f * s, left_panel_.top + 2.0f * s,
+                                                       left_panel_.right - 5.0f * s, left_panel_.bottom - 4.0f * s));
+    }
 
     auto fill = [&](const D2D1_RECT_F& rc, const D2D1_COLOR_F& color) {
         brush_->SetColor(color);
@@ -2257,7 +2277,7 @@ void GitWindow::Render() {
     }
     // History and conflicts start their own bars under the command bar.
     if (active_tab_ != GitViewTab::Changes)
-        fill(D2D1::RectF(0, toolbar_.bottom - line_w, w, toolbar_.bottom), theme.stroke_divider);
+        if (!glassy) fill(D2D1::RectF(0, toolbar_.bottom - line_w, w, toolbar_.bottom), theme.stroke_divider);
 
     if (active_tab_ == GitViewTab::History) {
         RenderHistory(dc, theme, hc, painter_ok);
@@ -2269,7 +2289,19 @@ void GitWindow::Render() {
             fluent::ControlState field{};
             field.focused = edit_ && GetFocus() == edit_;
             field.hovered = hover_.kind == HitKind::Field;
-            painter_.DrawTextFieldFrame(field_, field, true);
+            // A tall multi-line box: the glass field with a control radius and a
+            // hairline focus edge, not a capsule with a thick accent ring.
+            if (glassy && glass.Draw(GlassPart::Field, field_, field.hovered)) {
+                if (field.focused) {
+                    const float r = (std::min)(25.0f * s, 0.5f * (field_.bottom - field_.top));  // same radius as GlassPart::Field
+                    D2D1_COLOR_F edge = theme.accent;
+                    edge.a = 0.72f;
+                    painter_.StrokeRoundedRect(D2D1::RectF(field_.left + 0.5f, field_.top + 0.5f, field_.right - 0.5f,
+                                                           field_.bottom - 0.5f), r, edge, 1.5f * s);
+                }
+            } else {
+                painter_.DrawTextFieldFrame(field_, field, true);
+            }
 
             if (suggest_rc_.right > suggest_rc_.left) {
                 text_at(Str(Sid::GitSuggestLabel),
@@ -2479,8 +2511,12 @@ void GitWindow::Render() {
         // main window's file list.
         {
             const float radius = theme.radius_control * s;
-            painter_.FillRoundedRect(diff_card_, radius, pal.body);
-            painter_.StrokeRoundedRect(diff_card_, radius, theme.stroke_card, line_w);
+            const D2D1_RECT_F glass_card = D2D1::RectF(diff_card_.left, diff_card_.top + 2.0f * s,
+                                                       diff_card_.right, diff_card_.bottom - 4.0f * s);
+            if (!glassy || !glass.Draw(GlassPart::Pane, glass_card)) {
+                painter_.FillRoundedRect(diff_card_, radius, pal.body);
+                painter_.StrokeRoundedRect(diff_card_, radius, theme.stroke_card, line_w);
+            }
         }
         fill(D2D1::RectF(diff_header_.left, diff_header_.bottom - line_w, diff_header_.right, diff_header_.bottom),
              theme.stroke_divider);

@@ -56,4 +56,13 @@ private:
     std::shared_ptr<State> state_;
 };
 
+// Text, divider and fill colours tuned for content that sits on the glass
+// backdrop. Windows that paint their own backdrop (DrawBackdrop) use this so
+// their labels and hairlines match the main window.
+#ifdef PULSE_NATIVE_GLASS_UI
+void ApplyGlassWindowTheme(Theme& theme, bool dark);
+#else
+inline void ApplyGlassWindowTheme(Theme&, bool) {}
+#endif
+
 } // namespace pulse::ui

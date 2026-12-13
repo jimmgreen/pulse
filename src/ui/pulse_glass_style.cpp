@@ -142,6 +142,8 @@ void StyleTheme(Theme& theme, bool dark) {
 }
 } // namespace
 
+void ApplyGlassWindowTheme(Theme& theme, bool dark) { StyleTheme(theme, dark); }
+
 struct PulseGlassStyle::State {
     Microsoft::WRL::ComPtr<ID2D1DeviceContext2> dc;
     lg::Painter painter;

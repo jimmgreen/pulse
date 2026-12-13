@@ -518,11 +518,15 @@ void TextDiffWindow::Layout() {
     const float s = scale_;
     const float w = static_cast<float>(compositor_.Width());
     const float h = static_cast<float>(compositor_.Height());
+    // LiquidGlassUI: the header, code and minimap share one card inset from the
+    // window edge; the toolbar floats above it and the status line sits below.
+    const float m = painter_.Glass().Active() ? 10.0f * s : 0.0f;
     toolbar_ = D2D1::RectF(0, 0, w, kToolbarH * s);
-    header_ = D2D1::RectF(0, toolbar_.bottom, w, toolbar_.bottom + kHeaderH * s);
+    header_ = D2D1::RectF(m, toolbar_.bottom, w - m, toolbar_.bottom + kHeaderH * s);
     status_ = D2D1::RectF(0, (std::max)(header_.bottom, h - kStatusH * s), w, h);
-    body_ = D2D1::RectF(0, header_.bottom, (std::max)(0.0f, w - kMinimapW * s), status_.top);
-    minimap_ = D2D1::RectF(body_.right, header_.bottom, w, status_.top);
+    body_ = D2D1::RectF(m, header_.bottom, (std::max)(m, w - m - kMinimapW * s),
+                        (std::max)(header_.bottom, status_.top - (m > 0.0f ? 4.0f * s : 0.0f)));
+    minimap_ = D2D1::RectF(body_.right, header_.bottom, w - m, body_.bottom);
 
     const float top = 9.0f * s;
     const float bottom = top + 30.0f * s;
@@ -755,15 +759,22 @@ void TextDiffWindow::Render() {
     RECT client{};
     GetClientRect(hwnd_, &client);
     compositor_.Resize((std::max)(1L, client.right), (std::max)(1L, client.bottom));
+    const bool hc = DiffHighContrast();
+    // Decide the material before Layout: the glass layout insets the card.
+    auto& glass = painter_.Glass();
+    glass.BeginControls(compositor_.Dc(), dark_, scale_, hc);
+    const bool glassy = glass.Active();
     Layout();
     auto* dc = compositor_.Dc();
     auto* factory = compositor_.DwriteFactory();
-    const bool hc = DiffHighContrast();
-    const Theme theme = CurrentTheme();
+    Theme theme = CurrentTheme();
+    if (glassy) ApplyGlassWindowTheme(theme, dark_);
     Palette pal = MakePalette(dark_, accent_);
     if (hc) {
         pal.panel = pal.body = theme.bg;
     }
+    // The backdrop and the glass card replace the flat window colours.
+    if (glassy) pal.panel = pal.body = D2D1::ColorF(0, 0.0f);
     const float s = scale_;
     const float w = static_cast<float>(compositor_.Width());
     dc->BeginDraw();
@@ -774,6 +785,12 @@ void TextDiffWindow::Render() {
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
     const bool painter_ok = painter_.BeginFrame(theme, hc);
+    const D2D1_RECT_F card = D2D1::RectF(header_.left, header_.top, minimap_.right, body_.bottom);
+    if (glassy) {
+        glass.DrawBackdrop(D2D1::RectF(0, 0, w, static_cast<float>(compositor_.Height())));
+        glass.Draw(GlassPart::Toolbar, D2D1::RectF(6.0f * s, 3.0f * s, w - 6.0f * s, toolbar_.bottom - 3.0f * s));
+        glass.Draw(GlassPart::Pane, card);
+    }
     auto fill = [&](const D2D1_RECT_F& rc, const D2D1_COLOR_F& color) {
         brush_->SetColor(color);
         dc->FillRectangle(rc, brush_.get());
@@ -879,7 +896,20 @@ void TextDiffWindow::Render() {
             x -= 10.0f * s;
         }
     }
-    hline(toolbar_.bottom - 1.0f, 0, w);
+    if (!glassy) hline(toolbar_.bottom - 1.0f, 0, w);
+
+    // Rows, fills and the minimap stay inside the card's rounded corners.
+    ID2D1RoundedRectangleGeometry* card_clip = nullptr;
+    if (glassy) {
+        ID2D1Factory* d2d = nullptr;
+        dc->GetFactory(&d2d);
+        if (d2d) {
+            const float r = (std::min)(25.0f * s, 0.5f * (std::min)(card.right - card.left, card.bottom - card.top));
+            d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(card, r, r), &card_clip);
+            d2d->Release();
+        }
+        if (card_clip) dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), card_clip), nullptr);
+    }
 
     // ---- Header: name, newer tag, folder · time for each side ----
     const float half = (body_.right - body_.left) / 2.0f;
@@ -918,7 +948,7 @@ void TextDiffWindow::Render() {
     if (!unified_) fill(D2D1::RectF(body_.left + half, header_.top + 8.0f * s,
                                     body_.left + half + (std::max)(1.0f, std::floor(s)),
                                     header_.bottom - 8.0f * s), theme.stroke_divider);
-    hline(header_.bottom - 1.0f, 0, w);
+    hline(header_.bottom - 1.0f, header_.left, glassy ? minimap_.right : w);
 
     // ---- Body ----
     auto centered = [&](const std::wstring& message, const D2D1_COLOR_F& color) {
@@ -1121,7 +1151,11 @@ void TextDiffWindow::Render() {
             }
         }
     }
-    hline(status_.top, 0, w);
+    if (card_clip) {
+        dc->PopLayer();
+        card_clip->Release();
+    }
+    if (!glassy) hline(status_.top, 0, w);
 
     // ---- Status bar ----
     for (int side = 0; side < 2; ++side) {
