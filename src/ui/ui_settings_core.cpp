@@ -15,6 +15,9 @@
 #include <cmath>
 
 namespace pulse::ui {
+
+// Option tiles inside settings cards under liquid glass (DIP): the kit's well radius.
+constexpr float kSettingsTileRadius = 18.0f;
 void MainRenderer::DrawSettingsSegmentPlate(int key, int selected, D2D1_RECT_F bounds, bool enabled) {
     auto& transition = settings_segment_motion_[key];
     if (!enabled) transition = {};  // RectMotion checks reduced motion only when the key changes.
@@ -686,7 +689,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 const auto tile=lay.glass_preset[i];
                 const bool selected=!g.custom && g.preset==kGlassPresetIds[i];
                 const bool hovered=IsHovered(vm,H::SettingsToggle,kGlassPresetHit+i);
-                const float card_r = 10.0f * scale_;
+                // Liquid glass: option tiles are wells in a 24 px card (18 px, as the kit's wells).
+                const float card_r = (glass_style_.Active() ? kSettingsTileRadius : 10.0f) * scale_;
                 const float pad = 6.0f * scale_;
                 const auto preview = D2D1::RectF(
                     tile.left + pad, tile.top + pad,
@@ -696,7 +700,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                                : D2D1::ColorF(1.00f, 1.00f, 1.00f, hovered ? 0.72f : 0.56f))
                     : (hovered ? BlendOver(theme.fill_hover, theme.surface_card) : theme.surface_card);
                 const float emphasis = controls.Fraction(Group::Presets, i, selected);
-                if (!glass_style_.Widget(GlassWidget::Card, tile, {}))
+                if (!glass_style_.Widget(GlassWidget::Card, tile, {}, {}, kSettingsTileRadius))
                     painter_.FillRoundedRect(tile, card_r, card_fill);
                 else if (hovered)
                     painter_.FillRoundedRect(tile, card_r, theme.fill_hover);
@@ -1202,14 +1206,14 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const auto preview_accent=dark_ui ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent;
             const bool hovered=IsHovered(vm,H::SettingsTabActiveStyle,i);
             const auto foreground=selected ? theme.text : theme.text_secondary;
-            if (!glass_style_.Widget(GlassWidget::Card, r, {.hovered = hovered, .selected = selected})) {
+            if (!glass_style_.Widget(GlassWidget::Card, r, {.hovered = hovered, .selected = selected}, {}, kSettingsTileRadius)) {
                 painter_.FillRoundedRect(r,8*scale_,hovered ? theme.fill_hover : theme.fill_input);
                 MakeBrush(dc,selected ? preview_accent : theme.stroke_card,brStrokeCard_);
                 const float stroke=(selected ? 2.0f : 1.0f)*scale_;
                 const auto border=D2D1::RectF(r.left+stroke/2,r.top+stroke/2,r.right-stroke/2,r.bottom-stroke/2);
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(border,8*scale_,8*scale_),brStrokeCard_.get(),stroke);
             } else if (selected) {
-                painter_.StrokeRoundedRect(r, 14*scale_, WithAlpha(preview_accent, 0.70f), 1.5f*scale_);
+                painter_.StrokeRoundedRect(r, kSettingsTileRadius*scale_, WithAlpha(preview_accent, 0.70f), 1.5f*scale_);
             }
             const float s=scale_;
             const auto ill=D2D1::RectF(r.left+9*s,r.top+9*s,r.right-9*s,r.top+67*s);
@@ -1324,14 +1328,14 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const auto preview_accent=dark_ui ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent;
             const bool hovered=enabled && IsHovered(vm,H::SettingsTabLayout,i);
             const auto foreground=enabled ? (selected ? theme.text : theme.text_secondary) : theme.text_disabled;
-            if (!glass_style_.Widget(GlassWidget::Card, r, {.hovered = hovered, .selected = selected && enabled})) {
+            if (!glass_style_.Widget(GlassWidget::Card, r, {.hovered = hovered, .selected = selected && enabled}, {}, kSettingsTileRadius)) {
                 painter_.FillRoundedRect(r,8*scale_,hovered ? theme.fill_hover : theme.fill_input);
                 MakeBrush(dc,selected && enabled ? preview_accent : theme.stroke_card,brStrokeCard_);
                 const float stroke=(selected ? 2.0f : 1.0f)*scale_;
                 const auto border=D2D1::RectF(r.left+stroke/2,r.top+stroke/2,r.right-stroke/2,r.bottom-stroke/2);
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(border,8*scale_,8*scale_),brStrokeCard_.get(),stroke);
             } else if (selected && enabled) {
-                painter_.StrokeRoundedRect(r, 14*scale_, WithAlpha(preview_accent, 0.70f), 1.5f*scale_);
+                painter_.StrokeRoundedRect(r, kSettingsTileRadius*scale_, WithAlpha(preview_accent, 0.70f), 1.5f*scale_);
             }
             // A tiny Pulse window: the tab strip on the title colour, each tab a folder dot
             // and a title line; the active tab joins the content below with the accent
@@ -1609,8 +1613,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 const auto c=lay.uil_card[i];
                 if(c.right<=c.left) continue;
                 const bool current=i==mode, hot=IsHovered(vm,H::SettingsUiLayout,i);
-                const bool glass_card = glass_style_.Widget(GlassWidget::Card, c, {});
-                const float radius = (glass_card ? 10.0f : 8.0f) * scale_;
+                const bool glass_card = glass_style_.Widget(GlassWidget::Card, c, {}, {}, kSettingsTileRadius);
+                const float radius = (glass_card ? kSettingsTileRadius : 8.0f) * scale_;
                 const float emphasis = controls.Fraction(Group::Layout, i, current);
                 if (hot) painter_.FillRoundedRect(c, radius, vm.button_pressed ? theme.fill_selected : theme.fill_hover);
                 if (emphasis > 0)
