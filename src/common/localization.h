@@ -6677,6 +6677,12 @@ enum class StringId : UINT {
     StoreInstallStoreBuild = IDS_STORE_INSTALL_STORE_BUILD,
     ShortcutPreviousTab = IDS_SHORTCUT_PREVIOUS_TAB,
     ShortcutNextTab = IDS_SHORTCUT_NEXT_TAB,
+    SettingsFileOpsEngine = IDS_SETTINGS_FILE_OPS_ENGINE,
+    SettingsFileOpsEngineDesc = IDS_SETTINGS_FILE_OPS_ENGINE_DESC,
+    FileOpsEngineBuiltIn = IDS_FILE_OPS_ENGINE_BUILT_IN,
+    FileOpsEngineExplorer = IDS_FILE_OPS_ENGINE_EXPLORER,
+    SettingsSecCopyMove = IDS_SETTINGS_SEC_COPY_MOVE,
+    SecDescCopyMove = IDS_SEC_DESC_COPY_MOVE,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

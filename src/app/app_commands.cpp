@@ -6837,6 +6837,8 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         ApplyGlobalSearchSettings(s);
     if (app::HasEffect(effects, app::SettingsEffect::StatusBarPerformance))
         s.showFps = s.forceStatusPerformance || s.appPrefs.show_status_performance;
+    if (app::HasEffect(effects, app::SettingsEffect::FileTransferEngine))
+        s.ops.SetExplorerTransfers(s.appPrefs.explorer_file_operations);
     if (app::HasEffect(effects, app::SettingsEffect::Language)) {
         l10n::SetLanguage(s.appPrefs.language);
         RefreshSidebarModel(s);

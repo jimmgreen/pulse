@@ -6687,5 +6687,11 @@
 #define IDS_STORE_INSTALL_STORE_BUILD                                                    8068
 #define IDS_SHORTCUT_PREVIOUS_TAB                                                        8069
 #define IDS_SHORTCUT_NEXT_TAB                                                            8070
+#define IDS_SETTINGS_FILE_OPS_ENGINE                                                     8071
+#define IDS_SETTINGS_FILE_OPS_ENGINE_DESC                                                8072
+#define IDS_FILE_OPS_ENGINE_BUILT_IN                                                     8073
+#define IDS_FILE_OPS_ENGINE_EXPLORER                                                     8074
+#define IDS_SETTINGS_SEC_COPY_MOVE                                                       8075
+#define IDS_SEC_DESC_COPY_MOVE                                                           8076
 
 #endif  // PULSE_STRING_IDS_H

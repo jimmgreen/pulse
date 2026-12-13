@@ -108,6 +108,7 @@ void AppPrefs::ResetToDefaults() {
     close_tab_on_double_click = false;
     sidebar_new_tab = false;
     confirm_recycle_delete = false;
+    explorer_file_operations = false;
     start_in_tray = false;
     lan_discovery = true;
     network_recent_enabled = true;
@@ -368,6 +369,8 @@ std::wstring AppPrefs::ToJson() const {
     out += sidebar_new_tab ? L"true" : L"false";
     out += L",\n  \"confirm_recycle_delete\":";
     out += confirm_recycle_delete ? L"true" : L"false";
+    out += L",\n  \"explorer_file_operations\":";
+    out += explorer_file_operations ? L"true" : L"false";
     out += L",\n  \"start_in_tray\":";
     out += start_in_tray ? L"true" : L"false";
     out += L",\n  \"lan_discovery\":";
@@ -765,6 +768,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     close_tab_on_double_click = pulse::json::ExtractBool(json, L"close_tab_on_double_click", false);
     sidebar_new_tab = pulse::json::ExtractBool(json, L"sidebar_new_tab", false);
     confirm_recycle_delete = pulse::json::ExtractBool(json, L"confirm_recycle_delete", false);
+    explorer_file_operations = pulse::json::ExtractBool(json, L"explorer_file_operations", false);
     start_in_tray = pulse::json::ExtractBool(json, L"start_in_tray", false);
     lan_discovery = pulse::json::ExtractBool(json, L"lan_discovery", true);
     network_recent_enabled = pulse::json::ExtractBool(json, L"network_recent_enabled", true);

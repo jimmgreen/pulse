@@ -137,6 +137,10 @@ const SetDef kSettingDefs[] = {
     {"open_folders_with_pulse", I::IntegrationMaster, 11, kSetSys, -1, SET_GET(s.appPrefs.integration_enabled),
      +[](AppState& s, int i) { if ((i != 0) != s.appPrefs.integration_enabled) s.settings.IntegrationAction(0); }, {}},
     // 文件操作
+    {"file_transfer_engine", I::SettingsFileOpsEngine, 12, 0, -1,
+     +[](AppState& s) -> int { return s.appPrefs.explorer_file_operations ? 1 : 0; },
+     +[](AppState& s, int i) { s.settings.FileTransferEngine(i); },
+     {{{"builtin", I::FileOpsEngineBuiltIn, 0}, {"explorer", I::FileOpsEngineExplorer, 1}}}},
     {"staging_icon_size", I::SettingsTrayIcon, 12, 0, -1, SET_GET(s.appPrefs.tray_icon_size),
      +[](AppState& s, int i) { s.settings.TrayIconSize(i); },
      {{{"small", I::SettingsTraySmall, 40}, {"standard", I::SettingsTrayStandard, 48}, {"large", I::SettingsTrayLarge, 56}}}},

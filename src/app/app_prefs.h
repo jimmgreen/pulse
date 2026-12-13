@@ -147,6 +147,7 @@ struct AppPrefs {
     // location is reused. Ctrl+click and the middle button always do.
     bool sidebar_new_tab = false;
     bool confirm_recycle_delete = false; // ask before Delete moves items to the Recycle Bin
+    bool explorer_file_operations = false; // hand Copy / Move transfers over to Windows File Explorer (IFileOperation)
     // Sign-in launches (Run value with --startup) stay hidden behind the tray icon.
     bool start_in_tray = false;
     std::wstring home_folder;
