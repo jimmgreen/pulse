@@ -522,20 +522,15 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         // Three facts in a quiet strip: label above value.
         const D2D1_RECT_F strip = D2D1::RectF(card.left + 12.0f * s, tile.bottom + kGap * s,
                                               card.right - 12.0f * s, tile.bottom + (kGap + kStatsHeight) * s);
-        fill(strip, 8.0f * s, palette.hover);
+        fill(strip, 14.0f * s, palette.hover);   // 画廊式：大圆角软井，不画竖分隔线
         const std::vector<Fact> facts = Facts(view, properties);
         const float cell = (strip.right - strip.left) / 3.0f;
         for (size_t i = 0; i < 3 && i < facts.size(); ++i) {
             const float left = strip.left + cell * static_cast<float>(i);
-            if (i) {
-                brush->SetColor(palette.divider);
-                dc->FillRectangle(D2D1::RectF(left, strip.top + 10.0f * s, left + 1.0f, strip.bottom - 10.0f * s),
-                                  brush.get());
-            }
-            text(facts[i].label, D2D1::RectF(left + 10.0f * s, strip.top + 5.0f * s, left + cell - 6.0f * s,
+            text(facts[i].label, D2D1::RectF(left + 12.0f * s, strip.top + 5.0f * s, left + cell - 6.0f * s,
                                              strip.top + 22.0f * s),
                  compositor_->SmallFormat(), palette.text_secondary);
-            text(facts[i].value, D2D1::RectF(left + 10.0f * s, strip.top + 21.0f * s, left + cell - 6.0f * s,
+            text(facts[i].value, D2D1::RectF(left + 12.0f * s, strip.top + 21.0f * s, left + cell - 6.0f * s,
                                              strip.bottom - 2.0f * s),
                  compositor_->TextFormat(), palette.text);
         }

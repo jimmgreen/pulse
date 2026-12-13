@@ -1517,8 +1517,8 @@ private:
         }
 
         const auto key_box = Rect(s, key_left_dip, row_y + 23.5f, 22.0f, 20.0f);
-        painter_.FillRoundedRect(key_box, ScaleDip(s, 4.0f), WithAlpha(theme.text, dark_ ? 0.06f : 0.045f));
-        painter_.StrokeRoundedRect(key_box, ScaleDip(s, 4.0f),
+        painter_.FillRoundedRect(key_box, ScaleDip(s, 8.0f), WithAlpha(theme.text, dark_ ? 0.06f : 0.045f));
+        painter_.StrokeRoundedRect(key_box, ScaleDip(s, 8.0f),
                                    high_contrast ? theme.stroke_divider : WithAlpha(theme.text, dark_ ? 0.08f : 0.11f));
         painter_.DrawText(key, key_box, key_format_.get(), text3, fluent::HorizontalAlignment::Center);
     }
@@ -1587,9 +1587,9 @@ private:
             const auto cmp_card = CompareCardRect();
             const D2D1_COLOR_F cmp_fill = high_contrast ? theme.fill_input
                 : dark_ ? HexColor(0x000000, 0.20f) : HexColor(0x000000, 0.032f);
-            painter_.FillRoundedRect(cmp_card, ScaleDip(s, 8.0f), cmp_fill);
+            painter_.FillRoundedRect(cmp_card, ScaleDip(s, 12.0f), cmp_fill);
             if (!dark_ || high_contrast) {
-                painter_.StrokeRoundedRect(cmp_card, ScaleDip(s, 8.0f),
+                painter_.StrokeRoundedRect(cmp_card, ScaleDip(s, 12.0f),
                                            high_contrast ? theme.stroke_card : theme.stroke_divider);
             }
         }
@@ -1605,13 +1605,13 @@ private:
         const auto choices_card = ChoicesCardRect();
         const D2D1_COLOR_F choices_bg = high_contrast ? theme.bg
             : dark_ ? WithAlpha(HexColor(0xFFFFFF), 0.012f) : theme.surface_card;
-        if (!glass) painter_.FillRoundedRect(choices_card, ScaleDip(s, 8.0f), choices_bg);
+        if (!glass) painter_.FillRoundedRect(choices_card, ScaleDip(s, 12.0f), choices_bg);
 
         auto factory = FactoryOf(dc);
         ComPtr<ID2D1RoundedRectangleGeometry> choices_clip;
         bool clipped = false;
         if (!glass && factory.get() && SUCCEEDED(factory->CreateRoundedRectangleGeometry(
-                D2D1::RoundedRect(choices_card, ScaleDip(s, 8.0f), ScaleDip(s, 8.0f)), &choices_clip)) &&
+                D2D1::RoundedRect(choices_card, ScaleDip(s, 12.0f), ScaleDip(s, 12.0f)), &choices_clip)) &&
             choices_clip.get()) {
             dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), choices_clip.get()), nullptr);
             clipped = true;
@@ -1637,7 +1637,7 @@ private:
 
         if (clipped) dc->PopLayer();
 
-        if (!glass) painter_.StrokeRoundedRect(choices_card, ScaleDip(s, 8.0f),
+        if (!glass) painter_.StrokeRoundedRect(choices_card, ScaleDip(s, 12.0f),
                                    high_contrast ? theme.text
                                                  : dark_ ? WithAlpha(HexColor(0xFFFFFF), 0.09f) : theme.stroke_card);
         if (keyboard_focus_ && focus_ >= 0 && focus_ <= 2) {
@@ -2159,7 +2159,7 @@ private:
                     painter_.Glass().Widget(GlassWidget::Divider, Rect(s, x0, y-1, x1-x0, 2), {});
                 } else {
                     const float line = std::round(y * s);
-                    painter_.FillRoundedRect(D2D1::RectF(box.left + 1.0f, line, box.right - 1.0f, line + 1.0f), 0,
+                    painter_.FillRoundedRect(D2D1::RectF(box.left + ScaleDip(s, 14.0f), line, box.right - ScaleDip(s, 14.0f), line + 1.0f), 0,
                                              theme.stroke_divider);
                 }
             }
@@ -2192,14 +2192,6 @@ private:
                                Rect(s, kPad, kListTop + list_h + 8, kW - kPad * 2, 20),
                                total, theme.text_secondary);
 
-        if (!glass) {
-            RECT client{};
-            GetClientRect(hwnd_, &client);
-            const float footer = FooterTop() * s;
-            painter_.FillRoundedRect(D2D1::RectF(0, footer, static_cast<float>(client.right), static_cast<float>(client.bottom)), 0,
-                                     OpFooter(hwnd_, backdrop_enabled_, dark_));
-            painter_.FillRoundedRect(D2D1::RectF(0, footer, static_cast<float>(client.right), footer + 1.0f), 0, theme.stroke_divider);
-        }
         const int focus_target = keyboard_focus_ ? FocusTarget(focus_) : -1;
         auto state = [&](int hit, int target) {
             fluent::ControlState st{};
@@ -2780,14 +2772,14 @@ private:
         const float x1 = kW - kPad - 13.0f;
         auto divider = [&](float y) {
             const float line = std::round(y * s);
-            painter_.FillRoundedRect(D2D1::RectF(box.left + 1.0f, line, box.right - 1.0f, line + 1.0f), 0, theme.stroke_divider);
+            painter_.FillRoundedRect(D2D1::RectF(box.left + ScaleDip(s, 14.0f), line, box.right - ScaleDip(s, 14.0f), line + 1.0f), 0, theme.stroke_divider);
         };
         for (size_t i = 0; i < Rows(); ++i) {
             const ops::LockOwner& owner = info_.owners[i];
             const float y = OwnerTop() + 1.0f + static_cast<float>(i) * kRowH;
             const auto owner_card = Rect(s, kPad, y, kW - kPad*2, kRowH-4);
             if (!glass || !painter_.Glass().Widget(GlassWidget::Sheet, owner_card, {}))
-                painter_.FillRoundedRect(owner_card, ScaleDip(s, 6.0f), WithAlpha(theme.text, dark_ ? 0.08f : 0.04f));
+                painter_.FillRoundedRect(owner_card, ScaleDip(s, 12.0f), WithAlpha(theme.text, dark_ ? 0.08f : 0.04f));
             const auto icon = Rect(s, x0, y + 16, 24, 24);
             if (ID2D1Bitmap* bitmap = IconBitmap(i))
                 dc->DrawBitmap(bitmap, icon, gone_[i] ? 0.55f : 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -2847,14 +2839,6 @@ private:
             DrawLink(l10n::Get(l10n::StringId::LockRetryNow), retry, hover_ == 5, keyboard && focus_ == 1, link, theme);
         }
 
-        if (!glass) {
-            RECT client{};
-            GetClientRect(hwnd_, &client);
-            const float footer = FooterTop() * s;
-            painter_.FillRoundedRect(D2D1::RectF(0, footer, static_cast<float>(client.right), static_cast<float>(client.bottom)), 0,
-                                     OpFooter(hwnd_, backdrop_enabled_, dark_));
-            painter_.FillRoundedRect(D2D1::RectF(0, footer, static_cast<float>(client.right), footer + 1.0f), 0, theme.stroke_divider);
-        }
         auto state = [&](int hit, int target) {
             fluent::ControlState st{};
             st.hovered = hover_ == hit;
@@ -4181,7 +4165,7 @@ void FileOperationWindow::Render() {
             }
             auto end = [&](float x, const std::wstring& label, float text_w) {
                 const float w = chip_pad * 2.0f + icon_w + 5.0f + text_w;
-                painter_.FillRoundedRect(Rect(s, x, y - 2.0f, w, h + 4.0f), ScaleDip(s, 5.0f), chip);
+                painter_.FillRoundedRect(Rect(s, x, y - 2.0f, w, h + 4.0f), ScaleDip(s, 12.0f), chip);
                 const auto icon = Rect(s, x + chip_pad, y + 1.0f, icon_w, icon_w);
                 if (LooksLikeArchive(label) && !high_contrast)
                     DrawProductTile(dc, icon, ProductArt::SevenZip, theme.accent, StoreIcon::Box);
@@ -4407,8 +4391,8 @@ void FileOperationWindow::Render() {
         const float box_y = hero_y + 2.0f;
         const float box_h = 12.0f + 20.0f + 18.0f * static_cast<float>(lines.size()) + 10.0f;
         const auto box = Rect(s, kPadX, box_y, content_w, box_h);
-        painter_.FillRoundedRect(box, ScaleDip(s, 6.0f), WithAlpha(bad_color, high_contrast ? 0.0f : dark_ ? 0.14f : 0.07f));
-        painter_.StrokeRoundedRect(box, ScaleDip(s, 6.0f), WithAlpha(bad_color, high_contrast ? 1.0f : 0.28f));
+        painter_.FillRoundedRect(box, ScaleDip(s, 12.0f), WithAlpha(bad_color, high_contrast ? 0.0f : dark_ ? 0.14f : 0.07f));
+        painter_.StrokeRoundedRect(box, ScaleDip(s, 12.0f), WithAlpha(bad_color, high_contrast ? 1.0f : 0.28f));
         DrawStoreIcon(dc, StoreIcon::Warn, Rect(s, kPadX + 12.0f, box_y + 13.0f, 18.0f, 18.0f), bad_color, 1.5f);
         const float text_x = kPadX + 40.0f, text_w = content_w - 52.0f;
         DrawEllipsizedText(compositor_, chip_format_.get(), Rect(s, text_x, box_y + 12.0f, text_w, 20.0f), headline, theme.text);
@@ -4426,7 +4410,7 @@ void FileOperationWindow::Render() {
         if (!status_.external_log.empty()) {
             const size_t count = TextLines(status_.external_log, 3);
             const auto block = Rect(s, kPadX, below + 10.0f, content_w, 16.0f + kTaskLogLineH * static_cast<float>(count));
-            painter_.FillRoundedRect(block, ScaleDip(s, 6.0f), track);
+            painter_.FillRoundedRect(block, ScaleDip(s, 12.0f), track);
             size_t at = 0;
             for (size_t line = 0; line < count; ++line) {
                 const size_t end = status_.external_log.find(L'\n', at);
@@ -4544,7 +4528,7 @@ void FileOperationWindow::Render() {
 
         // --- Speed graph: a flat track, the area up to the progress ---------
         const auto plot = Rect(s, kPadX, graph_top, content_w, graph_h);
-        const float radius = ScaleDip(s, compact_progress ? 2.0f : 4.0f);
+        const float radius = ScaleDip(s, compact_progress ? 2.0f : 12.0f);
         // Without a speed graph the plate holds the same thin capsule bar as every
         // progress bar, centred, so the change to a determinate bar does not jump.
         const auto capsule = compact_progress ? plot
@@ -4683,7 +4667,7 @@ void FileOperationWindow::Render() {
         const float list_h = static_cast<float>(visible) * kFailRowH +
                              (board_->unlisted > 0 ? kFailMoreH : 0.0f);
         const auto box = Rect(s, kPadX, list_top, content_w, list_h + 2.0f);
-        painter_.StrokeRoundedRect(box, ScaleDip(s, 6.0f), stroke);
+        painter_.StrokeRoundedRect(box, ScaleDip(s, 12.0f), stroke);
         const std::wstring retry_label = l10n::Get(l10n::StringId::RecoveryRetry);
         const std::wstring retrying_label = l10n::Get(l10n::StringId::Retrying);
         const std::wstring done_label = l10n::Get(l10n::StringId::OpCompleted);
@@ -4696,7 +4680,7 @@ void FileOperationWindow::Render() {
             const float y = rows_y + kFailRowH * static_cast<float>(v);
             if (v > 0) {
                 const float line = ScaleDip(s, y);
-                painter_.FillRoundedRect(D2D1::RectF(box.left + 1.0f, line, box.right - 1.0f, line + 1.0f), 0,
+                painter_.FillRoundedRect(D2D1::RectF(box.left + ScaleDip(s, 14.0f), line, box.right - ScaleDip(s, 14.0f), line + 1.0f), 0,
                                          theme.stroke_divider);
             }
             const bool done = row.state == FailureRow::State::Done;
@@ -4710,7 +4694,7 @@ void FileOperationWindow::Render() {
                 const bool hot = hover_ == kHitFailRow + static_cast<int>(v);
                 const bool down = pressed_ == kHitFailRow + static_cast<int>(v);
                 if (hot || down)
-                    painter_.FillRoundedRect(button, ScaleDip(s, 4.0f),
+                    painter_.FillRoundedRect(button, ScaleDip(s, 8.0f),
                                              WithAlpha(theme.text, down ? 0.06f : (dark_ ? 0.06f : 0.037f)));
                 painter_.DrawText(retry_label, button, label_format_.get(), link,
                                   fluent::HorizontalAlignment::Center);
@@ -4739,7 +4723,7 @@ void FileOperationWindow::Render() {
         if (board_->unlisted > 0) {
             const float y = rows_y + kFailRowH * static_cast<float>(visible);
             const float line = ScaleDip(s, y);
-            painter_.FillRoundedRect(D2D1::RectF(box.left + 1.0f, line, box.right - 1.0f, line + 1.0f), 0,
+            painter_.FillRoundedRect(D2D1::RectF(box.left + ScaleDip(s, 14.0f), line, box.right - ScaleDip(s, 14.0f), line + 1.0f), 0,
                                      theme.stroke_divider);
             DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, kPadX + 10, y, content_w - 20, kFailMoreH),
                                FormatCounts(l10n::StringId::OpMoreFailures, board_->unlisted), text3);
@@ -4759,7 +4743,7 @@ void FileOperationWindow::Render() {
     // --- Details: a two-column label / value list ------------------------------
     if (ShowsTransferDetails(status_, detailed_) && !authorization && !preparation_only_) {
         const float top = kContentH + fail_block - TaskLayoutReduction(status_);
-        painter_.FillRoundedRect(Rect(s, kPadX, top, content_w, kDetailsBlockH - 12.0f), ScaleDip(s, 6.0f),
+        painter_.FillRoundedRect(Rect(s, kPadX, top, content_w, kDetailsBlockH - 12.0f), ScaleDip(s, 12.0f),
                                  WithAlpha(theme.text, dark_ ? 0.08f : 0.04f));
         const std::wstring detail_labels[6] = {
             l10n::Get(l10n::StringId::OpProcessedItems), l10n::Get(l10n::StringId::OpTransferredBytes),
@@ -4808,7 +4792,7 @@ void FileOperationWindow::Render() {
                 return WithAlpha(theme.text, pressed_ == id ? 0.06f : (dark_ ? 0.06f : 0.037f));
             };
             if (!task_queued && (hover_ == base || pressed_ == base))
-                painter_.FillRoundedRect(px(g.row), ScaleDip(s, 4.0f), hover_fill(base));
+                painter_.FillRoundedRect(px(g.row), ScaleDip(s, 8.0f), hover_fill(base));
             const float y = g.row.top - 2.0f;
             const StoreIcon kind = task_choice ? StoreIcon::Warn : task.type == ops::OpType::Move ? StoreIcon::Cut
                 : task_deleting ? StoreIcon::Trash : StoreIcon::Copy;
@@ -4821,7 +4805,7 @@ void FileOperationWindow::Render() {
                 const auto bounds = px(part == 1 ? g.pause : g.cancel);
                 const int id = base + part;
                 if (hover_ == id || pressed_ == id)
-                    painter_.FillRoundedRect(bounds, ScaleDip(s, 4.0f), hover_fill(id));
+                    painter_.FillRoundedRect(bounds, ScaleDip(s, 8.0f), hover_fill(id));
                 const D2D1_COLOR_F mark = part == 2 && hover_ == id ? bad_color : theme.text_secondary;
                 if (part == 1) {
                     DrawPausePlayMark(dc, task_paused, bounds, ScaleDip(s, 10.0f), mark);
@@ -4887,11 +4871,7 @@ void FileOperationWindow::Render() {
 
     // --- Footer -----------------------------------------------------------
     const float footer_top = height - ScaleDip(s, kFooterH);
-    if (!painter_.GlassWorkspace() || !painter_.Glass().Widget(GlassWidget::Sheet,
-            D2D1::RectF(6*s, footer_top+4*s, width-6*s, height-4*s), {})) {
-        painter_.FillRoundedRect(D2D1::RectF(0, footer_top, width, height), 0, OpFooter(hwnd_, backdrop_enabled_, dark_));
-        painter_.FillRoundedRect(D2D1::RectF(0, footer_top, width, footer_top + 1.0f), 0, theme.stroke_divider);
-    }
+    // 画廊式：按钮直接浮在卡片上，不再有底部色带或玻璃底栏。
     if (success_dismiss_at_ != 0 && auto_close_) {
         const float remaining = std::clamp(
             static_cast<float>(success_dismiss_at_ > now ? success_dismiss_at_ - now : 0) /
