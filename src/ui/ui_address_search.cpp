@@ -62,6 +62,15 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
     }
     if (!vm.address_searching && toolbar.merged_search) {
         const auto button=D2D1::RectF(field.right-32*scale_,field.top,field.right,field.bottom);
+        if (glass_style_.Active()) {
+            const float d = (std::min)(button.right - button.left, button.bottom - button.top);
+            const float cx = (button.left + button.right) * 0.5f, cy = (button.top + button.bottom) * 0.5f;
+            const auto disc = D2D1::RectF(cx - d * 0.5f, cy - d * 0.5f, cx + d * 0.5f, cy + d * 0.5f);
+            if (IsHovered(vm, HitTestResult::AddressSearch))
+                glass_style_.Widget(GlassWidget::Quiet, disc, {.hovered = true});
+            DrawIconText(disc.left, disc.top, d, d, kIconSearch, L"", theme.text_secondary, 0.85f);
+            return;
+        }
         DrawButton(button,theme,IsHovered(vm,HitTestResult::AddressSearch) ? theme.fill_hover : kTransparent,
             kIconSearch,L"",theme.text_secondary,true,true);
         return;

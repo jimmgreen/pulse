@@ -615,8 +615,8 @@ void MainRenderer::SetScale(float scale) {
     pane_header_height_ = (pane_header_folded_ ? 0.0f : 40.0f) * scale;
     column_header_height_ = 32.0f * scale;
     row_height_ = row_height_dip_ * scale;
-    margin_ = (floating_chrome_ ? 9.0f : 4.0f) * scale;
-    gap_ = (gap_dip_ + (floating_chrome_ ? 5.0f : 0.0f)) * scale;
+    margin_ = (floating_chrome_ ? 12.0f : 4.0f) * scale;
+    gap_ = (gap_dip_ + (floating_chrome_ ? 8.0f : 0.0f)) * scale;
     control_gap_ = 4.0f * scale;
     painter_.SetScale(scale);
     icon_cache_.SetScale(scale);

@@ -474,7 +474,8 @@ public:
     // details and extension panel (4 DIP by default; the mockup's --sp).
     void SetPaneGapDip(float dip) noexcept {
         gap_dip_ = std::clamp(dip, 0.0f, 8.0f);
-        gap_ = gap_dip_ * scale_;
+        // 与 SetScale 一致：浮动玻璃布局四周多留 8 DIP。
+        gap_ = (gap_dip_ + (floating_chrome_ ? 8.0f : 0.0f)) * scale_;
     }
     // Ctrl+Shift+O window overview, under the switcher (app/window_overview_ui.cpp, M7e).
     WindowOverviewView& WindowOverview() { return window_overview_; }

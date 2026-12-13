@@ -7468,7 +7468,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             bool artwork_hit_valid = false;
 
             const float inset = 4.0f * scale_;
-            if (draw_shapes && detailsView && list_zebra_ && (i & 1) && !selected && !hover && !IsHighContrast()) {
+            if (draw_shapes && detailsView && list_zebra_ && !glass_style_.Active() && (i & 1) && !selected && !hover && !IsHighContrast()) {
                 MakeBrush(dc, zebraColor, brFillInput_);
                 FillRoundedRect(dc, brFillInput_.get(), bg.left + inset, bg.top,
                     std::max(0.0f, bg.right - bg.left - inset * 2),

@@ -11,6 +11,7 @@
 #include <lg/GlassPaint.h>
 #include <lg/Shader.h>
 #include <algorithm>
+#include <vector>
 #include <cmath>
 #include <string_view>
 
@@ -87,13 +88,13 @@ struct Surface {
 
 Surface SurfaceFor(GlassPart part) {
     switch (part) {
-    case GlassPart::Pane:       return {25, 0.80f, 0.77f, true};
-    case GlassPart::Inspector:  return {23, 0.63f, 0.67f, true};
-    case GlassPart::Tab:        return {22, 0.62f, 0.60f, true};
+    case GlassPart::Pane:       return {30, 0.80f, 0.77f, true};
+    case GlassPart::Inspector:  return {28, 0.63f, 0.67f, true};
+    case GlassPart::Tab:        return {99, 0.62f, 0.60f, true};
     case GlassPart::Navigation: return {24, 0.28f, 0.36f, true};
-    case GlassPart::Field:      return {25, 0.43f, 0.46f, true};
-    case GlassPart::Selected:   return {23, 0.62f, 0.50f, true};
-    case GlassPart::Command:    return {22, 0.49f, 0.47f, true};
+    case GlassPart::Field:      return {99, 0.43f, 0.46f, true};
+    case GlassPart::Selected:   return {99, 0.62f, 0.50f, true};
+    case GlassPart::Command:    return {99, 0.49f, 0.47f, true};
     case GlassPart::Shelf:      return {20, 0.43f, 0.50f, true};
     case GlassPart::Status:     return {22, 0.39f, 0.51f, true};
     case GlassPart::Flyout:     return {22, 0.90f, 0.94f, true};
@@ -161,13 +162,27 @@ struct PulseGlassStyle::State {
     bool controls_ready = false;
     lg::Material material;
     lg::Color accent = lg::Color::Hex(0x237ff4);
+    // 本帧已经画下的大玻璃板（内容板、详情板）。落在板里的控件不再叠一层玻璃。
+    std::vector<lg::Rect> slabs;
 };
+
+namespace {
+bool InsideSlab(const std::vector<lg::Rect>& slabs, const lg::Rect& r) {
+    const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+    for (const auto& slab : slabs) {
+        if (cx > slab.x && cx < slab.x + slab.w && cy > slab.y && cy < slab.y + slab.h &&
+            r.w < slab.w && r.h < slab.h) return true;
+    }
+    return false;
+}
+} // namespace
 
 void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, Theme& theme,
                             float scale, bool embedded, bool high_contrast) {
     BeginControls(dc, vm.dark, scale, embedded || high_contrast || vm.safe_mode);
     if (!state_) return;
     auto& s = *state_;
+    s.slabs.clear();
     s.accent = {theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a};
     s.existing_glass = vm.window_effect == WindowEffect::LiquidGlass;
     // A custom wallpaper or live window owns the pixels under our controls.
@@ -175,6 +190,9 @@ void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, T
     s.host_backdrop = vm.background_image.empty() &&
         (vm.window_effect == WindowEffect::MicaAlt || vm.window_effect == WindowEffect::None);
     if (s.host_backdrop) StyleTheme(theme, vm.dark);
+    // 液态玻璃是大圆角：板里那些走平面样式的按钮、输入框和菜单也跟着放大圆角。
+    theme.radius_control = std::max(theme.radius_control, 12.0f);
+    theme.radius_flyout = std::max(theme.radius_flyout, 18.0f);
 }
 
 void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool high_contrast) {
@@ -218,6 +236,24 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
                              D2D1_COLOR_F color, float position, int stops, std::wstring_view label) {
     if (!state_ || rect.right <= rect.left || rect.bottom <= rect.top) return false;
     auto& s = *state_;
+    switch (kind) {
+    case GlassWidget::Menu: case GlassWidget::Tooltip: case GlassWidget::Sheet:
+        s.slabs.clear();   // 浮层盖在板上，浮层里的东西归浮层自己管
+        break;
+    case GlassWidget::MenuItem: case GlassWidget::Card: case GlassWidget::Track:
+    case GlassWidget::ScrollThumb: case GlassWidget::Progress: case GlassWidget::Activity:
+    case GlassWidget::Spinner: case GlassWidget::Divider:
+        break;             // 本来就是平面的着色
+    default:
+        if (InsideSlab(s.slabs, ToDip(rect, s.scale))) return false;
+        break;
+    }
+    if ((kind == GlassWidget::Search || kind == GlassWidget::Field) && rect.right - rect.left < 1.5f * (rect.bottom - rect.top)) {
+        if (!state.hovered && !state.focused && !state.pressed) return true;
+        const float d = rect.bottom - rect.top, cx = (rect.left + rect.right) * 0.5f;
+        rect = {cx - d * 0.5f, rect.top, cx + d * 0.5f, rect.bottom};
+        kind = GlassWidget::Quiet;
+    }
     if (!s.controls) s.controls = std::make_unique<PulseGlassControls>(s.owner);
     float scale = s.scale;
     const float h = rect.bottom - rect.top;
@@ -273,11 +309,18 @@ bool PulseGlassStyle::Refracting() const noexcept {
 bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alpha) {
     if (!state_ || alpha <= 0.0f) return false;
     auto& s = *state_;
+    // 单层玻璃：工具条、导航组、侧栏和状态栏不再是玻璃底板，控件直接落在背景上，
+    // 玻璃只留给内容板、标签、地址栏和选中/悬停的那一滴。
+    if (part == GlassPart::Toolbar || part == GlassPart::Navigation ||
+        part == GlassPart::Sidebar || part == GlassPart::Status) return true;
     const lg::Rect box = ToDip(rect, s.scale);
     if (!(box.w >= 4.0f && box.h >= 4.0f)) return false;
-    const Surface style = SurfaceFor(part);
+    Surface style = SurfaceFor(part);
     const float r = std::min(style.radius, 0.5f * std::min(box.w, box.h));
     const bool panel = part == GlassPart::Pane || part == GlassPart::Inspector;
+    if (part == GlassPart::Flyout) s.slabs.clear();
+    const bool nested = !panel && part != GlassPart::Flyout && InsideSlab(s.slabs, box);
+    if (nested) style.lens = false;   // 板里只用平面着色
     const bool selected = part == GlassPart::Selected || part == GlassPart::File;
     const bool dark = s.dark;
     const bool trim = s.existing_glass && panel;
@@ -287,7 +330,16 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
                                                    (hot ? 0.10f : 0.0f), 0.0f, 0.98f);
     using C = lg::Color;
     PaintScope scope(s.painter, s.dc.Get(), s.scale);
-    if (!trim && part != GlassPart::File && part != GlassPart::Hover) {
+    if (!trim && panel) {
+        // 大板的柔和投影：几层逐渐放大、逐渐变淡的圆角矩形，像画廊里的卡片浮在背景上。
+        for (int i = 1; i <= 4; ++i) {
+            const float g = 3.0f * static_cast<float>(i);
+            const lg::Rect halo{box.x - g * 0.5f, box.y + g * 0.7f, box.w + g, box.h + g * 0.4f};
+            s.painter.FillRoundedRect(halo, r + g * 0.5f,
+                                      C::Hex(0x1d3c6e, amount * (dark ? 0.06f : 0.022f)));
+        }
+    }
+    if (!trim && !nested && part != GlassPart::File && part != GlassPart::Hover) {
         const lg::Rect shadow{box.x, box.y + 1.5f, box.w, box.h};
         s.painter.FillRoundedRect(shadow, r, C::Hex(0x102b51, amount * (dark ? 0.15f : 0.07f)));
     }
@@ -318,7 +370,7 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
             bottom = C::Hex(0x639bde);
         }
         if (selected) {
-            const float highlight = dark ? 0.24f : 0.68f;
+            const float highlight = dark ? 0.30f : 0.84f;
             top = {std::lerp(s.accent.r, 1.0f, highlight), std::lerp(s.accent.g, 1.0f, highlight),
                    std::lerp(s.accent.b, 1.0f, highlight), 1.0f};
             bottom = s.accent;
@@ -332,7 +384,8 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
     const float rim = part == GlassPart::Hover ? amount * 0.42f : amount;
     s.painter.StrokeRoundedRect(inset, std::max(0.0f, r - line * 0.5f),
         C::Hex(0xffffff, rim * (dark ? 0.20f : 0.70f)), line);
-    if (part != GlassPart::Hover) {
+    if (panel) s.slabs.push_back(box);
+    if (part != GlassPart::Hover && !nested) {
         s.painter.DrawInnerLight(box, r, C::Hex(0xffffff, amount * (dark ? 0.21f : 0.74f)),
                                  C::Hex(0x284f8e, amount * (dark ? 0.19f : 0.12f)));
     }

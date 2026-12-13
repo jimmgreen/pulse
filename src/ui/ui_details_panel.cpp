@@ -228,10 +228,10 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             if (hovered) {
                 MakeBrush(dc, theme.fill_hover, brFillHover_);
                 FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
-                                rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+                                rc.right - rc.left, rc.bottom - rc.top, 12.0f * s);
             }
             MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 12.0f * s, 12.0f * s),
                                      brStrokeCard_.get(), 1.0f);
         }
         if (glyph) DrawIconText(rc.left + 6.0f * s, rc.top, 20.0f * s,
@@ -666,10 +666,10 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 primary_fg = glass_btn ? AutoAccentText(fill) : theme.accent_text;
                 MakeBrush(dc, fill, brAccent_);
                 FillRoundedRect(dc, brAccent_.get(), rc.left, rc.top, rc.right - rc.left,
-                                rc.bottom - rc.top, 6.0f * s);
+                                rc.bottom - rc.top, 12.0f * s);
                 if (glass_btn) {
                     MakeBrush(dc, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), brStrokeCard_);
-                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 12.0f * s, 12.0f * s),
                                              brStrokeCard_.get(), 1.0f);
                     MakeBrush(dc, theme.stroke_card, brStrokeCard_);
                 }
@@ -677,13 +677,13 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 if (hovered) {
                     MakeBrush(dc, theme.fill_hover, brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
-                                    rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+                                    rc.right - rc.left, rc.bottom - rc.top, 12.0f * s);
                 }
                 MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 12.0f * s, 12.0f * s),
                                          brStrokeCard_.get(), 1.0f);
                 if (painter_.GlassMode()) {
-                    DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * s, s, dark_ui, hovered);
+                    DrawGlassCapsuleSpecularRim(dc, rc, 12.0f * s, s, dark_ui, hovered);
                 }
             }
             const D2D1_COLOR_F fg = primary ? primary_fg : theme.text;
@@ -823,13 +823,13 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                     if (hot) {
                         MakeBrush(dc, theme.fill_hover, brFillHover_);
                         FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
-                                        rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+                                        rc.right - rc.left, rc.bottom - rc.top, 12.0f * s);
                     }
                     MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 12.0f * s, 12.0f * s),
                                              brStrokeCard_.get(), 1.0f);
                     if (painter_.GlassMode()) {
-                        DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * s, s, dark_ui, hot);
+                        DrawGlassCapsuleSpecularRim(dc, rc, 12.0f * s, s, dark_ui, hot);
                     }
                 }
                 IDWriteTextFormat* fmt = compositor_->SmallFormat();
@@ -968,8 +968,8 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 const float box_h = 10.0f * s + static_cast<float>(nlines) * 16.0f * s;
                 const D2D1_RECT_F box = D2D1::RectF(secL, y, secR, y + box_h);
                 if (!controls.Widget(GlassWidget::Card, box, {})) {
-                    painter_.FillRoundedRect(box, 6.0f * s, painter_.GlassMode() ? theme.fill_input : theme.surface_card);
-                    painter_.StrokeRoundedRect(box, 6.0f * s, theme.stroke_card, 1.0f);
+                    painter_.FillRoundedRect(box, 12.0f * s, painter_.GlassMode() ? theme.fill_input : theme.surface_card);
+                    painter_.StrokeRoundedRect(box, 12.0f * s, theme.stroke_card, 1.0f);
                 }
                 const D2D1_COLOR_F add_bg = dark_ui ? D2D1::ColorF(0x3DD68C, 0.16f) : D2D1::ColorF(0x1F9D55, 0.12f);
                 const D2D1_COLOR_F del_bg = dark_ui ? D2D1::ColorF(0xFF6369, 0.16f) : D2D1::ColorF(0xE5484D, 0.11f);
