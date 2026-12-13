@@ -4085,6 +4085,9 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             return brush;
         };
         const D2D1_COLOR_F active_tint = vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb) : theme.accent;
+        // Set when the active tab is a glass pill of the app theme: its title
+        // takes the pill's ink, not the wallpaper zone's (white on a pale pill).
+        bool kit_tab = false;
         // 主题弹窗 › 微调 › 标签页 (theme_look.h): 卡片 is the joined tab below;
         // 下划线 leaves the active tab open with an accent line along its foot;
         // 胶囊 floats every tab as a 30 DIP pill, the active one a raised card.
@@ -4106,6 +4109,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     const auto rr = D2D1::RoundedRect(pill, ph * 0.5f, ph * 0.5f);
                     if (active || raised) {
                         if (glass_style_.Draw(GlassPart::Tab, pill, hovered)) {
+                            kit_tab = !IsHighContrast();
                             // Keep a user-coloured tab identifiable when it becomes
                             // active, with no extra width or change to drag targets.
                             if (vm.tabs[i].color_rgb && pill.right - pill.left > 16.0f * scale_) {
@@ -4331,7 +4335,8 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             active ? theme.icon_folder : theme.text_secondary, 0.85f);
         // .tab / .tab.on: inactive titles step back to the secondary text in
         // both themes and come forward on hover; the active one is full text.
-        MakeBrush(dc, active || hovered ? theme.text : theme.text_secondary, brText_);
+        const D2D1_COLOR_F kit_tab_ink = vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232);
+        MakeBrush(dc, kit_tab ? kit_tab_ink : active || hovered ? theme.text : theme.text_secondary, brText_);
         const bool show_close = TabCloseVisible(vm, static_cast<int>(i), tabW, scale_) ||
                                 strip.AtFitWidth(i);
         const float closeSz = kTabCloseSizeDip * scale_;
@@ -4374,7 +4379,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 FillRoundedRect(dc, brFillPressed_.get(), closeX, closeY, closeSz, closeSz, r);
             }
             DrawIconText(closeX, closeY, closeSz, closeSz,
-                kIconCloseSmall, L"x", theme.text_secondary, 0.62f);
+                kIconCloseSmall, L"x", kit_tab ? WithAlpha(kit_tab_ink, 0.72f) : theme.text_secondary, 0.62f);
         }
     };
     const int dragI = (strip.item_rects.empty() || vm.tab_layout == 0) ? vm.tab_drag_index : -1;
@@ -4975,6 +4980,10 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         // 画廊的窗口珠：三颗圆形玻璃珠常驻；看不见的悬停镜片滑到哪颗，哪颗就鼓起，
         // 邻居跟着微微鼓起；滑近关闭时关闭珠染成红色玻璃，叉号变白。
         float redness = 0.0f;
+        // The beads are lenses of the app theme (white in light, smoke in dark),
+        // not of the backdrop zone; their glyphs take the bead's ink, or a white
+        // glyph on a white bead over a dark wallpaper disappears.
+        bool kit_beads = false;
         const float plate_cx = (plate.rect.left + plate.rect.right) * 0.5f;
         for (int i = 0; i < 3; ++i) {
             const D2D1_RECT_F& lens = lenses[i];
@@ -4995,6 +5004,8 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             if (!glass_style_.Widget(tinted ? GlassWidget::Accent : GlassWidget::Quiet, bead, st,
                                      tinted ? tint : D2D1_COLOR_F{}))
                 painter_.FillRoundedRect(bead, br, tinted ? tint : theme.fill_hover);
+            else if (!tinted || i != 2)
+                kit_beads = true;
         }
         const wchar_t* cap_glyphs[3] = {command_icons::kGlyphCapMinimize,
             vm.maximized ? command_icons::kGlyphCapRestore : command_icons::kGlyphCapMaximize,
@@ -5002,7 +5013,8 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         const wchar_t* cap_fallbacks[3] = {L"_", vm.maximized ? L"[]" : L"\u25A1", L"x"};
         for (int i = 0; i < 3; ++i) {
             const float l = right - ctrlW * (3.0f - static_cast<float>(i)) - bead_shift;
-            D2D1_COLOR_F ink = theme.text;
+            D2D1_COLOR_F ink = !kit_beads || IsHighContrast() ? theme.text
+                : vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232);
             if (i == 2) {
                 const float k = std::clamp(redness * 1.4f, 0.0f, 1.0f);
                 ink = D2D1::ColorF(ink.r + (1.0f - ink.r) * k, ink.g + (1.0f - ink.g) * k,
@@ -5237,8 +5249,18 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
     MakeBrush(dc, theme.text, brText_);
     MakeBrush(dc, theme.text_secondary, brTextSecondary_);
     MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
-    if (!glass_style_.Draw(GlassPart::Command, sb.undo_chip, history_hot || vm.status.history_open))
+    const bool kit_chip = glass_style_.Draw(GlassPart::Command, sb.undo_chip, history_hot || vm.status.history_open);
+    if (!kit_chip)
         dc->FillRoundedRectangle(D2D1::RoundedRect(sb.undo_chip, 11 * scale_, 11 * scale_), brFillHover_.get());
+    // The glass chip is a lens of the app theme (white / smoke), not of the
+    // wallpaper zone under the bar: its label and glyphs take the chip's ink.
+    D2D1_COLOR_F chip_text = theme.text, chip_dim = theme.text_disabled, chip_glyph = chip_ink.accent_fg;
+    if (kit_chip && !IsHighContrast()) {
+        chip_text = vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232);
+        chip_glyph = chip_text;
+        chip_dim = vm.dark ? HexColor(0xF3F6FB, 0.50f) : HexColor(0x1A2232, 0.50f);
+        MakeBrush(dc, chip_text, brText_);
+    }
     if (vm.status.history_open) {
         MakeBrush(dc, chip_ink.accent_fg, brAccent_);
         auto outline = sb.undo_chip; outline.left += 0.5f * scale_; outline.top += 0.5f * scale_;
@@ -5251,7 +5273,7 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
             segment_hover(button);
         D2D1_MATRIX_3X2_F saved; dc->GetTransform(&saved);
         if (mirror) dc->SetTransform(D2D1::Matrix3x2F::Scale(-1, 1, D2D1::Point2F((button.left+button.right)*0.5f, 0)) * saved);
-        MakeBrush(dc, glyph == command_icons::Icon::ChevronUp || !enabled ? theme.text_disabled : chip_ink.accent_fg, brAccent_);
+        MakeBrush(dc, glyph == command_icons::Icon::ChevronUp || !enabled ? chip_dim : chip_glyph, brAccent_);
         command_icons::Draw(dc, brAccent_.get(), paneHeaderStroke_.get(), glyph,
             command_icons::CenteredBounds(button, (glyph == command_icons::Icon::ChevronUp ? 8.0f : 11.0f) * scale_), 1.0f, command_icons::kStroke);
         dc->SetTransform(saved);

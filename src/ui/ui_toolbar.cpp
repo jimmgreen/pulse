@@ -1235,7 +1235,10 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             : theme.accent;
         const D2D1_COLOR_F primary_ink=IsHighContrast() ? (primary_enabled ? theme.text : theme.text_disabled)
             : !primary_enabled ? theme.text_disabled
-            : glass_cta ? AutoAccentText(primary_fill) : fluent::AccentSubtleInk(theme.accent,vm.dark);
+            : glass_cta ? AutoAccentText(primary_fill)
+            // A white (or smoke) glass pill: the pill's own ink, never a wallpaper-tinted grey.
+            : kit_create ? (vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232))
+            : fluent::AccentSubtleInk(theme.accent,vm.dark);
         DrawIconText(layout.create.left+8*scale_,layout.create.top,20*scale_,layout.create.bottom-layout.create.top,
                      primary_glyph.c_str(),L"",primary_ink);
     }
