@@ -824,6 +824,7 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             if (vm.settings_page == ui::kSettingsPageNativeExtensions) {
                 extensions::native::BindSettingsPagesPath(s.hwnd, rest);
                 vm.native_settings_title = extensions::native::FocusedSettingsTitle(s.hwnd);
+                vm.native_settings_empty = vm.native_settings_title.empty() && extensions::native::NativeSettingsEmpty(s.hwnd);
                 if (!vm.native_settings_title.empty()) {
                     // The page heads itself like the package's store detail page: its tile, publisher and chips.
                     const auto focused = extensions::native::FocusedSettings(s.hwnd);

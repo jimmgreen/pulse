@@ -25,6 +25,8 @@ void BindSettingsPagesPath(HWND owner, std::wstring_view path);
 void RequestSettingsPagesContextMenu(HWND owner, size_t package);
 // The package the page was opened for (its name heads the page), or empty when it lists them all.
 std::wstring FocusedSettingsTitle(HWND owner);
+// The 插件设置 list page has no package that contributes settings: the page shows an empty state.
+bool NativeSettingsEmpty(HWND owner);
 // The package the page was opened for (empty id when it lists them all), its tab and whether it has a 右键菜单 tab.
 struct FocusedSettingsTab { uint64_t page = 0; std::string id; std::wstring title; };
 struct FocusedSettingsInfo {

@@ -336,6 +336,12 @@ void RequestSettingsPagesPackage(HWND owner, size_t package) {
     found->second->requested = package;
     found->second->requested_mode = 0;
 }
+bool NativeSettingsEmpty(HWND owner) {
+    const auto found = hosts.find(owner);
+    if (found == hosts.end()) return false;
+    const auto& host = *found->second;
+    return host.requested == SIZE_MAX && !host.focused && host.entries.empty();
+}
 std::wstring FocusedSettingsTitle(HWND owner) {
     const auto found = hosts.find(owner);
     if (found == hosts.end()) return {};

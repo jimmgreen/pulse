@@ -558,6 +558,19 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         painter_.DrawText(l10n::Get(l10n::StringId::StoreTitle), D2D1::RectF(x + 18*scale_, crumb.top, crumb.right, crumb.bottom),
                           compositor_->TextFormat(), link);
     }
+    if (vm.settings_page == kSettingsPageNativeExtensions && vm.native_settings_empty && !lay.native_head.on) {
+        // Nothing to configure yet: one glass card with the LiquidGlassUI empty state instead of a blank page.
+        const float top = lay.native_settings_content.bottom > lay.native_settings_content.top
+            ? lay.native_settings_content.top : origin + 116.0f * scale_;
+        const D2D1_RECT_F card = D2D1::RectF(lay.content.left + pad, top, lay.content.right - pad,
+                                             (std::min)(lay.content.bottom - pad, top + 220.0f * scale_));
+        if (card.bottom - card.top > 150.0f * scale_) {
+            if (!glass_style_.Widget(painter_.GlassWorkspace() ? GlassWidget::Sheet : GlassWidget::Card, card, {}))
+                painter_.FillRoundedRect(card, theme.radius_control * scale_, theme.surface_card);
+            const std::wstring empty_title = l10n::Get(l10n::StringId::NativeExtensionSettingsEmpty);
+            painter_.DrawEmptyState({card, L"\xEA86", empty_title, {}});
+        }
+    }
     if ((IsGeneralSettingsPage(vm.settings_page) && vm.settings_page != 11) || vm.settings_page == 1)
         painter_.DrawText(l10n::Get(vm.settings_page == 0 ? l10n::StringId::SettingsAppearanceIntro
             : vm.settings_page == 9 ? l10n::StringId::SettingsFileListIntro

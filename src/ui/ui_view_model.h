@@ -1607,6 +1607,8 @@ struct WindowViewModel {
     bool settings_store_browse = true;
     // Plugin settings opened for one package: its name replaces 插件设置 and the intro.
     std::wstring native_settings_title;
+    // No installed package contributes a settings page (the list page draws an empty state).
+    bool native_settings_empty = false;
     // The same header as the 7-Zip detail page for that package: tile, name, verified publisher, chips, tabs.
     struct NativeSettingsHeader {
         bool present = false;
