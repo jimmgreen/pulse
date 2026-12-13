@@ -471,6 +471,10 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                           frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top;
     const bool clear_address = tb_glass && !embedded_ &&
         vm.window_glass.preset == 5 && !vm.window_glass.custom;
+    // Liquid glass: the address field is a white (smoke in dark) glass field of
+    // the app theme, like the New pill beside it, so its crumbs take the app
+    // theme's ink instead of following the wallpaper under the bar.
+    const bool kit_address = tb_glass && !embedded_ && glass_style_.Active() && !IsHighContrast();
     if (toolbar_glass_zones_cache_) toolbar_glass_zones_cache_->address_edit_ink = {};
     const float saved_tb_veil = painter_.GlassVeilAlpha();
     Theme theme = in_theme;
@@ -567,6 +571,14 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                                 (std::min)(tb_rc.right, ref_rc.right + 12.0f * scale_), ref_rc.bottom),
                     frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 43)
                 : tb_cache.right_m;
+            if (kit_address) {
+                GlassBackdropZoneMetrics km{};
+                km.light_ink = vm.dark;
+                km.dark_t = vm.dark ? 1.0f : 0.0f;
+                km.mean_luma = km.p10_luma = km.p90_luma = vm.dark ? 0.10f : 0.92f;
+                tb_cache.left_m = km;
+                tb_cache.addr_r_m = km;
+            }
             tb_cache.nav_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.nav_m, true, GlassZoneRole::Chrome);
             tb_cache.left_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.left_m, true, GlassZoneRole::Chrome);
             tb_cache.right_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.right_m, true, GlassZoneRole::Chrome);
@@ -664,8 +676,10 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 // Liquid glass: the address bar is a capsule like every other glass control.
                 const float r = glass_style_.Active() && !IsHighContrast()
                     ? (std::max)(6.0f * scale_, (layout.address.bottom - layout.address.top) * 0.5f) : 6.0f * scale_;
-                painter_.FillRoundedRect(layout.address, r, address_colors.plate);
-                if (!AddressTitleStyle()) {
+                const bool kit_plate = kit_address && !AddressTitleStyle() &&
+                    glass_style_.Widget(GlassWidget::Field, layout.address, address_state);
+                if (!kit_plate) painter_.FillRoundedRect(layout.address, r, address_colors.plate);
+                if (!kit_plate && !AddressTitleStyle()) {
                     painter_.StrokeRoundedRect(layout.address, r, left_theme.stroke_card, (std::max)(1.f, std::round(scale_)));
                     DrawGlassCapsuleSpecularRim(dc, layout.address, r, scale_, dark_ui, address_state.hovered);
                 }
@@ -918,7 +932,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 float seg_local_veil = left_m.recommended_veil_alpha;
                 // The clear field already has a matching plate and ink. Sampling the
                 // wallpaper again would change only the text under a single segment.
-                if (tb_glass && !clear_address && seg.rc.right > seg.rc.left) {
+                if (tb_glass && !clear_address && !kit_address && seg.rc.right > seg.rc.left) {
                     const auto seg_m = glass_luma_grid_.SampleZonePx(seg.rc, frame_rect_, vm.dark, -1);
                     if (seg_m.valid && seg_m.light_ink != left_m.light_ink) {
                         seg_override = true;
@@ -1112,12 +1126,17 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             const D2D1_RECT_F* sel_rc=!view_pair ? nullptr : details ? &layout.view_details
                                      : icons ? &layout.view_icons : nullptr;
             const bool view_glide=sel_rc && sel_rc->right > sel_rc->left;
+            // Liquid glass: the current view is a white (smoke) glass pill with
+            // the pill's own ink, never a black plate picked from the wallpaper.
+            bool kit_view_sel = false;
             if (view_glide) {
                 if (tm.view.Step(details ? 0 : 1, sel_rc, inner, motion_frame_, motion_now_, tm.animations))
                     toolbar_moving=true;
                 tm.view.alpha=1.0f;   // 选中态不淡入
                 const bool sel_hot=IsHovered(vm,details ? HitTestResult::PaneDetails : HitTestResult::PaneMediumIcons);
-                if (!(native_track && glass_style_.Widget(GlassWidget::Segment, tm.view.rect,
+                kit_view_sel = kit_address && glass_style_.Widget(GlassWidget::Quiet, tm.view.rect,
+                        {.hovered = sel_hot, .selected = true});
+                if (!kit_view_sel && !(native_track && glass_style_.Widget(GlassWidget::Segment, tm.view.rect,
                         {.hovered = sel_hot, .selected = true}, theme.accent))) {
                     painter_.FillRoundedRect(tm.view.rect,inner,theme.surface_card);
                     painter_.StrokeRoundedRect(tm.view.rect,inner,theme.stroke_card,scale_);
@@ -1142,7 +1161,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             segment(layout.view_icons,HitTestResult::PaneMediumIcons,icons);
             segment(layout.sort,HitTestResult::ToolbarSort,false);
             if (view_pair) {
-                const auto selected_ink = native_track ? fluent::AccentSubtleInk(theme.accent, dark_ui) : theme.text;
+                const auto selected_ink = kit_view_sel ? (vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232))
+                    : native_track ? fluent::AccentSubtleInk(theme.accent, dark_ui) : theme.text;
                 DrawPaneHeaderIcon(layout.view_details,PaneHeaderIcon::View,details ? selected_ink : theme.text);
                 DrawPaneHeaderIcon(layout.view_icons,PaneHeaderIcon::MediumIcons,icons ? selected_ink : theme.text);
             }
