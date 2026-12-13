@@ -12,6 +12,7 @@
 #include "../common/runtime_log.h"
 #include "../common/preview_diagnostics.h"
 #include "../common/preview_extensions.h"
+#include "../common/pdf_tile.h"
 #include "../common/transfer_scratch_name.h"
 #include "../common/module_location.h"
 #include "thumbnail_artwork_layout.h"
@@ -2105,6 +2106,13 @@ PreviewDrawResult ThumbnailCache::DrawDocumentPage(ID2D1DeviceContext* dc, const
 void ThumbnailCache::RetainDocumentPageRequests(std::vector<PageRaster>& wanted) {
     std::sort(wanted.begin(), wanted.end());
     std::lock_guard lock(mutex_);
+    // PDF body and tile draws already record exact keys for retries. Keep
+    // that same set resident until the next viewport is committed, subject
+    // to the existing hard cache ceiling. A pan releases the old keys.
+    if (interest_window_) {
+        auto& drawing = interests_.at(interest_window_).drawing;
+        drawing.insert(retry_interest_.begin(), retry_interest_.end());
+    }
     std::erase_if(queue_, [&](const Request& r) {
         if (r.kind != ipc::PreviewRequestKind::Content || !r.details || r.lookahead ||
             r.identity != latest_details_identity_ ||
@@ -2690,7 +2698,11 @@ bool ThumbnailCache::StoreResult(const Request& source, Item result) {
         if (!(req.flags & ipc::kPreviewRequestFlagFolderThumbnail)) transient_failures_.erase(req.key);
         // Paged documents (frame_count > 1, zero delay) keep page 1 as the
         // still, like a single-frame image.
-        const bool still_eligible = !result.failed && result.kind == ipc::PreviewContentKind::Bitmap &&
+        // A zoom tile of a single-page PDF also has frame_count == 1.
+        // It must never become the fallback for the entire document.
+        const bool pdf_detail = req.details && pdf_tile::IsRequest(req.frame_index, req.pixels) &&
+            preview::IsPdfRasterExtension(ThumbnailExtension(req.path));
+        const bool still_eligible = !pdf_detail && !result.failed && result.kind == ipc::PreviewContentKind::Bitmap &&
             ((!req.details && req.frame_index == 0) || result.frame_count <= 1 ||
              (result.frame_delay_ms == 0 && req.frame_index == 0)) &&
             !req.identity.empty();

@@ -35,6 +35,80 @@ std::string MakePdf(const std::vector<std::string>& objects) {
     }
     return pdf + "trailer\n<< /Size " + count + " /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
 }
+
+void TestPdfIndexBatches(const std::filesystem::path& directory) {
+    using namespace pulse::preview;
+    constexpr uint32_t pages = pulse::kPdfTextPrefixPages + 15;
+    std::vector<std::string> objects{
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>", {},
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>",
+        "<< /Title (First) /Parent 4 0 R /Dest [6 0 R /Fit] >>"};
+    std::string kids;
+    for (uint32_t i = 0; i < pages; ++i) {
+        const auto id = objects.size() + 1;
+        kids += std::to_string(id) + " 0 R ";
+        objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] "
+            "/Resources << /Font << /F1 3 0 R >> >> /Contents " + std::to_string(id + 1) + " 0 R >>");
+        const std::string body = i == 16 ? "\n" :
+            "BT /F1 14 Tf 20 60 Td (Sheet" + std::to_string(i) + ") Tj ET\n";
+        objects.push_back("<< /Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "endstream");
+    }
+    objects[1] = "<< /Type /Pages /Count " + std::to_string(pages) + " /Kids [" + kids + "] >>";
+    const auto path = directory / L"index-batches.pdf";
+    { std::ofstream file(path, std::ios::binary); file << MakePdf(objects); }
+    const auto file = path.wstring();
+    std::wstring text, expected;
+    Check(ExtractPdfTextPayload(file, pulse::kPdfTextIndexToken, expected) &&
+          expected.find(L"\tFirst\n") != std::wstring::npos && expected.find(L"\nN\t200\n") != std::wstring::npos,
+          "single-request clients retain the outline and full index prefix");
+    std::atomic<uint32_t> cancel{41};
+    {
+        RequestCancelScope stop(&cancel, 41);
+        Check(!ExtractPdfTextPayload(file, pulse::kPdfTextBatchToken, text) && text.empty(),
+              "cancelled index slice publishes no partial cursor");
+    }
+    uint32_t start = 0;
+    bool valid = true;
+    constexpr std::wstring_view header = L"PULSEPDFT\t1\n";
+    std::wstring rows(header);
+    while (start < pages) {
+        const bool prefix = start < pulse::kPdfTextPrefixPages;
+        const auto token = prefix ? pulse::kPdfTextBatchToken : pulse::kPdfTextContinueToken;
+        const auto limit = prefix ? pulse::kPdfTextBatchPages : pulse::kPdfTextContinuePages;
+        if (!ExtractPdfTextPayload(file, token | start, text) || !text.starts_with(header)) {
+            valid = false;
+            break;
+        }
+        const auto n = text.rfind(L"\nN\t");
+        const auto next = n == std::wstring::npos ? 0u : static_cast<uint32_t>(_wtoi(text.c_str() + n + 3));
+        if (next <= start || next - start > limit || next > (prefix ? pulse::kPdfTextPrefixPages : pages)) {
+            valid = false;
+            break;
+        }
+        if (prefix) rows.append(text, header.size(), n + 1 - header.size());
+        for (uint32_t p = start; p < next; ++p) {
+            const auto key = L"\nP\t" + std::to_wstring(p) + L"\tSheet" + std::to_wstring(p) + L"\n";
+            if ((text.find(key) != std::wstring::npos) != (p != 16)) valid = false;
+        }
+        if (start == 0) {
+            Raster raster;
+            Check(RasterizePdfFile(file, 512, raster.pixels, raster.width, raster.height, raster.stride,
+                      raster.source_width, raster.source_height, &raster.error, pages - 1, &raster.pages, false) &&
+                  raster.width == 512 && raster.pages == pages &&
+                  ExtractPdfTextPayload(file, pulse::kPdfGeometryToken | (pages - 1), text) &&
+                  text.starts_with(L"PULSEPDFG\t1\n") && text.size() > 20,
+                  "last-page render and highlight geometry interleave with the prefix");
+        }
+        start = next;
+    }
+    Check(valid && start == pages && rows == expected.substr(0, expected.rfind(L"\nN\t") + 1),
+          "slices preserve bookmarks, blank pages, all prefix rows and the continuation past page 200");
+    Check(!ExtractPdfTextPayload(file, pulse::kPdfTextBatchToken | pulse::kPdfTextPrefixPages, text) && text.empty(),
+          "prefix cursor cannot run into user-driven continuation");
+    ClearPdfDocumentCache();
+    std::filesystem::remove(path);
+}
 }
 
 #include "pdf_page_store_cases.h"
@@ -298,8 +372,63 @@ int wmain(int argc, wchar_t** argv) {
               !part.width && !part.height && !part.pages && part.pixels.empty() &&
               !render_file(sealed, tile::kRequestEdge, tile::Tile{2, 0, 0, 0}.Token(), part),
               "out of page and invalid page tiles are never clamped to another image");
+        const auto before_reopen = GetPdfCacheStats().page_hits;
         Check(render_file(sealed, 4096, 0, part) && part.pixels == full.pixels,
               "tiles do not replace the cached whole page");
+        Check(render_file(sealed, tile::kRequestEdge, tile::Tile{0, 0, 0, 0}.Token(), part) &&
+              GetPdfCacheStats().page_hits == before_reopen + 2,
+              "whole page and first viewport tile both remain hot after a zoom sweep");
+        bool cuts_ok = true;
+        for (UINT i = 0; i <= 6; ++i) {
+            for (UINT j = 0; j <= 6; ++j) {
+                const tile::Tile border{tile::kMaxBorderPage, 7, 15, 15, i, j};
+                const auto decoded = tile::Decode(border.Token());
+                cuts_ok &= tile::IsRequest(border.Token(), tile::kRequestEdge) &&
+                    decoded.page == border.page && decoded.level == 7 && decoded.x == 15 && decoded.y == 15 &&
+                    decoded.cut_x == i && decoded.cut_y == j;
+            }
+        }
+        Check(cuts_ok && tile::Decode(tile::Tile{tile::kMaxPage, 7, 15, 15}.Token()).page == tile::kMaxPage,
+              "all border cuts round-trip independently of page number, scale and grid cell");
+        const auto before_crops = GetPdfCacheStats().page_hits;
+        bool interiors = true;
+        for (UINT i = 1; i <= 6; ++i) {
+            for (UINT x = 0; x < 2; ++x) {
+                const tile::Tile border{0, 0, x, 0, i, 7 - i};
+                const bool valid = render_file(sealed, tile::kRequestEdge, border.Token(), part) &&
+                    part.width == border.Width() && part.height == border.Height() &&
+                    part.source_width == full.width && part.source_height == full.height;
+                interiors &= valid;
+                if (!valid) continue;
+                for (UINT row = 0; row < part.height - 2 * tile::kBleed; ++row) {
+                    const auto a = full.pixels.data() + (border.Y() + row) * full.stride + border.X() * 4;
+                    const auto b = part.pixels.data() + (tile::kBleed + row) * part.stride + tile::kBleed * 4;
+                    if (std::memcmp(a, b, (part.width - 2 * tile::kBleed) * 4) != 0) {
+                        UINT col = 0;
+                        while (a[col] == b[col]) ++col;
+                        std::printf("border %u/%u cell %u at %u,%u channel %u values %u vs %u\n",
+                            i, 7 - i, x, border.X() + col / 4, border.Y() + row, col % 4, a[col], b[col]);
+                        interiors = false;
+                        break;
+                    }
+                }
+            }
+        }
+        Check(interiors, "cropped viewport interiors and signature widgets match the full signed page byte-for-byte");
+        Check(GetPdfCacheStats().page_hits == before_crops + 12,
+              "panning across a border reuses the canonical rendered tile without painting again");
+        Check(!render_file(sealed, tile::kRequestEdge, tile::Tile{0, 0, 0, 0, 7, 0}.Token(), part) &&
+              !part.width && !part.height && part.pixels.empty(),
+              "invalid border geometry never publishes an empty or aliased tile");
+        const tile::Tile cold{0, 0, 1, 0, 4, 3};
+        ClearPdfDocumentCache();
+        Raster first;
+        Check(render_file(sealed, tile::kRequestEdge, cold.Token(), first) &&
+              first.width == cold.Width() && first.height == cold.Height() &&
+              render_file(sealed, tile::kRequestEdge, cold.Token(), part) && part.pixels == first.pixels &&
+              render_file(sealed, tile::kRequestEdge, cold.Whole().Token(), part) &&
+              part.width == tile::kBitmap && part.height == tile::kBitmap,
+              "a cold cropped request returns exact replay and keeps the full cell for a wider view");
         std::atomic<uint32_t> cancel{74};
         RequestCancelScope stop(&cancel, 74);
         Check(!render_file(sealed, tile::kRequestEdge, detail.Token(), part) && part.error == L"cancelled" &&
@@ -336,6 +465,7 @@ int wmain(int argc, wchar_t** argv) {
           "same-size atomic replacement with preserved timestamp invalidates the cached document");
     ClearPdfDocumentCache();
     std::filesystem::remove(replacement);
+    TestPdfIndexBatches(directory);
     TestPdfPageStore(directory);
     std::filesystem::remove(sealed);
     std::filesystem::remove(large);

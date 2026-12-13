@@ -38,6 +38,13 @@ constexpr uint32_t kThumbPixels = 160;      // strip thumbnails only
 constexpr uint32_t kMaxPrefetchPixels = 3072;
 constexpr float kDefaultAspect = 1.41421356f;  // A4 portrait until page 1 reports its size
 
+constexpr uint32_t kLegacyIndexRetry = UINT32_MAX;
+
+uint32_t PdfIndexToken(uint32_t pages, uint32_t start) {
+    if (pages <= kPdfTextBatchPages || start == kLegacyIndexRetry) return kPdfTextIndexToken;
+    return kPdfTextBatchToken | start;
+}
+
 bool Inside(const D2D1_RECT_F& rect, POINT point) {
     return point.x >= rect.left && point.x < rect.right &&
         point.y >= rect.top && point.y < rect.bottom;
@@ -74,7 +81,11 @@ std::wstring UnescapePdfField(std::wstring_view text) {
 }  // namespace
 
 void QuickPreviewWindow::ResetPages() {
-    if (auto* session = PdfPreviewSession::Get(hwnd_, false)) session->Clear();
+    if (pages_count_ && hwnd_) {
+        // Release the previous document's viewport even when switching to a picture.
+        thumbnails_.AdvanceFrame(hwnd_);
+        thumbnails_.EndInterestFrame();
+    }
     pages_count_ = 0;
     page_aspect_.clear();
     pdf_outline_.clear();
@@ -102,24 +113,32 @@ void QuickPreviewWindow::ResetPages() {
 
 void QuickPreviewWindow::EnsurePdfTextIndex() {
     if (pdf_text_loaded_ || pdf_text_failed_ || !pages_count_ || item_.path.empty()) return;
-    auto& search = PdfPreviewSession::Text(hwnd_, pages_count_, item_.path, thumbnails_);
-    const auto chunk = search.FetchStreamChunk(
-        item_.path, item_.attrs, generation_, item_.modified, item_.size, kPdfTextIndexToken);
-    if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
-        pdf_text_failed_ = true;
+    const uint32_t token = PdfIndexToken(pages_count_, pdf_text_prefix_end_);
+    const bool batch = token != kPdfTextIndexToken;
+    const uint32_t start = batch ? pdf_text_prefix_end_ : 0;
+    const auto chunk = thumbnails_.FetchStreamChunk(
+        item_.path, item_.attrs, generation_, item_.modified, item_.size, token, batch);
+    if (chunk.status == ThumbnailCache::StreamChunkStatus::Pending) return;
+    if (chunk.status != ThumbnailCache::StreamChunkStatus::Ready || !chunk.text ||
+        !chunk.text->starts_with(L"PULSEPDFT\t1\n")) {
+        // A previous host treats unknown text tokens as single-page copy.
+        // Retry the original index protocol once, without duplicating rows.
+        if (batch && !start) {
+            pdf_text_prefix_end_ = kLegacyIndexRetry;
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        } else if (start) {
+            pdf_text_loaded_ = true;
+            pdf_prefix_incomplete_ = true;
+            UpdateFindMatches();
+        } else {
+            pdf_text_failed_ = true;
+        }
         return;
     }
-    if (chunk.status != ThumbnailCache::StreamChunkStatus::Ready || !chunk.text) return;
     const std::wstring& payload = *chunk.text;
-    if (payload.rfind(L"PULSEPDFT\t1\n", 0) != 0) {
-        pdf_text_failed_ = true;
-        return;
-    }
-    pdf_outline_.clear();
-    pdf_page_text_.clear();
     bool has_cursor = false;
     bool legacy_partial = false;
-    pdf_text_prefix_end_ = pages_count_; // Legacy host did not supply a continuation cursor.
+    uint32_t cursor = pages_count_;
     size_t pos = payload.find(L'\n') + 1;
     while (pos < payload.size()) {
         size_t end = payload.find(L'\n', pos);
@@ -132,11 +151,12 @@ void QuickPreviewWindow::EnsurePdfTextIndex() {
             pdf_prefix_incomplete_ = true;
         } else if (line.starts_with(L"N\t")) {
             uint32_t next{};
-            if (ParsePdfPage(line.substr(2), next) && next > 0 && next <= pages_count_) {
+            if (ParsePdfPage(line.substr(2), next) && next > start && next <= pages_count_ &&
+                (!batch || (next - start <= kPdfTextBatchPages && next <= kPdfTextPrefixPages))) {
                 has_cursor = true;
-                pdf_text_prefix_end_ = next;
+                cursor = next;
             }
-        } else if (line.rfind(L"O\t", 0) == 0) {
+        } else if (!start && line.rfind(L"O\t", 0) == 0) {
             const size_t t1 = line.find(L'\t', 2);
             const size_t t2 = t1 != std::wstring_view::npos ? line.find(L'\t', t1 + 1) : std::wstring_view::npos;
             if (t1 != std::wstring_view::npos && t2 != std::wstring_view::npos) {
@@ -151,7 +171,9 @@ void QuickPreviewWindow::EnsurePdfTextIndex() {
             const size_t t1 = line.find(L'\t', 2);
             if (t1 != std::wstring_view::npos) {
                 uint32_t page{};
-                if (ParsePdfPage(line.substr(2, t1 - 2), page) && page < pages_count_ && page < 200) {
+                if (ParsePdfPage(line.substr(2, t1 - 2), page) && page >= start &&
+                    page < pages_count_ && page < kPdfTextPrefixPages &&
+                    (!batch || page - start < kPdfTextBatchPages)) {
                     if (pdf_page_text_.size() <= page) pdf_page_text_.resize(static_cast<size_t>(page) + 1);
                     pdf_page_text_[page] = UnescapePdfField(line.substr(t1 + 1));
                     pdf_has_text_ = pdf_has_text_ || pdf_page_text_[page].find_first_not_of(L" \r\n\t\f\v") != std::wstring::npos;
@@ -159,7 +181,17 @@ void QuickPreviewWindow::EnsurePdfTextIndex() {
             }
         }
     }
-    if (!has_cursor) pdf_prefix_incomplete_ = legacy_partial;
+    if (!has_cursor) pdf_prefix_incomplete_ |= legacy_partial || batch;
+    pdf_text_prefix_end_ = cursor;
+    if (batch && has_cursor && cursor < (std::min)(pages_count_, kPdfTextPrefixPages)) {
+        size_t chars = 0;
+        for (const auto& page : pdf_page_text_) chars += page.size();
+        if (chars < kPdfTextPrefixChars) {
+            // Give a new viewport a chance to enqueue work before the next batch.
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+    }
     pdf_text_loaded_ = true;
     UpdateFindMatches();
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
@@ -175,8 +207,7 @@ bool QuickPreviewWindow::CanContinuePdfFind() const {
 void QuickPreviewWindow::AdvancePdfFindScan() {
     if (!pdf_find_scan_active_ || !CanContinuePdfFind()) return;
     const uint32_t start = pdf_find_scan_end_;
-    auto& search = PdfPreviewSession::Text(hwnd_, pages_count_, item_.path, thumbnails_);
-    const auto chunk = search.FetchStreamChunk(item_.path, item_.attrs, generation_,
+    const auto chunk = thumbnails_.FetchStreamChunk(item_.path, item_.attrs, generation_,
         item_.modified, item_.size, kPdfTextContinueToken | start, true);
     if (chunk.status == ThumbnailCache::StreamChunkStatus::Pending) return;
     const auto fail = [&] {
@@ -531,8 +562,7 @@ bool QuickPreviewWindow::DrawPdfFindHighlights(ID2D1DeviceContext* dc, const D2D
     if (match.offset >= kPdfGeometryMaxChars ||
         find_query_.size() > kPdfGeometryMaxChars - match.offset) return false;
     if (pdf_geometry_page_ != page) {
-        auto& search = PdfPreviewSession::Text(hwnd_, pages_count_, item_.path, thumbnails_);
-        const auto chunk = search.FetchStreamChunk(
+        const auto chunk = thumbnails_.FetchStreamChunk(
             item_.path, item_.attrs, generation_, item_.modified, item_.size, kPdfGeometryToken | page);
         if (chunk.status == ThumbnailCache::StreamChunkStatus::Pending) return false;
         pdf_geometry_page_ = page;
@@ -633,23 +663,20 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x0F0F0F) : D2D1::ColorF(0xE6E6E6), &fill);
     if (!paper.get() || !shadow.get() || !accent.get() || !fill.get()) return;
 
-    auto* session = PdfPreviewSession::Supports(item_.path) ? PdfPreviewSession::Get(hwnd_) : nullptr;
-    if (session) session->Begin(dc);
+    const bool pdf = pdf_preview::Supports(item_.path);
+    if (pdf) thumbnails_.AdvanceFrame(hwnd_);
     std::vector<ThumbnailCache::PageRaster> wanted;
-    // On a single sheet the primary host also owns the text requests.
-    // Do not prune them with stale offscreen pages.
-    if (pages_count_ == 1 || !session) {
-        if (!pdf_text_loaded_ && !pdf_text_failed_) wanted.emplace_back(kPdfTextIndexToken, 1024u);
-        if (pdf_find_scan_active_) wanted.emplace_back(kPdfTextContinueToken | pdf_find_scan_end_, 1024u);
-        if (pdf_find_index_ < pdf_find_matches_.size())
-            wanted.emplace_back(kPdfGeometryToken | pdf_find_matches_[pdf_find_index_].page, 1024u);
-    }
+    // The same host owns body, strip, tiles, text and highlights. Retain
+    // stream tokens along with the visible rasters when dropping old work.
+    if (!pdf_text_loaded_ && !pdf_text_failed_)
+        wanted.emplace_back(PdfIndexToken(pages_count_, pdf_text_prefix_end_), 1024u);
+    if (pdf_find_scan_active_) wanted.emplace_back(kPdfTextContinueToken | pdf_find_scan_end_, 1024u);
+    if (pdf_find_index_ < pdf_find_matches_.size())
+        wanted.emplace_back(kPdfGeometryToken | pdf_find_matches_[pdf_find_index_].page, 1024u);
     auto draw_page = [&](uint32_t page, const D2D1_RECT_F& rect, uint32_t pixels, bool current_body) {
-        const bool neighbor = session && (page & 1u);
-        auto& cache = neighbor ? session->Neighbor(dc, page, pixels) : thumbnails_;
-        if (!neighbor) wanted.emplace_back(page, pixels);
+        wanted.emplace_back(page, pixels);
         uint32_t w, h, source_w, source_h;
-        const auto result = cache.DrawDocumentPage(dc, rect, item_.path, item_.attrs, pixels,
+        const auto result = thumbnails_.DrawDocumentPage(dc, rect, item_.path, item_.attrs, pixels,
             generation_, item_.modified, item_.size, page, current_body, w, h, source_w, source_h);
         if (result == PreviewDrawResult::Bitmap) {
             if (source_w && source_h)
@@ -705,7 +732,7 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
         // Refine a settled single sheet in the existing preview timer. Keep
         // the opening image visible and reuse the parsed page while it is hot.
         // Explicit zoom never waits for this opportunistic upgrade.
-        if (session && !embedded_ && pages_count_ == 1 && visible) {
+        if (pdf && !embedded_ && pages_count_ == 1 && visible) {
             if (pages_zoom_ == 1.0f && edge >= 1024.0f && item_.size <= (4ull << 20) &&
                 pixels < ipc::kPreviewMaxPixelSize) {
                 const auto now = GetTickCount64();
@@ -719,9 +746,9 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
             }
         }
         const auto result = draw_page(slot.page, rect, pixels, slot.page == current);
-        if (result == PreviewDrawResult::Bitmap && session && visible && edge > ipc::kPreviewMaxPixelSize) {
-            session->DrawDetail(dc, rect, layout.view, item_.path, item_.attrs, generation_, item_.modified,
-                                item_.size, slot.page, pages_count_ == 1);
+        if (result == PreviewDrawResult::Bitmap && pdf && visible && edge > ipc::kPreviewMaxPixelSize) {
+            pdf_preview::DrawDetail(thumbnails_, wanted, dc, rect, layout.view, item_.path, item_.attrs,
+                                    generation_, item_.modified, item_.size, slot.page);
         }
         if (result != PreviewDrawResult::Bitmap && text_format) {
             wchar_t label[16];
@@ -938,7 +965,7 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
         }
     }
     thumbnails_.RetainDocumentPageRequests(wanted);
-    if (session) session->End();
+    if (pdf) thumbnails_.EndInterestFrame();
 }
 
 }  // namespace pulse::ui
