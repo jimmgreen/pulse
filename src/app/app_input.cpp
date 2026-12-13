@@ -5010,9 +5010,9 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         } else if (ctrl && wParam == L'C') {
             CollectToTray(*s, false);
         } else if (ctrl && wParam == L'X') {
-            CollectToTray(*s, true);
+            DispatchMenuCommand(*s, app::CmdCut);
         } else if (ctrl && wParam == L'V') {
-            PasteIntoCurrent(*s);
+            DispatchMenuCommand(*s, app::CmdPaste);
         } else if (ctrl && !alt && ((!shift && wParam == L'Y') || (shift && wParam == L'Z'))) {
             s->ops.Redo();
             InvalidateRect(hwnd, nullptr, FALSE);

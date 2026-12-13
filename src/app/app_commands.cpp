@@ -98,6 +98,9 @@
 #include "link_resolve.h"
 #include "resource.h"
 #include "../ops/clipboard.h"
+#include "portable_clipboard_workflow.h"
+#include "arrival_select.h"
+#include "../common/runtime_log.h"
 #include "../ipc/ctx_menu_util.h"
 #include "../fs/device_path.h"
 #include "device_registry.h"
@@ -1927,6 +1930,136 @@ static void SetPictureAsParentCover(AppState& s) {
                                    std::filesystem::path(folder).filename().wstring(), {}, {}, 2500);
 }
 
+namespace {
+void CutSelectionFromWindow(AppState& s) {
+    const auto* tab = ActiveTab(s);
+    if (!IsDeviceTab(tab)) {
+        CollectToTray(s, true);
+        return;
+    }
+    using I = l10n::StringId;
+    const HWND owner = s.hwnd;
+    const app::PortableCutIntent intent{GetClipboardSequenceNumber(), tab->current_path, SelectedShellIds(*tab)};
+    if (intent.ids.empty()) return;
+    ui::ConfirmDialogSpec copy;
+    copy.title = l10n::Get(I::Cut);
+    copy.message = l10n::Get(I::ThisFileOperationIsNotSupported) + L" " +
+        l10n::Get(I::TryInstead) + L" " + l10n::Get(I::Copy);
+    copy.confirm_text = l10n::Get(I::Copy);
+    copy.default_choice = ui::ConfirmChoice::Cancel;
+    if (!ui::ShowConfirmDialog(owner, copy, s.darkMode, s.accentColor) || GetAppState(owner) != &s) return;
+    tab = ActiveTab(s);
+    if (!IsDeviceTab(tab) || !intent.Matches(GetClipboardSequenceNumber(), tab->current_path, SelectedShellIds(*tab))) return;
+    // Publish COPY even to Explorer. Never leave a device cut on the system clipboard.
+    CollectToTray(s, false);
+}
+
+// UI-only owner token: a recycled HWND must not receive a prior window's result.
+constexpr wchar_t kOpaquePasteOwner[] = L"Pulse.Clipboard.CopyOwner";
+struct PasteWatch {
+    HWND owner{};
+    UINT_PTR timer{};
+    ULONGLONG launch{};
+    std::shared_ptr<app::OpaqueClipboardCopy> job;
+    bool warned = false;
+};
+thread_local PasteWatch paste_watch;
+
+void CALLBACK PollOpaquePaste(HWND, UINT, UINT_PTR id, DWORD) {
+    auto& watch = paste_watch;
+    if (!watch.job || watch.timer != id) return;
+    const bool owner_valid = GetPropW(watch.owner, kOpaquePasteOwner) == watch.job.get();
+    const bool finished = watch.job->finished.load(std::memory_order_acquire);
+    using I = l10n::StringId;
+    if (owner_valid && !finished) {
+        // Do not abandon a slow copy or replay it after the notice. Drop
+        // may already be writing and a late result still belongs to this owner.
+        if (!watch.warned && GetTickCount64() - watch.launch >= 90000) {
+            watch.warned = true;
+            diagnostics::runtime::Event("shell_clipboard_copy_pending", {});
+            if (auto* state = GetAppState(watch.owner))
+                state->notification_toast.Show(watch.owner, l10n::Get(I::Paste), l10n::Get(I::SettingsTransferBusy), false);
+        }
+        return;
+    }
+    KillTimer(nullptr, id);
+    const HWND owner = watch.owner;
+    auto job = std::move(watch.job);
+    watch = {};
+    if (!finished) job->cancel.store(true); // effective only before Drop
+    if (!owner_valid) return;
+    RemovePropW(owner, kOpaquePasteOwner);
+    auto* state = GetAppState(owner);
+    if (!state) return;
+    const HRESULT hr = job->result;
+    diagnostics::runtime::Event("shell_clipboard_copy_only", {{"hresult", static_cast<uint32_t>(hr)}});
+    // Even a failed drop may have created files. Refresh only the pinned target.
+    RefreshPath(*state, job->destination, RefreshReason::OperationCompleted);
+    if (hr == S_OK || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || GetAppState(owner) != state) return;
+    std::wstring message = l10n::Get(I::OperationFailedMessage);
+    if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+        message = l10n::Get(I::ThisFileOperationIsNotSupported) + L" " + l10n::Get(I::TryInstead) + L" " + l10n::Get(I::Copy);
+    else if (hr == HRESULT_FROM_WIN32(ERROR_RETRY)) message = l10n::Get(I::CouldNotReadClipboardFilesTryAgain);
+    state->notification_toast.Show(owner, l10n::Get(I::Paste), message, false);
+}
+
+HRESULT StartOpaquePaste(HWND owner, const std::wstring& destination, DWORD sequence) {
+    if (paste_watch.job) return HRESULT_FROM_WIN32(ERROR_BUSY);
+    auto job = std::make_shared<app::OpaqueClipboardCopy>(destination, sequence);
+    if (!SetPropW(owner, kOpaquePasteOwner, job.get())) return E_FAIL;
+    const UINT_PTR timer = SetTimer(nullptr, 0, 125, PollOpaquePaste);
+    const HRESULT hr = timer ? app::OpaqueClipboardCopy::Start(job, ops::PasteShellClipboardAtSequence) : E_FAIL;
+    if (FAILED(hr)) {
+        if (timer) KillTimer(nullptr, timer);
+        RemovePropW(owner, kOpaquePasteOwner);
+        return hr;
+    }
+    paste_watch = {owner, timer, GetTickCount64(), std::move(job)};
+    return S_OK;
+}
+
+void PasteFilesFromWindow(AppState& s) {
+    const auto* tab = ActiveTab(s);
+    if (!CanCreateHere(tab) || IsClipboardFormatAvailable(CF_HDROP)) {
+        // Existing local file-list worker, phone destinations and archive operations.
+        PasteIntoCurrent(s);
+        return;
+    }
+    CancelFileClipboardPaste(s);
+    if (!ops::ClipboardHasShellFiles()) return;
+    using I = l10n::StringId;
+    const HWND owner = s.hwnd;
+    const app::ShellPasteIntent intent{GetClipboardSequenceNumber(), tab->current_path,
+                                       TreeTransferDestinationsForTab(*tab)};
+    std::vector<std::wstring> ids;
+    bool cut = false;
+    const bool identified = ops::ReadClipboardShellItems(ids, cut);
+    if (GetAppState(owner) != &s) return;
+    tab = ActiveTab(s);
+    if (!CanCreateHere(tab)) return;
+    switch (intent.Resolve(GetClipboardSequenceNumber(), tab->current_path, TreeTransferDestinationsForTab(*tab), identified)) {
+    case app::ShellPasteRoute::Changed:
+        s.notification_toast.Show(owner, l10n::Get(I::Paste), l10n::Get(I::CouldNotReadClipboardFilesTryAgain), false);
+        return;
+    case app::ShellPasteRoute::Identified:
+        SubmitTreeTransfer(s, ids, intent.targets, cut);
+        return;
+    case app::ShellPasteRoute::InvalidTarget:
+        s.notification_toast.Show(owner, l10n::Get(I::Paste), l10n::Get(I::TreeTransferShellSingleTarget), false);
+        return;
+    case app::ShellPasteRoute::CopyOnly:
+        break;
+    }
+    // A virtual source (archive, attachment, unknown Shell item) must never
+    // be handed to an unqualified "paste" that reopens a newer clipboard.
+    const auto& destination = intent.targets.folders.front();
+    const HRESULT hr = StartOpaquePaste(owner, destination, intent.sequence);
+    if (SUCCEEDED(hr)) ArmArrivalSelection(s, nullptr, 0, 8000);
+    else s.notification_toast.Show(owner, l10n::Get(I::Paste),
+        l10n::Get(hr == HRESULT_FROM_WIN32(ERROR_BUSY) ? I::SettingsTransferBusy : I::OperationFailedMessage), false);
+}
+} // namespace
+
 void DispatchMenuCommand(AppState& s, int cmd) {
     if (cmd >= app::CmdFolderLookBase && cmd < app::CmdFolderLookBase + 19) {
         SetFolderLookOfSelection(s, cmd - app::CmdFolderLookBase);
@@ -2151,9 +2284,9 @@ void DispatchMenuCommand(AppState& s, int cmd) {
             InvalidateRect(s.hwnd, nullptr, FALSE);
             break;
         }
-        if (cmd == app::CmdCut) CollectToTray(s, true);
+        if (cmd == app::CmdCut) CutSelectionFromWindow(s);
         else if (cmd == app::CmdCopy) CollectToTray(s, false);
-        else PasteIntoCurrent(s);
+        else PasteFilesFromWindow(s);
         break;
     case app::CmdDelete: DeleteSelected(s, (GetKeyState(VK_SHIFT) & 0x8000) != 0); break;
     case app::CmdRename: RenameSelected(s); break;

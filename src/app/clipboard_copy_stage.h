@@ -157,6 +157,9 @@ inline ops::ClipboardFileRead ReadAndPrepareClipboardCopy(uint32_t expected, con
     auto status = ops::TryReadClipboardFiles(files, expected);
     if (status == ops::ClipboardFileRead::Ready)
         PrepareClipboardCopy(files, nullptr, [&] { return current(files.sequence); }, out);
-    return status;
+    // This worker starts only after CF_HDROP was advertised. If its file
+    // list failed to render, the secondary Shell formats cannot safely be
+    // treated as a fresh native paste (the original request may be a cut).
+    return status == ops::ClipboardFileRead::Missing ? ops::ClipboardFileRead::Unreadable : status;
 }
 } // namespace pulse::app

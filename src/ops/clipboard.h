@@ -31,7 +31,7 @@ bool WriteClipboardText(const std::wstring& text);
 bool ReadClipboard(ClipboardData& out);
 
 // A single attempt for background readers; never substitutes newer clipboard data.
-enum class ClipboardFileRead { Ready, Busy, Changed, Missing };
+enum class ClipboardFileRead { Ready, Busy, Changed, Missing, Unreadable };
 ClipboardFileRead TryReadClipboardFiles(ClipboardData& out, uint32_t expected_sequence);
 
 // Files with no path to read: copied out of a zip, a Remote Desktop session,
