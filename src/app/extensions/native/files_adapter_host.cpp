@@ -1,5 +1,6 @@
 #include "../../app_runtime.h"
 #include "../resource_contract.h"
+#include "../rename_service.h"
 #include "../resource_service.h"
 #include "files_adapter.h"
 namespace pulse::extensions::native {
@@ -7,6 +8,7 @@ namespace {
 FilesBackend Backend(AppState &owner) {
     const HWND window = owner.hwnd;
     FilesBackend backend;
+    backend.discard_plan = RenameService::Discard;
     backend.live = [window](const CallerBinding &caller) {
         return IsWindow(window) && caller.Owner().key == reinterpret_cast<uintptr_t>(window) &&
                ValidateCallerBinding(caller);

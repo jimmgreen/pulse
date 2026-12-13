@@ -24,12 +24,12 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 
 | Surface / Interface Name | Header | Published Version(s) | Primary Table / Symbols | Thread Affinity | Stability Tier |
 |---|---|---|---|---|---|
 | **Core Entry ABI** | `include/pulse/abi.h` | `PULSE_ABI_VERSION_1` (`1`) | `PulseHostV1`, `PulsePluginV1`, `PulsePluginEntryV1`, `PulsePluginSdkPreview`, `PulseStringView`, `PulseStatus` | Owner UI thread | `frozen` |
-| `pulse.files` | `include/pulse/files.h` | `1` | `PulseFilesV1` | Owner UI thread (async callbacks on UI thread) | `frozen` |
+| `pulse.files` | `include/pulse/files.h` | `1`, `2` | `PulseFilesV1` ⊂ `PulseFilesV2` | Owner UI thread (async callbacks on UI thread) | `frozen` |
 | `pulse.resources` | `include/pulse/resources.h` | `1` | `PulseResourcesV1` | Owner UI thread (async callbacks on UI thread) | `frozen` |
 | `pulse.dispatch` | `include/pulse/dispatch.h` | `1` | `PulseDispatchV1` | `post`/`cancel` any thread; `Query` & callbacks on owner UI thread | `frozen` |
 | `pulse.directories` | `include/pulse/directories.h` | `1` | `PulseDirectoriesV1` | Owner UI thread | `frozen` |
 | `pulse.context` | `include/pulse/context.h` | `1` | `PulseContextV1` | Owner UI thread | `frozen` |
-| `pulse.fileops` | `include/pulse/fileops.h` | `1`, `2`, `3`, `4` | `PulseFileOpsV1` ⊂ `PulseFileOpsV2` ⊂ `PulseFileOpsV3` ⊂ `PulseFileOpsV4` | Owner UI thread (engine executes on host workers) | `frozen` |
+| `pulse.fileops` | `include/pulse/fileops.h` | `1`, `2`, `3`, `4`, `5` | `PulseFileOpsV1` ⊂ `PulseFileOpsV2` ⊂ `PulseFileOpsV3` ⊂ `PulseFileOpsV4` ⊂ `PulseFileOpsV5` | Owner UI thread (engine executes on host workers) | `frozen` |
 | `pulse.commands` | `include/pulse/commands.h` | `1`, `2`, `3` | `PulseCommandsV1` ⊂ `PulseCommandsV2` ⊂ `PulseCommandsV3` | Owner UI thread (V3 menu provider query on dedicated worker under 30 ms deadline) | `frozen` |
 | `pulse.preview` | `include/pulse/preview.h` | `1`, `2` | `PulsePreviewV1` ⊂ `PulsePreviewV2` | Register/unregister/`on_command`/`set_states`/`update_model` on UI thread; `provide`/`publish` on host workers | `frozen` |
 | `pulse.tasks` | `include/pulse/tasks.h` | `1` | `PulseTasksV1` | `create`/`cancel`/`get`/`release` & `on_cancel` on UI thread; `work`/`report`/`cancelled` on worker | `frozen` |
@@ -63,7 +63,7 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 
 Currently `abi.h` defines `#define PULSE_SDK_PREVIEW 3u` (`sdkPreview: 3`). Every plugin exports `PulsePluginSdkPreview` via `PULSE_PLUGIN_SDK_PREVIEW()`, and the host rejects mismatched preview exports with `PULSE_ERROR_SDK_PREVIEW` before calling `PulsePluginEntryV1`. Promoting `PULSE_SDK_PREVIEW` from `3u` to `0u` (signaling General Availability `1.0` ABI freeze) requires all of the following gates to pass simultaneously:
 
 1. **Zero ABI Layout Drift**: `python tools/extensions/check_native_abi.py check` and `test_native_abi.py` pass with zero layout, alignment, `#pragma pack(1)` caller-isolation, or prefix-invariant violations, and a reviewed `windows-x64-msvc-1.0.json` baseline is committed.
-2. **Cross-Version & Ownership Matrix**: `pulse_extension_abi_compat_test` passes 100% across `PulseHostV1`/`PulsePluginV1` size clamping, `PulseFileOpsV1..V4` canary-protected prefix negotiation, headless degradation, cancellation/terminal-state precedence, synchronous borrowed-buffer copying, and >16 `TaskGroup` burst retention.
+2. **Cross-Version & Ownership Matrix**: `pulse_extension_abi_compat_test` passes 100% across `PulseHostV1`/`PulsePluginV1` size clamping, `PulseFileOpsV1..V5` canary-protected prefix negotiation, headless degradation, cancellation/terminal-state precedence, synchronous borrowed-buffer copying, and >16 `TaskGroup` burst retention.
 3. **End-to-End Store & Isolation Readiness**: Detached CNG RSA signature enforcement, publisher continuity & `rotate` proofs, catalog emergency revocation (`revokedPackages` / `revokedRevisions`), and Job-governed out-of-process worker brokering (`pulse_7zip_worker` / `extension_host::CapabilityBroker`) pass acceptance checks.
 4. **Experimental Surface Disposition**: Either the `experimental` interfaces (including the four `pulse.ui.*` interfaces and host-integration surfaces) complete full Light/Dark theme, 100%–200% DPI, narrow-layout, and keyboard/accessibility sign-off to join `frozen`, or remain explicitly gated behind `experimental` opt-in negotiation while the 12 `frozen` interfaces ship under the `1.0` binary guarantee.
 
@@ -88,9 +88,9 @@ uint32_t version; /* offset 4, sizeof == 4 */
    - A plugin returning `out->size >= sizeof(PulsePluginV1)` (`48` bytes, including extended `sizeof(PulsePluginV1) + N` tail fields from a newer minor SDK) and `out->version == PULSE_ABI_VERSION_1` loads cleanly on a V1 host; the V1 host reads only the known 48-byte prefix.
    - **Fail-Closed Leak Prevention**: If `PulsePluginEntryV1` returns `PULSE_OK` with `out->size < sizeof(PulsePluginV1)` or `out->version != PULSE_ABI_VERSION_1`, `Module::Load` rejects the load with `PULSE_ERROR_ABI`. Whenever `out->size >= sizeof(PulsePluginV1)` and both `out->instance != nullptr` and `out->destroy != nullptr` were populated on a rejected `out->version`, `Module::Load` invokes `out->destroy(out->instance)` **exactly once** before unloading the DLL so plugin allocations never leak.
 
-### 2.2 Append-Only Struct-Prefix Table Evolution (`PulseFileOpsV1..V4`)
+### 2.2 Append-Only Struct-Prefix Table Evolution (`PulseFileOpsV1..V5`)
 
-Frozen interfaces evolve across minor releases exclusively by **append-only struct-prefix extension** (`V1` ⊂ `V2` ⊂ `V3` ⊂ `V4`), enforced automatically by `verify_freeze_invariants()` in `tools/extensions/check_native_abi.py`:
+Frozen interfaces evolve across minor releases exclusively by **append-only struct-prefix extension** (`V1` ⊂ `V2` ⊂ `V3` ⊂ `V4` ⊂ `V5`), enforced automatically by `verify_freeze_invariants()` in `tools/extensions/check_native_abi.py`:
 
 - For every consecutive table pair `V(k)` and `V(k+1)` in a `Pulse*V<N>` family:
   - `sizeof(V(k)) < sizeof(V(k+1))`;
@@ -99,7 +99,7 @@ Frozen interfaces evolve across minor releases exclusively by **append-only stru
 - When a plugin calls `host->query_interface(host->context, name, version, out_table, out_size)`:
   - Requesting `version = k` with `out_size >= sizeof(TableV<k>)` writes **at most `sizeof(TableV<k>)` bytes**, stamps `out.size = sizeof(TableV<k>)` and `out.version = k`, and leaves any caller memory past `sizeof(TableV<k>)` completely untouched.
   - Requesting an unknown interface returns `PULSE_ERROR_UNAVAILABLE`.
-  - Requesting `version = 0`, an unsupported future `version` (e.g. `version = 5` on `PulseFileOpsV4` or `version = 99` on `PulseCommandsV1`), or an undersized `out_size < sizeof(TableV<k>)` fails closed (`PULSE_ERROR_ABI` / non-`PULSE_OK`) without writing past the buffer or touching trailing bytes.
+  - Requesting `version = 0`, an unsupported future `version` (e.g. `version = 6` on `PulseFileOpsV5` or `version = 99` on `PulseCommandsV1`), or an undersized `out_size < sizeof(TableV<k>)` fails closed (`PULSE_ERROR_ABI` / non-`PULSE_OK`) without writing past the buffer or touching trailing bytes.
 - Incompatible signature or semantic changes are prohibited in-place and must use a new interface name (e.g., `pulse.<domain>.v2`) while keeping the prior frozen table operational throughout the deprecation window.
 
 ### 2.3 Borrowed `PulseStringView` Lifetime & Cross-CRT Memory Ownership

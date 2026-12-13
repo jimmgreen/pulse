@@ -30,6 +30,7 @@ struct Plan : RenameDiskPlan {
     fs::SnapshotPtr snapshot;
     std::string id;
     uint64_t expires = 0, view_generation = 0;
+    uint64_t undo_of = 0;
     std::vector<std::string> entries;
     std::atomic<bool> cancelled{false};
 };
@@ -47,6 +48,7 @@ struct TaskRecord {
     std::shared_ptr<Plan> plan;
     std::mutex mutex;
     std::optional<ops::ControlledTransferResult> result;
+    bool undo_submitted = false; // Owner thread only.
 };
 std::unordered_map<uint64_t, std::shared_ptr<TaskRecord>> tasks;
 
@@ -69,6 +71,11 @@ AppState *Owner(const Plan &plan) {
 bool Current(const Plan &plan) {
     if (plan.cancelled || GetTickCount64() >= plan.expires || !ValidateCallerBinding(plan.principal))
         return false;
+    if (plan.undo_of) {
+        const auto previous = tasks.find(plan.undo_of);
+        if (previous == tasks.end() || previous->second->undo_submitted ||
+            !SamePrincipal(previous->second->plan->principal, plan.principal)) return false;
+    }
     auto *owner = Owner(plan);
     auto *tab = owner ? ActiveTab(*owner) : nullptr;
     return tab && tab == plan.tab && !tab->loading && !tab->pending_generation && !tab->search_entries &&
@@ -199,6 +206,10 @@ void Present(const std::shared_ptr<Job> &job) {
         Finish(job, ResourceFailure("submit_failed"));
         return;
     }
+    if (plan->undo_of) {
+        if (const auto previous = tasks.find(plan->undo_of); previous != tasks.end())
+            previous->second->undo_submitted = true;
+    }
     tasks.emplace(task, record);
     if (auto *tab = ActiveTab(*owner); tab == plan->tab) {
         tab->pending_selected_names.clear();
@@ -299,6 +310,16 @@ void Cleanup() {
         return true;
     });
 }
+bool HasPlanCapacity(const CallerBinding &principal) {
+    size_t count = 0;
+    for (const auto &[id, plan] : plans)
+        if (SamePrincipal(plan->principal, principal))
+            ++count;
+    for (const auto &[window, job] : jobs)
+        if (SamePrincipal(job->plan->principal, principal))
+            ++count;
+    return count < 4 && plans.size() + jobs.size() < 128;
+}
 } // namespace
 void SetRenameReviewProbe(RenameReviewProbe probe) { review_probe = std::move(probe); }
 RenameService::Cancel RenameService::Prepare(AppState &owner, const CallerLease &caller, const json::Value &items,
@@ -311,14 +332,7 @@ RenameService::Cancel RenameService::Prepare(AppState &owner, const CallerLease 
         return {};
     }
     Cleanup();
-    size_t count = 0;
-    for (const auto &[id, plan] : plans)
-        if (SamePrincipal(plan->principal, *principal))
-            ++count;
-    for (const auto &[window, job] : jobs)
-        if (SamePrincipal(job->plan->principal, *principal))
-            ++count;
-    if (count >= 4 || plans.size() + jobs.size() >= 128) {
+    if (!HasPlanCapacity(*principal)) {
         complete(ResourceFailure("plan_budget"));
         return {};
     }
@@ -374,6 +388,62 @@ RenameService::Cancel RenameService::Prepare(AppState &owner, const CallerLease 
         complete(ResourceFailure("stale_reference"));
         return {};
     }
+    return Start(owner, plan, false, std::move(complete));
+}
+bool RenameService::Discard(const CallerBinding &caller, const std::string &plan_id) {
+    const auto found = plans.find(plan_id);
+    if (found == plans.end() || !SamePrincipal(found->second->principal, caller)) return false;
+    plans.erase(found);
+    return true;
+}
+RenameService::Cancel RenameService::PrepareUndo(AppState &owner, const CallerLease &caller, uint64_t task,
+                                                 Completion complete) {
+    if (!complete) return {};
+    const auto principal = Principal(owner, caller);
+    if (!principal) {
+        complete(ResourceFailure("stale_owner"));
+        return {};
+    }
+    Cleanup();
+    const auto previous = tasks.find(task);
+    if (previous == tasks.end() || !SamePrincipal(previous->second->plan->principal, *principal)) {
+        complete(ResourceFailure("not_found"));
+        return {};
+    }
+    const auto record = previous->second;
+    bool completed = false;
+    {
+        std::lock_guard lock(record->mutex);
+        completed = record->result && record->result->complete;
+    }
+    auto *tab = ActiveTab(owner);
+    if (!completed || record->undo_submitted || record->plan->undo_of) {
+        complete(ResourceFailure("undo_unavailable"));
+        return {};
+    }
+    if (!tab || !tab->snapshot || tab->current_path != record->plan->directory) {
+        complete(ResourceFailure("stale_reference"));
+        return {};
+    }
+    if (!HasPlanCapacity(*principal)) {
+        complete(ResourceFailure("plan_budget"));
+        return {};
+    }
+    const auto plan = std::make_shared<Plan>(*principal);
+    plan->undo_of = task;
+    plan->owner = owner.hwnd;
+    plan->expires = GetTickCount64() + kLifetime;
+    plan->id = Nonce();
+    plan->tab = tab;
+    plan->snapshot = tab->snapshot;
+    plan->view_generation = tab->view_generation;
+    if (plan->id.empty() || !BuildUndoRenamePlan(*record->plan, *plan) || !Current(*plan)) {
+        complete(ResourceFailure("stale_reference"));
+        return {};
+    }
+    // The old directory handles have expired. No handle is needed to
+    // display the inverse plan or to commit its single-use identifier.
+    plan->entries.resize(plan->sources.size());
     return Start(owner, plan, false, std::move(complete));
 }
 RenameService::Cancel RenameService::Commit(AppState &owner, const CallerLease &caller, std::string plan_id,

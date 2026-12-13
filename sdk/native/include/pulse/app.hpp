@@ -23,6 +23,7 @@
 #pragma once
 #include "client.hpp"
 #include "workspace.hpp"
+#include "operation_queue.hpp"
 #include "resources.h"
 #include <cstddef>
 #include <cstdint>
@@ -497,6 +498,7 @@ public:
     FilesClient* Files() noexcept { return files_.Get(host_); }
     DirectoriesClient* Directories() noexcept { return directories_.Get(host_); }
     FileOpsClient* FileOps() noexcept { return fileops_.Get(host_); }
+    OperationQueueClient* OperationQueue() noexcept { return operation_queue_.Get(host_); }
     WorkspaceClient* Workspace() noexcept { return workspace_.Get(host_); }
     ActionsClient* Actions() noexcept { return actions_.Get(host_); }
     StagingClient* Staging() noexcept { return staging_.Get(host_); }
@@ -1167,6 +1169,7 @@ private:
         files_.Reset();
         directories_.Reset();
         fileops_.Reset();
+        operation_queue_.Reset();
         actions_.Reset();
         workspace_.Reset();
         staging_.Reset();
@@ -1192,6 +1195,7 @@ private:
     LazyService<FilesClient> files_;
     LazyService<DirectoriesClient> directories_;
     LazyService<FileOpsClient> fileops_;
+    LazyService<OperationQueueClient> operation_queue_;
     LazyService<ActionsClient> actions_;
     LazyService<WorkspaceClient> workspace_;
     LazyService<StagingClient> staging_;

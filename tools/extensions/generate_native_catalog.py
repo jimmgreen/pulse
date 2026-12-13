@@ -206,6 +206,10 @@ def outputs():
                                   "PULSE_FILEOPS_INTERFACE_NAME", "PULSE_FILEOPS_VERSION_4",
                                   ["submit", "get", "cancel", "submit_to_directory", "submit_entries",
                                    "submit_directory_tree", "get_item"], version=4)
+    fileops_v5 = header_interface("fileops.h", "pulse.fileops", "PulseFileOpsV5",
+                                  "PULSE_FILEOPS_INTERFACE_NAME", "PULSE_FILEOPS_VERSION_5",
+                                  fileops_v4["operations"] + ["list", "peek", "release", "subscribe", "unsubscribe"],
+                                  version=5)
     fileops.update({
         "thread": "All calls use the owner UI thread",
         "resourceDeclarations": {"submit.transfer": ["files.transferCurrentSelection", "operations.own"],
@@ -214,6 +218,8 @@ def outputs():
                         "submit_entries": ["files.transferFromDirectory", "files.transferToDirectory", "files.readDirectory", "operations.own"],
                         "submit_directory_tree": ["files.transferDirectoryTree", "files.transferToDirectory", "files.readDirectory", "operations.own"],
                         "get_item": ["operations.own"],
+                        "list": ["operations.own"], "peek": ["operations.own"], "release": ["operations.own"],
+                        "subscribe": ["operations.own"],
                         "get": ["operations.own"], "cancel": ["operations.own"]},
         "operationContract": {"copy": "Current selection to the other visible pane",
                               "move": "Current selection to the other visible pane",
@@ -226,18 +232,20 @@ def outputs():
         "supportedVersions": [{"version": 1, "table": "PulseFileOpsV1", "operations": fileops_v1["operations"]},
                               {"version": 2, "table": "PulseFileOpsV2", "operations": fileops["operations"]},
                               {"version": 3, "table": "PulseFileOpsV3", "operations": fileops_v3["operations"]},
-                              {"version": 4, "table": "PulseFileOpsV4", "operations": fileops_v4["operations"]}],
+                              {"version": 4, "table": "PulseFileOpsV4", "operations": fileops_v4["operations"]},
+                              {"version": 5, "table": "PulseFileOpsV5", "operations": fileops_v5["operations"]}],
+        "queue": "V5 lists only this attachment's unconsumed requests in submission order. Peek and notifications preserve terminal results. Release discards a terminal request, including unread tree items. Subscribe yields a deferred initial snapshot and coalesced changes on the owner UI thread.",
         "destinationLifetime": "Closing a directory handle cancels preparation/confirmation before task submission; afterward cancellation uses the request ID. Refresh preserves the handle. Paths resolve at worker preparation; controlled object identity applies after preparation.",
         "confirmation": "Always uses Pulse native confirmation before mutation; plugin cannot bypass or supply confirmation",
         "progress": "get returns a synchronous task-owned snapshot; request and task IDs are attachment-owned",
-        "limits": {"sources": 64, "activeRequestsPerAttachment": 32},
+        "limits": {"sources": 64, "activeRequestsPerAttachment": 32, "queueSubscriptions": 8},
         "cancellation": "Cancel signals preparation/confirmation/task cancellation; completed filesystem effects are not rolled back",
         "documentation": "sdk/native/README.md",
         "validationStatus": "Author contract only; real host operation acceptance requires separate behavior evidence"
     })
-    fileops["version"] = 4
-    fileops["operations"] = fileops_v4["operations"]
-    fileops["headerContract"] = fileops_v4["headerContract"]
+    fileops["version"] = 5
+    fileops["operations"] = fileops_v5["operations"]
+    fileops["headerContract"] = fileops_v5["headerContract"]
     fileops["sourceSnapshot"] = "submit_entries accepts only unique ordinary non-reparse file entry IDs from the exact current snapshot; size and modified time are revalidated during worker preparation. Refresh or either handle closing before task submission cancels preparation/confirmation."
     fileops["resultLifetime"] = "Native accepted requests retain their exact task result until terminal get consumes it or the attachment closes; owner/package-bound retention is bounded by the 32-request attachment limit."
     fileops["treeTransfer"] = "submit_directory_tree accepts one ordinary folder from the exact current snapshot and copies it to a new root named after its source leaf. Limits: 128 directories, 512 files, 1 MiB of plan paths. get_item returns each file's relative path and terminal result. Directories remain visible even if a later file fails; no rollback is implied."
@@ -622,10 +630,16 @@ def outputs():
         "lifetime": "Descriptors copied synchronously; unregister_tool and unregister_context_provider block until any in-flight worker callback returns (observing is_cancelled != 0); session close drains all callbacks before DLL unload.",
         "documentation": "sdk/native/include/pulse/ai_tools.h"
     })
-    files = header_interface("files.h", "pulse.files", "PulseFilesV1",
+    files_v1 = header_interface("files.h", "pulse.files", "PulseFilesV1",
                              "PULSE_FILES_INTERFACE_NAME", "PULSE_FILES_VERSION_1",
                              ["current_directory", "list", "prepare_rename", "commit_rename", "task_get", "task_cancel", "cancel_request"])
+    files = header_interface("files.h", "pulse.files", "PulseFilesV2",
+                             "PULSE_FILES_INTERFACE_NAME", "PULSE_FILES_VERSION_2",
+                             files_v1["operations"] + ["prepare_undo_rename", "discard_rename_plan"], version=2)
     files.update({
+        "supportedVersions": [{"version": 1, "table": "PulseFilesV1", "operations": files_v1["operations"]},
+                              {"version": 2, "table": "PulseFilesV2", "operations": files["operations"]}],
+        "undo": "Prepare an inverse plan for a completed rename by this attachment in its original directory. Host revalidates identities and conflicts. Use commit_rename for a separate native confirmation. No arbitrary mapping or paths are accepted.",
         "operations": [
             {"name": "current_directory", "resourceDeclaration": "context.read"},
             {"name": "list", "limit": 256, "resourceDeclaration": "files.readCurrentDirectory"},
@@ -634,11 +648,14 @@ def outputs():
             {"name": "task_get", "resourceDeclaration": "operations.own"},
             {"name": "task_cancel", "resourceDeclaration": "operations.own"},
             {"name": "cancel_request"},
+            {"name": "prepare_undo_rename", "recentTasks": 32, "planExpiryMs": 60000,
+             "resourceDeclarations": ["files.readCurrentDirectory", "files.renameCurrentDirectory", "operations.own"]},
+            {"name": "discard_rename_plan", "scope": "synchronous release of an uncommitted plan from this attachment"},
         ],
-        "housekeeping": ["cancel_request"],
+        "housekeeping": ["cancel_request", "discard_rename_plan"],
         "limits": {"pendingRequests": 64, "trackedTasks": 256},
         "scope": "current loaded ordinary directory; opaque snapshot/owner/package handles; only own tasks",
-        "callbacks": "deferred until initiating function returns, owner UI thread, borrowed typed reply",
+        "callbacks": "Asynchronous operations use deferred owner UI callbacks with borrowed replies. Cancellation and preview release are synchronous.",
         "cancellation": "cancel_request suppresses pending callback; does not cancel an already submitted task; use task_cancel",
         "documentation": "sdk/native/include/pulse/files.h",
     })
@@ -708,7 +725,7 @@ def outputs():
     schema = json.loads((ROOT / "schemas/extensions/manifest.schema.json").read_text(encoding="utf-8"))
     catalog.pop("resourcePermissions", None)
     catalog["resourceDeclarations"] = copy.deepcopy(schema["properties"]["resources"])
-    catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The new pulse.actions V2-V4 "
+    catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The pulse.files undo preview, pulse.fileops V5 queue and pulse.actions V2-V4 "
                                             "view, workspace and selection operations check the resources listed for each call. "
                                             "Native DLLs run in process with the user's privileges.")
     for interface in catalog["interfaces"]:
@@ -719,7 +736,9 @@ def outputs():
         for operation in interface.get("operations", []):
             if isinstance(operation, dict) and "permission" in operation:
                 operation["resourceDeclaration"] = operation.pop("permission")
-        if interface["name"] in ("pulse.files", "pulse.resources"):
+        if interface["name"] == "pulse.files":
+            interface["resourceDeclarationPolicy"] = "V2 prepare_undo_rename checks its three required declarations. Legacy V1 declarations are installation disclosures."
+        if interface["name"] == "pulse.resources":
             interface["resourceDeclarationPolicy"] = "Installation disclosure only; native code runs in process without per-call permission gates."
     if {item["name"] for item in catalog["interfaces"]} != set(STABILITY_TIERS):
         raise ValueError(f"Native interface catalog does not match expected {len(STABILITY_TIERS)}-interface tier partition")
@@ -743,7 +762,7 @@ def outputs():
                 "PulseStatus",
             ],
         },
-        "prefixTableRule": "Append-only struct-prefix evolution (V1 <= V2 <= V3 <= V4): existing fields preserve identical index, name, type, size, and byte offset; new fields append strictly at the tail with monotonically increasing struct size and version.",
+        "prefixTableRule": "Append-only struct-prefix evolution (V1 <= V2 <= V3 <= V4 <= V5): existing fields preserve identical index, name, type, size, and byte offset; new fields append strictly at the tail with monotonically increasing struct size and version.",
         "experimentalSurfaceRule": "Opt-in UI surface not yet covered by binary freeze; plugins must handle query_interface returning PULSE_ERROR_UNAVAILABLE or PULSE_ERROR_ABI (C++ std::nullopt fallback) gracefully.",
         "tiers": {
             "frozen": {

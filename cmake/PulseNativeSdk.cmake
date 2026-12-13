@@ -327,6 +327,30 @@ target_compile_definitions(pulse_native_file_writer_probe PRIVATE UNICODE _UNICO
 target_compile_options(pulse_native_file_writer_probe PRIVATE /W4 /WX /permissive- /utf-8)
 target_link_libraries(pulse_native_file_writer_probe PRIVATE user32 shell32)
 
+add_library(pulse_native_rename_batch_probe SHARED EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/rename_batch_probe.cpp")
+target_include_directories(pulse_native_rename_batch_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_rename_batch_probe PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_rename_batch_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_native_rename_batch_probe PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_native_rename_batch_probe PRIVATE user32 shell32)
+
+add_library(pulse_native_operation_queue_probe SHARED EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/operation_queue_probe.cpp")
+target_include_directories(pulse_native_operation_queue_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_operation_queue_probe PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_operation_queue_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_native_operation_queue_probe PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_native_operation_queue_probe PRIVATE user32 shell32)
+
+add_executable(pulse_native_rename_batch_test EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/rename_batch_test.cpp")
+target_include_directories(pulse_native_rename_batch_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_rename_batch_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_rename_batch_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_native_rename_batch_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_native_rename_batch_test PRIVATE user32 shell32)
+
 add_library(pulse_native_actions_view_probe SHARED EXCLUDE_FROM_ALL
     "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/actions_view_probe.cpp")
 target_include_directories(pulse_native_actions_view_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")

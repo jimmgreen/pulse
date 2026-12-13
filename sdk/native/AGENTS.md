@@ -83,12 +83,15 @@ Put user-visible text in `<project>/strings.tsv` (UTF-8, tab-separated, header `
 | `pulse.actions` V4 (`workspace_subscribe`) | `context.read`, `files.readDirectory`, `context.events` | `experimental` |
 | `pulse.actions` V3+ (`workspace_read`, `pane_read`) | `context.read`, `files.readDirectory` | `experimental` |
 | `pulse.actions` V2+ (`view_read`, `view_reveal`, `selection_apply`) and V3+ (`view_set_filter`, `view_set_group`) | `context.read`, `files.readCurrentDirectory` | `experimental` |
-| `pulse.files` (`current_directory`, `list_entries`) | `files.readCurrentDirectory` | `frozen` |
+| `pulse.files` (`current_directory`) | `context.read` | `frozen` |
+| `pulse.files` (`list`) | `files.readCurrentDirectory` | `frozen` |
+| `pulse.files` V2 (`prepare_undo_rename`) | `files.readCurrentDirectory`, `files.renameCurrentDirectory`, `operations.own` | `frozen` |
 | `pulse.files` (`prepare_rename`, `commit_rename`) | `files.readCurrentDirectory`, `files.renameCurrentDirectory`, `operations.own` | `frozen` |
 | `pulse.files` (`task_get`, `task_cancel`) / `pulse.tasks` / `pulse.staging` | `operations.own` | `frozen` |
 | `pulse.directories` (`open`, `refresh`, `list`) | `files.readDirectory` | `frozen` |
 | `pulse.directories` (`watch`, `unwatch`) | `files.readDirectory`, `files.watchDirectory` | `frozen` |
 | `pulse.directories` (`open_entry`) | `files.readDirectory`, `files.open` | `frozen` |
+| `pulse.fileops` V5 (`list`, `peek`, `release`, `subscribe`) | `operations.own` | `frozen` |
 | `pulse.fileops` (`submit` copy/move) | `files.transferCurrentSelection`, `operations.own` | `frozen` |
 | `pulse.fileops` (`submit` recycle) | `files.deleteCurrentSelection`, `operations.own` | `frozen` |
 | `pulse.fileops` (`submit_to_directory`) | `files.transferToDirectory`, `files.readDirectory`, `operations.own` | `frozen` |
@@ -122,6 +125,8 @@ Put user-visible text in `<project>/strings.tsv` (UTF-8, tab-separated, header `
   - `directory-workbench` — dockable/windowed `pulse.ui.mount` + dual-directory transfer.
 - **Reference Samples** (inspect/copy directly; not `pulse_ext.py new` templates):
   - [`samples/view-selection`](samples/view-selection/README.md) — `App::SelectMatching` pages the focused list and applies one revision-checked batch. Use `ActionsClient::ViewRead`, `ViewReveal` and `SelectionApply` for explicit row control. Handle a missing V2 table and stale revisions.
+  - [`samples/rename-selection/`](samples/rename-selection/README.md) — retain a `RenameBatch`, call `Preview` for a 1–64 file selection and `Commit` for native review. Only offer `PreviewUndo` on V2 for your own completed task. Cancel in `OnStop` to release an unused plan.
+  - Use `App::OperationQueue()` on V5 for coalesced snapshots of the current attachment's file operations. Keep the subscription until teardown. `Peek` preserves a terminal result, `Release` drops it, including unread tree items.
   - [`samples/workspace-tools/`](samples/workspace-tools/README.md) — read pane totals, toggle filtering and group by a plugin column. On V4, retain a `WorkspaceSubscription` for the coalesced initial and change notifications. Re-read only the state you need.
   - `Messaging::Discover` and `CallAsync` require V2. Keep the `MessageRequest` alive and cancel it on the UI thread before teardown. Deferred delivery still runs the provider on that thread.
   - Use `FileWriter::WriteBatch` inside a worker for one staged directory tree. Cancellation during delivery may leave partial output.

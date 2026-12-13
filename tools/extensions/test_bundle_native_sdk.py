@@ -39,6 +39,14 @@ class NativeBundleTests(unittest.TestCase):
                          "sdk/native/samples/workspace-tools/strings.tsv",
                          "sdk/native/samples/workspace-tools/strings.gen.hpp",
                          "sdk/native/samples/workspace-tools/README.md",
+                         "sdk/native/samples/rename-selection/CMakeLists.txt",
+                         "sdk/native/samples/rename-selection/manifest.json",
+                         "sdk/native/samples/rename-selection/plugin.cpp",
+                         "sdk/native/samples/rename-selection/strings.tsv",
+                         "sdk/native/samples/rename-selection/strings.gen.hpp",
+                         "sdk/native/samples/rename-selection/README.md",
+                         "sdk/native/include/pulse/rename.hpp",
+                         "sdk/native/include/pulse/operation_queue.hpp",
                          "sdk/native/samples/archive/archive_reader.h",
                          "sdk/native/samples/archive/archive_reader.cpp",
                          "sdk/native/samples/archive/archive_reader_test.cpp",
@@ -260,7 +268,15 @@ class NativeBundleTests(unittest.TestCase):
         self.assertEqual(catalog["packageStore"]["removedCapabilities"], ["runtime.invoke"])
         files_iface = next(item for item in catalog["interfaces"] if item["name"] == "pulse.files")
         self.assertEqual([item["name"] for item in files_iface["operations"]],
-                         ["current_directory", "list", "prepare_rename", "commit_rename", "task_get", "task_cancel", "cancel_request"])
+                         ["current_directory", "list", "prepare_rename", "commit_rename", "task_get", "task_cancel", "cancel_request",
+                          "prepare_undo_rename", "discard_rename_plan"])
+        self.assertEqual([v["version"] for v in files_iface["supportedVersions"]], [1, 2])
+        self.assertEqual(files_iface["operations"][-2]["resourceDeclarations"],
+                         ["files.readCurrentDirectory", "files.renameCurrentDirectory", "operations.own"])
+        fileops = next(item for item in catalog["interfaces"] if item["name"] == "pulse.fileops")
+        self.assertEqual([v["version"] for v in fileops["supportedVersions"]], [1, 2, 3, 4, 5])
+        self.assertEqual(fileops["operations"][-5:], ["list", "peek", "release", "subscribe", "unsubscribe"])
+        self.assertEqual(fileops["limits"]["queueSubscriptions"], 8)
         self.assertIn("headerContract", files_iface)
         resources = next(item for item in catalog["interfaces"] if item["name"] == "pulse.resources")
         self.assertEqual([item["name"] for item in resources["operations"]],

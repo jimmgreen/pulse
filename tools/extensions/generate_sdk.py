@@ -47,7 +47,7 @@ def describe(schema, metadata=None):
         "capabilities": [], "bindings": [],
         "templates": list(template_catalog.names()),
         "developerFeatures": ["nativePackages"],
-        "developmentNotes": ["Review and explicitly enable native DLLs. Resources inform installation review. pulse.actions V2-V4 check the resources listed for each operation. Metadata validation does not execute a DLL."],
+        "developmentNotes": ["Review and explicitly enable native DLLs. Resources inform installation review. The pulse.files V2 undo preview, pulse.fileops V5 queue and pulse.actions V2-V4 check declared resources. Metadata validation does not execute a DLL."],
         "nativeSdk": {"abiVersion": 1, "status": "developer-preview",
                       "trust": "trusted-in-process-not-sandboxed", "catalogPath": "sdk/native/api-catalog.json",
                       "catalog": read_json(ROOT / "sdk/native/api-catalog.json")},

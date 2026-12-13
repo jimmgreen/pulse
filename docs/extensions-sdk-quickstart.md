@@ -47,6 +47,8 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json st
 
 ## 4. 实现业务与验证
 
+选中多个文件批量改名可直接使用 [rename-selection](../sdk/native/samples/rename-selection/README.md)。`RenameBatch::Preview` 生成预览，`Commit` 弹出宿主复核并跟踪任务。撤销时只传本次会话的成功任务编号。复制、移动、回收和目录树复制的进度可通过 [操作队列](../sdk/native/README.md#operation-queue) 订阅。
+
 要按自定义条件选择文件，可直接参考 [view-selection](../sdk/native/samples/view-selection/README.md)。声明 `context.read` 和 `files.readCurrentDirectory` 后，调用 `App::SelectMatching` 即可按名称、大小、时间或属性匹配当前列表。需要逐页处理、滚动定位或增减选区时，使用 [pulse.actions V2](../sdk/native/include/pulse/actions.h)。旧宿主可继续使用 V1。
 
 要读取多个标签页、设置筛选和分组，或使用拖放、独立浮窗、文件写入与跨插件通信，请参阅 [SDK 开发指南](../sdk/native/README.md#workspace-sdk)。`App::Workspace()` 返回空指针时可隐藏对应命令。跨窗格数据另需 `context.read` 和 `files.readDirectory`。再声明 `context.events` 后可订阅工作区变化，参考 [workspace-tools](../sdk/native/samples/workspace-tools/README.md)。

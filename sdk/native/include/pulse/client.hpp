@@ -3766,6 +3766,22 @@ using FilesCompletionFn = std::function<void(const FilesReplyData&)>;
 
 class FilesClient {
     PulseFilesV1 api_{};
+    // Keep V1 clients at one host query. The extra table is negotiated
+    // only when the caller first uses a V2 capability.
+    mutable std::optional<Host> extensions_host_;
+    mutable PulseFilesV2 extended_{};
+
+    const PulseFilesV2& Extended() const noexcept {
+        if (extensions_host_) {
+            const auto host = *extensions_host_;
+            extensions_host_.reset();
+            PulseFilesV2 v2{};
+            if (host.Query(PULSE_FILES_INTERFACE_NAME, PULSE_FILES_VERSION_2, v2) == PULSE_OK &&
+                v2.size >= sizeof(v2) && v2.version == PULSE_FILES_VERSION_2 && v2.cancel_request)
+                extended_ = v2;
+        }
+        return extended_;
+    }
 
 public:
     class Request {
@@ -3836,10 +3852,27 @@ public:
     FilesClient() = default;
     explicit FilesClient(const PulseFilesV1& api) noexcept : api_(api) {}
 
+    explicit FilesClient(const PulseFilesV2& api) noexcept
+        : api_{sizeof(PulseFilesV1), PULSE_FILES_VERSION_1, api.context, api.current_directory, api.list,
+               api.prepare_rename, api.commit_rename, api.task_get, api.task_cancel, api.cancel_request},
+          extended_(api) {}
+
+    bool SupportsRenameUndo() const noexcept { return Extended().prepare_undo_rename != nullptr; }
+    PulseStatus DiscardRenamePlan(std::string_view plan_id) const noexcept {
+        if (plan_id.empty() || plan_id.size() > 64 || plan_id.find(char{}) != plan_id.npos)
+            return PULSE_ERROR_ARGUMENT;
+        const auto& ext = Extended();
+        if (!ext.discard_rename_plan) return PULSE_ERROR_UNAVAILABLE;
+        return ext.discard_rename_plan(ext.context, View(plan_id));
+    }
     PulseStatus Attach(const Host& host) noexcept {
+        *this = FilesClient{};
         PulseFilesV1 table{};
         const auto st = host.Query(PULSE_FILES_INTERFACE_NAME, PULSE_FILES_VERSION_1, table);
-        if (st == PULSE_OK) api_ = table;
+        if (st == PULSE_OK) {
+            api_ = table;
+            extensions_host_ = host;
+        }
         return st;
     }
     PulseStatus Init(const Host& host) noexcept { return Attach(host); }
@@ -3954,6 +3987,31 @@ public:
                                         PulseStatus* out_status = nullptr) const {
         Request req;
         const auto st = CommitRename(plan_id, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus PrepareUndoRename(uint64_t task_id, Request& out_request, FilesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!task_id || !fn) return PULSE_ERROR_ARGUMENT;
+        const auto& ext = Extended();
+        if (!ext.prepare_undo_rename) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseFilesRequestId rid = 0;
+        const auto st = ext.prepare_undo_rename(ext.context, task_id, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = FilesClient(ext).Table();
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st == PULSE_OK && !rid ? PULSE_ERROR_ABI : st;
+    }
+    std::optional<Request> PrepareUndoRename(uint64_t task_id, FilesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = PrepareUndoRename(task_id, req, std::move(fn));
         if (out_status) *out_status = st;
         if (st == PULSE_OK) return req;
         return std::nullopt;

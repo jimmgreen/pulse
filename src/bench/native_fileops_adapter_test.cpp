@@ -1,4 +1,6 @@
 #include <windows.h>
+#include "../../sdk/native/include/pulse/operation_queue.hpp"
+#include "../app/extensions/native/crash_guard.h"
 #include "../app/extensions/native/fileops_adapter.h"
 #include <algorithm>
 #include <cstdio>
@@ -12,6 +14,7 @@
 using namespace pulse::extensions;
 using namespace pulse::extensions::native;
 using namespace pulse::extensions::authorization;
+using pulse::sdk::OperationQueueClient;
 
 namespace {
 int failed = 0;
@@ -29,6 +32,7 @@ struct Fixture {
     OwnerHandle owner;
     PrincipalBinding binding;
     bool live = true;
+    bool observe = false;
     uint64_t last_directory = 0;
     uint64_t next_id = 41;
     uint32_t state = PULSE_FILEOPS_PREPARING;
@@ -46,6 +50,7 @@ struct Fixture {
     FileOpsBackend Backend() {
         FileOpsBackend backend;
         backend.live = [this](const CallerBinding& value) { return live && registry.ValidateBinding(value); };
+        backend.can_observe = [this](const CallerBinding& value) { return observe && registry.ValidateBinding(value); };
         backend.submit = [this](const CallerBinding& caller, uint32_t, PulseFileOperationRequestId* id) {
             *id = next_id++;
             retained.emplace(*id, caller);
@@ -125,6 +130,201 @@ struct Fixture {
         return backend;
     }
 };
+
+pulse::sdk::Host QueueHost(FileOpsAdapter& adapter) {
+    const auto query = [](void* context, PulseStringView name, uint32_t version, void* out, uint32_t size) -> PulseStatus {
+        if (std::string_view(name.data, name.length) != PULSE_FILEOPS_INTERFACE_NAME) return PULSE_ERROR_UNAVAILABLE;
+        return static_cast<FileOpsAdapter*>(context)->Query(version, out, size);
+    };
+    return pulse::sdk::Host({sizeof(PulseHostV1), PULSE_ABI_VERSION_1, &adapter, query});
+}
+
+void QueueReads() {
+    Fixture f;
+    uint64_t recycle = 0;
+    unsigned reads = 0;
+    auto backend = f.Backend();
+    const auto get = backend.get;
+    backend.get = [&](const CallerBinding& caller, uint64_t id, PulseFileOperation* out) {
+        const auto status = get(caller, id, out);
+        if (id == recycle && status == PULSE_OK && out->terminal) {
+            ++reads;
+            f.retained.erase(id); // Like GetDeleteRequestSnapshot, only one terminal read is possible.
+        }
+        return status;
+    };
+    FileOpsAdapter adapter(f.binding, std::move(backend));
+    const auto v1 = adapter.Table();
+    const auto v4 = adapter.TableV4();
+    PulseFileOpsV5 api{};
+    Check(adapter.Query(5, &api, sizeof(v4)) == PULSE_ERROR_ARGUMENT &&
+          adapter.Query(5, &api, sizeof(api)) == PULSE_OK && api.size == sizeof(api) && api.version == 5 &&
+          api.get == v1.get && api.get_item == v4.get_item && api.list && api.peek && api.release &&
+          api.subscribe && api.unsubscribe, "V5 extends the unchanged V4 table");
+    const auto queue = OperationQueueClient::TryQuery(QueueHost(adapter));
+    Check(queue && !OperationQueueClient::TryQuery(pulse::sdk::Host(PulseHostV1{})), "queue client requires V5 support");
+    if (!queue) return;
+    f.next_id = 90;
+    Check(v1.submit(v1.context, PULSE_FILEOPS_DELETE_SELECTION_TO_RECYCLE_BIN, &recycle) == PULSE_OK,
+          "queue capability does not change V1 submission");
+    PulseFileOperation status{};
+    OperationQueueClient::Subscription sub;
+    std::vector<PulseFileOperationQueueEntry> rows;
+    Check(queue->List(rows) == PULSE_ERROR_PERMISSION && queue->Peek(recycle, status) == PULSE_ERROR_PERMISSION &&
+          queue->Release(recycle) == PULSE_ERROR_PERMISSION &&
+          queue->Subscribe([](const auto&) {}, sub) == PULSE_ERROR_PERMISSION && !sub && !adapter.HasSubscriptions(),
+          "operations.own is required for queue access, including release");
+    f.observe = true;
+    f.next_id = 5;
+    uint64_t directory = 0, entry = 0, tree = 0;
+    const uint64_t source_id = 9;
+    Check(v4.submit_to_directory(v4.context, PULSE_FILEOPS_MOVE_SELECTION_TO_DIRECTORY, 123, &directory) == PULSE_OK &&
+          v4.submit_entries(v4.context, PULSE_FILEOPS_COPY_ENTRIES_TO_DIRECTORY, 321, 654, &source_id, 1, 123, &entry) == PULSE_OK &&
+          v4.submit_directory_tree(v4.context, 321, 654, 9, 123, &tree) == PULSE_OK &&
+          queue->List(rows) == PULSE_OK && rows.size() == 4 && rows[0].status.request_id == recycle &&
+          rows[0].operation == PULSE_FILEOPS_DELETE_SELECTION_TO_RECYCLE_BIN && rows[1].status.request_id == directory &&
+          rows[1].operation == PULSE_FILEOPS_MOVE_SELECTION_TO_DIRECTORY && rows[2].status.request_id == entry &&
+          rows[2].operation == PULSE_FILEOPS_COPY_ENTRIES_TO_DIRECTORY && rows[3].status.request_id == tree &&
+          rows[3].operation == PULSE_FILEOPS_COPY_DIRECTORY_TREE_TO_DIRECTORY && rows[3].status.transferred_bytes == 12,
+          "listing covers all submission routes in insertion order even with non-monotonic IDs");
+    uint32_t count = 99;
+    PulseFileOperationQueueEntry short_buffer{};
+    Check(api.list(api.context, nullptr, 0, &count) == PULSE_OK && count == 4 &&
+          api.list(api.context, &short_buffer, 1, &count) == PULSE_ERROR_ARGUMENT && count == 4 && !short_buffer.size &&
+          api.list(api.context, nullptr, 2, &count) == PULSE_ERROR_ARGUMENT && !count &&
+          api.peek(api.context, recycle, &status) == PULSE_ERROR_ARGUMENT && queue->Release(directory) == PULSE_ERROR_STATE &&
+          !f.consume_calls, "count-only, short buffer, malformed records and nonterminal release");
+    auto other = f.package;
+    other.id = "fileops.other"; other.slot = 1;
+    f.registry.SyncPackages({{f.package, true}, {other, true}});
+    FileOpsAdapter foreign(*f.registry.CaptureBinding(other, f.owner), f.Backend());
+    const auto other_api = foreign.TableV5();
+    status.size = sizeof(status);
+    Check(other_api.list(other_api.context, nullptr, 0, &count) == PULSE_OK && !count &&
+          other_api.peek(other_api.context, recycle, &status) == PULSE_ERROR_STATE &&
+          other_api.release(other_api.context, recycle) == PULSE_ERROR_STATE, "foreign attachment cannot list, peek or release owned work");
+    f.state = PULSE_FILEOPS_COMPLETED;
+    Check(queue->Peek(recycle, status) == PULSE_OK && status.terminal && status.succeeded && !f.retained.contains(recycle) &&
+          queue->List(rows) == PULSE_OK && rows.size() == 4 && rows[0].status.terminal &&
+          queue->Peek(recycle, status) == PULSE_OK && reads == 1 && !f.consume_calls,
+          "cached one-shot recycle result survives repeated non-consuming reads");
+    f.observe = false;
+    Check(queue->Peek(recycle, status) == PULSE_ERROR_PERMISSION && queue->Release(recycle) == PULSE_ERROR_PERMISSION,
+          "revocation also protects a cached terminal snapshot");
+    f.observe = true;
+    Check(v1.get(v1.context, recycle, &status) == PULSE_OK && status.terminal && status.request_id == recycle &&
+          v1.get(v1.context, recycle, &status) == PULSE_ERROR_STATE && reads == 1,
+          "legacy get consumes the cached recycle result exactly once");
+    Check(queue->Release(tree) == PULSE_OK && queue->Release(tree) == PULSE_ERROR_STATE &&
+          v4.get(v4.context, tree, &status) == PULSE_ERROR_STATE && !f.retained.contains(tree) && f.consume_calls == 1 &&
+          queue->List(rows) == PULSE_OK && rows.size() == 2, "explicit release discards unread tree items once");
+    PulseStatus thread_list = PULSE_OK, thread_release = PULSE_OK;
+    std::thread worker([&] { thread_list = queue->List(rows); thread_release = queue->Release(entry); });
+    worker.join();
+    Check(thread_list == PULSE_ERROR_STATE && thread_release == PULSE_ERROR_STATE && f.retained.contains(entry),
+          "worker cannot inspect or consume cached results");
+    f.live = false;
+    Check(queue->List(rows) == PULSE_ERROR_STATE && queue->Release(entry) == PULSE_ERROR_STATE,
+          "expired attachment rejects queue access");
+}
+
+void QueueNotifications() {
+    Fixture f;
+    f.observe = true;
+    FileOpsAdapter adapter(f.binding, f.Backend());
+    const auto api = adapter.TableV5();
+    auto queue = OperationQueueClient::TryQuery(QueueHost(adapter)).value();
+    unsigned wakes = 0;
+    adapter.SetWake([&] { ++wakes; adapter.Poll(); });
+    OperationQueueClient::Subscription sub, later;
+    uint64_t first = 0, second = 0, revision = 0;
+    uint32_t flags = 0, count = 0, state = 0, calls = 0, late_calls = 0;
+    bool stable = true;
+    Check(queue.Subscribe([&](const PulseFileOperationQueueEvent& event) {
+        ++calls;
+        stable = stable && event.size == sizeof(event) && event.revision > revision && adapter.CallbackActive() &&
+            crash_guard::ActiveCallPackage() && f.package.id == crash_guard::ActiveCallPackage();
+        revision = event.revision;
+        flags = event.changes;
+        count = event.count;
+        state = count ? event.entries[0].status.state : 0;
+        adapter.Poll();
+        if (state == PULSE_FILEOPS_CANCELLED) {
+            PulseFileOperation status{};
+            status.size = sizeof(status);
+            stable = stable && api.get(api.context, first, &status) == PULSE_OK && status.terminal &&
+                queue.Release(second) == PULSE_OK && event.entries[0].status.request_id == first &&
+                event.entries[1].status.request_id == second;
+        }
+    }, sub) == PULSE_OK && wakes && !calls && adapter.HasSubscriptions(), "first notification deferred even with an immediate wake");
+    adapter.Poll();
+    adapter.Poll();
+    Check(calls == 1 && flags == PULSE_FILEOPS_QUEUE_INITIAL && !count && stable && !adapter.CallbackActive() &&
+          !crash_guard::ActiveCallPackage(), "one empty initial snapshot, unchanged polls stay quiet, no recursive callback");
+    api.submit(api.context, PULSE_FILEOPS_COPY_SELECTION_TO_OTHER_PANE, &first);
+    api.submit(api.context, PULSE_FILEOPS_MOVE_SELECTION_TO_OTHER_PANE, &second);
+    adapter.Poll();
+    Check(calls == 2 && flags == PULSE_FILEOPS_QUEUE_ADDED && count == 2 && state == PULSE_FILEOPS_PREPARING,
+          "multiple submissions coalesce into a complete ordered snapshot");
+    f.state = PULSE_FILEOPS_RUNNING;
+    PulseFileOperation status{};
+    queue.Peek(first, status);
+    adapter.Poll();
+    Check(calls == 3 && flags == PULSE_FILEOPS_QUEUE_CHANGED && state == PULSE_FILEOPS_RUNNING &&
+          queue.Cancel(first) == PULSE_OK && f.cancel_calls == 1, "peek does not swallow a change and cancellation uses the same request");
+    adapter.Poll();
+    Check(calls == 4 && state == PULSE_FILEOPS_CANCELLING, "cancelling state remains observable");
+    queue.Subscribe([&](const PulseFileOperationQueueEvent& event) { ++late_calls; stable = stable && !event.count; }, later);
+    f.state = PULSE_FILEOPS_CANCELLED;
+    adapter.Poll();
+    Check(calls == 5 && !late_calls && state == PULSE_FILEOPS_CANCELLED && stable && f.consume_calls == 2,
+          "callback may get and release while the borrowed snapshot stays valid and stale delivery stops");
+    adapter.Poll();
+    Check(calls == 6 && late_calls == 1 && !count && flags == PULSE_FILEOPS_QUEUE_REMOVED && stable,
+          "consumed and explicitly released requests coalesce into a later removal notification");
+    auto moved = std::move(sub);
+    moved.Reset();
+    later.Reset();
+    Check(!sub && !moved && !adapter.HasSubscriptions(), "move-only handles clean up subscriptions");
+}
+
+void QueueLifecycle() {
+    Fixture f;
+    f.observe = true;
+    FileOpsAdapter adapter(f.binding, f.Backend());
+    FileOpsAdapter another(f.binding, f.Backend());
+    const auto api = adapter.TableV5(), foreign = another.TableV5();
+    const auto ignore = [](void*, const PulseFileOperationQueueEvent*) {};
+    std::array<PulseFileOperationSubscription, PULSE_FILEOPS_QUEUE_MAX_SUBSCRIPTIONS> tokens{};
+    bool ok = true;
+    for (auto& token : tokens) ok = ok && api.subscribe(api.context, ignore, nullptr, &token) == PULSE_OK;
+    PulseFileOperationSubscription extra = 13;
+    Check(ok && api.subscribe(api.context, ignore, nullptr, &extra) == PULSE_ERROR_UNAVAILABLE && !extra &&
+          foreign.unsubscribe(foreign.context, tokens.front()) == PULSE_ERROR_STATE, "bounded subscriptions belong to the exact adapter");
+    for (const auto token : tokens) api.unsubscribe(api.context, token);
+    auto queue = OperationQueueClient::TryQuery(QueueHost(adapter)).value();
+    OperationQueueClient::Subscription first, second;
+    unsigned calls = 0;
+    queue.Subscribe([&](const auto&) { ++calls; first.Reset(); second.Reset(); }, first);
+    queue.Subscribe([&](const auto&) { ++calls; }, second);
+    f.observe = false;
+    adapter.Poll();
+    Check(!calls, "permission is rechecked before callbacks");
+    f.observe = true;
+    adapter.Poll();
+    Check(calls == 1 && !adapter.HasSubscriptions() && !adapter.CallbackActive(), "callback can unsubscribe itself and later receivers");
+    bool held = false;
+    queue.Subscribe([&](const auto&) {
+        ++calls;
+        adapter.Close();
+        held = adapter.CallbackActive();
+    }, first);
+    queue.Subscribe([&](const auto&) { ++calls; }, second);
+    adapter.Poll();
+    adapter.Poll();
+    Check(calls == 2 && held && !adapter.HasSubscriptions() && !adapter.CallbackActive() && f.release_calls == 1 &&
+          queue.Subscribe([](const auto&) {}, first) == PULSE_ERROR_STATE, "close during callback blocks further delivery and holds the unload gate");
+}
 }
 
 int main() {
@@ -133,6 +333,8 @@ int main() {
     static_assert(sizeof(void*) != 8 || sizeof(PulseFileOpsV2) == 48);
     static_assert(sizeof(void*) != 8 || sizeof(PulseFileOpsV3) == 56);
     static_assert(sizeof(void*) != 8 || sizeof(PulseFileOpsV4) == 72);
+    static_assert(sizeof(void*) != 8 || sizeof(PulseFileOpsV5) == 112);
+    static_assert(offsetof(PulseFileOpsV5, list) == sizeof(PulseFileOpsV4));
     static_assert(offsetof(PulseFileOpsV2, submit_to_directory) == sizeof(PulseFileOpsV1));
     static_assert(offsetof(PulseFileOpsV3, submit_to_directory) == offsetof(PulseFileOpsV2, submit_to_directory));
     static_assert(offsetof(PulseFileOpsV3, submit_entries) == sizeof(PulseFileOpsV2));
@@ -302,6 +504,9 @@ int main() {
     Check(bounded.retained.empty() && bounded.cancel_calls == 32 && bounded.consume_calls == 1,
         "revoked close cancels and releases exactly the remaining unread requests");
 
+    QueueReads();
+    QueueNotifications();
+    QueueLifecycle();
     std::printf("Checks complete; failures=%d\n", failed);
     return failed ? 1 : 0;
 }

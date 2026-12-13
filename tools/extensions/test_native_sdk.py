@@ -314,6 +314,10 @@ static_assert(offsetof(PulseStageSnapshot, task_id) == 16);
 static_assert(offsetof(PulseStagingV1, choose_destination) == 56);
 static_assert(alignof(PulseUiModelV1) == 8);
 static_assert(alignof(PulseFilesV1) == 8);
+static_assert(offsetof(PulseFilesV2, prepare_undo_rename) == sizeof(PulseFilesV1));
+static_assert(offsetof(PulseFilesV2, discard_rename_plan) == sizeof(PulseFilesV1) + sizeof(void*));
+static_assert(offsetof(PulseFileOpsV5, list) == sizeof(PulseFileOpsV4));
+static_assert(alignof(PulseFileOperationQueueEvent) == 8);
 static_assert(alignof(PulseDirectoriesV1) == 8);
 static_assert(alignof(PulseDirectoryRow) == 8);
 static_assert(alignof(PulseDirectoryReply) == 8);
@@ -366,7 +370,8 @@ int main() { return 0; }
             # the 7-Zip archive sample when its third-party engine is supplied.
             samples = [("sandboxed-worker", [], ("pulse_sandboxed_worker.dll", "sandboxed_worker.exe")),
                        ("view-selection", [], ("pulse_view_selection.dll",)),
-                       ("workspace-tools", [], ("pulse_workspace_tools.dll",))]
+                       ("workspace-tools", [], ("pulse_workspace_tools.dll",)),
+                       ("rename-selection", [], ("pulse_rename_selection.dll",))]
             if args.sevenzip_dir:
                 samples.append(("archive", ["-DPULSE_7ZIP_DIR=" + str(args.sevenzip_dir.resolve())], ("pulse_archive.dll",)))
             for sample, extra, outputs in samples:

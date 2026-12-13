@@ -222,11 +222,12 @@ def verify_freeze_invariants(data):
         if match:
             families.setdefault(match.group(1), []).append((int(match.group(2)), type_name))
 
-    fileops_versions = sorted(families.get('PulseFileOps', []))
-    if [ver for ver, _ in fileops_versions] != [1, 2, 3, 4]:
-        raise ValueError(
-            f'Freeze invariant violated: expected PulseFileOps V1..V4 family, found {fileops_versions}'
-        )
+    for family, last in (('PulseFileOps', 5), ('PulseFiles', 2)):
+        versions = sorted(families.get(family, []))
+        if [ver for ver, _ in versions] != list(range(1, last + 1)):
+            raise ValueError(
+                f'Freeze invariant violated: expected {family} V1..V{last} family, found {versions}'
+            )
 
     for family_name, members in sorted(families.items()):
         if len(members) < 2:

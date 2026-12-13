@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "files_adapter.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <cstring>
@@ -129,7 +130,7 @@ struct ReplyStorage {
             reply.page.count = static_cast<uint32_t>(files.size());
             return true;
         }
-        if (reply.operation == PULSE_FILES_PREPARE_RENAME) {
+        if (reply.operation == PULSE_FILES_PREPARE_RENAME || reply.operation == PULSE_FILES_PREPARE_UNDO_RENAME) {
             const auto *values = data.find("rows");
             if (!values || !values->is_array() || !values->size() || values->size() > 64 ||
                 !Text(data, "planId", reply.plan.plan_id) ||
@@ -202,6 +203,16 @@ struct FilesAdapter::Impl : std::enable_shared_from_this<Impl> {
     uint32_t callbacks = 0;
     std::unordered_map<uint64_t, Request> requests;
     std::unordered_set<uint64_t> owned_tasks;
+    std::unordered_map<std::string, uint64_t> previews;
+    PulseStatus Discard(const std::string &id) {
+        if (!backend.discard_plan) return PULSE_ERROR_UNAVAILABLE;
+        if (!previews.erase(id)) return PULSE_ERROR_STATE;
+        return backend.discard_plan(caller, id) ? PULSE_OK : PULSE_ERROR_STATE;
+    }
+    // Reading a terminal task releases its cancellation slot but must not
+    // lose the right to request a reviewed reversal from this attachment.
+    std::array<uint64_t, 32> recent_renames{};
+    size_t next_rename = 0;
     std::mutex inbox_mutex;
     std::vector<std::pair<uint64_t, json::Value>> inbox;
     ~Impl() { Close(); }
@@ -287,8 +298,11 @@ struct FilesAdapter::Impl : std::enable_shared_from_this<Impl> {
         const auto found = requests.find(id);
         if (found == requests.end())
             return PULSE_ERROR_STATE;
-        auto cancel = std::move(found->second.cancel);
+        auto request = std::move(found->second);
         requests.erase(found);
+        if (request.operation == PULSE_FILES_COMMIT_RENAME && !request.dispatched)
+            (void)Discard(request.input.get_string("planId"));
+        auto cancel = std::move(request.cancel);
         if (cancel)
             cancel();
         return PULSE_OK;
@@ -311,6 +325,12 @@ struct FilesAdapter::Impl : std::enable_shared_from_this<Impl> {
             std::lock_guard lock(inbox_mutex);
             inbox.clear();
         }
+        if (backend.discard_plan) {
+            for (const auto &[id, expires] : previews) {
+                try { (void)backend.discard_plan(caller, id); } catch (...) {}
+            }
+        }
+        previews.clear();
         auto tasks = std::move(owned_tasks);
         owned_tasks.clear();
         for (uint64_t task : tasks) {
@@ -353,6 +373,8 @@ struct FilesAdapter::Impl : std::enable_shared_from_this<Impl> {
                 // Backend may complete synchronously or pump a native modal review.
                 // Keep a copy so cancellation/reentrancy cannot invalidate its input.
                 const auto input = found->second.input;
+                if (found->second.operation == PULSE_FILES_COMMIT_RENAME)
+                    previews.erase(input.get_string("planId"));
                 cancel = backend.dispatch(caller, input, [weak, id](json::Value response) {
                     if (auto self = weak.lock())
                         self->Complete(id, std::move(response));
@@ -382,8 +404,18 @@ struct FilesAdapter::Impl : std::enable_shared_from_this<Impl> {
             if (!backend.live(caller))
                 response = Failure("invalid_caller");
             ReplyStorage storage(std::move(response), request.operation, id);
-            if (storage.reply.status == PULSE_OK && request.operation == PULSE_FILES_COMMIT_RENAME)
+            if (storage.reply.status == PULSE_OK && backend.discard_plan &&
+                (request.operation == PULSE_FILES_PREPARE_RENAME || request.operation == PULSE_FILES_PREPARE_UNDO_RENAME)) {
+                const auto now = GetTickCount64();
+                std::erase_if(previews, [now](const auto &entry) { return entry.second <= now; });
+                const auto &plan = storage.reply.plan;
+                previews[std::string(plan.plan_id.data, plan.plan_id.length)] = now + plan.expires_in_ms;
+            }
+            if (storage.reply.status == PULSE_OK && request.operation == PULSE_FILES_COMMIT_RENAME) {
                 owned_tasks.insert(storage.reply.task.task_id);
+                recent_renames[next_rename] = storage.reply.task.task_id;
+                next_rename = (next_rename + 1) % recent_renames.size();
+            }
             if (request.operation == PULSE_FILES_TASK_GET) {
                 uint64_t task = 0;
                 if (Decimal(request.input, "taskId", task) &&
@@ -471,6 +503,29 @@ PulseStatus PULSE_CALL Commit(void *context, PulseStringView plan, PulseFilesCom
         return self.Submit(PULSE_FILES_COMMIT_RENAME, std::move(input), done, user, output);
     });
 }
+PulseStatus PULSE_CALL DiscardPlan(void *context, PulseStringView plan) noexcept {
+    if (!context) return PULSE_ERROR_ARGUMENT;
+    auto &self = *static_cast<Impl *>(context);
+    if (const auto status = self.Ready(); status != PULSE_OK) return status;
+    try {
+        std::string id;
+        if (!Copy(plan, id, 64)) return PULSE_ERROR_ARGUMENT;
+        if (!self.backend.live(self.caller)) return PULSE_ERROR_STATE;
+        return self.Discard(id);
+    } catch (...) { return PULSE_ERROR_UNAVAILABLE; }
+}
+PulseStatus PULSE_CALL PrepareUndo(void *context, uint64_t task, PulseFilesCompletionFn done, void *user,
+                                   uint64_t *output) noexcept {
+    return Boundary(context, output, [&](Impl &self) -> PulseStatus {
+        if (!task || !done) return PULSE_ERROR_ARGUMENT;
+        if (std::find(self.recent_renames.begin(), self.recent_renames.end(), task) == self.recent_renames.end())
+            return PULSE_ERROR_STATE;
+        auto input = json::Value::Object();
+        input.set("op", "files.prepareUndoRename");
+        input.set("taskId", std::to_string(task));
+        return self.Submit(PULSE_FILES_PREPARE_UNDO_RENAME, std::move(input), done, user, output);
+    });
+}
 PulseStatus Task(void *context, uint64_t task, bool cancel, PulseFilesCompletionFn done, void *user, uint64_t *output) {
     return Boundary(context, output, [&](Impl &self) {
         if (!task)
@@ -512,11 +567,24 @@ PulseFilesV1 FilesAdapter::Table() const noexcept {
 PulseStatus FilesAdapter::Query(uint32_t version, void *output, uint32_t size) const noexcept {
     if (!output || size < sizeof(PulseFilesV1))
         return PULSE_ERROR_ARGUMENT;
-    if (version != PULSE_FILES_VERSION_1)
+    if (version != PULSE_FILES_VERSION_1 && version != PULSE_FILES_VERSION_2)
         return PULSE_ERROR_ABI;
+    if (version == PULSE_FILES_VERSION_2 && size < sizeof(PulseFilesV2))
+        return PULSE_ERROR_ARGUMENT;
     if (const auto status = impl_->Ready(); status != PULSE_OK)
         return status;
-    const auto table = Table();
+    static_assert(offsetof(PulseFilesV2, prepare_undo_rename) == sizeof(PulseFilesV1));
+    const auto prefix = Table();
+    if (version == PULSE_FILES_VERSION_1) {
+        std::memcpy(output, &prefix, sizeof(prefix));
+        return PULSE_OK;
+    }
+    PulseFilesV2 table{};
+    std::memcpy(&table, &prefix, sizeof(prefix));
+    table.size = sizeof(table);
+    table.version = PULSE_FILES_VERSION_2;
+    table.prepare_undo_rename = PrepareUndo;
+    table.discard_rename_plan = DiscardPlan;
     std::memcpy(output, &table, sizeof(table));
     return PULSE_OK;
 }

@@ -338,6 +338,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (fileevents && fileevents->CallbackActive()) ++count;
         if (messaging && messaging->CallbackActive()) ++count;
         if (actions && actions->CallbackActive()) ++count;
+        if (fileops && fileops->CallbackActive()) ++count;
         if (dialogs && dialogs->CallbackActive()) ++count;
         if (settings_pages && settings_pages->InCallback()) ++count;
         if (tasks && tasks->CallbackActive()) ++count;
@@ -387,6 +388,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (staging && staging->HasPendingWork()) return true;
         if (context && context->HasSubscriptions()) return true;
         if (actions && actions->HasSubscriptions()) return true;
+        if (fileops && fileops->HasSubscriptions()) return true;
         if (messaging && messaging->Pending()) return true;
         if (workbench && workbench->HasSubscriptions()) return true;
         if (tray && tray->HasSubscriptions()) return true;
@@ -626,6 +628,7 @@ void PumpSession(const std::shared_ptr<Session>& current) {
         if (!current->closing && current->previews) current->previews->Poll();
         if (!current->closing && current->context) current->context->Poll();
         if (!current->closing && current->actions) current->actions->Poll();
+        if (!current->closing && current->fileops) current->fileops->Poll();
         if (!current->closing && current->messaging) current->messaging->Poll();
         if (!current->closing && current->directories) current->directories->Poll();
         if (!current->closing && current->projection_eligible && current->projection_dirty &&
@@ -822,6 +825,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->fileops = std::make_unique<FileOpsAdapter>(owner, *binding, *session->directories);
     session->actions = std::make_unique<ActionsAdapter>(owner, *binding, session->diagnostics_sink);
     session->actions->SetWake(wake);
+    session->fileops->SetWake(wake);
     session->dispatch = std::make_unique<DispatchAdapter>(is_live, manifest->id);
     session->module = std::make_unique<Module>();
     session->module->SetPackageId(manifest->id);

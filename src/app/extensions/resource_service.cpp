@@ -97,6 +97,22 @@ ResourceService::Cancel ResourceService::Call(AppState& owner,const CallerLease&
     const auto finish=[&](json::Value result) {complete(std::move(result));};
     const auto request=ParseResourceRequest(input);
     if(!request){finish(ResourceFailure("invalid_request"));return {};}
+    if (request->operation == ResourceOperation::RenameUndoPrepare) {
+        const auto* manifest = PackageManifest(binding->Package().slot);
+        const auto has = [&](const char* capability) {
+            return manifest && std::find(manifest->resources.begin(), manifest->resources.end(), capability) !=
+                               manifest->resources.end();
+        };
+        if (!has("files.readCurrentDirectory") || !has("files.renameCurrentDirectory") || !has("operations.own")) {
+            finish(ResourceFailure("permission_denied"));
+            return {};
+        }
+        if (!Directory(ActiveTab(owner))) {
+            finish(ResourceFailure("unsupported_context"));
+            return {};
+        }
+        return RenameService::PrepareUndo(owner, lease, request->task, std::move(complete));
+    }
     if (request->operation == ResourceOperation::RenamePrepare || request->operation == ResourceOperation::RenameCommit) {
         return request->operation == ResourceOperation::RenamePrepare
             ? RenameService::Prepare(owner, lease, request->rename_items, std::move(complete))
