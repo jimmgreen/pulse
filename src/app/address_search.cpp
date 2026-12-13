@@ -1,4 +1,5 @@
 #include "app_internal.h"
+#include "search_response.h"
 #include "../fs/device_path.h"
 #include "../index/content_scope.h"
 #include "../index/content_search_protocol.h"
@@ -311,7 +312,10 @@ void QueueAddressSearch(AppState& s) {
         SubmitAddressSearch(s, true);
         return;
     }
-    s.addressLiveDue = GetTickCount64() + (s.addressSearchContent ? 150 : 100);
+    const auto length = s.hwndAddressEdit ? GetWindowTextLengthW(s.hwndAddressEdit) : 0;
+    s.addressLiveDue = GetTickCount64() + app::SearchInputDelay(s.addressSearchContent,
+        static_cast<size_t>(length), s.addressSearchContent && s.addressSearchCurrent &&
+        s.contentSearch.HasContentFolder(s.addressSearchRoot));
 }
 
 void FlushAddressSearch(AppState& s) {

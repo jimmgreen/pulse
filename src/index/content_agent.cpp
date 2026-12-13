@@ -3,6 +3,8 @@
 #include "content_search_protocol.h"
 #include "content_instant_session.h"
 #include "content_session_office_cache.h"
+#include "content_change_tracker.h"
+#include "content_folders.h"
 #include "../common/current_user_security.h"
 
 #include <windows.h>
@@ -261,6 +263,12 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
     // One bounded cache for the most recently searched tab, never one per handler.
     uint64_t office_session = 0, office_generation = 0;
     std::shared_ptr<ContentSessionOfficeCache> office_cache;
+    std::shared_ptr<ContentChangeTracker> changes;
+    // A folder writer belongs to this on-demand agent, never the file-name
+    // service. Client shutdown or loss of the parent tears it down too.
+    std::mutex folders_mu;
+    std::unique_ptr<ContentIndex> folders;
+    const auto folder_db = mode == ContentAgentMode::Instant ? FolderDatabasePath() : std::wstring{};
     const auto pipe_name = content::PipeName(token);
     while (!stopping.load()) {
         for (auto it = handlers.begin(); it != handlers.end();) {
@@ -285,6 +293,7 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                     auto cancel = std::make_shared<std::atomic<bool>>(false);
                     request.subscribe = header.type == content::REQ_SUBSCRIBE;
                     std::shared_ptr<ContentSessionOfficeCache> memo;
+                    std::shared_ptr<ContentChangeTracker> tracker;
                     {
                         std::lock_guard lock(sessions_mu);
                         *cancel = cancelled_generations.contains(request.generation);
@@ -293,6 +302,7 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                             if (office_session != request.session_id) {
                                 if (office_cache) office_cache->Retire();
                                 office_cache.reset();
+                                changes.reset();
                                 office_session = request.session_id;
                                 office_generation = 0;
                             }
@@ -303,6 +313,11 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                             office_generation = (std::max)(office_generation, request.generation);
                             if (office_cache) office_cache->BeginGeneration(request.generation);
                             memo = office_cache;
+                            if (!changes) {
+                                try { changes = std::make_shared<ContentChangeTracker>(); }
+                                catch (const std::bad_alloc&) {}
+                            }
+                            tracker = changes;
                         }
                     }
                     do {
@@ -314,6 +329,25 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                         if (mode == ContentAgentMode::Instant) {
                             ContentIndex query({}, ContentAgentMode::Instant);
                             query.BindSessionOfficeCache(memo);
+                            query.BindChangeTracker(tracker);
+                            const auto selected = ReadContentFolders();
+                            if (!selected.roots.empty()) {
+                                const auto live = query.Configuration();
+                                const auto allowed = SelectedContentFolders(live, selected);
+                                if (config_storage::SameConfig(selected, allowed)) {
+                                    query.UseFolderCache(folder_db);
+                                    const auto roots = ContentTaskRoots(live, request);
+                                    if (std::any_of(allowed.roots.begin(), allowed.roots.end(), [&](const auto& root) {
+                                        const auto key = ContentScopeKey(root.path);
+                                        return std::any_of(roots.begin(), roots.end(), [&](const auto& path) {
+                                            return ContentPathUnder(key, path) || ContentPathUnder(path, key);
+                                        });
+                                    })) {
+                                        std::lock_guard lock(folders_mu);
+                                        if (!folders) folders = std::make_unique<ContentIndex>(folder_db);
+                                    }
+                                }
+                            }
                             RunInstantContentSession(query, request, *cancel, send);
                             break;
                         }
@@ -329,7 +363,39 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
             } else if (valid) {
                 ipc::PayloadReader reader(payload.data(), payload.size());
                 DWORD error = 0;
+                ContentIndexStatus folder_status;
+                ContentIndexConfig selected;
+                const bool managing = header.type == content::REQ_FOLDERS || header.type == content::REQ_FOLDER_STATUS;
                 switch (header.type) {
+                case content::REQ_FOLDERS:
+                case content::REQ_FOLDER_STATUS: {
+                    std::lock_guard lock(folders_mu);
+                    if (folder_db.empty()) { error = ERROR_NOT_SUPPORTED; break; }
+                    if (header.type == content::REQ_FOLDERS) {
+                        ContentIndexConfig input;
+                        if (!content::GetConfig(reader, input) || reader.remaining()) { error = ERROR_INVALID_PARAMETER; break; }
+                        const auto live = ContentIndex({}, ContentAgentMode::Instant).Configuration();
+                        const auto next = SelectedContentFolders(live, input);
+                        // Validate the canonical path, including exclusions and
+                        // reparse points, before authorizing a writer.
+                        ContentIndex setup(folder_db, ContentAgentMode::Instant);
+                        if (next.roots.size() != input.roots.size() ||
+                            std::any_of(next.roots.begin(), next.roots.end(), [](const auto& root) {
+                                const auto key = ContentScopeKey(root.path) + L"\\";
+                                return IsInternalContentPath(root.path) || key.find(L"\\..\\") != std::wstring::npos ||
+                                    key.find(L"\\.\\") != std::wstring::npos || key.find(L'\0') != std::wstring::npos;
+                            }) || !setup.Configure(next)) {
+                            error = ERROR_INVALID_PARAMETER;
+                        } else if (!folders) folders = std::make_unique<ContentIndex>(folder_db);
+                    }
+                    selected = ReadContentFolders();
+                    if (folders) {
+                        folder_status = folders->Status();
+                        if (!folder_status.error && (!config_storage::SameConfig(folders->Configuration(), selected) ||
+                            !folders->WaitUntilIdle(0))) folder_status.indexing = true;
+                    } else if (!error) error = ERROR_NOT_READY;
+                    break;
+                }
                 case content::REQ_CONFIG: { ContentIndexConfig config; if (!content::GetConfig(reader, config) || !index.Configure(config)) error = ERROR_INVALID_PARAMETER; break; }
                 case content::REQ_CANCEL: {
                     uint64_t generation = 0;
@@ -344,6 +410,7 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                     if (reader.GetU64(closed) && closed && closed == office_session && generation >= office_generation) {
                         if (office_cache) office_cache->Retire();
                         office_cache.reset();
+                        changes.reset();
                         office_session = office_generation = 0;
                     }
                     break;
@@ -355,8 +422,9 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                 case content::REQ_STATUS: break;
                 default: error = ERROR_INVALID_PARAMETER; break;
                 }
-                auto status = index.Status(); if (error) status.error = error;
-                ipc::PayloadWriter writer; content::PutStatus(writer, status); content::PutConfig(writer, index.Configuration());
+                auto status = managing ? folder_status : index.Status(); if (error) status.error = error;
+                ipc::PayloadWriter writer; content::PutStatus(writer, status);
+                content::PutConfig(writer, managing ? selected : index.Configuration());
                 const auto response = content::Header(content::RSP_STATUS, static_cast<uint32_t>(writer.data().size()));
                 WriteAll(pipe, &response, sizeof(response)); WriteAll(pipe, writer.data().data(), static_cast<DWORD>(writer.data().size()));
             }

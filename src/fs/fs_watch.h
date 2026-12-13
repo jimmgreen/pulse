@@ -73,6 +73,9 @@ public:
     // Request stop without joining. Ready means all owned handles are closed.
     std::shared_future<void> StopAsync();
     bool Armed() const;
+    // All completed reads have been delivered and the next read is pending.
+    // Consumers can then drain their queue before taking a new snapshot.
+    bool CaughtUp() const;
     const std::wstring& path() const { return path_; }
 
 private:

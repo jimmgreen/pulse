@@ -1,5 +1,6 @@
 #include "../ui/local_menu_glass_link.h"
 #include "global_search_window.h"
+#include "search_response.h"
 #include "global_search_drag.h"
 #include "../ui/dialog_glass_link.h"
 #include "../ui/drag_drop.h"
@@ -648,7 +649,7 @@ struct GlobalSearchWindow::Impl {
         ClampScroll();
         if (!animations) scroll = scroll_target;
     }
-    void Cancel() {
+    void Cancel(bool refining_content = false) {
         if (directory_request) directory_request->cancelled = true;
         directory_request.reset();
         if (recycle_request) recycle_request->cancelled = true;
@@ -658,7 +659,8 @@ struct GlobalSearchWindow::Impl {
         live_request.reset();
         ++generation;
         filenames.CancelSession(kSession);
-        contents.Suspend();
+        if (refining_content) contents.CancelForReplacement(kSession);
+        else contents.Suspend();
         busy = false;
         if (hwnd) { KillTimer(hwnd, kDebounce); KillTimer(hwnd, kConnectTimeout); }
     }
@@ -695,7 +697,6 @@ struct GlobalSearchWindow::Impl {
         arranged = false; merged_rows.clear();
     }
     void Changed(bool reopening = false) {
-        Cancel();
         if (!command_mode) last_search_query = raw_query;
         const int count = GetWindowTextLengthW(edit);
         query.resize(static_cast<size_t>(count) + 1);
@@ -704,6 +705,7 @@ struct GlobalSearchWindow::Impl {
         raw_query = query;
         parsed_query = content_mode ? app::GlobalSearchParsedQuery{raw_query, {}} : app::ParseGlobalSearchQuery(raw_query);
         command_mode = !raw_query.empty() && raw_query.front() == L'>';
+        Cancel(!reopening && content_mode && !command_mode && !raw_query.empty());
         calculation = !content_mode && !command_mode ? app::EvaluateGlobalSearchCalculation(raw_query, previous_answer) : std::nullopt;
         query = parsed_query.query;
         marked_paths.clear();
@@ -753,7 +755,11 @@ struct GlobalSearchWindow::Impl {
         }
         ++layout_epoch;
         BuildLayout();
-        if (HasSearchQuery() && !composing) { busy = true; SetTimer(hwnd, kDebounce, 140, nullptr); }
+        if (HasSearchQuery() && !composing) {
+            busy = true;
+            SetTimer(hwnd, kDebounce, app::SearchInputDelay(content_mode, query.size(),
+                content_mode && contents.HasContentFolder(ScopePath())), nullptr);
+        }
         SyncPreview();
         Invalidate();
     }

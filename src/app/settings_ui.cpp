@@ -19,6 +19,7 @@
 #include "shortcut_page.h"
 #include "content_scope_mode.h"
 #include "content_pack_ui.h"
+#include "content_folders_menu.h"
 #include "ai_pack_ui.h"
 #include "ai_settings_ui.h"
 #include "download_source_probe.h"
@@ -291,7 +292,10 @@ void ContentOptions(AppState& s) {
     }
     for(int i=0;i<4;++i) items.push_back(Item(i+1,encodings[i],std::all_of(config.roots.begin(), config.roots.end(),
         [&](const auto& root) { return static_cast<int>(root.encoding) == i; })));
+    app::ContentFoldersMenu folders(s);
+    folders.Append(s, items);
     const int command=Popup(s,std::move(items));
+    if (folders.Handle(s, command)) return;
     if(command==11 || command==12) {
         s.appPrefs.content_scope=command==11 ? static_cast<int>(app::ContentScopeMode::UserFolders)
                                              : static_cast<int>(app::ContentScopeMode::AllDrives);

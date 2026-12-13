@@ -2,6 +2,7 @@
 #include "../fs/drive_kind.h"
 #include "../fs/cloud_state.h"
 #include "content_config_storage.h"
+#include "content_change_tracker.h"
 #include "content_task_search.h"
 #include "content_task_cache_coverage.h"
 #include "content_index.h"
@@ -234,10 +235,11 @@ bool ExtractedPath(std::wstring_view path) {
     const auto dot = path.find_last_of(L'.');
     return dot != path.npos && IsExtractedDocumentExtension(path.substr(dot));
 }
-std::wstring ProbeFileVersion(const std::wstring& path, bool extracted, uint64_t* size, uint64_t* modified) {
+std::wstring ProbeFileVersion(const std::wstring& path, bool extracted, uint64_t* size, uint64_t* modified,
+                              bool require_body = false) {
     // Reading attributes alone can succeed on a document whose body is no
     // longer readable. Check data access without reading or hydrating it.
-    HANDLE h = CreateFileW(LongPath(path).c_str(), FILE_READ_ATTRIBUTES | (extracted ? FILE_READ_DATA : 0),
+    HANDLE h = CreateFileW(LongPath(path).c_str(), FILE_READ_ATTRIBUTES | (extracted || require_body ? FILE_READ_DATA : 0),
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return {};
@@ -411,6 +413,8 @@ struct ContentIndex::Impl {
     struct Retry { Change change; ULONGLONG due = 0; unsigned attempts = 0; };
     std::map<std::wstring, Retry> retries;
     std::shared_ptr<ContentSessionOfficeCache> session_office;
+    std::shared_ptr<ContentChangeTracker> tracker;
+    std::wstring folder_cache;
     const ContentAgentMode mode;
     const bool read_only;
     explicit Impl(std::wstring value, ContentAgentMode selected) : path(value.empty() ? DatabasePath() : std::move(value)), mode(selected), read_only(selected != ContentAgentMode::LegacyWriter) {
@@ -1507,14 +1511,24 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
 void ContentIndex::BindSessionOfficeCache(std::shared_ptr<ContentSessionOfficeCache> cache) {
     if (impl_->mode == ContentAgentMode::Instant) impl_->session_office = std::move(cache);
 }
+void ContentIndex::BindChangeTracker(std::shared_ptr<ContentChangeTracker> tracker) {
+    if (impl_->mode == ContentAgentMode::Instant) impl_->tracker = std::move(tracker);
+}
+void ContentIndex::UseFolderCache(const std::wstring& database) {
+    if (impl_->mode == ContentAgentMode::Instant) impl_->folder_cache = database;
+}
 bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::atomic<bool>& cancel, ContentBatchCallback callback) {
     if (request.after_revision || request.mode != ContentSearchMode::Content) return Search(request, cancel, std::move(callback));
     ContentTiming timing(request.generation);
     const auto cache_started = ContentTiming::NowMicros();
     const auto config = Configuration();
     ContentTaskCacheCoverage coverage(config, request);
+    const auto& database_path = impl_->folder_cache.empty() ? impl_->path : impl_->folder_cache;
+    std::unique_lock<std::mutex> tracking;
+    ContentChangeTracker* tracker = nullptr;
+    bool reuse = false, complete_scan = false;
     struct Version { uint64_t size = 0, modified = 0; std::wstring value; };
-    std::map<std::wstring, Version> versions;
+    std::map<std::wstring, Version> versions, unconfirmed;
     std::mutex versions_mutex;
     std::set<std::wstring> cached_positive_paths;
     std::unique_ptr<ReadSlot> read_slot;
@@ -1539,6 +1553,7 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
     size_t hits = 0;
     bool accepted = true;
     auto deliver = [&](const ContentSearchProgress& state, std::vector<ContentHit> batch) {
+        if (state.done) complete_scan = !state.error && !state.truncated && !state.skipped_oversize_files;
         if (prefetch.done || state.done || cancel) { prefetch.Stop(); read_slot.reset(); }
         try {
             if (accepted) accepted = callback(state, std::move(batch));
@@ -1555,8 +1570,15 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
         const auto key = ContentScopeKey(path);
         std::lock_guard lock(versions_mutex);
         const auto found = versions.find(key);
-        return found != versions.end() && found->second.size == size && found->second.modified == modified &&
+        const bool valid = found != versions.end() && found->second.size == size && found->second.modified == modified &&
             !version.empty() && found->second.value == version;
+        if (!valid && tracker && !reuse) {
+            // The metadata reader may be a few rows behind the live workers.
+            // Recheck those versions after it joins, without delaying first hit.
+            if (unconfirmed.size() < 512) unconfirmed.emplace(path, Version{size, modified, version});
+            else tracker->Include(path);
+        }
+        return valid;
     };
     if (!deliver(progress, {})) {
         timing.Finish(0, 0, 0, true, ERROR_CANCELLED);
@@ -1569,15 +1591,51 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
         sqlite3* db = nullptr;
         struct Close { sqlite3*& db; ~Close() { if (db) { Exec(db,"ROLLBACK"); sqlite3_close(db); } } } close{db};
         bool prefetch_negatives = false;
-        const bool opened = Open(impl_->path, &db, true);
-        if (opened) read_slot = std::make_unique<ReadSlot>(impl_->path, &cancel);
+        const bool opened = Open(database_path, &db, true);
+        if (opened) read_slot = std::make_unique<ReadSlot>(database_path, &cancel);
         if (!opened || !read_slot->acquired || !Exec(db,"BEGIN")) {
             // A first-run instant search does not need a persistent body cache.
             progress.error = cancel ? ERROR_CANCELLED : !opened || impl_->mode == ContentAgentMode::Instant ? ERROR_SUCCESS : ERROR_DATABASE_FAILURE;
         } else {
             // Root encodings, row ownership, hits and negatives must describe
             // the same read transaction even if the writer changes coverage.
-            coverage.Load(ReadConfig(db));
+            const auto snapshot = ReadConfig(db);
+            coverage.Load(snapshot);
+            // A watcher only proves continuity for a single, fully covered
+            // folder. Filtered, partial and concurrent scans always stand alone.
+            if (impl_->tracker && request.recursive && request.root.size() > 3 &&
+                (request.roots.empty() || (request.roots.size() == 1 && request.roots.front() == request.root)) &&
+                request.filename_query.empty() && !request.minimum_file_bytes) {
+                const auto root = ContentScopeKey(request.root);
+                const bool covered = std::any_of(coverage.Indexed().begin(), coverage.Indexed().end(),
+                    [&](const auto& r) { return ContentPathUnder(root, r.key) && coverage.Allows(root, r); });
+                const auto directory = covered ? Canonical(request.root) : std::wstring{};
+                if (!directory.empty() && ContentScopeKey(directory) == root) {
+                    tracking = std::unique_lock(impl_->tracker->mutex, std::try_to_lock);
+                    Statement sequence(db, "SELECT max(seq) FROM content_changes");
+                    if (tracking && sequence.p && sqlite3_step(sequence.p) == SQLITE_ROW) {
+                        tracker = impl_->tracker.get();
+                        auto cursor = tracker->Sequence();
+                        const auto current = static_cast<uint64_t>(sqlite3_column_int64(sequence.p, 0));
+                        reuse = tracker->Prepare(config, snapshot, request, database_path, directory, LongPath(directory), current);
+                        // A writer can commit a change between words. Replay its
+                        // bounded log inside this same read transaction. Gaps
+                        // cannot authorize skipping a directory walk.
+                        if (reuse && cursor < current) {
+                            Statement rows(db, "SELECT seq,path FROM content_changes WHERE seq>?1 ORDER BY seq");
+                            if (rows.p) rows.Int(1, cursor);
+                            while (rows.p && sqlite3_step(rows.p) == SQLITE_ROW) {
+                                const auto seq = static_cast<uint64_t>(sqlite3_column_int64(rows.p, 0));
+                                const auto path = Column(rows.p, 1);
+                                if (seq != cursor + 1 || path.empty()) break;
+                                if (ContentPathUnder(ContentScopeKey(path), root)) tracker->Include(path);
+                                cursor = seq;
+                            }
+                            reuse = cursor == current;
+                        }
+                    }
+                }
+            }
         }
         if (!coverage.Indexed().empty()) {
             // Only this snapshot opts into a bounded read-only mapping.
@@ -1618,10 +1676,13 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
                         if (sqlite3_step(hit_version.p) != SQLITE_ROW ||
                             !coverage.Allows(ContentScopeKey(hit.path), Column(hit_version.p, 3))) continue;
                         uint64_t size = 0, modified = 0;
-                        const auto version = ProbeFileVersion(hit.path, ExtractedPath(hit.path), &size, &modified);
+                        const auto version = ProbeFileVersion(hit.path, ExtractedPath(hit.path), &size, &modified, true);
                         if (version.empty() || size != static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 0)) ||
                             modified != static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 1)) ||
-                            version != Column(hit_version.p, 2)) continue;
+                            version != Column(hit_version.p, 2)) {
+                            if (reuse) tracker->Include(hit.path);
+                            continue;
+                        }
                         if (request.maximum_hits && hits >= request.maximum_hits) { progress.truncated=true; break; }
                         versions.emplace(ContentScopeKey(hit.path), Version{size, modified, version});
                         hit.file_id = 0;
@@ -1644,10 +1705,32 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
             timing.RecordStage(ContentTimingStage::CacheWait, cache_started);
             timing.FlushProgress(0, 0, hits, true);
             if (!metadata_ok) { versions.clear(); if (!cancel) progress.error = ERROR_DATABASE_FAILURE; }
+            if (reuse && metadata_ok) {
+                for (const auto& path : tracker->Candidates()) {
+                    const auto attr = GetFileAttributesW(LongPath(path).c_str());
+                    if (attr == INVALID_FILE_ATTRIBUTES) {
+                        const auto error = GetLastError();
+                        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) tracker->Confirm(path);
+                        continue;
+                    }
+                    sqlite3_reset(hit_version.p);
+                    hit_version.Text(1, path);
+                    if (sqlite3_step(hit_version.p) != SQLITE_ROW ||
+                        !coverage.Allows(ContentScopeKey(path), Column(hit_version.p, 3))) continue;
+                    uint64_t size = 0, modified = 0;
+                    const auto version = ProbeFileVersion(path, ExtractedPath(path), &size, &modified, true);
+                    if (!version.empty() && version == Column(hit_version.p, 2) &&
+                        size == static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 0)) &&
+                        modified == static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 1)))
+                        tracker->Confirm(path);
+                }
+            }
         }
         // All caller-owned statements have been finalized. Transfer this exact
         // transaction, rather than opening a newer snapshot after the hit query.
-        if (prefetch_negatives) {
+        if (reuse && (!prefetch_negatives || tracker->Overflowed())) reuse = false;
+        if (reuse) TraceSearch("content_task_delta", request.generation);
+        if (prefetch_negatives && !reuse) {
             sqlite3_progress_handler(db, 512, [](void* value) {
                 const auto& state = *static_cast<Prefetch*>(value);
                 return state.stop || state.cancel ? 1 : 0;
@@ -1699,7 +1782,29 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
         deliver(progress,{}); return !cancel;
     }
     ContentTaskCache cache{FileVersion, excluded, fresh, true};
+    if (reuse) {
+        auto delta = request;
+        delta.candidate_paths = tracker->Candidates();
+        if (delta.candidate_paths.empty()) {
+            progress.done = true;
+            progress.scanned_files = progress.total_files = progress.scanned_bytes = 0;
+            if (deliver(progress, {}) && !cancel && complete_scan) tracker->Commit();
+            timing.Finish(0, 0, hits, cancel || !accepted, progress.error);
+            return accepted && !cancel;
+        }
+        const bool completed = RunContentTaskSupplement(config,delta,cancel,cache,progress,hits,deliver, {}, &timing, impl_->session_office.get());
+        if (completed && accepted && !cancel && complete_scan) tracker->Commit();
+        return completed && accepted;
+    }
     const bool completed = RunContentTaskSupplement(config,request,cancel,cache,progress,hits,deliver, {}, &timing, impl_->session_office.get());
+    if (tracker && completed && accepted && !cancel && complete_scan) {
+        for (const auto& [path, observed] : unconfirmed) {
+            const auto found = versions.find(ContentScopeKey(path));
+            if (found == versions.end() || observed.value.empty() || found->second.value != observed.value ||
+                found->second.size != observed.size || found->second.modified != observed.modified) tracker->Include(path);
+        }
+        tracker->Commit();
+    }
     return completed && accepted;
 }
 } // namespace pulse::index

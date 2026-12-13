@@ -7,7 +7,7 @@ inline constexpr size_t kMaximumPayload = 8 * 1024 * 1024;
 enum Message : uint32_t {
     REQ_SEARCH = 1, REQ_CONFIG = 2, REQ_CANCEL = 3, REQ_STATUS = 4,
     REQ_PAUSE = 5, REQ_RESUME = 6, REQ_REBUILD = 7, REQ_SHUTDOWN = 8,
-    REQ_SUBSCRIBE = 9,
+    REQ_SUBSCRIBE = 9, REQ_FOLDERS = 10, REQ_FOLDER_STATUS = 11,
     RSP_BATCH = 101, RSP_STATUS = 102,
 };
 inline std::wstring PipeName(std::wstring_view token) { return L"\\\\.\\pipe\\PulseContentSearch." + std::wstring(token); }
