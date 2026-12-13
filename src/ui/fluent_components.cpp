@@ -1706,6 +1706,37 @@ void Painter::DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole r
     if (!theme_ || !dc_) {
         return;
     }
+    // 对话框的最小化 / 关闭：和主窗口标题栏一样是一颗颗圆珠（画廊 Window Frame），平时就看得见，
+    // 悬停时关闭珠变红、按下略缩；高对比度仍是整格高亮。
+    if (role != TitleBarButtonRole::Custom && !high_contrast_) {
+        const float side = (std::min)(bounds.right - bounds.left, bounds.bottom - bounds.top);
+        const bool hot = state.enabled && (state.hovered || state.pressed);
+        const bool red = hot && role == TitleBarButtonRole::Close;
+        const float squash = state.pressed ? 0.92f : 1.0f;
+        const float br = (std::max)(Px(8.0f), (std::min)(Px(12.0f), side * 0.5f - Px(3.0f))) * squash;
+        const float bx = (bounds.left + bounds.right) * 0.5f, by = (bounds.top + bounds.bottom) * 0.5f;
+        const D2D1_RECT_F bead = D2D1::RectF(bx - br, by - br, bx + br, by + br);
+        const D2D1_COLOR_F tint = red ? CaptionCloseFill(theme_->danger, theme_->danger_hover, state.pressed) : D2D1_COLOR_F{};
+        ControlState lens_state = state;
+        lens_state.hovered = true;
+        if (!Glass().Widget(red ? GlassWidget::Accent : GlassWidget::Quiet, bead, lens_state, tint)) {
+            const D2D1_COLOR_F rest = dark_ ? Rgba(0xFFFFFF, 22) : Rgba(0x000000, 14);
+            FillRoundedRect(bead, br, red ? tint : hot ? theme_->fill_hover : rest);
+            if (!red) StrokeRoundedRect(bead, br, dark_ ? Rgba(0xFFFFFF, 26) : Rgba(0xFFFFFF, 150), Px(1.0f));
+        } else if (hot && !red) {
+            FillRoundedRect(bead, br, dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 10));
+        }
+        const D2D1_COLOR_F ink = red ? HexColor(0xFFFFFF) : state.enabled ? theme_->text : theme_->text_disabled;
+        auto cap = command_icons::Icon::CapClose;
+        if (role == TitleBarButtonRole::Minimize) cap = command_icons::Icon::CapMinimize;
+        if (role == TitleBarButtonRole::Maximize) cap = command_icons::Icon::CapMaximize;
+        if (role == TitleBarButtonRole::Restore) cap = command_icons::Icon::CapRestore;
+        EnsureStrokeStyle();
+        if (command_icons::Draw(dc_, ScratchBrush(ink), round_stroke_.get(), cap,
+                                command_icons::CenteredBounds(bead, Px(15.0f) * squash))) {
+            return;
+        }
+    }
     D2D1_COLOR_F fill{};
     D2D1_COLOR_F foreground = state.enabled ? theme_->text : theme_->text_disabled;
     bool draw_fill = false;

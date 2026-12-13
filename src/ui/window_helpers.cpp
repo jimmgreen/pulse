@@ -99,7 +99,9 @@ bool InRootResizeBorder(HWND child, LPARAM lparam) {
 // each dialog draws a soft rounded shadow. Windows 11 does both itself.
 namespace {
 
-constexpr float kCornerRadiusDip = 8.0f;   // DWMWCP_ROUND
+// 液态玻璃对话框：整块玻璃大圆角（DWM 只给 8 px，所以 Windows 11 上也自己画角和投影）。
+constexpr float kCornerRadiusDip = 24.0f;
+constexpr wchar_t kOwnCornersProp[] = L"Pulse.DialogOwnCorners";
 constexpr wchar_t kShadowClass[] = L"PulseDialogShadow";
 constexpr UINT_PTR kShadowSubclassId = 0x50534844;  // 'PSHD'
 
@@ -118,8 +120,9 @@ struct WindowShadow {
     bool painted_dark = false;
 };
 
-int ShadowSpread(UINT dpi) { return MulDiv(20, static_cast<int>(dpi), 96); }
-int ShadowDrop(UINT dpi) { return MulDiv(4, static_cast<int>(dpi), 96); }
+// 画廊玻璃面板的投影：又宽又软、往下沉。
+int ShadowSpread(UINT dpi) { return MulDiv(34, static_cast<int>(dpi), 96); }
+int ShadowDrop(UINT dpi) { return MulDiv(12, static_cast<int>(dpi), 96); }
 
 HWND CreateShadowWindow(HWND dialog) {
     static const ATOM atom = [] {
@@ -156,7 +159,7 @@ void PaintShadow(WindowShadow& shadow, int width, int height, UINT dpi, POINT or
         auto* pixels = static_cast<uint32_t*>(bits);
         const float radius = kCornerRadiusDip * static_cast<float>(dpi) / 96.0f;
         const float blur = static_cast<float>(spread);
-        const float peak = shadow.dark ? 0.50f : 0.22f;
+        const float peak = shadow.dark ? 0.46f : 0.20f;
         const float cx = static_cast<float>(w) * 0.5f;
         const float cy = static_cast<float>(h) * 0.5f + static_cast<float>(ShadowDrop(dpi));
         const float hx = static_cast<float>(width) * 0.5f - radius;
@@ -172,7 +175,7 @@ void PaintShadow(WindowShadow& shadow, int width, int height, UINT dpi, POINT or
                 if (d <= 0.0f) alpha = peak;
                 else if (d < blur) {
                     const float t = d / blur;
-                    alpha = peak * std::exp(-4.0f * t * t) * (1.0f - t);
+                    alpha = peak * std::exp(-3.2f * t * t) * (1.0f - t) * (1.0f - t * 0.35f);
                 }
                 pixels[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
                     static_cast<uint32_t>(alpha * 255.0f + 0.5f) << 24;
@@ -356,6 +359,9 @@ struct OwnCornerFrame {
     bool layer = false;
     D2D1_ROUNDED_RECT edge{};
     D2D1_COLOR_F color{};
+    bool liquid = false;   // 玻璃面板：亮边 + 边缘厚度，而不是一根细线
+    bool dark = false;
+    float scale = 1.0f;
 };
 thread_local OwnCornerFrame g_own_corner_frame;
 
@@ -394,6 +400,13 @@ bool DrawsOwnCorners() {
     return own;
 }
 
+namespace {
+// Windows 10 always; Windows 11 for liquid-glass and solid dialogs (ApplyBackdrop marks them).
+bool OwnCornersFor(HWND hwnd) {
+    return DrawsOwnCorners() || (hwnd && GetPropW(hwnd, kOwnCornersProp) != nullptr);
+}
+} // namespace
+
 void SuppressWindowShadow(HWND hwnd) {
     if (WindowShadow* shadow = FindShadow(hwnd)) {
         shadow->suppressed = true;
@@ -415,7 +428,18 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     // window, suppress DWM's accent-colored caption band over that content.
     const COLORREF caption = DWMWA_COLOR_NONE;
     DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
-    if (DrawsOwnCorners()) {
+    // 液态玻璃（Optical）与实色对话框在 Windows 11 上也走自己的圆角：DWM 的 8 px 圆角太小，
+    // 玻璃面板要 24 DIP 大圆角、柔和投影；系统亚克力（Acrylic/Mica 效果）仍交给 DWM。
+    const bool own = DrawsOwnCorners() || solid || dialog_glass::Mode(hwnd) == dialog_glass::Policy::Optical;
+    if (own) SetPropW(hwnd, kOwnCornersProp, reinterpret_cast<HANDLE>(1));
+    else RemovePropW(hwnd, kOwnCornersProp);
+    if (own) {
+        RemovePropW(hwnd, kAcrylicProp);
+        RemoveWindowSubclass(hwnd, KeepFrostedProc, kKeepFrostedId);
+        const MARGINS zero{};
+        DwmExtendFrameIntoClientArea(hwnd, &zero);
+        const COLORREF no_border = DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border, sizeof(no_border));
         // Windows 10 has no system acrylic: the dialog draws the Pulse window
         // under it, blurred (DialogAcrylicPlate), inside its own corners.
         if (!solid) TrackAcrylic(hwnd);
@@ -622,9 +646,11 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
     bool light_ink = dark;
     const auto area = D2D1::RectF(0, 0, static_cast<float>(compositor.Width()), static_cast<float>(compositor.Height()));
     if (!allowed && !surface_capture_path) dialog_glass::Reset(compositor.Hwnd());
-    const bool optical = allowed && dialog_glass::Draw(compositor, area, scale, dark, light_ink);
+    const bool own_corners = OwnCornersFor(compositor.Hwnd());
+    const bool optical = allowed && dialog_glass::Draw(compositor, area, scale, dark, light_ink, nullptr, nullptr,
+                                                       own_corners ? kCornerRadiusDip * scale : -1.0f);
     D2D1_COLOR_F optical_veil{};
-    ID2D1Bitmap1* plate = !optical && !stable_optical_plate && allowed && DrawsOwnCorners()
+    ID2D1Bitmap1* plate = !optical && !stable_optical_plate && allowed && own_corners
         ? DialogAcrylicPlate(compositor, dark, scale) : nullptr;
     const float width = static_cast<float>(compositor.Width());
     const float height = static_cast<float>(compositor.Height());
@@ -689,7 +715,7 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         if (!plate) painter.FillRoundedRect(area, optical ? corner : 0.0f, wash);
     };
     g_own_corner_frame = {};
-    if (DrawsOwnCorners()) {
+    if (own_corners) {
         // Everything drawn this frame is clipped to the rounded card; the
         // edge goes on last so footer bands do not cover it.
         Microsoft::WRL::ComPtr<ID2D1Factory> factory;
@@ -704,7 +730,23 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
             D2D1::RectF(inset, inset, width - inset, height - inset), radius - inset, radius - inset);
         g_own_corner_frame.color = theme.stroke_card;
         g_own_corner_frame.color.a = (std::max)(g_own_corner_frame.color.a, dark ? 0.16f : 0.14f);
+        g_own_corner_frame.liquid = !high_contrast && !surface_capture_path && (optical || plate || stable_optical_plate);
+        g_own_corner_frame.dark = light_ink;
+        g_own_corner_frame.scale = scale;
         draw_plate(0.0f);
+        if (g_own_corner_frame.liquid) {
+            // 顶部一层柔光：玻璃面板迎光的那一半更亮（画廊面板的高光）。
+            const D2D1_GRADIENT_STOP stops[] = {
+                {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, light_ink ? 0.07f : 0.30f)},
+                {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
+            Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
+            Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> sheen;
+            const float sheen_h = (std::min)(height * 0.5f, 120.0f * scale);
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &collection)) &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                    D2D1::Point2F(0, 0), D2D1::Point2F(0, sheen_h)), collection.Get(), &sheen)))
+                dc->FillRectangle(D2D1::RectF(0, 0, width, sheen_h), sheen.Get());
+        }
         return;
     }
     draw_plate(radius);
@@ -719,8 +761,40 @@ void EndSurface(Compositor& compositor) {
     if (g_own_corner_frame.layer) {
         dc->PopLayer();
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
-        if (SUCCEEDED(dc->CreateSolidColorBrush(g_own_corner_frame.color, &brush)))
-            dc->DrawRoundedRectangle(g_own_corner_frame.edge, brush.Get(), 1.0f);
+        const auto& f = g_own_corner_frame;
+        if (f.liquid) {
+            // 液态玻璃的边：先是几圈由外向内变淡的白光（玻璃的厚度），再是一根上亮下暗的亮边。
+            const float px = (std::max)(1.0f, f.scale);
+            for (int k = 0; k < 4; ++k) {
+                const float in = (1.5f + 2.0f * static_cast<float>(k)) * px;
+                const float a = (f.dark ? 0.050f : 0.15f) * (1.0f - 0.24f * static_cast<float>(k));
+                const D2D1_ROUNDED_RECT ring = D2D1::RoundedRect(
+                    D2D1::RectF(f.edge.rect.left + in, f.edge.rect.top + in, f.edge.rect.right - in, f.edge.rect.bottom - in),
+                    (std::max)(0.0f, f.edge.radiusX - in), (std::max)(0.0f, f.edge.radiusY - in));
+                if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, a), &brush)))
+                    dc->DrawRoundedRectangle(ring, brush.Get(), 2.0f * px);
+                brush.Reset();
+            }
+            const D2D1_GRADIENT_STOP stops[] = {
+                {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, f.dark ? 0.42f : 0.98f)},
+                {0.55f, D2D1::ColorF(1.0f, 1.0f, 1.0f, f.dark ? 0.16f : 0.62f)},
+                {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, f.dark ? 0.24f : 0.80f)}};
+            Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
+            Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> rim;
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &collection)) &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                    D2D1::Point2F(f.edge.rect.left, f.edge.rect.top), D2D1::Point2F(f.edge.rect.left, f.edge.rect.bottom)),
+                    collection.Get(), &rim)))
+                dc->DrawRoundedRectangle(f.edge, rim.Get(), 1.25f * px);
+            // 最外一根极淡的暗线，让白边在浅色背景上也站得住。
+            if (SUCCEEDED(dc->CreateSolidColorBrush(f.dark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f)
+                                                           : D2D1::ColorF(0.11f, 0.24f, 0.43f, 0.10f), &brush)))
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, f.edge.rect.right + f.edge.rect.left,
+                    f.edge.rect.bottom + f.edge.rect.top), f.edge.radiusX + f.edge.rect.left, f.edge.radiusY + f.edge.rect.top),
+                    brush.Get(), 0.5f);
+        } else if (SUCCEEDED(dc->CreateSolidColorBrush(f.color, &brush))) {
+            dc->DrawRoundedRectangle(f.edge, brush.Get(), 1.0f);
+        }
     }
     g_own_corner_frame = {};
     const HRESULT hr = dc->EndDraw();

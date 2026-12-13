@@ -4876,8 +4876,14 @@ void FileOperationWindow::Render() {
         const float remaining = std::clamp(
             static_cast<float>(success_dismiss_at_ > now ? success_dismiss_at_ - now : 0) /
                 static_cast<float>(kSuccessDismissMs), 0.0f, 1.0f);
-        painter_.FillRoundedRect(D2D1::RectF(0, footer_top, width * remaining,
-            footer_top + ScaleDip(s, 2.0f)), 0, ok_color);
+        // 自动关闭倒计时：内缩的细胶囊，带一条淡淡的轨道（不再是贴边的直线）。
+        const float bar_l = ScaleDip(s, kPadX), bar_r = width - ScaleDip(s, kPadX);
+        const float bar_h = ScaleDip(s, 3.0f), bar_t = footer_top - bar_h * 0.5f;
+        painter_.FillRoundedRect(D2D1::RectF(bar_l, bar_t, bar_r, bar_t + bar_h), bar_h * 0.5f,
+                                 WithAlpha(theme.text, dark_ ? 0.08f : 0.06f));
+        if (remaining > 0.0f)
+            painter_.FillRoundedRect(D2D1::RectF(bar_l, bar_t, bar_l + (bar_r - bar_l) * remaining, bar_t + bar_h),
+                                     bar_h * 0.5f, ok_color);
     }
 
     if (labels.show_keep_open) {
