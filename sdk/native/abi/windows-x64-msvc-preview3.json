@@ -1,15 +1,26 @@
 {
   "constants": {
+    "PULSE_ACTION_ITEM_DIRECTORY": "1u",
+    "PULSE_ACTION_ITEM_FOCUSED": "8u",
+    "PULSE_ACTION_ITEM_REPARSE": "2u",
+    "PULSE_ACTION_ITEM_SELECTED": "4u",
     "PULSE_ACTION_LAYOUT_CUSTOM": "5u",
     "PULSE_ACTION_LAYOUT_FOUR_GRID": "4u",
     "PULSE_ACTION_LAYOUT_SINGLE": "0u",
     "PULSE_ACTION_LAYOUT_THREE": "3u",
     "PULSE_ACTION_LAYOUT_TWO_HORIZONTAL": "2u",
     "PULSE_ACTION_LAYOUT_TWO_VERTICAL": "1u",
+    "PULSE_ACTION_PAGE_LIMIT": "256u",
+    "PULSE_ACTION_SELECTION_LIMIT": "4096u",
+    "PULSE_ACTION_SELECT_ADD": "1u",
+    "PULSE_ACTION_SELECT_REMOVE": "2u",
+    "PULSE_ACTION_SELECT_REPLACE": "0u",
+    "PULSE_ACTION_SELECT_TOGGLE": "3u",
     "PULSE_ACTION_SORT_ACCESSED": "5u",
     "PULSE_ACTION_SORT_CREATED": "4u",
     "PULSE_ACTION_SORT_MODIFIED": "1u",
     "PULSE_ACTION_SORT_NAME": "0u",
+    "PULSE_ACTION_SORT_OTHER": "6u",
     "PULSE_ACTION_SORT_SIZE": "3u",
     "PULSE_ACTION_SORT_TYPE": "2u",
     "PULSE_ACTION_TAB_COLOR_BLUE": "6u",
@@ -496,6 +507,9 @@
     "PULSE_ACTIONS_VERSION_1": [
       "1u"
     ],
+    "PULSE_ACTIONS_VERSION_2": [
+      "2u"
+    ],
     "PULSE_AI_CONTEXT_MAX_PROVIDER_BYTES": [
       "2048u"
     ],
@@ -868,6 +882,18 @@
     ]
   },
   "measured": {
+    "constant:PULSE_ACTION_ITEM_DIRECTORY": [
+      "1"
+    ],
+    "constant:PULSE_ACTION_ITEM_FOCUSED": [
+      "8"
+    ],
+    "constant:PULSE_ACTION_ITEM_REPARSE": [
+      "2"
+    ],
+    "constant:PULSE_ACTION_ITEM_SELECTED": [
+      "4"
+    ],
     "constant:PULSE_ACTION_LAYOUT_CUSTOM": [
       "5"
     ],
@@ -886,6 +912,24 @@
     "constant:PULSE_ACTION_LAYOUT_TWO_VERTICAL": [
       "1"
     ],
+    "constant:PULSE_ACTION_PAGE_LIMIT": [
+      "256"
+    ],
+    "constant:PULSE_ACTION_SELECTION_LIMIT": [
+      "4096"
+    ],
+    "constant:PULSE_ACTION_SELECT_ADD": [
+      "1"
+    ],
+    "constant:PULSE_ACTION_SELECT_REMOVE": [
+      "2"
+    ],
+    "constant:PULSE_ACTION_SELECT_REPLACE": [
+      "0"
+    ],
+    "constant:PULSE_ACTION_SELECT_TOGGLE": [
+      "3"
+    ],
     "constant:PULSE_ACTION_SORT_ACCESSED": [
       "5"
     ],
@@ -897,6 +941,9 @@
     ],
     "constant:PULSE_ACTION_SORT_NAME": [
       "0"
+    ],
+    "constant:PULSE_ACTION_SORT_OTHER": [
+      "6"
     ],
     "constant:PULSE_ACTION_SORT_SIZE": [
       "3"
@@ -2203,6 +2250,132 @@
     "constant:PULSE_VFS_OPEN_NEW_TAB": [
       "1"
     ],
+    "field:PulseActionViewItem.accessed_filetime": [
+      "48",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseActionViewItem.attributes": [
+      "56",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewItem.created_filetime": [
+      "40",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseActionViewItem.flags": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewItem.modified_filetime": [
+      "32",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseActionViewItem.name": [
+      "8",
+      "16",
+      "8",
+      "const char *__cdecl TypeName<struct PulseStringView>(void)"
+    ],
+    "field:PulseActionViewItem.reserved": [
+      "60",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewItem.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewItem.size_bytes": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseActionViewPage.count": [
+      "20",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewPage.descending": [
+      "72",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewPage.directory": [
+      "32",
+      "16",
+      "8",
+      "const char *__cdecl TypeName<struct PulseStringView>(void)"
+    ],
+    "field:PulseActionViewPage.filter": [
+      "48",
+      "16",
+      "8",
+      "const char *__cdecl TypeName<struct PulseStringView>(void)"
+    ],
+    "field:PulseActionViewPage.items": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<const struct PulseActionViewItem*>(void)"
+    ],
+    "field:PulseActionViewPage.offset": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewPage.reserved": [
+      "76",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewPage.revision": [
+      "8",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseActionViewPage.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewPage.sort_column": [
+      "68",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewPage.total": [
+      "16",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionViewPage.view_mode": [
+      "64",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
     "field:PulseActionsV1.context": [
       "8",
       "8",
@@ -2330,6 +2503,156 @@
       "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
     ],
     "field:PulseActionsV1.view_set_sort": [
+      "136",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.context": [
+      "8",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void*>(void)"
+    ],
+    "field:PulseActionsV2.nav_back": [
+      "16",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.nav_forward": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.nav_refresh": [
+      "40",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.nav_up": [
+      "32",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.pane_focus": [
+      "112",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.pane_query_state": [
+      "120",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulsePaneState *)>(void)"
+    ],
+    "field:PulseActionsV2.selection_apply": [
+      "184",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,unsigned int,const unsigned int *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.selection_clear": [
+      "160",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.selection_invert": [
+      "152",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.selection_select_all": [
+      "144",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.set_layout": [
+      "104",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionsV2.tab_activate": [
+      "72",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.tab_close_active": [
+      "56",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.tab_duplicate": [
+      "64",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.tab_new": [
+      "48",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseActionsV2.tab_query_state": [
+      "96",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseTabState *)>(void)"
+    ],
+    "field:PulseActionsV2.tab_set_color": [
+      "88",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.tab_set_pinned": [
+      "80",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.version": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseActionsV2.view_read": [
+      "168",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,unsigned int,unsigned int,void (__cdecl *)(void *,const struct PulseActionViewPage *),void *)>(void)"
+    ],
+    "field:PulseActionsV2.view_reveal": [
+      "176",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.view_set_mode": [
+      "128",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseActionsV2.view_set_sort": [
       "136",
       "8",
       "8",
@@ -10081,10 +10404,30 @@
       "4",
       "const char *__cdecl TypeName<unsigned int>(void)"
     ],
+    "type:PulseActionViewFn": [
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void(__cdecl *)(void *,const struct PulseActionViewPage *)>(void)"
+    ],
+    "type:PulseActionViewItem": [
+      "64",
+      "8",
+      "const char *__cdecl TypeName<struct PulseActionViewItem>(void)"
+    ],
+    "type:PulseActionViewPage": [
+      "80",
+      "8",
+      "const char *__cdecl TypeName<struct PulseActionViewPage>(void)"
+    ],
     "type:PulseActionsV1": [
       "168",
       "8",
       "const char *__cdecl TypeName<struct PulseActionsV1>(void)"
+    ],
+    "type:PulseActionsV2": [
+      "192",
+      "8",
+      "const char *__cdecl TypeName<struct PulseActionsV2>(void)"
     ],
     "type:PulseAiContextFn": [
       "8",
@@ -11410,6 +11753,63 @@
   "status": "preview-snapshot-not-1.0-freeze",
   "target": "windows-x64-msvc-pack8",
   "types": {
+    "PulseActionViewFn": {
+      "declaration": "void ( PULSE_CALL * PulseActionViewFn ) ( void * user , const PulseActionViewPage * page )"
+    },
+    "PulseActionViewItem": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t flags",
+        "PulseStringView name",
+        "uint64_t size_bytes",
+        "uint64_t modified_filetime",
+        "uint64_t created_filetime",
+        "uint64_t accessed_filetime",
+        "uint32_t attributes",
+        "uint32_t reserved"
+      ],
+      "fields": [
+        "size",
+        "flags",
+        "name",
+        "size_bytes",
+        "modified_filetime",
+        "created_filetime",
+        "accessed_filetime",
+        "attributes",
+        "reserved"
+      ]
+    },
+    "PulseActionViewPage": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t offset",
+        "uint64_t revision",
+        "uint32_t total",
+        "uint32_t count",
+        "const PulseActionViewItem * items",
+        "PulseStringView directory",
+        "PulseStringView filter",
+        "uint32_t view_mode",
+        "uint32_t sort_column",
+        "uint32_t descending",
+        "uint32_t reserved"
+      ],
+      "fields": [
+        "size",
+        "offset",
+        "revision",
+        "total",
+        "count",
+        "items",
+        "directory",
+        "filter",
+        "view_mode",
+        "sort_column",
+        "descending",
+        "reserved"
+      ]
+    },
     "PulseActionsV1": {
       "declarations": [
         "uint32_t size",
@@ -11458,6 +11858,62 @@
         "selection_select_all",
         "selection_invert",
         "selection_clear"
+      ]
+    },
+    "PulseActionsV2": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t version",
+        "void * context",
+        "PulseStatus ( PULSE_CALL * nav_back ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * nav_forward ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * nav_up ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * nav_refresh ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * tab_new ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * tab_close_active ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * tab_duplicate ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * tab_activate ) ( void * context , uint32_t index )",
+        "PulseStatus ( PULSE_CALL * tab_set_pinned ) ( void * context , uint32_t index , uint32_t pinned )",
+        "PulseStatus ( PULSE_CALL * tab_set_color ) ( void * context , uint32_t index , uint32_t color )",
+        "PulseStatus ( PULSE_CALL * tab_query_state ) ( void * context , PulseTabState * out )",
+        "PulseStatus ( PULSE_CALL * set_layout ) ( void * context , uint32_t layout_preset )",
+        "PulseStatus ( PULSE_CALL * pane_focus ) ( void * context , uint32_t pane_index )",
+        "PulseStatus ( PULSE_CALL * pane_query_state ) ( void * context , PulsePaneState * out )",
+        "PulseStatus ( PULSE_CALL * view_set_mode ) ( void * context , uint32_t mode )",
+        "PulseStatus ( PULSE_CALL * view_set_sort ) ( void * context , uint32_t column , uint32_t descending )",
+        "PulseStatus ( PULSE_CALL * selection_select_all ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * selection_invert ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * selection_clear ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * view_read ) ( void * context , uint64_t revision , uint32_t offset , uint32_t limit , PulseActionViewFn callback , void * user )",
+        "PulseStatus ( PULSE_CALL * view_reveal ) ( void * context , uint64_t revision , uint32_t row )",
+        "PulseStatus ( PULSE_CALL * selection_apply ) ( void * context , uint64_t revision , uint32_t mode , const uint32_t * rows , uint32_t count )"
+      ],
+      "fields": [
+        "size",
+        "version",
+        "context",
+        "nav_back",
+        "nav_forward",
+        "nav_up",
+        "nav_refresh",
+        "tab_new",
+        "tab_close_active",
+        "tab_duplicate",
+        "tab_activate",
+        "tab_set_pinned",
+        "tab_set_color",
+        "tab_query_state",
+        "set_layout",
+        "pane_focus",
+        "pane_query_state",
+        "view_set_mode",
+        "view_set_sort",
+        "selection_select_all",
+        "selection_invert",
+        "selection_clear",
+        "view_read",
+        "view_reveal",
+        "selection_apply"
       ]
     },
     "PulseAiContextFn": {

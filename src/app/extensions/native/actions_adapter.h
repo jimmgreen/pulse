@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 
 namespace pulse {
 struct AppState;
@@ -12,6 +13,17 @@ struct AppState;
 namespace pulse::extensions::native {
 
 class DiagnosticsSink;
+
+// Own all text and rows until the synchronous plugin callback returns.
+struct ActionViewResult {
+    PulseActionViewPage page{};
+    std::string directory;
+    std::string filter;
+    std::vector<std::string> names;
+    std::vector<PulseActionViewItem> items;
+};
+
+bool AllowsActionView(const Manifest& manifest) noexcept;
 
 struct ActionsBackend {
     std::function<bool(const CallerBinding&)> live;
@@ -34,6 +46,10 @@ struct ActionsBackend {
     std::function<PulseStatus(const CallerBinding&)> selection_select_all;
     std::function<PulseStatus(const CallerBinding&)> selection_invert;
     std::function<PulseStatus(const CallerBinding&)> selection_clear;
+    std::function<bool(const CallerBinding&)> can_read_view;
+    std::function<PulseStatus(const CallerBinding&, bool, uint32_t, uint32_t, ActionViewResult&)> view_read;
+    std::function<PulseStatus(const CallerBinding&, uint32_t)> view_reveal;
+    std::function<PulseStatus(const CallerBinding&, uint32_t, std::span<const uint32_t>)> selection_apply;
 };
 
 class ActionsAdapter final {
@@ -49,6 +65,7 @@ public:
     void SetDiagnostics(std::shared_ptr<DiagnosticsSink> sink);
     PulseActionsV1 Table() const noexcept;
     PulseStatus Query(uint32_t version, void* out_table, uint32_t out_size) const noexcept;
+    bool CallbackActive() const noexcept;
     void Close() noexcept;
 
 private:

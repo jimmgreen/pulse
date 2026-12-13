@@ -1599,7 +1599,7 @@
     },
     {
       "name": "pulse.actions",
-      "version": 1,
+      "version": 2,
       "header": "include/pulse/actions.h",
       "status": "developer-preview",
       "operations": [
@@ -1621,11 +1621,90 @@
         "view_set_sort",
         "selection_select_all",
         "selection_invert",
-        "selection_clear"
+        "selection_clear",
+        "view_read",
+        "view_reveal",
+        "selection_apply"
       ],
       "headerContract": {
-        "sha256": "3e6e55d1f577fa66546ca4ab44445c957d40acf42cbf091208d09e204316c64d",
-        "text": "#ifndef PULSE_NATIVE_ACTIONS_H\n#define PULSE_NATIVE_ACTIONS_H\n#include \"abi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define PULSE_ACTIONS_INTERFACE \"pulse.actions\"\n#define PULSE_ACTIONS_INTERFACE_NAME \"pulse.actions\"\n#define PULSE_ACTIONS_VERSION_1 1u\n/* UI-thread only, strictly typed workspace action bridge bound to the calling\n   plugin's owner window and CallerBinding generation. Never accepts internal\n   action IDs or arbitrary paths.\n   - tab_close_active refuses the last tab or a pinned tab with\n     PULSE_ERROR_STATE and never closes the host window.\n   - view_set_mode, view_set_sort, and selection_* operate only on the active\n     focused pane when it holds a loaded ordinary directory; virtual/search\n     views return PULSE_ERROR_UNAVAILABLE and loading states return\n     PULSE_ERROR_STATE.\n   - Query structs require caller-initialized `size >= sizeof(...)`.\n   No C++ exception may cross this ABI boundary. */\n#pragma pack(push, 8)\nenum {\n    PULSE_ACTION_LAYOUT_SINGLE = 0u,\n    PULSE_ACTION_LAYOUT_TWO_VERTICAL = 1u,\n    PULSE_ACTION_LAYOUT_TWO_HORIZONTAL = 2u,\n    PULSE_ACTION_LAYOUT_THREE = 3u,\n    PULSE_ACTION_LAYOUT_FOUR_GRID = 4u,\n    /* Read-only value reported by pane_query_state for custom split trees;\n       rejected by set_layout with PULSE_ERROR_ARGUMENT. */\n    PULSE_ACTION_LAYOUT_CUSTOM = 5u\n};\n\nenum {\n    PULSE_ACTION_VIEW_EXTRA_LARGE_ICONS = 0u,\n    PULSE_ACTION_VIEW_LARGE_ICONS = 1u,\n    PULSE_ACTION_VIEW_MEDIUM_ICONS = 2u,\n    PULSE_ACTION_VIEW_SMALL_ICONS = 3u,\n    PULSE_ACTION_VIEW_LIST = 4u,\n    PULSE_ACTION_VIEW_DETAILS = 5u,\n    PULSE_ACTION_VIEW_TILES = 6u,\n    PULSE_ACTION_VIEW_CONTENT = 7u\n};\n\nenum {\n    PULSE_ACTION_SORT_NAME = 0u,\n    PULSE_ACTION_SORT_MODIFIED = 1u,\n    PULSE_ACTION_SORT_TYPE = 2u,\n    PULSE_ACTION_SORT_SIZE = 3u,\n    PULSE_ACTION_SORT_CREATED = 4u,\n    PULSE_ACTION_SORT_ACCESSED = 5u\n};\n\nenum {\n    PULSE_ACTION_TAB_COLOR_NONE = 0u,\n    PULSE_ACTION_TAB_COLOR_RED = 1u,\n    PULSE_ACTION_TAB_COLOR_ORANGE = 2u,\n    PULSE_ACTION_TAB_COLOR_YELLOW = 3u,\n    PULSE_ACTION_TAB_COLOR_GREEN = 4u,\n    PULSE_ACTION_TAB_COLOR_TEAL = 5u,\n    PULSE_ACTION_TAB_COLOR_BLUE = 6u,\n    PULSE_ACTION_TAB_COLOR_PURPLE = 7u,\n    PULSE_ACTION_TAB_COLOR_PINK = 8u\n};\n\ntypedef struct PulseTabState {\n    uint32_t size;          /* sizeof(PulseTabState) */\n    uint32_t count;         /* Number of top-level layout tabs in owner window. */\n    uint32_t active_index;  /* Zero-based index of the active tab. */\n    uint32_t active_pinned; /* 1 if the active tab is pinned, 0 otherwise. */\n    uint32_t active_color;  /* PULSE_ACTION_TAB_COLOR_* of the active tab. */\n    uint32_t reserved;      /* Always 0. */\n} PulseTabState;\n\ntypedef struct PulsePaneState {\n    uint32_t size;          /* sizeof(PulsePaneState) */\n    uint32_t layout_preset; /* PULSE_ACTION_LAYOUT_* (0..5). */\n    uint32_t count;         /* Number of visible panes on screen in active tab. */\n    uint32_t focused_index; /* Zero-based screen-order index of focused pane. */\n} PulsePaneState;\n\ntypedef struct PulseActionsV1 {\n    uint32_t size;\n    uint32_t version;\n    void* context;\n    /* Navigation */\n    PulseStatus(PULSE_CALL *nav_back)(void* context);\n    PulseStatus(PULSE_CALL *nav_forward)(void* context);\n    PulseStatus(PULSE_CALL *nav_up)(void* context);\n    PulseStatus(PULSE_CALL *nav_refresh)(void* context);\n    /* Tabs */\n    PulseStatus(PULSE_CALL *tab_new)(void* context);\n    PulseStatus(PULSE_CALL *tab_close_active)(void* context);\n    PulseStatus(PULSE_CALL *tab_duplicate)(void* context);\n    PulseStatus(PULSE_CALL *tab_activate)(void* context, uint32_t index);\n    PulseStatus(PULSE_CALL *tab_set_pinned)(void* context, uint32_t index, uint32_t pinned);\n    PulseStatus(PULSE_CALL *tab_set_color)(void* context, uint32_t index, uint32_t color);\n    PulseStatus(PULSE_CALL *tab_query_state)(void* context, PulseTabState* out);\n    /* Panes & layout */\n    PulseStatus(PULSE_CALL *set_layout)(void* context, uint32_t layout_preset);\n    PulseStatus(PULSE_CALL *pane_focus)(void* context, uint32_t pane_index);\n    PulseStatus(PULSE_CALL *pane_query_state)(void* context, PulsePaneState* out);\n    /* View (loaded ordinary directory only) */\n    PulseStatus(PULSE_CALL *view_set_mode)(void* context, uint32_t mode);\n    PulseStatus(PULSE_CALL *view_set_sort)(void* context, uint32_t column, uint32_t descending);\n    /* Selection (focused pane loaded ordinary directory only) */\n    PulseStatus(PULSE_CALL *selection_select_all)(void* context);\n    PulseStatus(PULSE_CALL *selection_invert)(void* context);\n    PulseStatus(PULSE_CALL *selection_clear)(void* context);\n} PulseActionsV1;\n#pragma pack(pop)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+        "sha256": "5c997c7c52d1df33917b413e04b4e42bca9ea972f2e8a0e805367a4180a49921",
+        "text": "#ifndef PULSE_NATIVE_ACTIONS_H\n#define PULSE_NATIVE_ACTIONS_H\n#include \"abi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define PULSE_ACTIONS_INTERFACE \"pulse.actions\"\n#define PULSE_ACTIONS_INTERFACE_NAME \"pulse.actions\"\n#define PULSE_ACTIONS_VERSION_1 1u\n#define PULSE_ACTIONS_VERSION_2 2u\n/* UI-thread only, strictly typed workspace action bridge bound to the calling\n   plugin's owner window and CallerBinding generation. Never accepts internal\n   action IDs or arbitrary paths.\n   - tab_close_active refuses the last tab or a pinned tab with\n     PULSE_ERROR_STATE and never closes the host window.\n   - view_set_mode, view_set_sort, and selection_* operate only on the active\n     focused pane when it holds a loaded ordinary directory; virtual/search\n     views return PULSE_ERROR_UNAVAILABLE and loading states return\n     PULSE_ERROR_STATE.\n   - Query structs require caller-initialized `size >= sizeof(...)`.\n   No C++ exception may cross this ABI boundary. */\n#pragma pack(push, 8)\nenum {\n    PULSE_ACTION_LAYOUT_SINGLE = 0u,\n    PULSE_ACTION_LAYOUT_TWO_VERTICAL = 1u,\n    PULSE_ACTION_LAYOUT_TWO_HORIZONTAL = 2u,\n    PULSE_ACTION_LAYOUT_THREE = 3u,\n    PULSE_ACTION_LAYOUT_FOUR_GRID = 4u,\n    /* Read-only value reported by pane_query_state for custom split trees;\n       rejected by set_layout with PULSE_ERROR_ARGUMENT. */\n    PULSE_ACTION_LAYOUT_CUSTOM = 5u\n};\n\nenum {\n    PULSE_ACTION_VIEW_EXTRA_LARGE_ICONS = 0u,\n    PULSE_ACTION_VIEW_LARGE_ICONS = 1u,\n    PULSE_ACTION_VIEW_MEDIUM_ICONS = 2u,\n    PULSE_ACTION_VIEW_SMALL_ICONS = 3u,\n    PULSE_ACTION_VIEW_LIST = 4u,\n    PULSE_ACTION_VIEW_DETAILS = 5u,\n    PULSE_ACTION_VIEW_TILES = 6u,\n    PULSE_ACTION_VIEW_CONTENT = 7u\n};\n\nenum {\n    PULSE_ACTION_SORT_NAME = 0u,\n    PULSE_ACTION_SORT_MODIFIED = 1u,\n    PULSE_ACTION_SORT_TYPE = 2u,\n    PULSE_ACTION_SORT_SIZE = 3u,\n    PULSE_ACTION_SORT_CREATED = 4u,\n    PULSE_ACTION_SORT_ACCESSED = 5u\n};\n\nenum {\n    PULSE_ACTION_TAB_COLOR_NONE = 0u,\n    PULSE_ACTION_TAB_COLOR_RED = 1u,\n    PULSE_ACTION_TAB_COLOR_ORANGE = 2u,\n    PULSE_ACTION_TAB_COLOR_YELLOW = 3u,\n    PULSE_ACTION_TAB_COLOR_GREEN = 4u,\n    PULSE_ACTION_TAB_COLOR_TEAL = 5u,\n    PULSE_ACTION_TAB_COLOR_BLUE = 6u,\n    PULSE_ACTION_TAB_COLOR_PURPLE = 7u,\n    PULSE_ACTION_TAB_COLOR_PINK = 8u\n};\n\ntypedef struct PulseTabState {\n    uint32_t size;          /* sizeof(PulseTabState) */\n    uint32_t count;         /* Number of top-level layout tabs in owner window. */\n    uint32_t active_index;  /* Zero-based index of the active tab. */\n    uint32_t active_pinned; /* 1 if the active tab is pinned, 0 otherwise. */\n    uint32_t active_color;  /* PULSE_ACTION_TAB_COLOR_* of the active tab. */\n    uint32_t reserved;      /* Always 0. */\n} PulseTabState;\n\ntypedef struct PulsePaneState {\n    uint32_t size;          /* sizeof(PulsePaneState) */\n    uint32_t layout_preset; /* PULSE_ACTION_LAYOUT_* (0..5). */\n    uint32_t count;         /* Number of visible panes on screen in active tab. */\n    uint32_t focused_index; /* Zero-based screen-order index of focused pane. */\n} PulsePaneState;\n\ntypedef struct PulseActionsV1 {\n    uint32_t size;\n    uint32_t version;\n    void* context;\n    /* Navigation */\n    PulseStatus(PULSE_CALL *nav_back)(void* context);\n    PulseStatus(PULSE_CALL *nav_forward)(void* context);\n    PulseStatus(PULSE_CALL *nav_up)(void* context);\n    PulseStatus(PULSE_CALL *nav_refresh)(void* context);\n    /* Tabs */\n    PulseStatus(PULSE_CALL *tab_new)(void* context);\n    PulseStatus(PULSE_CALL *tab_close_active)(void* context);\n    PulseStatus(PULSE_CALL *tab_duplicate)(void* context);\n    PulseStatus(PULSE_CALL *tab_activate)(void* context, uint32_t index);\n    PulseStatus(PULSE_CALL *tab_set_pinned)(void* context, uint32_t index, uint32_t pinned);\n    PulseStatus(PULSE_CALL *tab_set_color)(void* context, uint32_t index, uint32_t color);\n    PulseStatus(PULSE_CALL *tab_query_state)(void* context, PulseTabState* out);\n    /* Panes & layout */\n    PulseStatus(PULSE_CALL *set_layout)(void* context, uint32_t layout_preset);\n    PulseStatus(PULSE_CALL *pane_focus)(void* context, uint32_t pane_index);\n    PulseStatus(PULSE_CALL *pane_query_state)(void* context, PulsePaneState* out);\n    /* View (loaded ordinary directory only) */\n    PulseStatus(PULSE_CALL *view_set_mode)(void* context, uint32_t mode);\n    PulseStatus(PULSE_CALL *view_set_sort)(void* context, uint32_t column, uint32_t descending);\n    /* Selection (focused pane loaded ordinary directory only) */\n    PulseStatus(PULSE_CALL *selection_select_all)(void* context);\n    PulseStatus(PULSE_CALL *selection_invert)(void* context);\n    PulseStatus(PULSE_CALL *selection_clear)(void* context);\n} PulseActionsV1;\n\n/* List positions, not filesystem paths or persistent file identifiers. */\nenum {\n    PULSE_ACTION_ITEM_DIRECTORY = 1u,\n    PULSE_ACTION_ITEM_REPARSE = 2u,\n    PULSE_ACTION_ITEM_SELECTED = 4u,\n    PULSE_ACTION_ITEM_FOCUSED = 8u,\n    PULSE_ACTION_SORT_OTHER = 6u, /* Read-only: a media, extension or other column. */\n    PULSE_ACTION_PAGE_LIMIT = 256u,\n    PULSE_ACTION_SELECTION_LIMIT = 4096u\n};\nenum {\n    PULSE_ACTION_SELECT_REPLACE = 0u,\n    PULSE_ACTION_SELECT_ADD = 1u,\n    PULSE_ACTION_SELECT_REMOVE = 2u,\n    PULSE_ACTION_SELECT_TOGGLE = 3u\n};\n\ntypedef struct PulseActionViewItem {\n    uint32_t size;\n    uint32_t flags; /* PULSE_ACTION_ITEM_* */\n    PulseStringView name;\n    uint64_t size_bytes;\n    uint64_t modified_filetime; /* UTC 100 ns since 1601. Zero if unknown. */\n    uint64_t created_filetime;\n    uint64_t accessed_filetime;\n    uint32_t attributes; /* Win32 file attributes from the listing. */\n    uint32_t reserved;\n} PulseActionViewItem;\n\ntypedef struct PulseActionViewPage {\n    uint32_t size;\n    uint32_t offset;\n    uint64_t revision;\n    uint32_t total; /* Rows after filtering and group collapse, including off-screen rows. */\n    uint32_t count;\n    const PulseActionViewItem* items; /* Row of items[i] is offset + i. */\n    PulseStringView directory;\n    PulseStringView filter;\n    uint32_t view_mode;   /* PULSE_ACTION_VIEW_* */\n    uint32_t sort_column; /* PULSE_ACTION_SORT_* */\n    uint32_t descending;\n    uint32_t reserved;\n} PulseActionViewPage;\ntypedef void(PULSE_CALL *PulseActionViewFn)(void* user, const PulseActionViewPage* page);\n\n/* V1 prefix. The three new operations require context.read and\n   files.readCurrentDirectory. They use the focused ordinary directory only,\n   without disk I/O. Expanded inline trees and virtual views are unavailable.\n   - Start view_read with revision=0, offset=0, limit=1..256. A successful\n     start supersedes this attachment's previous revision. Reuse the returned\n     revision for further pages (offset <= total), reveal and selection.\n     The callback runs once synchronously on success, even on an empty page.\n     Copy borrowed data before returning. No recursive V2 calls in the callback.\n   - view_reveal scrolls one zero-based row into view without selecting it.\n   - selection_apply validates the whole batch before changing selection.\n     Pass 1..4096 distinct row positions. Only REPLACE accepts zero (clear).\n     ADD, REMOVE and TOGGLE preserve unrelated selections. A successful apply\n     consumes the revision, even for a no-op. Other changes to the focused\n     pane, listing, filter, sort or selection can invalidate it (ERROR_STATE).\n     Read again before retrying. No operation opens or modifies any files. */\ntypedef struct PulseActionsV2 {\n    uint32_t size;\n    uint32_t version;\n    void* context;\n    PulseStatus(PULSE_CALL *nav_back)(void* context);\n    PulseStatus(PULSE_CALL *nav_forward)(void* context);\n    PulseStatus(PULSE_CALL *nav_up)(void* context);\n    PulseStatus(PULSE_CALL *nav_refresh)(void* context);\n    PulseStatus(PULSE_CALL *tab_new)(void* context);\n    PulseStatus(PULSE_CALL *tab_close_active)(void* context);\n    PulseStatus(PULSE_CALL *tab_duplicate)(void* context);\n    PulseStatus(PULSE_CALL *tab_activate)(void* context, uint32_t index);\n    PulseStatus(PULSE_CALL *tab_set_pinned)(void* context, uint32_t index, uint32_t pinned);\n    PulseStatus(PULSE_CALL *tab_set_color)(void* context, uint32_t index, uint32_t color);\n    PulseStatus(PULSE_CALL *tab_query_state)(void* context, PulseTabState* out);\n    PulseStatus(PULSE_CALL *set_layout)(void* context, uint32_t layout_preset);\n    PulseStatus(PULSE_CALL *pane_focus)(void* context, uint32_t pane_index);\n    PulseStatus(PULSE_CALL *pane_query_state)(void* context, PulsePaneState* out);\n    PulseStatus(PULSE_CALL *view_set_mode)(void* context, uint32_t mode);\n    PulseStatus(PULSE_CALL *view_set_sort)(void* context, uint32_t column, uint32_t descending);\n    PulseStatus(PULSE_CALL *selection_select_all)(void* context);\n    PulseStatus(PULSE_CALL *selection_invert)(void* context);\n    PulseStatus(PULSE_CALL *selection_clear)(void* context);\n    PulseStatus(PULSE_CALL *view_read)(void* context, uint64_t revision, uint32_t offset,\n        uint32_t limit, PulseActionViewFn callback, void* user);\n    PulseStatus(PULSE_CALL *view_reveal)(void* context, uint64_t revision, uint32_t row);\n    PulseStatus(PULSE_CALL *selection_apply)(void* context, uint64_t revision, uint32_t mode,\n        const uint32_t* rows, uint32_t count);\n} PulseActionsV2;\n#pragma pack(pop)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+      },
+      "supportedVersions": [
+        {
+          "version": 1,
+          "table": "PulseActionsV1",
+          "operations": [
+            "nav_back",
+            "nav_forward",
+            "nav_up",
+            "nav_refresh",
+            "tab_new",
+            "tab_close_active",
+            "tab_duplicate",
+            "tab_activate",
+            "tab_set_pinned",
+            "tab_set_color",
+            "tab_query_state",
+            "set_layout",
+            "pane_focus",
+            "pane_query_state",
+            "view_set_mode",
+            "view_set_sort",
+            "selection_select_all",
+            "selection_invert",
+            "selection_clear"
+          ]
+        },
+        {
+          "version": 2,
+          "table": "PulseActionsV2",
+          "operations": [
+            "nav_back",
+            "nav_forward",
+            "nav_up",
+            "nav_refresh",
+            "tab_new",
+            "tab_close_active",
+            "tab_duplicate",
+            "tab_activate",
+            "tab_set_pinned",
+            "tab_set_color",
+            "tab_query_state",
+            "set_layout",
+            "pane_focus",
+            "pane_query_state",
+            "view_set_mode",
+            "view_set_sort",
+            "selection_select_all",
+            "selection_invert",
+            "selection_clear",
+            "view_read",
+            "view_reveal",
+            "selection_apply"
+          ]
+        }
+      ],
+      "view": "V2 pages the focused ordinary listing after filtering and group collapse. Start at revision=0/offset=0. Reuse the returned revision for further pages, reveal without selecting, or one atomic selection (replace/add/remove/toggle). Re-read on ERROR_STATE. Borrowed callback data expires on return.",
+      "resourceDeclarations": {
+        "view_read": [
+          "context.read",
+          "files.readCurrentDirectory"
+        ],
+        "view_reveal": [
+          "context.read",
+          "files.readCurrentDirectory"
+        ],
+        "selection_apply": [
+          "context.read",
+          "files.readCurrentDirectory"
+        ]
+      },
+      "resourceDeclarationPolicy": "V1 operations are unchanged. Each new V2 operation requires both declarations in the caller's manifest and returns PULSE_ERROR_PERMISSION if either is absent.",
+      "limits": {
+        "viewPageRows": 256,
+        "selectionRows": 4096,
+        "activeViewRevisionsPerAttachment": 1
       },
       "thread": "Owner UI thread for all calls",
       "presentation": "Strictly typed workspace action bridge bound to the calling plugin's owner window and CallerBinding generation: navigation (back/forward/up/refresh), tab management (new/close/duplicate/activate/pin/color/query, protecting last and pinned tabs), pane layout & focus (presets 0..4, focus, query), view mode/sort, and selection manipulation on loaded ordinary directories.",
@@ -2194,7 +2273,7 @@
     },
     "description": "Capabilities disclosed at installation; declarations do not gate individual native calls. Instance lifecycle and handle ownership remain enforced."
   },
-  "resourceDeclarationPolicy": "Installation disclosure only; native code runs in process without per-call permission gates.",
+  "resourceDeclarationPolicy": "Installation disclosure only for legacy operations. The new pulse.actions V2 view and selection operations check both declared resources. Native DLLs run in process with the user's privileges.",
   "sdkPreview": 3,
   "stability": {
     "sdkPreview": 3,

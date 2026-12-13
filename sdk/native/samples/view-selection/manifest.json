@@ -1,0 +1,6 @@
+{
+  "apiVersion": 1,
+  "id": "example.view-selection",
+  "name": "View Selection",
+  "resources": ["context.read", "files.readCurrentDirectory"]
+}

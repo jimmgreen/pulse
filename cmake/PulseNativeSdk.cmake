@@ -318,6 +318,30 @@ target_compile_options(pulse_native_preview_thumbnails_test PRIVATE
     /utf-8)
 target_link_libraries(pulse_native_preview_thumbnails_test PRIVATE user32 shlwapi)
 
+# Loaded only by tools/extensions/test_native_view_selection.py in an isolated host.
+add_library(pulse_native_actions_view_probe SHARED EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/actions_view_probe.cpp")
+target_include_directories(pulse_native_actions_view_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_actions_view_probe PRIVATE cxx_std_20)
+target_compile_options(pulse_native_actions_view_probe PRIVATE /W4 /WX /permissive- /utf-8)
+
+# Exercise the same pane filtering, grouping and selection model as the host.
+if(TARGET pulse_selection_caps_test)
+    get_target_property(_actions_model_sources pulse_selection_caps_test SOURCES)
+    list(FILTER _actions_model_sources EXCLUDE REGEX "selection_caps_test[.]cpp$")
+    get_target_property(_actions_model_libs pulse_selection_caps_test LINK_LIBRARIES)
+    add_executable(pulse_native_actions_view_test EXCLUDE_FROM_ALL
+        src/bench/native_sdk/actions_view_test.cpp
+        src/app/extensions/native/actions_adapter.cpp
+        src/app/extensions/native/diagnostics_adapter.cpp
+        src/app/extensions/authorization.cpp src/common/json_value.cpp
+        src/fs/device_path.cpp ${_actions_model_sources})
+    target_include_directories(pulse_native_actions_view_test PRIVATE
+        "${PULSE_NATIVE_ROOT}/sdk/native/include" "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(pulse_native_actions_view_test PRIVATE ${_actions_model_libs} bcrypt)
+    target_compile_options(pulse_native_actions_view_test PRIVATE /W4 /permissive- /utf-8)
+endif()
+
 # pulse::sdk::App against an in-process fake host (no Pulse sources), plus a header
 # generated from app_strings.tsv by tools/extensions/native_strings.py.
 add_executable(pulse_native_app_test "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/app_test.cpp")

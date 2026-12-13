@@ -531,7 +531,7 @@ def outputs():
         "lifetime": "Event strings are borrowed for the callback; unsubscribe returns after a running callback for the subscription returned; session close removes every subscription.",
         "documentation": "sdk/native/include/pulse/fileevents.h"
     })
-    actions = header_interface("actions.h", "pulse.actions", "PulseActionsV1",
+    actions_v1 = header_interface("actions.h", "pulse.actions", "PulseActionsV1",
                                "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_1",
                                ["nav_back", "nav_forward", "nav_up", "nav_refresh",
                                 "tab_new", "tab_close_active", "tab_duplicate", "tab_activate",
@@ -539,7 +539,17 @@ def outputs():
                                 "set_layout", "pane_focus", "pane_query_state",
                                 "view_set_mode", "view_set_sort",
                                 "selection_select_all", "selection_invert", "selection_clear"])
+    actions = header_interface("actions.h", "pulse.actions", "PulseActionsV2",
+                               "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_2",
+                               actions_v1["operations"] + ["view_read", "view_reveal", "selection_apply"], version=2)
     actions.update({
+        "supportedVersions": [{"version": 1, "table": "PulseActionsV1", "operations": actions_v1["operations"]},
+                              {"version": 2, "table": "PulseActionsV2", "operations": actions["operations"]}],
+        "view": "V2 pages the focused ordinary listing after filtering and group collapse. Start at revision=0/offset=0. Reuse the returned revision for further pages, reveal without selecting, or one atomic selection (replace/add/remove/toggle). Re-read on ERROR_STATE. Borrowed callback data expires on return.",
+        "resourceDeclarations": {op: ["context.read", "files.readCurrentDirectory"]
+                                 for op in ("view_read", "view_reveal", "selection_apply")},
+        "resourceDeclarationPolicy": "V1 operations are unchanged. Each new V2 operation requires both declarations in the caller's manifest and returns PULSE_ERROR_PERMISSION if either is absent.",
+        "limits": {"viewPageRows": 256, "selectionRows": 4096, "activeViewRevisionsPerAttachment": 1},
         "thread": "Owner UI thread for all calls",
         "presentation": "Strictly typed workspace action bridge bound to the calling plugin's owner window and CallerBinding generation: navigation (back/forward/up/refresh), tab management (new/close/duplicate/activate/pin/color/query, protecting last and pinned tabs), pane layout & focus (presets 0..4, focus, query), view mode/sort, and selection manipulation on loaded ordinary directories.",
         "lifetime": "All calls execute synchronously on the owner UI thread and reject stale CallerBinding generations or closed sessions with PULSE_ERROR_STATE.",
@@ -661,7 +671,9 @@ def outputs():
     schema = json.loads((ROOT / "schemas/extensions/manifest.schema.json").read_text(encoding="utf-8"))
     catalog.pop("resourcePermissions", None)
     catalog["resourceDeclarations"] = copy.deepcopy(schema["properties"]["resources"])
-    catalog["resourceDeclarationPolicy"] = "Installation disclosure only; native code runs in process without per-call permission gates."
+    catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The new pulse.actions V2 "
+                                            "view and selection operations check both declared resources. "
+                                            "Native DLLs run in process with the user's privileges.")
     for interface in catalog["interfaces"]:
         iface_name = interface.get("name")
         if iface_name not in STABILITY_TIERS:
@@ -671,7 +683,7 @@ def outputs():
             if isinstance(operation, dict) and "permission" in operation:
                 operation["resourceDeclaration"] = operation.pop("permission")
         if interface["name"] in ("pulse.files", "pulse.resources"):
-            interface["resourceDeclarationPolicy"] = catalog["resourceDeclarationPolicy"]
+            interface["resourceDeclarationPolicy"] = "Installation disclosure only; native code runs in process without per-call permission gates."
     if {item["name"] for item in catalog["interfaces"]} != set(STABILITY_TIERS):
         raise ValueError(f"Native interface catalog does not match expected {len(STABILITY_TIERS)}-interface tier partition")
     catalog["stability"] = {

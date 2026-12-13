@@ -334,6 +334,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (ai_tools && ai_tools->CallbackActive()) ++count;
         if (statusbar && statusbar->CallbackActive()) ++count;
         if (fileevents && fileevents->CallbackActive()) ++count;
+        if (actions && actions->CallbackActive()) ++count;
         if (dialogs && dialogs->CallbackActive()) ++count;
         if (settings_pages && settings_pages->InCallback()) ++count;
         if (tasks && tasks->CallbackActive()) ++count;

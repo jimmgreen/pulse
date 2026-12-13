@@ -11,6 +11,7 @@
 #include "../../app/extensions/icon_registry.h"
 #include "../../app/extensions/manifest.h"
 #include "../../app/extensions/native/actions_adapter.h"
+#include "harness_action_view.h"
 #include "../../app/extensions/native/associations_adapter.h"
 #include "../../app/extensions/native/commands_adapter.h"
 #include "../../app/extensions/native/diagnostics_adapter.h"
@@ -349,11 +350,7 @@ struct PanelRecord {
     bool is_settings_page = false;
 };
 
-struct SelectionItem {
-    std::string path;
-    std::string name;
-    uint32_t flags = 0;
-};
+using pulse::bench::SelectionItem;
 
 class HeadlessHostEnvironment {
 public:
@@ -365,6 +362,14 @@ public:
 
     bool Live() const noexcept {
         return live_.load(std::memory_order_acquire);
+    }
+
+    const std::vector<SelectionItem>& Selection() const noexcept { return selection_; }
+    PulseStatus ApplySelection(pulse::bench::HarnessActionView& view, uint32_t mode,
+                               std::span<const uint32_t> rows, bool legacy = false) {
+        const auto status = view.Apply(mode, rows, selection_, legacy);
+        if (status == PULSE_OK) ++selection_revision_;
+        return status;
     }
 
     void Close() noexcept {
@@ -867,9 +872,9 @@ private:
         const PulseContextSnapshot snap{
             sizeof(PulseContextSnapshot),
             PULSE_CONTEXT_INITIAL,
+            self->selection_revision_,
             1,
-            1,
-            1,
+            self->selection_revision_,
             AsView(self->directory_),
             AsView(first_name),
             AsView(view_mode),
@@ -918,9 +923,11 @@ private:
         if (!self || !callback) return PULSE_ERROR_ARGUMENT;
         if (!self->OnOwnerThread()) return PULSE_ERROR_STATE;
         try {
+            // A nested action may change the selection during this callback.
+            const auto selected = self->selection_;
             std::vector<PulseContextSelectionEntry> entries;
-            entries.reserve(self->selection_.size());
-            for (const auto& item : self->selection_) {
+            entries.reserve(selected.size());
+            for (const auto& item : selected) {
                 entries.push_back(PulseContextSelectionEntry{
                     sizeof(PulseContextSelectionEntry),
                     item.flags,
@@ -930,7 +937,7 @@ private:
             }
             const PulseContextSelectionSnapshot snap{
                 sizeof(PulseContextSelectionSnapshot),
-                1,
+                self->selection_revision_,
                 AsView(self->directory_),
                 entries.empty() ? nullptr : entries.data(),
                 static_cast<uint32_t>(entries.size()),
@@ -1934,6 +1941,7 @@ private:
 
     std::string directory_;
     std::vector<SelectionItem> selection_;
+    uint64_t selection_revision_ = 1;
     bool omit_experimental_ui_ = false;
     DWORD owner_thread_ = 0;
     std::atomic<bool> live_{true};
@@ -2771,6 +2779,7 @@ int wmain(int argc, wchar_t** argv) {
         bool sort_asc = true;
     } actions_state;
 
+    pulse::bench::HarnessActionView action_view;
     pulse::extensions::native::ActionsBackend actions_backend;
     actions_backend.live = [&](const pulse::extensions::CallerBinding& b) {
         return env.Live() && auth_registry.ValidateBinding(b);
@@ -2848,14 +2857,34 @@ int wmain(int argc, wchar_t** argv) {
         actions_state.view_mode = mode;
         return PULSE_OK;
     };
-    actions_backend.view_set_sort = [&](const pulse::extensions::CallerBinding&, uint32_t col, bool asc) {
+    actions_backend.view_set_sort = [&](const pulse::extensions::CallerBinding&, uint32_t col, bool descending) {
         actions_state.sort_col = col;
-        actions_state.sort_asc = asc;
+        actions_state.sort_asc = !descending;
         return PULSE_OK;
     };
-    actions_backend.selection_select_all = [](const pulse::extensions::CallerBinding&) { return PULSE_OK; };
-    actions_backend.selection_invert = [](const pulse::extensions::CallerBinding&) { return PULSE_OK; };
-    actions_backend.selection_clear = [](const pulse::extensions::CallerBinding&) { return PULSE_OK; };
+    const auto whole_view = [&](uint32_t mode, bool clear) -> PulseStatus {
+        if (!action_view.Loaded()) return PULSE_OK;
+        std::vector<uint32_t> rows;
+        if (!clear) {
+            rows.reserve(action_view.Count());
+            for (uint32_t i = 0; i < action_view.Count(); ++i) rows.push_back(i);
+        }
+        return env.ApplySelection(action_view, mode, rows, true);
+    };
+    actions_backend.selection_select_all = [&](const auto&) { return whole_view(PULSE_ACTION_SELECT_REPLACE, false); };
+    actions_backend.selection_invert = [&](const auto&) { return whole_view(PULSE_ACTION_SELECT_TOGGLE, false); };
+    actions_backend.selection_clear = [&](const auto&) { return whole_view(PULSE_ACTION_SELECT_REPLACE, true); };
+    actions_backend.can_read_view = [&](const auto&) { return pulse::extensions::native::AllowsActionView(manifest); };
+    actions_backend.view_read = [&](const auto&, bool begin, uint32_t offset, uint32_t limit,
+                                    pulse::extensions::native::ActionViewResult& result) -> PulseStatus {
+        if (opts.directory_path.empty() || !actions_state.sort_asc ||
+            actions_state.sort_col != PULSE_ACTION_SORT_NAME) return PULSE_ERROR_UNAVAILABLE;
+        return action_view.Read(active_dir, env.Selection(), begin, offset, limit, actions_state.view_mode, result);
+    };
+    actions_backend.view_reveal = [&](const auto&, uint32_t row) { return action_view.Reveal(row); };
+    actions_backend.selection_apply = [&](const auto&, uint32_t mode, std::span<const uint32_t> rows) {
+        return env.ApplySelection(action_view, mode, rows);
+    };
     pulse::extensions::native::ActionsAdapter actions(*binding, std::move(actions_backend), diagnostics_sink);
 
     env.AttachAdapters(
@@ -3464,6 +3493,7 @@ int wmain(int argc, wchar_t** argv) {
     report.set("fileEventKindsMask", static_cast<uint64_t>(file_event_kinds_mask));
     report.set("fileEventsEmitted", std::move(file_events_json));
     report.set("diagnosticLogs", std::move(diagnostic_logs_json));
+    action_view.Report(report);
     if (final_diag.status != PULSE_OK) {
         Value diag_obj = Value::Object();
         diag_obj.set("status", StatusName(final_diag.status));

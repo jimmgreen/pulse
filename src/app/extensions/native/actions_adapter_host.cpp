@@ -1,4 +1,5 @@
 #include "actions_adapter_host.h"
+#include "actions_view.h"
 #include "../../actions/action_state.h"
 #include "../../app_commands.h"
 #include "../../app_input.h"
@@ -24,19 +25,8 @@ AppState* ResolveLiveOwner(HWND window, const CallerBinding& caller) noexcept {
 }
 
 PulseStatus ValidateLoadedOrdinaryTab(AppState& s, app::Tab*& out_tab) noexcept {
-    out_tab = nullptr;
-    app::Tab* tab = ActiveTab(s);
-    if (!tab) return PULSE_ERROR_STATE;
-    if (tab->current_path.empty() || fs::IsVirtualPath(tab->current_path) ||
-        fs::IsDevicePath(tab->current_path) || tab->content_results ||
-        tab->search_entries || tab->search_content_active) {
-        return PULSE_ERROR_UNAVAILABLE;
-    }
-    if (tab->loading || !tab->snapshot || tab->snapshot_path != tab->current_path) {
-        return PULSE_ERROR_STATE;
-    }
-    out_tab = tab;
-    return PULSE_OK;
+    out_tab = ActiveTab(s);
+    return ValidateActionDirectory(out_tab);
 }
 
 uint32_t TabColorEnumFromRgb(uint32_t rgb) noexcept {
@@ -317,6 +307,35 @@ ActionsBackend MakeActionsBackend(HWND owner) {
         tab->ClearSelection();
         InvalidateRect(owner, nullptr, FALSE);
         return PULSE_OK;
+    };
+    auto view = std::make_shared<ActionsView>();
+    backend.can_read_view = [](const CallerBinding& caller) {
+        const auto* manifest = PackageManifest(caller.Package().slot);
+        return manifest && AllowsActionView(*manifest);
+    };
+    backend.view_read = [owner, view](const CallerBinding& caller, bool begin, uint32_t offset,
+                                      uint32_t limit, ActionViewResult& out) -> PulseStatus {
+        auto* app = ResolveLiveOwner(owner, caller);
+        if (!app) return PULSE_ERROR_STATE;
+        return view->Read(app->pane, &app->places, begin, offset, limit, out);
+    };
+    backend.view_reveal = [owner, view](const CallerBinding& caller, uint32_t row) -> PulseStatus {
+        auto* app = ResolveLiveOwner(owner, caller);
+        if (!app) return PULSE_ERROR_STATE;
+        int source = -1;
+        const auto status = view->Reveal(app->pane, &app->places, row, source);
+        if (status != PULSE_OK) return status;
+        EnsureRowVisible(*app, app->pane->view, source);
+        InvalidateRect(owner, nullptr, FALSE);
+        return PULSE_OK;
+    };
+    backend.selection_apply = [owner, view](const CallerBinding& caller, uint32_t mode,
+                                            std::span<const uint32_t> rows) -> PulseStatus {
+        auto* app = ResolveLiveOwner(owner, caller);
+        if (!app) return PULSE_ERROR_STATE;
+        const auto status = view->Apply(app->pane, &app->places, mode, rows);
+        if (status == PULSE_OK) InvalidateRect(owner, nullptr, FALSE);
+        return status;
     };
     return backend;
 }

@@ -779,6 +779,26 @@ public:
         return out;
     }
 
+    // Match loaded rows one page per UI dispatch. Keep the predicate cheap and
+    // capture by value. PULSE_OK means accepted. Completion (status, matches)
+    // runs later unless stopped. No match leaves the previous selection intact.
+    PulseStatus SelectMatching(std::function<bool(const ActionViewItem&)> match,
+                               uint32_t mode = PULSE_ACTION_SELECT_REPLACE,
+                               std::function<void(PulseStatus, uint32_t)> finished = {}) {
+        if (!active_) return PULSE_ERROR_STATE;
+        if (!match || mode > PULSE_ACTION_SELECT_TOGGLE) return PULSE_ERROR_ARGUMENT;
+        auto* actions = Actions();
+        if (!queue_ || !actions) return PULSE_ERROR_UNAVAILABLE;
+        auto scan = std::make_shared<SelectionScan>();
+        scan->mode = mode;
+        scan->match = std::move(match);
+        scan->finished = std::move(finished);
+        // Capture the target before returning control to the user.
+        const auto status = actions->ViewRead(scan->page);
+        if (status != PULSE_OK) return status;
+        return Post([this, scan] { MatchPage(scan); });
+    }
+
     // ---- used by PULSE_APP; do not call ----
     PulseStatus StartInternal() {
         ResetLazyServices();
@@ -864,6 +884,42 @@ public:
 
 private:
     friend class CommandBuilder;
+    struct SelectionScan {
+        ActionViewPage page;
+        std::vector<uint32_t> rows;
+        uint32_t mode = 0;
+        std::function<bool(const ActionViewItem&)> match;
+        std::function<void(PulseStatus, uint32_t)> finished;
+    };
+
+    void MatchPage(const std::shared_ptr<SelectionScan>& scan) {
+        PulseStatus status = PULSE_OK;
+        try {
+            auto& page = scan->page;
+            for (size_t i = 0; i < page.items.size(); ++i) {
+                const bool matches = scan->match(page.items[i]);
+                if (!active_) return;
+                if (!matches) continue;
+                if (scan->rows.size() == PULSE_ACTION_SELECTION_LIMIT) {
+                    status = PULSE_ERROR_UNAVAILABLE;
+                    break;
+                }
+                scan->rows.push_back(page.offset + static_cast<uint32_t>(i));
+            }
+            if (status == PULSE_OK && page.HasMore()) {
+                status = Actions()->ViewRead(page, page.revision, page.NextOffset());
+                if (status == PULSE_OK) {
+                    status = Post([this, scan] { MatchPage(scan); });
+                    if (status == PULSE_OK) return;
+                }
+            } else if (status == PULSE_OK && !scan->rows.empty()) {
+                status = Actions()->SelectionApply(page.revision, scan->rows, scan->mode);
+            }
+        } catch (...) { status = PULSE_ERROR_STATE; }
+        if (active_ && scan->finished)
+            scan->finished(status, status == PULSE_OK ? static_cast<uint32_t>(scan->rows.size()) : 0u);
+    }
+
     struct CommandEntry {
         std::string id;
         CommandBuilder spec;

@@ -44,6 +44,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -5693,8 +5694,75 @@ public:
 };
 
 // ---- Typed workspace actions (pulse.actions) ----
+struct ActionViewItem {
+    std::string name;
+    uint32_t flags = 0, attributes = 0;
+    uint64_t size_bytes = 0, modified_filetime = 0, created_filetime = 0, accessed_filetime = 0;
+
+    bool Directory() const noexcept { return (flags & PULSE_ACTION_ITEM_DIRECTORY) != 0; }
+    bool Reparse() const noexcept { return (flags & PULSE_ACTION_ITEM_REPARSE) != 0; }
+    bool Selected() const noexcept { return (flags & PULSE_ACTION_ITEM_SELECTED) != 0; }
+    bool Focused() const noexcept { return (flags & PULSE_ACTION_ITEM_FOCUSED) != 0; }
+};
+
+struct ActionViewPage {
+    uint64_t revision = 0;
+    uint32_t offset = 0, total = 0;
+    std::string directory, filter;
+    uint32_t view_mode = 0, sort_column = 0;
+    bool descending = false;
+    std::vector<ActionViewItem> items;
+
+    uint32_t NextOffset() const noexcept { return offset + static_cast<uint32_t>(items.size()); }
+    bool HasMore() const noexcept { return NextOffset() < total; }
+};
+
 class ActionsClient {
     PulseActionsV1 api_{};
+    // V1 stays usable on older hosts. Only request V2 when a plugin needs it.
+    mutable std::optional<Host> host_;
+    mutable PulseActionsV2 view_{};
+
+    PulseStatus EnsureView() const noexcept {
+        if (view_.view_read) return PULSE_OK;
+        if (!host_) return PULSE_ERROR_UNAVAILABLE;
+        PulseActionsV2 table{};
+        const auto status = host_->Query(PULSE_ACTIONS_INTERFACE, PULSE_ACTIONS_VERSION_2, table);
+        if (status == PULSE_ERROR_ABI || status == PULSE_ERROR_UNAVAILABLE) {
+            host_.reset();
+            return PULSE_ERROR_UNAVAILABLE;
+        }
+        if (status != PULSE_OK) return status;
+        if (table.size < sizeof(table) || table.version != PULSE_ACTIONS_VERSION_2 ||
+            !table.view_read || !table.view_reveal || !table.selection_apply) return PULSE_ERROR_ABI;
+        view_ = table;
+        return PULSE_OK;
+    }
+
+    static void PULSE_CALL CopyPage(void* user, const PulseActionViewPage* page) noexcept {
+        if (!page || page->size < sizeof(*page) || !page->revision || page->offset > page->total ||
+            page->count > page->total - page->offset || page->count > PULSE_ACTION_PAGE_LIMIT ||
+            (page->count && !page->items) || (!page->count && page->offset != page->total)) return;
+        try {
+            ActionViewPage copy;
+            copy.revision = page->revision;
+            copy.offset = page->offset;
+            copy.total = page->total;
+            copy.directory = detail::CopyStringView(page->directory);
+            copy.filter = detail::CopyStringView(page->filter);
+            copy.view_mode = page->view_mode;
+            copy.sort_column = page->sort_column;
+            copy.descending = page->descending != 0;
+            copy.items.reserve(page->count);
+            for (uint32_t i = 0; i < page->count; ++i) {
+                const auto& item = page->items[i];
+                if (item.size < sizeof(item)) return;
+                copy.items.push_back({detail::CopyStringView(item.name), item.flags, item.attributes,
+                    item.size_bytes, item.modified_filetime, item.created_filetime, item.accessed_filetime});
+            }
+            *static_cast<ActionViewPage*>(user) = std::move(copy);
+        } catch (...) {}
+    }
 
 public:
     ActionsClient() = default;
@@ -5703,7 +5771,11 @@ public:
     PulseStatus Attach(const Host& host) noexcept {
         PulseActionsV1 table{};
         const auto st = host.Query(PULSE_ACTIONS_INTERFACE, PULSE_ACTIONS_VERSION_1, table);
-        if (st == PULSE_OK) api_ = table;
+        if (st == PULSE_OK) {
+            api_ = table;
+            host_ = host;
+            view_ = {};
+        }
         return st;
     }
     PulseStatus Init(const Host& host) noexcept { return Attach(host); }
@@ -5774,6 +5846,33 @@ public:
     }
     PulseStatus SelectionClear() const noexcept {
         return api_.selection_clear ? api_.selection_clear(api_.context) : PULSE_ERROR_UNAVAILABLE;
+    }
+
+    // V2. The page owns its strings. Continue with ViewRead(page, page.revision, page.NextOffset()).
+    PulseStatus ViewRead(ActionViewPage& page, uint64_t revision = 0, uint32_t offset = 0,
+                         uint32_t limit = PULSE_ACTION_PAGE_LIMIT) const noexcept {
+        page = {};
+        const auto status = EnsureView();
+        if (status != PULSE_OK) return status;
+        const auto read = view_.view_read(view_.context, revision, offset, limit, CopyPage, &page);
+        if (read != PULSE_OK) return read;
+        if (!page.revision || (revision && page.revision != revision) ||
+            offset != page.offset || page.items.size() > limit) {
+            page = {};
+            return PULSE_ERROR_STATE;
+        }
+        return PULSE_OK;
+    }
+    PulseStatus ViewReveal(uint64_t revision, uint32_t row) const noexcept {
+        const auto status = EnsureView();
+        return status == PULSE_OK ? view_.view_reveal(view_.context, revision, row) : status;
+    }
+    PulseStatus SelectionApply(uint64_t revision, std::span<const uint32_t> rows,
+                               uint32_t mode = PULSE_ACTION_SELECT_REPLACE) const noexcept {
+        if (rows.size() > PULSE_ACTION_SELECTION_LIMIT) return PULSE_ERROR_ARGUMENT;
+        const auto status = EnsureView();
+        return status == PULSE_OK ? view_.selection_apply(view_.context, revision, mode, rows.data(),
+            static_cast<uint32_t>(rows.size())) : status;
     }
 };
 

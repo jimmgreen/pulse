@@ -47,6 +47,8 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json st
 
 ## 4. 实现业务与验证
 
+要按自定义条件选择文件，可直接参考 [view-selection](../sdk/native/samples/view-selection/README.md)。声明 `context.read` 和 `files.readCurrentDirectory` 后，调用 `App::SelectMatching` 即可按名称、大小、时间或属性匹配当前列表。需要逐页处理、滚动定位或增减选区时，使用 [pulse.actions V2](../sdk/native/include/pulse/actions.h)。旧宿主可继续使用 V1。
+
 - 按公开接口查询 UI、文件、资源与派发函数表；不把宿主内部动作 ID 当作 C++ 服务。
 - 耗时任务放插件后台线程；按线程/回调寿命契约回到 UI 更新；停用时取消并收回工作。
 - 验证真实文件结果、错误/取消、停用/重启和资源释放；UI 使用应用内截图。
@@ -80,7 +82,7 @@ python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-ro
 
 | 工具 | 用途 |
 |---|---|
-| `native_sdk_describe` | 发现全部 32 个公开接口（按 `interface` 读取完整公开头）、11 个可打包 `templates`、`abiSamples` (`["basic"]`) 及 `referenceSamples` (`archive`、`sandboxed-worker`) |
+| `native_sdk_describe` | 发现全部 32 个公开接口（按 `interface` 读取完整公开头）、11 个可打包 `templates`、`abiSamples` (`["basic"]`) 及 `referenceSamples` (`archive`、`sandboxed-worker`、`view-selection`) |
 | `native_project_create` | 基于 11 个可打包模板创建带唯一包 ID（支持可选 `id`/`displayName`，默认派生 `local.<name>`）的独立工程 |
 | `native_project_build` | 支持 `config`（`Debug` / `RelWithDebInfo` / `Release`），自动发现 MSVC/CMake/Ninja 并返回 DLL、`.pdb` 符号与调试器附加提示 |
 | `native_package_stage` | 计算哈希、生成 manifest、打包和校验 `.pulse-ext` |

@@ -35,7 +35,7 @@ python tools/extensions/pulse_ext.py --json enable com.acme.my-plugin --store C:
 
 ### Equivalent MCP Server Loop (`tools/extensions/native_author_mcp.py`)
 
-1. `native_sdk_describe` — inspect interfaces, `templates` (11 packable), `abiSamples`, and `referenceSamples` (`archive`, `sandboxed-worker`).
+1. `native_sdk_describe` — inspect interfaces, `templates` (11 packable), `abiSamples`, and `referenceSamples` (`archive`, `sandboxed-worker`, `view-selection`).
 2. `native_project_create` — scaffold `projects/<name>` with collision-free `id` and CMake target names.
 3. `native_project_build` — auto-discover MSVC/CMake/Ninja and compile (`Release`, `RelWithDebInfo`, or `Debug`).
 4. `native_plugin_test` — run offline manifest + PE64 checks and headless lifecycle/command smoke tests (`pulse_plugin_harness.exe`).
@@ -80,6 +80,7 @@ Put user-visible text in `<project>/strings.tsv` (UTF-8, tab-separated, header `
 |---|---|---|
 | `pulse.context` (`get`, `get_selection`) | `context.read` | `frozen` |
 | `pulse.context` (`subscribe`) | `context.read`, `context.events` | `frozen` |
+| `pulse.actions` V2 (`view_read`, `view_reveal`, `selection_apply`) | `context.read`, `files.readCurrentDirectory` | `experimental` |
 | `pulse.files` (`current_directory`, `list_entries`) | `files.readCurrentDirectory` | `frozen` |
 | `pulse.files` (`prepare_rename`, `commit_rename`) | `files.readCurrentDirectory`, `files.renameCurrentDirectory`, `operations.own` | `frozen` |
 | `pulse.files` (`task_get`, `task_cancel`) / `pulse.tasks` / `pulse.staging` | `operations.own` | `frozen` |
@@ -118,6 +119,7 @@ Put user-visible text in `<project>/strings.tsv` (UTF-8, tab-separated, header `
   - `directory-transfer` — explicit destination directory & tree copy (`PulseFileOpsV4`).
   - `directory-workbench` — dockable/windowed `pulse.ui.mount` + dual-directory transfer.
 - **Reference Samples** (inspect/copy directly; not `pulse_ext.py new` templates):
+  - [`samples/view-selection`](samples/view-selection/README.md) — `App::SelectMatching` pages the focused list and applies one revision-checked batch. Use `ActionsClient::ViewRead`, `ViewReveal` and `SelectionApply` for explicit row control. Handle a missing V2 table and stale revisions.
   - [`samples/sandboxed-worker/`](samples/sandboxed-worker/README.md) — Stage D out-of-process worker (`pulse.commands` + `pulse.tasks` + Job Object + pipe IPC + `native.files` sidecar `.exe`).
   - [`samples/archive/`](samples/archive/plugin.cpp) — multi-file archive preview, extraction staging, settings page, and 7z/ZIP writer.
 

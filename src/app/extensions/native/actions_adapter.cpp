@@ -1,11 +1,22 @@
 #include "actions_adapter.h"
+#include "crash_guard.h"
 #include "diagnostics_adapter.h"
 #include <windows.h>
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 namespace pulse::extensions::native {
+
+bool AllowsActionView(const Manifest& manifest) noexcept {
+    const auto& resources = manifest.resources;
+    return std::find(resources.begin(), resources.end(), "context.read") != resources.end() &&
+           std::find(resources.begin(), resources.end(), "files.readCurrentDirectory") != resources.end();
+}
 
 struct ActionsAdapter::State : std::enable_shared_from_this<State> {
     CallerBinding caller;
@@ -13,6 +24,8 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
     std::shared_ptr<DiagnosticsSink> diagnostics;
     DWORD thread = GetCurrentThreadId();
     bool closed = false;
+    bool reading = false;
+    uint64_t view_revision = 0;
 
     State(CallerBinding binding, ActionsBackend impl, std::shared_ptr<DiagnosticsSink> sink)
         : caller(std::move(binding)), backend(std::move(impl)), diagnostics(std::move(sink)) {}
@@ -63,6 +76,7 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
             if (status != PULSE_OK) {
                 return self.Fail(status, op, "", "host rejected workspace action");
             }
+            self.view_revision = 0;
             return PULSE_OK;
         });
     }
@@ -104,6 +118,7 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
             if (status != PULSE_OK) {
                 return self.Fail(status, "tab_activate", "index", "tab index out of range or unavailable");
             }
+            self.view_revision = 0;
             return PULSE_OK;
         });
     }
@@ -185,6 +200,7 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
             if (status != PULSE_OK) {
                 return self.Fail(status, "set_layout", "layout_preset", "host rejected layout preset");
             }
+            self.view_revision = 0;
             return PULSE_OK;
         });
     }
@@ -196,6 +212,7 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
                                  "pane_focus backend is unavailable");
             }
             const PulseStatus status = self.backend.pane_focus(self.caller, pane_index);
+            if (status == PULSE_OK) self.view_revision = 0;
             if (status != PULSE_OK) {
                 return self.Fail(status, "pane_focus", "pane_index", "pane index out of range");
             }
@@ -243,6 +260,7 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
                 return self.Fail(status, "view_set_mode", "mode",
                                  "view_set_mode requires a loaded ordinary directory");
             }
+            self.view_revision = 0;
             return PULSE_OK;
         });
     }
@@ -266,6 +284,7 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
                 return self.Fail(status, "view_set_sort", "column",
                                  "view_set_sort requires a loaded ordinary directory");
             }
+            self.view_revision = 0;
             return PULSE_OK;
         });
     }
@@ -280,6 +299,93 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
 
     static PulseStatus PULSE_CALL SelectionClear(void* context) noexcept {
         return DispatchSimple(context, "selection_clear", &ActionsBackend::selection_clear);
+    }
+
+    PulseStatus CheckView(std::string_view op, uint64_t revision) const {
+        if (reading) return Fail(PULSE_ERROR_STATE, op, "", "recursive view operation");
+        if (!backend.can_read_view) return Fail(PULSE_ERROR_UNAVAILABLE, op, "", "view unavailable");
+        if (!backend.can_read_view(caller))
+            return Fail(PULSE_ERROR_PERMISSION, op, "resources", "requires context.read and files.readCurrentDirectory");
+        if (revision && revision != view_revision)
+            return Fail(PULSE_ERROR_STATE, op, "revision", "read the current view again");
+        return PULSE_OK;
+    }
+
+    static PulseStatus PULSE_CALL ViewRead(void* context, uint64_t revision, uint32_t offset,
+                                          uint32_t limit, PulseActionViewFn callback, void* user) noexcept {
+        return Guard(context, "view_read", [&](State& self) -> PulseStatus {
+            if (!callback || (!revision && offset) || !limit || limit > PULSE_ACTION_PAGE_LIMIT)
+                return self.Fail(PULSE_ERROR_ARGUMENT, "view_read", "page", "invalid callback, offset or limit");
+            const auto status = self.CheckView("view_read", revision);
+            if (status != PULSE_OK) return status;
+            if (!self.backend.view_read) return PULSE_ERROR_UNAVAILABLE;
+            ActionViewResult result;
+            const auto read = self.backend.view_read(self.caller, !revision, offset, limit, result);
+            if (read != PULSE_OK)
+                return self.Fail(read, "view_read", "page", "cannot read this view or page");
+            if (!self.Valid() || result.items.size() != result.names.size() || result.items.size() > limit)
+                return PULSE_ERROR_STATE;
+            if (!revision) {
+                // A token from another session must never match this session's first page.
+                static std::atomic<uint64_t> next{1};
+                self.view_revision = next.fetch_add(1, std::memory_order_relaxed);
+            }
+            const auto view = [](const std::string& s) {
+                return PulseStringView{s.data(), static_cast<uint32_t>(s.size())};
+            };
+            auto& page = result.page;
+            page.size = sizeof(page);
+            page.offset = offset;
+            page.revision = self.view_revision;
+            page.directory = view(result.directory);
+            page.filter = view(result.filter);
+            page.count = static_cast<uint32_t>(result.items.size());
+            for (size_t i = 0; i < result.items.size(); ++i) {
+                result.items[i].size = sizeof(PulseActionViewItem);
+                result.items[i].name = view(result.names[i]);
+            }
+            page.items = result.items.data();
+            self.reading = true;
+            const crash_guard::CallScope scope(self.caller.Package().id.c_str());
+            try { callback(user, &page); }
+            catch (...) { self.reading = false; self.view_revision = 0; return PULSE_ERROR_STATE; }
+            self.reading = false;
+            return PULSE_OK;
+        });
+    }
+
+    static PulseStatus PULSE_CALL ViewReveal(void* context, uint64_t revision, uint32_t row) noexcept {
+        return Guard(context, "view_reveal", [&](State& self) -> PulseStatus {
+            if (!revision) return PULSE_ERROR_ARGUMENT;
+            const auto status = self.CheckView("view_reveal", revision);
+            if (status != PULSE_OK) return status;
+            if (!self.backend.view_reveal) return PULSE_ERROR_UNAVAILABLE;
+            const auto result = self.backend.view_reveal(self.caller, row);
+            return result == PULSE_OK ? result : self.Fail(result, "view_reveal", "row", "row is unavailable");
+        });
+    }
+
+    static PulseStatus PULSE_CALL SelectionApply(void* context, uint64_t revision, uint32_t mode,
+                                                const uint32_t* rows, uint32_t count) noexcept {
+        return Guard(context, "selection_apply", [&](State& self) -> PulseStatus {
+            if (!revision || mode > PULSE_ACTION_SELECT_TOGGLE || count > PULSE_ACTION_SELECTION_LIMIT ||
+                (count && !rows) || (!count && mode != PULSE_ACTION_SELECT_REPLACE))
+                return self.Fail(PULSE_ERROR_ARGUMENT, "selection_apply", "rows", "invalid selection request");
+            const auto status = self.CheckView("selection_apply", revision);
+            if (status != PULSE_OK) return status;
+            if (!self.backend.selection_apply) return PULSE_ERROR_UNAVAILABLE;
+            const std::span<const uint32_t> batch(rows, count);
+            std::unordered_set<uint32_t> seen;
+            for (const auto row : batch) {
+                if (!seen.insert(row).second)
+                    return self.Fail(PULSE_ERROR_ARGUMENT, "selection_apply", "rows", "duplicate row");
+            }
+            const auto result = self.backend.selection_apply(self.caller, mode, batch);
+            if (result != PULSE_OK)
+                return self.Fail(result, "selection_apply", "rows", "invalid row or changed view");
+            self.view_revision = 0;
+            return PULSE_OK;
+        });
     }
 };
 
@@ -323,6 +429,20 @@ PulseActionsV1 ActionsAdapter::Table() const noexcept {
 PulseStatus ActionsAdapter::Query(uint32_t version, void* out_table, uint32_t out_size) const noexcept {
     try {
         if (!state_ || !state_->Valid()) return PULSE_ERROR_STATE;
+        if (version == PULSE_ACTIONS_VERSION_2) {
+            if (!out_table || out_size < sizeof(PulseActionsV2)) return PULSE_ERROR_ARGUMENT;
+            static_assert(offsetof(PulseActionsV2, view_read) == sizeof(PulseActionsV1));
+            const auto prefix = Table();
+            PulseActionsV2 table{};
+            std::memcpy(&table, &prefix, sizeof(prefix));
+            table.size = sizeof(table);
+            table.version = version;
+            table.view_read = State::ViewRead;
+            table.view_reveal = State::ViewReveal;
+            table.selection_apply = State::SelectionApply;
+            std::memcpy(out_table, &table, sizeof(table));
+            return PULSE_OK;
+        }
         if (version != PULSE_ACTIONS_VERSION_1) return PULSE_ERROR_ABI;
         if (!out_table || out_size < sizeof(PulseActionsV1)) return PULSE_ERROR_ARGUMENT;
         const PulseActionsV1 table = Table();
@@ -331,6 +451,10 @@ PulseStatus ActionsAdapter::Query(uint32_t version, void* out_table, uint32_t ou
     } catch (...) {
         return PULSE_ERROR_STATE;
     }
+}
+
+bool ActionsAdapter::CallbackActive() const noexcept {
+    return state_ && state_->reading;
 }
 
 void ActionsAdapter::Close() noexcept {

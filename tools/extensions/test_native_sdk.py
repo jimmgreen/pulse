@@ -217,6 +217,10 @@ static_assert(offsetof(PulseDiagnosticsV2, get_last_error) == offsetof(PulseDiag
 static_assert(offsetof(PulseDiagnosticsV2, clear_last_error) == offsetof(PulseDiagnosticsV1, clear_last_error));
 static_assert(offsetof(PulseDiagnosticsV2, log) == sizeof(PulseDiagnosticsV1));
 static_assert(alignof(PulseActionsV1) == 8);
+static_assert(offsetof(PulseActionsV2, view_read) == sizeof(PulseActionsV1));
+static_assert(offsetof(PulseActionsV2, selection_clear) == offsetof(PulseActionsV1, selection_clear));
+static_assert(sizeof(PulseActionsV2) == sizeof(PulseActionsV1) + 3 * sizeof(void*));
+static_assert(alignof(PulseActionViewPage) == 8 && alignof(PulseActionViewItem) == 8);
 static_assert(alignof(PulseTabState) == 4);
 static_assert(sizeof(PulseTabState) == 24);
 static_assert(alignof(PulsePaneState) == 4);
@@ -350,7 +354,8 @@ int main() { return 0; }
                     raise ValueError("Missing author DLL " + name)
             # Reference samples under sdk/native/samples: the out-of-process worker always,
             # the 7-Zip archive sample when its third-party engine is supplied.
-            samples = [("sandboxed-worker", [], ("pulse_sandboxed_worker.dll", "sandboxed_worker.exe"))]
+            samples = [("sandboxed-worker", [], ("pulse_sandboxed_worker.dll", "sandboxed_worker.exe")),
+                       ("view-selection", [], ("pulse_view_selection.dll",))]
             if args.sevenzip_dir:
                 samples.append(("archive", ["-DPULSE_7ZIP_DIR=" + str(args.sevenzip_dir.resolve())], ("pulse_archive.dll",)))
             for sample, extra, outputs in samples:
@@ -368,8 +373,8 @@ int main() { return 0; }
                 subprocess.run([str((args.work / "build-directory-browser/pulse_directory_browser_test.exe").resolve())], check=True, stdout=test_log, stderr=subprocess.STDOUT)
         report["dllsCompiled"] = True
         report["abiPackingCompiled"] = True
-        report["dllCount"] = 14 + (1 if args.sevenzip_dir else 0)
-        report["samplesCompiled"] = ["sandboxed-worker"] + (["archive"] if args.sevenzip_dir else [])
+        report["dllCount"] = 13 + len(samples)
+        report["samplesCompiled"] = [sample for sample, _, _ in samples]
         report["directoryProviderTestsPassed"] = True
         report["dataProviderTestsPassed"] = True
         report["wrapperTestsPassed"] = True

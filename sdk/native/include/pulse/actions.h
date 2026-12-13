@@ -7,6 +7,7 @@ extern "C" {
 #define PULSE_ACTIONS_INTERFACE "pulse.actions"
 #define PULSE_ACTIONS_INTERFACE_NAME "pulse.actions"
 #define PULSE_ACTIONS_VERSION_1 1u
+#define PULSE_ACTIONS_VERSION_2 2u
 /* UI-thread only, strictly typed workspace action bridge bound to the calling
    plugin's owner window and CallerBinding generation. Never accepts internal
    action IDs or arbitrary paths.
@@ -107,6 +108,96 @@ typedef struct PulseActionsV1 {
     PulseStatus(PULSE_CALL *selection_invert)(void* context);
     PulseStatus(PULSE_CALL *selection_clear)(void* context);
 } PulseActionsV1;
+
+/* List positions, not filesystem paths or persistent file identifiers. */
+enum {
+    PULSE_ACTION_ITEM_DIRECTORY = 1u,
+    PULSE_ACTION_ITEM_REPARSE = 2u,
+    PULSE_ACTION_ITEM_SELECTED = 4u,
+    PULSE_ACTION_ITEM_FOCUSED = 8u,
+    PULSE_ACTION_SORT_OTHER = 6u, /* Read-only: a media, extension or other column. */
+    PULSE_ACTION_PAGE_LIMIT = 256u,
+    PULSE_ACTION_SELECTION_LIMIT = 4096u
+};
+enum {
+    PULSE_ACTION_SELECT_REPLACE = 0u,
+    PULSE_ACTION_SELECT_ADD = 1u,
+    PULSE_ACTION_SELECT_REMOVE = 2u,
+    PULSE_ACTION_SELECT_TOGGLE = 3u
+};
+
+typedef struct PulseActionViewItem {
+    uint32_t size;
+    uint32_t flags; /* PULSE_ACTION_ITEM_* */
+    PulseStringView name;
+    uint64_t size_bytes;
+    uint64_t modified_filetime; /* UTC 100 ns since 1601. Zero if unknown. */
+    uint64_t created_filetime;
+    uint64_t accessed_filetime;
+    uint32_t attributes; /* Win32 file attributes from the listing. */
+    uint32_t reserved;
+} PulseActionViewItem;
+
+typedef struct PulseActionViewPage {
+    uint32_t size;
+    uint32_t offset;
+    uint64_t revision;
+    uint32_t total; /* Rows after filtering and group collapse, including off-screen rows. */
+    uint32_t count;
+    const PulseActionViewItem* items; /* Row of items[i] is offset + i. */
+    PulseStringView directory;
+    PulseStringView filter;
+    uint32_t view_mode;   /* PULSE_ACTION_VIEW_* */
+    uint32_t sort_column; /* PULSE_ACTION_SORT_* */
+    uint32_t descending;
+    uint32_t reserved;
+} PulseActionViewPage;
+typedef void(PULSE_CALL *PulseActionViewFn)(void* user, const PulseActionViewPage* page);
+
+/* V1 prefix. The three new operations require context.read and
+   files.readCurrentDirectory. They use the focused ordinary directory only,
+   without disk I/O. Expanded inline trees and virtual views are unavailable.
+   - Start view_read with revision=0, offset=0, limit=1..256. A successful
+     start supersedes this attachment's previous revision. Reuse the returned
+     revision for further pages (offset <= total), reveal and selection.
+     The callback runs once synchronously on success, even on an empty page.
+     Copy borrowed data before returning. No recursive V2 calls in the callback.
+   - view_reveal scrolls one zero-based row into view without selecting it.
+   - selection_apply validates the whole batch before changing selection.
+     Pass 1..4096 distinct row positions. Only REPLACE accepts zero (clear).
+     ADD, REMOVE and TOGGLE preserve unrelated selections. A successful apply
+     consumes the revision, even for a no-op. Other changes to the focused
+     pane, listing, filter, sort or selection can invalidate it (ERROR_STATE).
+     Read again before retrying. No operation opens or modifies any files. */
+typedef struct PulseActionsV2 {
+    uint32_t size;
+    uint32_t version;
+    void* context;
+    PulseStatus(PULSE_CALL *nav_back)(void* context);
+    PulseStatus(PULSE_CALL *nav_forward)(void* context);
+    PulseStatus(PULSE_CALL *nav_up)(void* context);
+    PulseStatus(PULSE_CALL *nav_refresh)(void* context);
+    PulseStatus(PULSE_CALL *tab_new)(void* context);
+    PulseStatus(PULSE_CALL *tab_close_active)(void* context);
+    PulseStatus(PULSE_CALL *tab_duplicate)(void* context);
+    PulseStatus(PULSE_CALL *tab_activate)(void* context, uint32_t index);
+    PulseStatus(PULSE_CALL *tab_set_pinned)(void* context, uint32_t index, uint32_t pinned);
+    PulseStatus(PULSE_CALL *tab_set_color)(void* context, uint32_t index, uint32_t color);
+    PulseStatus(PULSE_CALL *tab_query_state)(void* context, PulseTabState* out);
+    PulseStatus(PULSE_CALL *set_layout)(void* context, uint32_t layout_preset);
+    PulseStatus(PULSE_CALL *pane_focus)(void* context, uint32_t pane_index);
+    PulseStatus(PULSE_CALL *pane_query_state)(void* context, PulsePaneState* out);
+    PulseStatus(PULSE_CALL *view_set_mode)(void* context, uint32_t mode);
+    PulseStatus(PULSE_CALL *view_set_sort)(void* context, uint32_t column, uint32_t descending);
+    PulseStatus(PULSE_CALL *selection_select_all)(void* context);
+    PulseStatus(PULSE_CALL *selection_invert)(void* context);
+    PulseStatus(PULSE_CALL *selection_clear)(void* context);
+    PulseStatus(PULSE_CALL *view_read)(void* context, uint64_t revision, uint32_t offset,
+        uint32_t limit, PulseActionViewFn callback, void* user);
+    PulseStatus(PULSE_CALL *view_reveal)(void* context, uint64_t revision, uint32_t row);
+    PulseStatus(PULSE_CALL *selection_apply)(void* context, uint64_t revision, uint32_t mode,
+        const uint32_t* rows, uint32_t count);
+} PulseActionsV2;
 #pragma pack(pop)
 #ifdef __cplusplus
 }
