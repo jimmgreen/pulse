@@ -1162,6 +1162,7 @@ struct XlsxStreamSession {
     Styles styles;
     std::string sheet_part, shared_part;
     xlsx::NumberHistory numbers;
+    std::vector<xlsx::SheetRef> formula_sheets;
     std::unique_ptr<xlsx::ChartCellIndex<XmlReader, XlsxXmlStream>> formula_index;
     std::optional<XlsxSharedStrings> shared;
     bool date1904 = false;
@@ -1176,6 +1177,7 @@ struct XlsxStreamSession {
         sheet = {};
         column_styles.fill(0);
         numbers = {};
+        formula_sheets.clear();
         formula_index.reset();
         if (!keep_shared) shared.reset();
         styles = {};
@@ -1211,6 +1213,7 @@ struct XlsxRequestScope {
     ~XlsxRequestScope() noexcept {
         if (--g_xlsx_stream.request_depth) return;
         g_xlsx_stream.sheet.zip.Pause();
+        if (g_xlsx_stream.formula_index) g_xlsx_stream.formula_index->Pause();
         if (g_xlsx_stream.shared) g_xlsx_stream.shared->xml.zip.Pause();
     }
 };
@@ -1315,26 +1318,50 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
     const size_t base_row = s.next_abs_row;
     size_t start_numbers = 0, start_unknown = 0, start_labels = 0, start_strings = 0, cf_pos = std::string::npos;
     bool numbers_complete = true, labels_complete = true, unknown_complete = true, keep_label = false;
-    // IF can refer to a label in an earlier packet, even on an unstyled sheet.
-    xlsx::CellFormulas calculate(s.numbers, [&](unsigned r, unsigned c, std::optional<double>& number) {
-        if (GetTickCount64() - started >= kXlsxBudgetMs) return false;
-        if (!s.formula_index)
-            s.formula_index = std::make_unique<xlsx::ChartCellIndex<XmlReader, XlsxXmlStream>>();
-        std::wstring raw;
-        return s.formula_index->Read(s.path, s.sheet_part, r, c, started, s.total_read, raw,
-            [&](std::string_view kind, unsigned, const std::wstring& value_text) {
-                if (!kind.empty() && kind != "n")
-                    return kind == "s" || kind == "inlineStr" || kind == "str" || kind == "b";
-                if (value_text.size() > 96) return false;
-                std::string ascii;
-                for (const auto ch : value_text) {
-                    if (ch > 127) return false;
-                    ascii.push_back(static_cast<char>(ch));
-                }
-                number = xlsx::NumericLiteral(ascii);
-                return number.has_value();
-            });
-    });
+    // Resolve only referenced cells. Leave enough time for the visible rows
+    // and their styles even if a formula asks for a very distant dependency.
+    const ULONGLONG formula_deadline = started + kXlsxBudgetMs * 3 / 4;
+    xlsx::CellFormulas calculate(s.numbers, first_batch ? sheets : s.formula_sheets, s.sheet_index,
+        [&](const std::string& part, unsigned r, unsigned c, bool want_text, xlsx::CellAnswer& result,
+            std::wstring& expression) {
+            if (GetTickCount64() >= formula_deadline || IsCurrentRequestCancelled()) return false;
+            if (!s.formula_index)
+                s.formula_index = std::make_unique<xlsx::ChartCellIndex<XmlReader, XlsxXmlStream>>();
+            std::wstring raw;
+            return s.formula_index->Read(s.path, part, r, c, started, s.total_read, raw,
+                [&](std::string_view kind, unsigned, const std::wstring& data) {
+                    if (kind == "str" || kind == "inlineStr" || kind == "b") {
+                        if (want_text) {
+                            if (kind == "b") result.text = data == L"1" ? L"TRUE" : L"FALSE";
+                            else result.text = data;
+                        }
+                        return true;
+                    }
+                    if (kind == "s") {
+                        if (!want_text) return true;
+                        unsigned id = 0;
+                        for (const auto ch : data) {
+                            if (ch < L'0' || ch > L'9' || id > 100000000u) return false;
+                            id = id * 10 + static_cast<unsigned>(ch - L'0');
+                        }
+                        bool cut = false;
+                        const std::vector<XlsxTextRun>* runs = nullptr;
+                        if (!s.GetShared(id, started, result.text, cut, runs)) {
+                            s.shared.reset();
+                            return false;
+                        }
+                        return !cut;
+                    }
+                    if ((!kind.empty() && kind != "n") || data.size() > 96) return false;
+                    std::string ascii;
+                    for (const auto ch : data) {
+                        if (ch > 127) return false;
+                        ascii.push_back(static_cast<char>(ch));
+                    }
+                    result.number = xlsx::NumericLiteral(ascii);
+                    return result.number.has_value();
+                }, &expression, formula_deadline);
+        });
     std::string drawing_id;
     Row row;
     std::vector<uint16_t> row_formats;
@@ -1354,7 +1381,7 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
     size_t col = 0;
     std::wstring value, formula, row_runs;
     std::optional<XlsxTextRuns> inline_runs;
-    bool in_formula = false, formula_shared = false;
+    bool in_formula = false, formula_shared = false, has_formula = false;
     unsigned formula_group = 0;
 
     auto store = [&] {
@@ -1365,7 +1392,8 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
         }
         std::wstring text;
         const std::vector<XlsxTextRun>* runs = nullptr;
-        if (type == CellType::Error) s.numbers.RecordUnknown(abs_row, col);
+        if (type == CellType::Error || (has_formula && value.empty() && formula.empty()))
+            s.numbers.RecordUnknown(abs_row, col);
         if (value.empty() && !formula.empty()) {
             keep_label = false;
             text = L"=" + formula;
@@ -1420,6 +1448,7 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
                 text = FormatNumber(value, format, s.date1904, &number);
             }
             if (std::isfinite(number)) s.numbers.Record(abs_row, col, number);
+            else s.numbers.RecordUnknown(abs_row, col);
         }
         if (keep_label) s.numbers.RecordText(abs_row, col, text);
         if (runs && !runs->empty())
@@ -1613,6 +1642,7 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
                         row_style || col >= kMaxColumns ? row_style : s.column_styles[col];
                 value.clear();
                 formula.clear();
+                has_formula = false;
                 inline_runs.reset();
                 in_cell = !x.self_closing();
                 if (!in_cell) { value.clear(); if (!store()) return false; }
@@ -1628,6 +1658,7 @@ bool ParseXlsxBatch(XlsxStreamSession& s, bool first_batch, size_t max_rows, ULO
                 if (!inline_runs) inline_runs.emplace();
                 inline_runs->Open(x, value.size(), s.styles.theme);
             } else if (in_cell && n == "f") {
+                has_formula = true;
                 formula_shared = x.Attr("t") == "shared" && !x.Attr("si").empty();
                 formula_group = ToUnsigned(x.Attr("si"));
                 in_formula = !x.self_closing();
@@ -2062,6 +2093,7 @@ bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& by
     payload += L"W\t" + std::to_wstring(total_sheets) + L'\t' + std::to_wstring(loaded) +
                L'\t' + std::to_wstring(sheet_index) + L'\n';
     bytes_read = static_cast<uint32_t>((std::min)(total, uint64_t{0xFFFFFFFFu}));
+    if (g_xlsx_stream.active) g_xlsx_stream.formula_sheets = std::move(sheets);
     if (cacheable && g_xlsx_stream.request_depth == 1)
         g_xlsx_first_pages.Put(path, stamp, sheet_index, payload, bytes_read, g_xlsx_stream.active, std::move(assets));
     return true;

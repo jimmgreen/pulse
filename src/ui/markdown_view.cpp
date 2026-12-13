@@ -1405,6 +1405,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
                      !NotebookMarker(b.marker))
                 y -= 6.0f * s;  // list items sit closer than paragraphs
         }
+        const float picture_room = avail;
         if (frame) {
             avail = frame->Width(avail, s, paper.width, b.word->drawing.width);
             if (textbox) {
@@ -1437,18 +1438,37 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             y = b.y + b.h + 18.0f * s;
         } else if (b.image) {
             b.y = y;
-            if (b.word && b.word->drawing.width > 0 && b.word->drawing.height > 0) {
+            if (b.word && ((b.word->drawing.width > 0 && b.word->drawing.height > 0) ||
+                           (b.word->drawing.picture && b.image_aspect > 0))) {
                 const auto& shape = b.word->drawing;
-                float aspect = static_cast<float>(shape.height) / shape.width;
-                if (frame && (frame->pct_width || frame->pct_height)) {
-                    aspect = frame->Height(paper.BodyHeight(s), s, paper.height, shape.height) / b.w;
+                if (shape.picture) {
+                    auto& picture = *shape.picture;
+                    // Fit after rotation. An upright tall image may fit at full
+                    // size even when its unrotated width exceeds the column.
+                    const float page_h = paper.BodyHeight(s);
+                    float natural_w = shape.width * s / 9525.f, natural_h = shape.height * s / 9525.f;
+                    if (frame && frame->pct_width)
+                        natural_w = (frame->page_width && paper.width > 0 ? paper.width * s / 15.f : picture_room)
+                                  * (frame->pct_width / 100000.f);
+                    if (frame && frame->pct_height)
+                        natural_h = (frame->page_height && paper.height > 0 ? paper.height * s / 15.f : page_h)
+                                  * (frame->pct_height / 100000.f);
+                    if (!natural_w || !natural_h) {
+                        const float pixels = shape.pixel_aspect > 0 ? shape.pixel_aspect : b.image_aspect;
+                        const float ratio = pixels * picture.source_h / picture.source_w;
+                        if (!natural_w) natural_w = natural_h > 0 ? natural_h / ratio : picture_room;
+                        if (!natural_h) natural_h = natural_w * ratio;
+                    }
+                    picture.Fit(natural_w, natural_h, picture_room, page_h, b.w, b.h);
+                    b.image_aspect = b.h / b.w;
+                } else {
+                    float aspect = static_cast<float>(shape.height) / shape.width;
+                    if (frame && (frame->pct_width || frame->pct_height))
+                        aspect = frame->Height(paper.BodyHeight(s), s, paper.height, shape.height) / b.w;
+                    if (format_ != L"doc") b.image_aspect = aspect;
+                    b.h = (std::min)(b.w * aspect, paper.BodyHeight(s));
+                    b.w = b.h / aspect;
                 }
-                // A binary Word placement can stretch the same picture to
-                // several different shapes. Cache its pixel ratio separately
-                // from the placement dimensions used by this layout pass.
-                if (format_ != L"doc") b.image_aspect = aspect;
-                b.h = (std::min)(b.w * aspect, paper.BodyHeight(s));
-                b.w = b.h / aspect;
                 const float free = (std::max)(0.f, body_width - indent - b.w);
                 if (b.alignment == 1) b.x += free * .5f;
                 else if (b.alignment == 2) b.x += free;
@@ -1534,6 +1554,7 @@ void MarkdownView::Layout(IDWriteFactory2* factory, float width, float scale) {
             const float room = (std::max)(0.f, body_width - (textbox ? frame->width : b.w));
             float x = drawing.x * s / 9525.f;
             if (drawing.page_x) x -= (std::max)(0, paper.left) * s / 15.f;
+            if (b.image && drawing.picture) x += (drawing.picture->placed_w - b.w) * .5f;
             if (drawing.horizontal == Align::Start) x = 0;
             else if (drawing.horizontal == Align::Center) x = room * .5f;
             else if (drawing.horizontal == Align::End) x = room;
@@ -1765,6 +1786,7 @@ void MarkdownView::PaginateWord(float& bottom, float s, float width) {
                 const float origin = d.page_y || d.column_y ? page_top : top;
                 float target = origin + d.y * s / 9525.f;
                 if (d.page_y) target -= (std::max)(paper.top, 0) * s / 15.f;
+                if (b.image && d.picture) target += (d.picture->placed_h - height) * .5f;
                 if (d.vertical == word::Drawing::Align::Center) target = origin + room * .5f;
                 else if (d.vertical == word::Drawing::Align::End) target = origin + room;
                 else if (d.vertical == word::Drawing::Align::Start) target = origin;
@@ -2259,7 +2281,16 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
             const D2D1_RECT_F box = R(bx, by, bx + b.w, by + b.h);
             bool drawn = false;
             if (!b.image_path.empty() && images) {
-                const float extent = (std::max)(b.w, b.h);
+                const auto* picture = b.word ? b.word->drawing.picture.get() : nullptr;
+                const bool word_extent = (format_ == L"doc" || format_ == L"docx") && b.word &&
+                    ((b.word->drawing.width > 0 && b.word->drawing.height > 0) || (picture && picture->placed_w > 0));
+                // Word's author-specified aspect and the bitmap pixel aspect
+                // differ for both cropped and non-uniformly scaled images.
+                float& pixel_aspect = word_extent && format_ == L"docx" ? b.word->drawing.pixel_aspect : b.image_aspect;
+                float extent = (std::max)(b.w, b.h);
+                if (picture)
+                    extent = (std::min)(static_cast<float>(ipc::kPreviewMaxPixelSize),
+                                        (std::max)(extent, picture->DecodeEdge()));
                 const bool slide = Presentation() && &b == &blocks_.front() &&
                                    section_ >= 0 && section_ < SectionCount();
                 // Hold the previous bitmap at its own tier across a resize or
@@ -2268,11 +2299,11 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
                     ? (std::max)(preview::kSlideBaseEdge, sections_[section_].loaded_edge)
                     : ipc::BucketPreviewPixelSize(static_cast<uint32_t>(extent));
                 uint32_t src_w = 0, src_h = 0, dec_w = 0, dec_h = 0;
-                D2D1_RECT_F dest = b.image_aspect > 0.0f ? box : R(bx, by, bx + 1.0f, by + 1.0f);
+                D2D1_RECT_F dest = pixel_aspect > 0.0f ? box : R(bx, by, bx + 1.0f, by + 1.0f);
                 auto draw_image = [&](const std::wstring& path, DWORD attrs, uint64_t modified, uint64_t bytes,
                                       uint32_t edge) {
                     return images->Draw(dc, dest, path, attrs, edge,
-                    generation, modified, bytes, b.image_aspect > 0.0f ? 1.0f : 0.0f,
+                    generation, modified, bytes, pixel_aspect > 0.0f ? 1.0f : 0.0f,
                     nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, 0,
                     nullptr, nullptr, nullptr, &dec_w, &dec_h, &src_w, &src_h,
                     nullptr, nullptr, false, nullptr, nullptr, nullptr, image_session_);
@@ -2298,33 +2329,23 @@ bool MarkdownView::PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool 
                         }
                     }
                 }
-                const bool doc_extent = format_ == L"doc" && b.word &&
-                    b.word->drawing.width > 0 && b.word->drawing.height > 0;
-                if (doc_extent) {
-                    if (b.image_aspect <= 0) {
+                if (word_extent) {
+                    if (pixel_aspect <= 0) {
                         // Probe the cached bitmap invisibly once, so the first
                         // visible frame already has the document's aspect.
                         r = draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size, pixels);
                         if (r == PreviewDrawResult::Bitmap && dec_w && dec_h)
-                            b.image_aspect = static_cast<float>(dec_h) / dec_w;
+                            pixel_aspect = static_cast<float>(dec_h) / dec_w;
                     }
-                    if (b.image_aspect > 0) {
-                        // The shared cache aspect-fits its destination. Give
-                        // it a native-ratio rectangle and map both axes to
-                        // Word's explicit extent, preserving the caller's DPI.
-                        const float w = (std::max)({1.f, b.w, 1.f / b.image_aspect});
-                        const float h = w * b.image_aspect;
-                        dest = R(0, 0, w, h);
-                        D2D1::Matrix3x2F previous;
-                        dc->GetTransform(&previous);
-                        dc->SetTransform(D2D1::Matrix3x2F::Scale(b.w / w, b.h / h) *
-                                         D2D1::Matrix3x2F::Translation(bx, by) * previous);
-                        r = draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size, pixels);
-                        dc->SetTransform(previous);
+                    if (pixel_aspect > 0) {
+                        const word::PictureMapping mapping(dc, box, pixel_aspect, picture);
+                        dest = mapping.destination;
+                        r = dest.right > 0 ? draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size, pixels)
+                                           : PreviewDrawResult::Failed;
                         if (r == PreviewDrawResult::Bitmap && dec_w && dec_h) {
                             const float ratio = static_cast<float>(dec_h) / dec_w;
-                            repaint |= b.image_aspect != ratio;
-                            b.image_aspect = ratio;
+                            repaint |= pixel_aspect != ratio;
+                            pixel_aspect = ratio;
                         }
                     }
                 } else if (r != PreviewDrawResult::Bitmap)

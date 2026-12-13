@@ -3,6 +3,7 @@
 #pragma once
 
 #include "doc_payload.h"
+#include "docx_picture.h"
 #include <algorithm>
 #include <iterator>
 #include <optional>
@@ -286,13 +287,14 @@ struct Drawing {
         }
     }
 
-    std::wstring Record() const {
+    std::wstring Record(const PictureTransform* picture = nullptr) const {
         const std::wstring_view extra[] = {
             side, dist_l, dist_t, dist_r, dist_b, fill, stroke, weight, vertical,
             inset_l, inset_t, inset_r, inset_b, behind, percent_w, percent_h, relative_w, relative_h, geometry, alignments
         };
         size_t count = std::size(extra);
-        while (count && extra[count - 1].empty()) --count;
+        const bool transformed = picture && picture->active();
+        if (!transformed) while (count && extra[count - 1].empty()) --count;
         if (!count && cx.empty() && cy.empty() && x.empty() && y.empty() && align_h.empty() && align_v.empty())
             return {};
         std::wstring out = L"L\tfloat";
@@ -304,6 +306,7 @@ struct Drawing {
             out += L'\t';
             out += extra[i];
         }
+        if (transformed) picture->Append(out);
         out += L'\n';
         return out;
     }

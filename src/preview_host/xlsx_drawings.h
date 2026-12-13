@@ -4,6 +4,7 @@
 
 #include "../common/worksheet_drawings.h"
 #include "doc_payload.h"
+#include "office_metafile.h"
 #include "preview_file_stamp.h"
 #include "request_cancel.h"
 #include "xlsx_chart_cells.h"
@@ -36,7 +37,7 @@ inline std::wstring_view RasterExtension(const std::vector<unsigned char>& bytes
     if (s.starts_with("GIF89a") || s.starts_with("GIF87a")) return L".gif";
     if (s.starts_with("BM")) return L".bmp";
     if (s.starts_with("RIFF") && s.size() >= 12 && s.substr(8, 4) == "WEBP") return L".webp";
-    return {};
+    return office_art::MetafileExtension(bytes);
 }
 
 // Chart references have no cached points in some workbooks (e.g. openpyxl).

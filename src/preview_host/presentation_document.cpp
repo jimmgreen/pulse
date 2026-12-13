@@ -5,6 +5,8 @@
 #include "../common/presentation_canvas.h"
 #include "compound_file.h"
 #include "doc_payload.h"
+#include "metafile_raster.h"
+#include "office_metafile_records.h"
 #include "presentation_chart.h"
 #include "presentation_geometry.h"
 #include "presentation_paths.h"
@@ -474,6 +476,20 @@ struct SlideResources {
         ComPtr<ID2D1Bitmap> bitmap;
         size_t uses = 0;
         bool failed = false;
+        double extent_x = 0, extent_y = 0;
+
+        void Use(const SlidePicture& pic) {
+            ++uses;
+            // Reuse at the largest placement, including the part hidden by
+            // cropping. A subsequent full-size copy must not use a tiny logo.
+            extent_x = (std::max)(extent_x, pic.box.w / (std::max)(0.001, 1.0 - pic.left - pic.right));
+            extent_y = (std::max)(extent_y, pic.box.h / (std::max)(0.001, 1.0 - pic.top - pic.bottom));
+        }
+
+        UINT Edge(float w, float h) const {
+            const double pixels = (std::max)(extent_x * w, extent_y * h);
+            return static_cast<UINT>(std::clamp(std::ceil(pixels * 1.25), 128.0, 4096.0));
+        }
     };
     std::vector<std::string> parts;
     std::vector<Source> sources;
@@ -1004,7 +1020,7 @@ bool Rels(const std::vector<uint8_t>& bytes, std::map<std::wstring, Rel>& rels) 
 }
 
 ComPtr<ID2D1Bitmap> DecodeSlidePicture(IWICImagingFactory* wic, ID2D1RenderTarget* rt,
-                                      std::vector<uint8_t>& bytes, bool legacy) {
+                                      std::vector<uint8_t>& bytes, bool legacy, UINT edge) {
     // The WIC stream borrows the member until CreateBitmapFromWicBitmap copies the pixels.
     ComPtr<IWICStream> stream;
     ComPtr<IWICBitmapDecoder> decoder;
@@ -1012,6 +1028,17 @@ ComPtr<ID2D1Bitmap> DecodeSlidePicture(IWICImagingFactory* wic, ID2D1RenderTarge
     ComPtr<IWICFormatConverter> converter;
     ComPtr<ID2D1Bitmap> bitmap;
     UINT width = 0, height = 0;
+    if (!office_art::MetafileExtension(bytes).empty()) {
+        UINT stride = 0;
+        std::vector<uint8_t> pixels;
+        const auto props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (!RasterizeSlideMetafile(bytes, edge, pixels, width, height, stride) ||
+            IsCurrentRequestCancelled() ||
+            FAILED(rt->CreateBitmap(D2D1::SizeU(width, height), pixels.data(), stride, props, &bitmap)))
+            return {};
+        return bitmap;
+    }
     if (bytes.empty() || FAILED(wic->CreateStream(&stream)) ||
         FAILED(stream->InitializeFromMemory(bytes.data(), static_cast<DWORD>(bytes.size()))) ||
         FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
@@ -1097,7 +1124,7 @@ void SlideResources::Place(const SlidePicture& pic, const SlideRels& rels, const
         parts.push_back(std::move(part));
         sources.emplace_back();
     }
-    ++sources[i].uses;
+    sources[i].Use(pic);
     placements.emplace(&pic, i);
 }
 
@@ -1127,7 +1154,7 @@ bool SlideResources::Draw(const std::wstring& path, const SlidePicture& pic, IWI
         const bool legacy = pic.legacy_id != 0;
         if (!source.bytes.empty() || (!legacy && i < parts.size() &&
             ReadZipEntry(path, parts[i], kMediaLimit, source.bytes, nullptr)))
-            bitmap = DecodeSlidePicture(wic, rt, source.bytes, legacy);
+            bitmap = DecodeSlidePicture(wic, rt, source.bytes, legacy, source.Edge(w, h));
         // A second placement may need to decode the same blip again when the
         // bitmap exceeds the per-target cache. It is not a ZIP member.
         if (!legacy || source.uses <= 1) std::vector<uint8_t>{}.swap(source.bytes);
@@ -1723,7 +1750,9 @@ bool WalkText(const std::vector<uint8_t>& s, size_t at, size_t end, Slide& slide
             if (r.type == 0xF003) shapes.groups.pop_back();
             if (shape) shapes.Add(s, child, slide, budget, cut);
         }
-        if (r.type == 0xF00B || r.type == 0xF122) cut = true;
+        // Shape option records include routine positioning, image IDs and
+        // names. The frame reader distinguishes unsupported artwork from these.
+        if (!frame && (r.type == 0xF00B || r.type == 0xF122)) cut = true;
     }
     return true;
 }
@@ -1763,7 +1792,7 @@ bool ReadLegacyPage(const LegacyDeck& deck, const LegacyDeck::Page& source, Lega
     else if (page.text.size() == shapes.added) {
         for (auto& text : list) page.text.push_back(std::move(text));
     }
-    shapes.Finish(s, page);
+    shapes.Finish(s, page, cut);
     return !IsCurrentRequestCancelled();
 }
 
@@ -1932,9 +1961,13 @@ bool MakePresentationDocument(const std::wstring& path, std::wstring& payload, u
     if (session.legacy) {
         auto& first = session.slides.front();
         truncated = session.cut;
-        if (first.legacy_canvas && !RenderPresentationSlide(session, 0, kSlideBaseEdge)) {
-            first.rendered_image.clear();
-            truncated = true;
+        if (first.legacy_canvas) {
+            bool partial = false;
+            if (!RenderPresentationSlide(session, 0, kSlideBaseEdge, &partial)) {
+                first.rendered_image.clear();
+                truncated = true;
+            }
+            truncated |= partial;
         }
         bytes_read = session.read;
         return WritePresentation(session.slides, false, session.total, payload, truncated);

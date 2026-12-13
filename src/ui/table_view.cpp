@@ -303,10 +303,7 @@ void TableView::ReadFormat(Sheet& sheet, std::wstring_view line, size_t base) {
             const auto slash = path.rfind(L'\\');
             if (path.size() < 20 || path[1] != L':' || path[2] != L'\\' || !item.size ||
                 path.find(L"\\Pulse\\QuickLook\\") == path.npos || path.find(L"..") != path.npos ||
-                slash == path.npos || slash + 17 >= path.size() || path[slash + 17] != L'.') return;
-            const std::wstring_view extension(path.data() + slash + 17, path.size() - slash - 17);
-            if (extension != L".png" && extension != L".jpg" && extension != L".gif" &&
-                extension != L".bmp" && extension != L".webp") return;
+                slash == path.npos || !preview::IsSheetImageName(std::wstring_view(path).substr(slash + 1))) return;
         }
         sheet.drawings.push_back(std::move(item));
     } else if (line[0] == L'Y' && fields.size() == 9) {

@@ -2,6 +2,8 @@
 // The caller supplies a local-only resolver for references and ranges.
 #pragma once
 
+#include "xlsx_references.h"
+
 #include <array>
 #include <cmath>
 #include <optional>
@@ -23,6 +25,7 @@ struct ConditionalFormula {
     struct Range { Atom first, last; };
     std::vector<Token> code;
     std::vector<Range> ranges;
+    bool qualified = false; // enabled only for ordinary cell formulas
 
     bool Emit(char op) {
         if (code.size() >= kLimit) return false;
@@ -42,8 +45,9 @@ struct ConditionalFormula {
         return true;
     }
 
-    static bool Address(std::wstring_view& text, Atom& out) {
+    bool Address(std::wstring_view& text, Atom& out) const {
         Space(text);
+        if (qualified) out.sheet = SheetPrefix(text);
         std::string ref;
         while (!text.empty()) {
             const auto c = text.front();
@@ -56,6 +60,26 @@ struct ConditionalFormula {
         return out.Parse(ref) && out.ref;
     }
 
+    static bool Constant(std::wstring_view& text, Atom& out) {
+        Space(text);
+        if (text.empty() || std::wstring_view(L"+-.0123456789").find(text.front()) == text.npos) return false;
+        const auto word = text.substr(0, text.find_first_of(L" ,)\t\r\n"));
+        if (word.size() > 96) return false;
+        std::string ascii;
+        for (const auto ch : word) {
+            if (ch > 127) return false;
+            ascii += static_cast<char>(ch);
+        }
+        auto number = std::string_view(ascii);
+        if (number.starts_with('+')) number.remove_prefix(1);
+        const bool percent = number.ends_with('%');
+        if (percent) number.remove_suffix(1);
+        if (!out.Parse(number) || out.ref) return false;
+        if (percent) out.value /= 100;
+        text.remove_prefix(word.size());
+        return true;
+    }
+
     bool Aggregate(std::wstring_view& text, char op) {
         if (!Emit(op)) return false;
         auto& token = code.back();
@@ -63,9 +87,15 @@ struct ConditionalFormula {
         do {
             if (ranges.size() >= kLimit || token.count >= 8) return false;
             auto& range = ranges.emplace_back();
+            if (Constant(text, range.first)) {
+                ++token.count;
+                continue;
+            }
             if (!Address(text, range.first)) return false;
             if (Take(text, L':')) {
                 if (!Address(text, range.last)) return false;
+                if (range.last.sheet.empty()) range.last.sheet = range.first.sheet;
+                else if (range.first.sheet.empty()) return false;
             } else range.last = range.first;
             ++token.count;
         } while (Take(text, L','));
@@ -78,6 +108,10 @@ struct ConditionalFormula {
         if (Take(text, L'-')) return Primary(text, depth + 1) && Emit('~');
         if (Take(text, L'(')) return Parse(text, depth + 1) && Take(text, L')');
         if (text.empty()) return false;
+        if (qualified) {
+            auto tail = text;
+            if (!SheetPrefix(tail).empty()) return Emit('v') && Address(text, code.back().atom);
+        }
         const bool number = (text.front() >= L'0' && text.front() <= L'9') || text.front() == L'.';
         std::string word;
         while (!text.empty()) {

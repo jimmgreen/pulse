@@ -162,6 +162,7 @@ struct Reference {
     unsigned row = 0, col = 0;
     bool ref = false, fixed_row = false, fixed_col = false;
     std::optional<std::wstring> literal;
+    std::wstring_view sheet; // borrowed only for the duration of cell evaluation
 
     bool Parse(std::string_view token) {
         if (const auto v = NumericLiteral(token)) { value = *v; return true; }
@@ -257,6 +258,7 @@ struct FormulaContext {
         if (!history.complete || !history.unknown_complete || !work) return {};
         Stats result;
         for (const auto& range : ranges) {
+            if (!range.first.ref) { result.Add(range.first.value); continue; }
             const auto from = range.first.Position(anchor, r, c);
             const auto to = range.last.Position(anchor, r, c);
             if (!from || !to) return {};
@@ -287,8 +289,8 @@ struct Operand : Reference {
         for (const auto& step : math.code)
             if (step.op == 'v' && step.atom.ref) visit(step.atom);
         for (const auto& area : math.ranges) {
-            visit(area.first);
-            visit(area.last);
+            if (area.first.ref) visit(area.first);
+            if (area.last.ref) visit(area.last);
         }
     }
 
@@ -324,7 +326,7 @@ inline bool Take(std::wstring_view& text, std::string_view token) {
     return true;
 }
 
-inline bool ReadOperand(std::wstring_view& text, Operand& operand) {
+inline bool ReadOperand(std::wstring_view& text, Operand& operand, bool qualified = false) {
     Trim(text);
     if (text.starts_with(L'"')) {
         text.remove_prefix(1);
@@ -343,7 +345,7 @@ inline bool ReadOperand(std::wstring_view& text, Operand& operand) {
     const auto token = text.substr(0, text.find_first_of(L" \t\r\n<>=(),"));
     auto tail = text.substr(token.size());
     Trim(tail);
-    if (!token.empty() && token.size() <= 96 &&
+    if (!qualified && !token.empty() && token.size() <= 96 &&
         (tail.empty() || std::wstring_view(L"<>=),").find(tail.front()) != tail.npos)) {
         std::string ascii;
         for (const auto ch : token) {
@@ -357,8 +359,11 @@ inline bool ReadOperand(std::wstring_view& text, Operand& operand) {
     }
     ConditionalFormula<Reference> math;
     auto input = text;
+    math.qualified = qualified;
     if (!math.Parse(input)) return false;
-    operand.math = std::move(math);
+    if (qualified && math.code.size() == 1 && math.code.front().op == 'v')
+        static_cast<Reference&>(operand) = std::move(math.code.front().atom);
+    else operand.math = std::move(math);
     text = input;
     return true;
 }
@@ -368,7 +373,7 @@ struct Predicate {
     Operand left, right;
     std::vector<Predicate> terms;
 
-    bool Parse(std::wstring_view& text, unsigned depth, unsigned& nodes) {
+    bool Parse(std::wstring_view& text, unsigned depth, unsigned& nodes, bool qualified = false) {
         if (depth > 6 || ++nodes > 64) return false;
         const auto start = text;
         for (const auto name : {"AND", "OR", "NOT"}) {
@@ -377,19 +382,19 @@ struct Predicate {
             op = name;
             do {
                 terms.emplace_back();
-                if (!terms.back().Parse(text, depth + 1, nodes)) return false;
+                if (!terms.back().Parse(text, depth + 1, nodes, qualified)) return false;
             } while (Take(text, ","));
             return Take(text, ")") && (op != "NOT" || terms.size() == 1);
         }
         text = start;
-        if (!ReadOperand(text, left)) {
+        if (!ReadOperand(text, left, qualified)) {
             text = start;
-            return Take(text, "(") && Parse(text, depth + 1, nodes) && Take(text, ")");
+            return Take(text, "(") && Parse(text, depth + 1, nodes, qualified) && Take(text, ")");
         }
         for (const auto cmp : {"<>", ">=", "<=", "=", ">", "<"}) {
             if (!Take(text, cmp)) continue;
             op = cmp;
-            if (!ReadOperand(text, right)) return false;
+            if (!ReadOperand(text, right, qualified)) return false;
             nodes += static_cast<unsigned>(left.math.code.size() + right.math.code.size());
             return nodes <= 64;
         }
@@ -398,19 +403,19 @@ struct Predicate {
 
     std::optional<bool> Test(FormulaContext& context, const Region& origin,
                              unsigned row, unsigned col) const {
-        return Test(context, origin, row, col, [&](const Operand& term) {
+        return Test([&](const Operand& term) {
             return term.Resolve(context, origin, row, col);
+        }, [&](const Operand& term) {
+            return term.ResolveText(context.history, origin, row, col);
         });
     }
 
-    template<class Numeric>
-    std::optional<bool> Test(FormulaContext& context, const Region& origin,
-                             unsigned row, unsigned col, const Numeric& numeric) const {
-        const auto& history = context.history;
+    template<class Numeric, class Text>
+    std::optional<bool> Test(const Numeric& numeric, const Text& label) const {
         if (!terms.empty()) {
             bool answer = op == "AND";
             for (const auto& term : terms) {
-                const auto v = term.Test(context, origin, row, col, numeric);
+                const auto v = term.Test(numeric, label);
                 if (!v) return {};
                 if (op == "NOT") return !*v;
                 answer = op == "AND" ? answer && *v : answer || *v;
@@ -421,8 +426,8 @@ struct Predicate {
         const auto b = numeric(right);
         if (!a || !b) {
             if (a || b || (op != "=" && op != "<>")) return {};
-            const auto lhs = left.ResolveText(history, origin, row, col);
-            const auto rhs = right.ResolveText(history, origin, row, col);
+            const auto lhs = label(left);
+            const auto rhs = label(right);
             if (!lhs || !rhs) return {};
             return op == "=" ? *lhs == *rhs : *lhs != *rhs;
         }

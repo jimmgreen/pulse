@@ -144,13 +144,25 @@ struct LegacyShapeText {
         if (!ReadSlideText(xml, index, nullptr, L"sp")) return;
         if (index.clipped) cut = true;
         budget = index.remaining;
-        if (!index.clipped && !lines.empty() && width && height && frames.size() < 256 && shapes_left) {
+        // Some PowerPoint versions retain the editable DrawingML even for
+        // shapes without text. Check that fallback for unsupported styling too.
+        if (!index.clipped && width && height && frames.size() < 256 && shapes_left) {
             Slide drawing;
             bool partial = false;
             if (ReadSlideTree(xml, drawing, L"sp", width * 12700, height * 12700, style_bytes, partial) &&
                 drawing.shapes.size() == 1 && drawing.shapes[0].box.Valid() && !partial &&
-                drawing.shapes[0].paragraphs.size() == lines.size()) {
-                frame.imported = std::make_unique<SlideShape>(std::move(drawing.shapes[0]));
+                drawing.pictures.empty() && drawing.layers.size() == 1) {
+                auto& shape = drawing.shapes.front();
+                // An empty a:p in a solid or gradient shape produces no
+                // searchable text. It must not disqualify the painted shape.
+                if (lines.empty() && std::none_of(shape.paragraphs.begin(), shape.paragraphs.end(),
+                        [](const auto& para) { return HasVisibleText(para.text); })) shape.paragraphs.clear();
+                if (shape.paragraphs.size() == lines.size() &&
+                    (!lines.empty() || shape.has_fill || shape.has_line || !shape.gradient.stops.empty()))
+                    frame.imported = std::make_unique<SlideShape>(std::move(shape));
+            }
+            if (frame.imported) {
+                // Preserve the original typeface on a single full-length run.
                 for (auto& para : frame.imported->paragraphs) {
                     if (para.runs.size() == 1 && para.runs[0].range.startPosition == 0 &&
                         para.runs[0].range.length == para.text.size()) {
@@ -209,7 +221,11 @@ struct LegacyShapeText {
             return;
         }
         if (frame.first == slide.text.size()) Recover(s, frame, slide, budget, cut);
-        if (!width || !height || (!frame.anchor.type && !frame.imported)) return;
+        if (frame.tertiary.instance && !frame.imported) cut = true;
+        if (!width || !height || (!frame.anchor.type && !frame.imported)) {
+            if (frame.primary.instance || frame.tertiary.instance) cut = true;
+            return;
+        }
         if (frame.anchor.type == 0xF00F) {
             if (groups.empty() || groups.back().child.w <= 0) return;
             for (auto it = groups.rbegin(); it != groups.rend(); ++it) {
@@ -233,19 +249,27 @@ struct LegacyShapeText {
         return ((color & 255u) << 16) | (color & 0xff00u) | ((color >> 16) & 255u);
     }
 
-    void Place(const std::vector<uint8_t>& s, const Frame& frame, SlideShape& shape, Slide& slide) const {
+    void Place(const std::vector<uint8_t>& s, const Frame& frame, SlideShape& shape, Slide& slide, bool& cut) const {
         shape.box = frame.box;
-        if (frame.kind != 1 && frame.kind != 2 && frame.kind != 3 && frame.kind != 75) return;
+        const bool textbox = frame.kind == 202;
+        if (frame.kind != 1 && frame.kind != 2 && frame.kind != 3 && frame.kind != 75 && !textbox) {
+            if (frame.primary.instance) cut = true;
+            return;
+        }
         shape.geometry = frame.kind == 3 ? SlideGeometry::Ellipse :
                          frame.kind == 2 ? SlideGeometry::Rounded : SlideGeometry::Rectangle;
         SlidePicture pic;
         const auto& t = frame.primary;
-        if (t.container || t.instance > (t.end - t.body) / 6) return;
+        if (t.container || t.instance > (t.end - t.body) / 6) { cut = true; return; }
         bool fill = true, line = true, solid = true;
         for (size_t j = 0; j < t.instance; ++j) {
             const size_t off = t.body + j * 6;
             const auto v = CfbU32(s, off + 2);
             switch (CfbU16(s, off)) {
+            case 4: // rotation handled by Add
+            case 0x7F: case 0x80: case 0xBF: // protection, text ID and text flags
+            case 0x13F: case 0x33F: case 0xC380: case 0x3BF: // image flags, shape name and metadata
+                break;
             case 0x87: if (v <= 5) shape.anchor = static_cast<uint8_t>(v % 3); break;
             case 0x100: pic.top = static_cast<int32_t>(v) / 65536.; break;
             case 0x101: pic.bottom = static_cast<int32_t>(v) / 65536.; break;
@@ -258,8 +282,10 @@ struct LegacyShapeText {
             case 0x1C0: shape.has_line = !(v >> 24); shape.line_rgb = Rgb(v); break;
             case 0x1CB: if (v && v <= 1270000) shape.line_pt = v / 12700.; break;
             case 0x1FF: if (v & 0x80000) line = (v & 8) != 0; break;
+            default: cut = true; break;
             }
         }
+        if (fill && !solid) cut = true;
         shape.has_fill = shape.has_fill && fill && solid && frame.kind != 75;
         shape.has_line = shape.has_line && line;
         if (frame.kind == 75 && pic.legacy_id && slide.pictures.size() < 64 &&
@@ -267,6 +293,8 @@ struct LegacyShapeText {
             pic.box = shape.box;
             slide.layers.push_back({SlideLayer::Picture, slide.pictures.size()});
             slide.pictures.push_back(std::move(pic));
+        } else if (frame.kind == 75 || pic.legacy_id) {
+            cut = true;
         }
     }
 
@@ -312,14 +340,14 @@ struct LegacyShapeText {
         if ((flags & 0x40000) && r.end - pos >= 4 && s[pos + 3] == 0xFE) para.style.rgb = Rgb(CfbU32(s, pos));
     }
 
-    void Finish(const std::vector<uint8_t>& s, Slide& slide) {
+    void Finish(const std::vector<uint8_t>& s, Slide& slide, bool& cut) {
         std::vector<bool> covered(slide.text.size());
         for (auto& frame : frames) {
             if (IsCurrentRequestCancelled()) return;
             SlideShape shape;
             if (frame.imported) shape = std::move(*frame.imported);
-            else Place(s, frame, shape, slide);
-            if (frame.last - frame.first > paragraphs_left) break;
+            else Place(s, frame, shape, slide, cut);
+            if (frame.last - frame.first > paragraphs_left) { cut = true; break; }
             paragraphs_left -= frame.last - frame.first;
             shape.legacy_frame = true;
             for (size_t j = frame.first; j < frame.last; ++j) {
@@ -338,7 +366,11 @@ struct LegacyShapeText {
         // A partial canvas would hide the unplaced text in the reading view.
         slide.legacy_canvas = !slide.layers.empty();
         for (size_t j = 0; j < covered.size(); ++j)
-            if (!covered[j] && HasVisibleText(slide.text[j])) { slide.legacy_canvas = false; break; }
+            if (!covered[j] && HasVisibleText(slide.text[j])) {
+                if (slide.legacy_canvas) cut = true;
+                slide.legacy_canvas = false;
+                break;
+            }
         if (!slide.legacy_canvas) { slide.layers.clear(); slide.shapes.clear(); slide.pictures.clear(); }
         frames.clear();
         added = 0;

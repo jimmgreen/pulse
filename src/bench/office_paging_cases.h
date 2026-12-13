@@ -2,6 +2,8 @@
 
 #include "../common/presentation_canvas.h"
 #include "../common/worksheet_drawings.h"
+#include "office_formula_cases.h"
+#include "office_vector_cases.h"
 
 // Included by preview_regression_test.cpp after the ZIP fixture helpers.
 namespace {
@@ -15,6 +17,8 @@ void CheckOfficePaging(pulse_test::Host& host, const std::filesystem::path& dir)
             ipc::kPreviewRequestFlagRichText | (chunk ? ipc::kPreviewRequestFlagStreamChunk : 0u), token) &&
             result.response.status == 0;
     };
+    CheckOfficeFormulas(request, dir);
+    CheckOfficeVectorDrawings(request, dir);
     const auto replace = [&](const std::filesystem::path& path, const std::string& bytes) {
         const auto incoming = dir / L"incoming.zip";
         Write(incoming, bytes);

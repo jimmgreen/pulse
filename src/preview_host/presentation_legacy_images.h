@@ -29,7 +29,9 @@ struct LegacyImages {
             if (IsCurrentRequestCancelled() || !Record(s, p, store.end, entry) || entry.type != 0xF007) break;
             p = entry.end;
             auto& item = entries.emplace_back();
-            if (entry.end - entry.body < 36 || (s[entry.body] != 5 && s[entry.body] != 6)) continue;
+            if (entry.end - entry.body < 36) continue;
+            const auto type = s[entry.body];
+            if (type != 2 && type != 3 && type != 5 && type != 6) continue;
             const size_t size = CfbU32(s, entry.body + 20);
             if (size < 25 || size > kMediaLimit) continue;
             const size_t inline_data = entry.body + 36 + s[entry.body + 33];
@@ -59,11 +61,14 @@ struct LegacyImages {
         if (!Record(bytes, 0, bytes.size(), image) || image.container || image.end != bytes.size()) return false;
         const bool png = image.type == 0xF01E && (image.instance & ~1u) == 0x6E0;
         const bool jpeg = image.type == 0xF01D && (image.instance & ~1u) == 0x46A;
-        if (!png && !jpeg) return false;
-        const size_t start = image.body + ((image.instance & 1) ? 33 : 17);
+        const auto kind = office_art::BlipFormat(image.type, image.instance);
+        if (!png && !jpeg && kind == office_art::Metafile::None) return false;
+        const size_t start = image.body + ((image.instance & 1) ? 32 : 16) + (png || jpeg);
         if (start + 8 > image.end || (memcmp(s.data() + item.uid, bytes.data() + image.body, 16) != 0 &&
             (!(image.instance & 1) || memcmp(s.data() + item.uid, bytes.data() + image.body + 16, 16) != 0)))
             return false;
+        if (kind != office_art::Metafile::None)
+            return office_art::ReadMetafile(kind, std::span(bytes).subspan(start), budget, bytes);
         if (png ? memcmp(bytes.data() + start, "\x89PNG\r\n\x1A\n", 8) != 0 :
                   memcmp(bytes.data() + start, "\xFF\xD8\xFF", 3) != 0) return false;
         bytes.erase(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(start));
@@ -84,7 +89,7 @@ struct LegacyImages {
                 auto& image = resources.sources.emplace_back();
                 image.failed = !Read(s, file, pic.legacy_id, budget, image.bytes);
             }
-            ++resources.sources[it->second].uses;
+            resources.sources[it->second].Use(pic);
             resources.placements.emplace(&pic, it->second);
         }
     }

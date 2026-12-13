@@ -2,6 +2,7 @@
 
 #include "word_floating.h"
 #include "word_columns.h"
+#include "word_picture.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -45,6 +46,8 @@ struct Drawing {
     enum class Align { Offset, Start, Center, End };
     Align horizontal = Align::Offset, vertical = Align::Offset;
     std::shared_ptr<Frame> frame;
+    std::shared_ptr<Picture> picture;
+    float pixel_aspect = 0;
     bool floating = false, page_x = false, page_y = false, column_y = false;
 };
 
@@ -175,6 +178,11 @@ public:
                 frame.page_height = at(28) == L"page";
                 frame.kind = at(29).substr(0, 24);
                 frame.Paragraphs(at(30));
+                if (f.size() >= 37) {
+                    const auto edge = [&](size_t i) { return std::clamp(Signed(f[i]), -1000000, 1000000); };
+                    d.picture = std::make_shared<Picture>(edge(31), edge(32), edge(33), edge(34),
+                        Number(f[35], 0, 21599999), Number(f[36], 0, 3));
+                }
             }
         }
     }

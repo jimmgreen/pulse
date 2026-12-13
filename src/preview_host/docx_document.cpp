@@ -1576,8 +1576,10 @@ private:
         if (x_.self_closing()) return;
         std::wstring alt;
         docx_layout::Drawing drawing;
+        docx_layout::PictureTransform picture_transform;
         std::vector<docx_layout::VmlGroup> groups;
         size_t shape = 0, solid = 0, line = 0, vml = 0, deep_group = 0;
+        size_t blip_fill = 0, transform = 0;
         bool hidden = false;
         // Body properties, picture strokes, relative sizes and VML wrapping
         // can all follow their content. Only retain indices into this paragraph.
@@ -1586,7 +1588,7 @@ private:
             if (picture) {
                 auto& image = p.pictures[*picture];
                 image.width_emu = drawing.cx;
-                image.placement = drawing.Record();
+                image.placement = drawing.Record(&picture_transform);
                 picture.reset();
             }
             if (text) {
@@ -1604,6 +1606,8 @@ private:
                 if (x_.depth() < shape) shape = 0;
                 if (x_.depth() < solid) solid = 0;
                 if (x_.depth() < line) line = 0;
+                if (x_.depth() < blip_fill) blip_fill = 0;
+                if (x_.depth() < transform) transform = 0;
                 if (x_.depth() < vml) { finish(); vml = 0; drawing = {}; }
                 if (x_.depth() < deep_group) deep_group = 0;
                 if (!groups.empty() && x_.depth() < groups.back().depth) groups.pop_back();
@@ -1617,6 +1621,7 @@ private:
             } else if (n == L"anchor" || n == L"inline") {
                 finish();
                 drawing = {};
+                picture_transform = {};
                 drawing.Distances(x_);
                 if (n == L"inline") drawing.wrap = L"inline";
                 else {
@@ -1646,6 +1651,7 @@ private:
                 if (hidden) x_.SelectAlternative();
             } else if (n == L"wsp" || n == L"pic" || n == L"sp") {
                 finish();
+                picture_transform = {};
                 drawing.fill.clear();
                 drawing.stroke.clear();
                 drawing.weight.clear();
@@ -1656,6 +1662,18 @@ private:
                 drawing.inset_t.clear();
                 drawing.inset_r.clear();
                 drawing.inset_b.clear();
+            } else if (n == L"blipFill") {
+                blip_fill = x_.self_closing() ? 0 : x_.depth();
+            } else if (blip_fill && parent == blip_fill && n == L"srcRect") {
+                picture_transform.Source(x_);
+            } else if (shape && parent == shape && n == L"xfrm") {
+                transform = x_.self_closing() ? 0 : x_.depth();
+                picture_transform.Orientation(x_);
+            } else if (transform && parent == transform && n == L"ext") {
+                // The placement extent wins. Some exporters only write the
+                // picture's own a:xfrm/a:ext, which is also in EMUs.
+                if (drawing.cx.empty()) drawing.cx = docx_layout::Coordinate(x_.Attr(L"cx"));
+                if (drawing.cy.empty()) drawing.cy = docx_layout::Coordinate(x_.Attr(L"cy"));
             } else if (n == L"bodyPr") {
                 drawing.BodyProperties(x_);
             } else if (n == L"spPr") {
@@ -1697,6 +1715,7 @@ private:
                     continue;
                 }
                 finish();
+                picture_transform = {};
                 docx_layout::VmlStyle(drawing, style, group);
                 vml = x_.depth();
                 if (n == L"rect") drawing.geometry = L"rect";

@@ -2,6 +2,7 @@
 
 #include "compound_file.h"
 #include "doc_payload.h"
+#include "office_metafile_records.h"
 #include "preview_file_stamp.h"
 #include "request_cancel.h"
 #include "xls_format.h"
@@ -122,7 +123,7 @@ inline bool WrapDib(std::vector<uint8_t>& data) {
 }
 
 struct SheetImages {
-    enum class Kind { Png, Jpeg, Dib };
+    enum class Kind { Png, Jpeg, Dib, Emf, Wmf };
     struct Image {
         size_t offset = 0, size = 0;
         Kind kind = Kind::Png;
@@ -198,13 +199,16 @@ struct SheetImages {
         const size_t end = pos + length;
         if (!r.Next(pos, end, image) || image.end != end) return {};
         const unsigned subtype = image.Instance() & ~1u;
+        const auto format = office_art::BlipFormat(image.type, image.Instance());
         Kind kind;
         if (image.type == 0xf01e && subtype == 0x6e0) kind = Kind::Png;
         else if (image.type == 0xf01d && (subtype == 0x46a || subtype == 0x6e2)) kind = Kind::Jpeg;
         else if (image.type == 0xf01f && subtype == 0x7a8) kind = Kind::Dib;
+        else if (format == office_art::Metafile::Emf) kind = Kind::Emf;
+        else if (format == office_art::Metafile::Wmf) kind = Kind::Wmf;
         else return {};
         const bool dual = (image.Instance() & 1u) != 0;
-        const size_t start = image.body + (dual ? 33 : 17);
+        const size_t start = image.body + (dual ? 32 : 16) + (format == office_art::Metafile::None);
         if (start + 8 > end) return {};
         std::array<uint8_t, 16> uid{}, match{};
         if (!r.parts.Copy(r.s, b + 2, uid.data(), 16) || !r.parts.Copy(r.s, image.body, match.data(), 16))
@@ -277,14 +281,22 @@ struct SheetImages {
 
     bool Deferred() const { return pictures.size() > kInitialDrawings; }
 
-    std::wstring Store(const std::vector<uint8_t>& s, const Image& image, PreviewImageCache& cache) const {
+    std::wstring Store(const std::vector<uint8_t>& s, const Image& image, PreviewImageCache& cache,
+                       size_t& remaining) const {
+        if (image.size > remaining) return {};
+        remaining -= image.size;
         std::vector<uint8_t> bytes(image.size);
         if (!media.Copy(s, image.offset, bytes.data(), image.size)) return {};
         std::wstring_view ext;
         if (image.kind == Kind::Png && std::memcmp(bytes.data(), "\x89PNG\r\n\x1A\n", 8) == 0) ext = L".png";
         else if (image.kind == Kind::Jpeg && std::memcmp(bytes.data(), "\xff\xd8\xff", 3) == 0) ext = L".jpg";
         else if (image.kind == Kind::Dib && WrapDib(bytes)) ext = L".bmp";
-        else return {};
+        else if (image.kind == Kind::Emf || image.kind == Kind::Wmf) {
+            const auto format = image.kind == Kind::Emf ? office_art::Metafile::Emf : office_art::Metafile::Wmf;
+            if (!office_art::ReadMetafile(format, bytes, remaining, bytes))
+                return {};
+            ext = office_art::MetafileExtension(bytes);
+        } else return {};
         return g_xlsx_image_store(cache, bytes, ext);
     }
 
@@ -316,6 +328,7 @@ struct SheetImages {
         const size_t end = chunk ? (std::min)(first + kDrawingBatch, pictures.size()) : pictures.size();
         PreviewImageCache cache;
         struct Cached { std::wstring path; PreviewFileStamp stamp; };
+        size_t remaining = 96u << 20;
         std::map<size_t, Cached> stored;
         for (size_t i = first; i < end; ++i) {
             if (IsCurrentRequestCancelled()) return false;
@@ -328,7 +341,7 @@ struct SheetImages {
             auto [it, inserted] = stored.try_emplace(pic.image.offset);
             auto& value = it->second;
             if (inserted) {
-                const auto path = Store(s, pic.image, cache);
+                const auto path = Store(s, pic.image, cache, remaining);
                 if (path.empty()) continue;
                 value.stamp = ReadPreviewFileStamp(path);
                 value.path = escape(path);

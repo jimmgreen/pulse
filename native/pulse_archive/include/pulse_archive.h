@@ -13,6 +13,10 @@
 extern "C" {
 #endif
 
+// Decode exactly one zlib stream into a separate caller-owned buffer.
+// Returns 1 only if the checksum and both lengths match, otherwise 0.
+uint32_t pulse_zlib_decode_exact(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len);
+
 // One member of the archive to write, in archive order.
 typedef struct PulseZipEntry {
     const wchar_t* path;    // on disk, NUL-terminated (\\?\ for long paths); unused for folders

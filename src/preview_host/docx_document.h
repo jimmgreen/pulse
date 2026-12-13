@@ -9,7 +9,7 @@
 //   L float   cx cy x y relH relV alignH alignV wrap [wrapText distL distT
 //             distR distB fill stroke strokeWidth anchor lIns tIns rIns bIns
 //             behindDoc pctWidth pctHeight relativeWidth relativeHeight geometry
-//             paragraphAlignments]
+//             paragraphAlignments [cropL cropT cropR cropB rotation flips]]
 // Page geometry and paragraph distances are twips. Empty means unspecified.
 // Unequal columns carry comma-separated widths and following gaps in twips.
 // Section type 0/1/2/3/4/5 = unspecified/continuous/nextPage/evenPage/oddPage/
@@ -21,6 +21,8 @@
 // 0/1/2 = auto (240ths of one line)/exact (twips)/atLeast (twips).
 // Drawing dimensions, offsets, distances, stroke and insets use EMUs. Fill
 // and stroke are RRGGBB or "none". Percentages are in 1/1000 percent. Only
+// pictures may carry a crop rectangle, in signed percentage units of the
+// source, followed by clockwise 1/60000 degrees and flips (1=H, 2=V). Only
 // trailing empty fields of the optional suffix are omitted. One B paragraph
 // contains a textbox's rich lines. Mixed alignments use a comma-separated
 // list in logical line order. Para/float apply to the next B. B r column

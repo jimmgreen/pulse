@@ -37,6 +37,33 @@ pub(crate) const ERROR_CANCELLED: u32 = 1223;
 pub(crate) const ERROR_INTERNAL_ERROR: u32 = 1359;
 pub(crate) const NO_ENTRY: u32 = u32::MAX;
 
+/// Decode a bounded zlib stream without allocating output based on compressed metadata.
+///
+/// # Safety
+/// The input and output must be valid disjoint buffers of the specified lengths.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_zlib_decode_exact(
+    src: *const u8,
+    src_len: usize,
+    dst: *mut u8,
+    dst_len: usize,
+) -> u32 {
+    if src.is_null() || dst.is_null() || src_len == 0 || dst_len == 0 ||
+        src_len > isize::MAX as usize || dst_len > isize::MAX as usize {
+        return 0;
+    }
+    catch_unwind(|| {
+        let input = unsafe { std::slice::from_raw_parts(src, src_len) };
+        let output = unsafe { std::slice::from_raw_parts_mut(dst, dst_len) };
+        let mut decoder = flate2::Decompress::new(true);
+        let status = decoder.decompress(input, output, flate2::FlushDecompress::Finish);
+        u32::from(matches!(status, Ok(flate2::Status::StreamEnd))
+            && decoder.total_in() == src_len as u64
+            && decoder.total_out() == dst_len as u64)
+    })
+    .unwrap_or(0)
+}
+
 #[repr(C)]
 pub struct PulseZipEntry {
     pub path: *const u16,

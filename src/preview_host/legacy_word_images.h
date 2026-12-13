@@ -1,9 +1,10 @@
 // Inline [MS-DOC] pictures. Read only PICFs referenced by body text and
-// only an embedded OfficeArt bitmap. Never follow a link or open an OLE object.
+// only embedded OfficeArt pictures. Never follow a link or open an OLE object.
 #pragma once
 #include "compound_file.h"
 #include "doc_payload.h"
 #include "office_model.h"
+#include "office_metafile_records.h"
 #include "request_cancel.h"
 #include <map>
 
@@ -66,16 +67,26 @@ private:
         if (CfbU32(bytes, at + 4) != bytes.size() - at - 8) return {};
         const bool png = type == 0xF01E && (instance & ~1u) == 0x6E0;
         const bool jpeg = type == 0xF01D && (instance & ~1u) == 0x46A;
-        if (!png && !jpeg) return {};
-        at += 8 + ((instance & 1) ? 32 : 16) + 1;  // record header, UID(s), tag
-        constexpr uint8_t png_sig[] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
-        constexpr uint8_t jpg_sig[] = {0xff, 0xd8, 0xff};
-        if (at > bytes.size() || bytes.size() - at < sizeof(png_sig) ||
-            (png ? memcmp(bytes.data() + at, png_sig, sizeof(png_sig))
-                 : memcmp(bytes.data() + at, jpg_sig, sizeof(jpg_sig)))) return {};
-        bytes.erase(bytes.begin(), bytes.begin() + at);
+        const auto kind = office_art::BlipFormat(type, instance);
+        at += 8 + ((instance & 1) ? 32 : 16);
+        if (at >= bytes.size()) return {};
+        std::wstring_view ext;
+        if (kind != office_art::Metafile::None) {
+            if (!office_art::ReadMetafile(kind, std::span(bytes).subspan(at), remaining_, bytes)) return {};
+            ext = office_art::MetafileExtension(bytes);
+        } else {
+            if (!png && !jpeg) return {};
+            ++at; // bitmap tag, absent from vector BLIPs
+            constexpr uint8_t png_sig[] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+            constexpr uint8_t jpg_sig[] = {0xff, 0xd8, 0xff};
+            if (at > bytes.size() || bytes.size() - at < sizeof(png_sig) ||
+                (png ? memcmp(bytes.data() + at, png_sig, sizeof(png_sig))
+                     : memcmp(bytes.data() + at, jpg_sig, sizeof(jpg_sig)))) return {};
+            bytes.erase(bytes.begin(), bytes.begin() + at);
+            ext = png ? L".png" : L".jpg";
+        }
         if (IsCurrentRequestCancelled()) return {};
-        return {cache_.Store(bytes, png ? L".png" : L".jpg"),
+        return {cache_.Store(bytes, ext),
                 Extent(CfbU16(header, 28), CfbU16(header, 32)),
                 Extent(CfbU16(header, 30), CfbU16(header, 34))};
     }

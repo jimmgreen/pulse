@@ -9,6 +9,58 @@ fn finish_chunk(png: &mut [u8], start: usize) -> u32 {
     crc32fast::hash(&png[start + 4..])
 }
 
+fn up_scalar(dst: &mut [u8], row: &[u8], above: &[u8]) -> bool {
+    for ((rgb, bgra), prev) in dst
+        .chunks_exact_mut(3)
+        .zip(row.chunks_exact(4))
+        .zip(above.chunks_exact(4))
+    {
+        if bgra[3] != 255 {
+            return false;
+        }
+        rgb[0] = bgra[2].wrapping_sub(prev[2]);
+        rgb[1] = bgra[1].wrapping_sub(prev[1]);
+        rgb[2] = bgra[0].wrapping_sub(prev[0]);
+    }
+    true
+}
+
+// Process four BGRA pixels at a time. The alpha check must observe the
+// original pixels, while the PNG Up differences wrap independently per byte.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn up_ssse3(dst: &mut [u8], row: &[u8], above: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    let rgb_order = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
+    let opaque = _mm_set1_epi8(-1);
+    let mut mask = opaque;
+    let mut output = dst.chunks_exact_mut(12);
+    let mut current = row.chunks_exact(16);
+    let mut previous = above.chunks_exact(16);
+    for ((rgb, bgra), prev) in output.by_ref().zip(current.by_ref()).zip(previous.by_ref()) {
+        // Each input chunk is exactly 16 bytes. Do not store four extra bytes
+        // at the end of a scanline, even when its stride has spare padding.
+        let a = unsafe { _mm_loadu_si128(bgra.as_ptr().cast()) };
+        let b = unsafe { _mm_loadu_si128(prev.as_ptr().cast()) };
+        mask = _mm_and_si128(mask, a);
+        let shuffled = _mm_shuffle_epi8(_mm_sub_epi8(a, b), rgb_order);
+        let packed: [u8; 16] = unsafe { std::mem::transmute(shuffled) };
+        rgb.copy_from_slice(&packed[..12]);
+    }
+    _mm_movemask_epi8(_mm_cmpeq_epi8(mask, opaque)) & 0x8888 == 0x8888
+        && up_scalar(output.into_remainder(), current.remainder(), previous.remainder())
+}
+
+fn up_filter(dst: &mut [u8], row: &[u8], above: &[u8]) -> bool {
+    debug_assert_eq!(row.len(), above.len());
+    debug_assert_eq!(row.len() / 4 * 3, dst.len());
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("ssse3") {
+        return unsafe { up_ssse3(dst, row, above) };
+    }
+    up_scalar(dst, row, above)
+}
+
 fn encode(
     pixels: &[u8],
     w: usize,
@@ -57,19 +109,8 @@ fn encode(
             line[0] = 2;
             if row == above {
                 line[1..].fill(0);
-            } else {
-                for ((rgb, bgra), prev) in line[1..]
-                    .chunks_exact_mut(3)
-                    .zip(row.chunks_exact(4))
-                    .zip(above.chunks_exact(4))
-                {
-                    if bgra[3] != 255 {
-                        return None;
-                    }
-                    rgb[0] = bgra[2].wrapping_sub(prev[2]);
-                    rgb[1] = bgra[1].wrapping_sub(prev[1]);
-                    rgb[2] = bgra[0].wrapping_sub(prev[0]);
-                }
+            } else if !up_filter(&mut line[1..], row, above) {
+                return None;
             }
         }
         encoder.write_all(&line).ok()?;
@@ -115,6 +156,31 @@ pub unsafe extern "C" fn pulse_preview_png_bgra(
 mod tests {
     use super::*;
     use std::{cell::Cell, io::Read};
+
+    #[test]
+    fn up_matches_scalar_at_tail_and_alpha_boundaries() {
+        for width in [1, 3, 4, 5, 17, 319, 960, 2047, 4096] {
+            let mut row = vec![255u8; width * 4];
+            let mut above = row.clone();
+            for i in 0..row.len() {
+                if i % 4 == 3 {
+                    continue;
+                }
+                row[i] = (i * 193 + 17) as u8;
+                above[i] = (i * 71 + 5) as u8;
+            }
+            let mut actual = vec![0; width * 3];
+            let mut expected = actual.clone();
+            assert!(up_scalar(&mut expected, &row, &above));
+            assert!(up_filter(&mut actual, &row, &above));
+            assert_eq!(actual, expected);
+            for pos in [0, width / 2, width - 1] {
+                row[pos * 4 + 3] = 254;
+                assert!(!up_filter(&mut actual, &row, &above));
+                row[pos * 4 + 3] = 255;
+            }
+        }
+    }
 
     #[test]
     fn padded_rows_keep_rgb_and_wrapping_deltas() {
