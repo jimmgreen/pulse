@@ -3153,7 +3153,7 @@ private:
     void DrawFooter() {
         const float top = H_ - X(kFootH);
         const auto footer = D2D1::RectF(0, top, W_, H_);
-        if (!painter_.Glass().Draw(GlassPart::Shelf, footer)) {
+        if (!painter_.Glass().Active()) {
             if (pal_.glass_sheet.a > 0) Fill(footer, 0, pal_.glass_sheet);
             Fill(D2D1::RectF(0, top, W_, top + X(1)), 0, pal_.line2);
         }

@@ -557,7 +557,7 @@ private:
     unsigned material_retries_left_ = 16;
     bool material_retry_pending_ = false;
     float corner_radius_dip_ = 0.0f;
-    float plate_radius_dip_ = 5.0f;
+    float plate_radius_dip_ = 14.0f;
     float plate_inset_dip_ = 6.0f;
     bool solid_backdrop_ = false;
     NativeMenuSurface::BackdropFactory native_backdrop_factory_;

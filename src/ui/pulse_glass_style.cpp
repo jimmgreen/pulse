@@ -406,8 +406,16 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
                           std::lerp(s.accent.b, 1.0f, 0.62f), 1.0f};
             }
         }
-        top.a = a;
-        bottom.a = a * (panel ? 0.96f : 0.81f);
+        if (selected && dark) {   // 夜间也是一枚提亮的中性玻璃胶囊，而不是深蓝渐变
+            top = {std::lerp(0.62f, s.accent.r, 0.18f), std::lerp(0.68f, s.accent.g, 0.18f),
+                   std::lerp(0.78f, s.accent.b, 0.18f), 1.0f};
+            bottom = {std::lerp(0.46f, s.accent.r, 0.16f), std::lerp(0.52f, s.accent.g, 0.16f),
+                      std::lerp(0.62f, s.accent.b, 0.16f), 1.0f};
+        }
+        // 夜间选中胶囊要能一眼看出来：至少 34% 的提亮玻璃。
+        const float face_a = (selected && dark && !nested) ? std::max(a, amount * 0.34f) : a;
+        top.a = face_a;
+        bottom.a = face_a * (panel ? 0.96f : 0.81f);
         s.painter.FillRoundedRectLinear(box, r, top, bottom);
     }
     const float line = 1.0f / s.scale;

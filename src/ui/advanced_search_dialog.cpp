@@ -1424,7 +1424,7 @@ private:
 
             // Footer band.
             const auto footer = D2D1::RectF(0, footer_top_, W, height_px_);
-            if (!glass.Draw(GlassPart::Shelf, footer)) {
+            if (!glass.Active()) {
                 Fill(footer, 0.0f, pal_.sheet);
                 Fill(D2D1::RectF(0, footer_top_, W, footer_top_ + hair), 0.0f, pal_.line2);
             }

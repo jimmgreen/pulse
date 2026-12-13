@@ -206,7 +206,7 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
         if (Banded()) {
             const float band = FooterTop() - 14.0f;
             const auto footer = DipRect(scale, 0, band, Width(), height - band);
-            if (!painter.Glass().Draw(GlassPart::Shelf, footer)) {
+            if (!painter.Glass().Active()) {
                 painter.FillRoundedRect(footer, 0, dark ? HexColor(0x000000, 0.2f) : HexColor(0x000000, 0.045f));
                 painter.FillRoundedRect(DipRect(scale, 0, band, Width(), 1), 0, theme.stroke_divider);
             }

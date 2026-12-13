@@ -4,7 +4,8 @@ list(REMOVE_ITEM context_menu_visual_sources src/bench/menu_mnemonic_test.cpp)
 add_executable(pulse_context_menu_visual_test EXCLUDE_FROM_ALL
     src/bench/context_menu_visual_test.cpp ${context_menu_visual_sources}
     src/app/context_menu_controller.cpp src/app/ctx_layout_cache.cpp
-    src/app/context_menu_prefs.cpp src/app/builtin_menu_items.cpp)
+    src/app/context_menu_prefs.cpp src/app/builtin_menu_items.cpp
+    src/app/context_menu_fold.cpp src/app/menu_usage.cpp)
 target_include_directories(pulse_context_menu_visual_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_link_options(pulse_context_menu_visual_test PRIVATE /MANIFEST:NO)
 target_link_libraries(pulse_context_menu_visual_test PRIVATE

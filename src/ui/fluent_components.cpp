@@ -1061,7 +1061,9 @@ void Painter::DrawButton(const ButtonSpec& spec) {
     const bool primary = spec.kind == ButtonKind::Primary || (toggle && state.checked);
     const bool transparent = spec.kind == ButtonKind::Transparent ||
                              (spec.kind == ButtonKind::TransparentToggle && !state.checked);
-    const float radius = ControlCorner(spec.bounds);
+    // 画廊式胶囊按钮：高度一半的圆角，大按钮最多 22 DIP。
+    const float radius = high_contrast_ ? ControlCorner(spec.bounds)
+                                        : (std::min)(Height(spec.bounds) * 0.5f, Px(22.0f));
     D2D1_COLOR_F foreground = dark_ ? HexColor(0xFFFFFF) : HexColor(0x000000);
     D2D1_COLOR_F fill{};
     D2D1_COLOR_F border{};
@@ -3577,7 +3579,7 @@ void Painter::DrawSidebarSectionHeader(const SidebarSectionHeaderSpec& spec) {
     }
     const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
         : (GlassMode() && !high_contrast_ && glass_veil_alpha_ < 0.36f)
-            ? (dark_ ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
+            ? (dark_ ? HexColor(0xFFFFFF, 0.60f) : HexColor(0x1B2638, 0.56f))
             : theme_->text_secondary;
     // Optional leading icon; the embedded vector variant is painted by the
     // caller (skip_glyph), but the text leaves room for it either way.

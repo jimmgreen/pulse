@@ -365,7 +365,7 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
             if (!glass.Widget(GlassWidget::Card, l.card, {})) {
                 painter.StrokeRoundedRect(D2D1::RectF(l.card.left + 0.5f, l.card.top + 0.5f,
                                                       l.card.right - 0.5f, l.card.bottom - 0.5f),
-                                          Dip(scale, 6.0f), stroke, 1.0f);
+                                          Dip(scale, 16.0f), stroke, 1.0f);
             }
         }
         const std::wstring_view glyph = spec.item_glyph.empty()
@@ -374,7 +374,7 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
         for (size_t i = 0; i < rows.size() && i < l.rows.size(); ++i) {
             const D2D1_RECT_F& row = l.rows[i];
             RiseIn in(compositor, visual.rows_in[std::min(i, kConfirmMaxItemRows - 1)], rise);
-            if (i > 0) {
+            if (i > 0 && high_contrast) {
                 const float line = std::round(row.top);
                 painter.FillRoundedRect(D2D1::RectF(row.left + 1.0f, line, row.right - 1.0f,
                                                     line + 1.0f),
@@ -390,14 +390,14 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
                 if (check.hovered && !high_contrast) {
                     const auto face = D2D1::RectF(row.left + Dip(scale, 4.0f), row.top + Dip(scale, 3.0f),
                                                    row.right - Dip(scale, 4.0f), row.bottom - Dip(scale, 3.0f));
-                    if (!glass.Widget(GlassWidget::MenuItem, face, check, check.pressed ? theme.accent : D2D1_COLOR_F{}))
-                        painter.FillRoundedRect(face, Dip(scale, 4.0f), theme.fill_hover);
+                    if (!glass.Widget(GlassWidget::MenuItem, face, check, D2D1_COLOR_F{}))
+                        painter.FillRoundedRect(face, Dip(scale, 12.0f), theme.fill_hover);
                 }
                 painter.DrawCheckBox(D2D1::RectF(row.left + Dip(scale, 11.0f), row.top,
                                                  row.left + Dip(scale, 31.0f), row.bottom),
                                      L"", check);
                 if (visual.show_focus && !visual.focus_glide && visual.focus == row_id)
-                    painter.DrawFocusRing(row, Dip(scale, theme.radius_control));
+                    painter.DrawFocusRing(row, Dip(scale, 14.0f));
             } else if (!more_row) {
                 const std::wstring_view own = i < spec.item_glyphs.size() && !spec.item_glyphs[i].empty()
                     ? std::wstring_view(spec.item_glyphs[i]) : glyph;
@@ -423,7 +423,7 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
         DrawDialogParagraph(compositor, formats.note.get(), l.note, spec.note, theme.text);
     }
 
-    if (!plate || !glass.Draw(GlassPart::Shelf, l.footer)) {
+    if (high_contrast) {   // 画廊式：按钮直接浮在同一块玻璃上，不再加底部色带
         painter.FillRoundedRect(l.footer, 0, high_contrast ? theme.bg
                                 : dark ? HexColor(0x000000, 0.2f) : HexColor(0x000000, 0.045f));
         painter.FillRoundedRect(D2D1::RectF(l.footer.left, l.footer.top, l.footer.right,
@@ -472,7 +472,7 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
         // The focus ring travelling between buttons (the window springs focus_rect).
         const bool ring = visual.show_focus && visual.focus_glide;
         const auto focus_radius = [&](D2D1_RECT_F r) {
-            return plate ? (r.bottom - r.top) * 0.5f : Dip(scale, theme.radius_control);
+            return high_contrast ? Dip(scale, theme.radius_control) : (r.bottom - r.top) * 0.5f;
         };
         if (ring) painter.DrawFocusRing(visual.focus_rect, focus_radius(visual.focus_rect));
         // The shared accent ring vanishes against a filled button; add the Fluent

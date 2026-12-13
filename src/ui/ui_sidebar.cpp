@@ -1392,6 +1392,9 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             if (themed_header && header.glyph.empty()) header.glyph = L" ";
             header.skip_glyph = group.extension_icon_id != 0 || themed_header ||
                 (!IsHighContrast() && header_svg != 0 && EnsureFluentSvg(header_svg, true));
+            // 画廊式分组标题：玻璃模式只留一行灰色小字，不带图标。
+            const bool quiet_header = glass_style_.Workspace() && !IsHighContrast() && group.extension_icon_id == 0;
+            if (quiet_header) { header.glyph = {}; header.skip_glyph = false; }
             // The section being dragged stays lit for the whole gesture.
             const bool header_dragging = vm.sidebar_group_drag_id >= 0 &&
                 group.id == vm.sidebar_group_drag_id;
@@ -1404,7 +1407,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             if (title_hot) {
                 painter_.FillRoundedRect(
                     painter_.SidebarSectionHeaderTitleRect(slot.rc, group.header,
-                                                           !group.icon_glyph.empty() || group.extension_icon_id != 0),
+                                                           (!quiet_header && !group.icon_glyph.empty()) || group.extension_icon_id != 0),
                     6.0f * scale_, theme.fill_hover);
             }
             painter_.DrawSidebarSectionHeader(header);
@@ -1416,7 +1419,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 const D2D1_RECT_F sq = D2D1::RectF(cx - side * 0.5f, cy - side * 0.5f, cx + side * 0.5f, cy + side * 0.5f);
                 const D2D1_COLOR_F ext_ink = ExtensionToneInk(group.extension_icon_tone, theme, theme.text_secondary);
                 DrawExtensionIcon(dc, group.extension_icon_id, sq, ext_ink, &theme, std::max(1.0f, 1.2f * scale_));
-            } else if (themed_header) {
+            } else if (themed_header && !quiet_header) {
                 DrawThemedSidebarIcon(SectionIcon(group.id), painter_.SidebarSectionHeaderIconRect(slot.rc),
                                       glass_style_.Workspace() && group.id != 7 ? theme.text_secondary
                                                                                 : SectionTone(group.id, theme), theme);

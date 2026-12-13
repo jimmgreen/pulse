@@ -596,17 +596,17 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         if (d.multi_count <= 1) {
             const bool starHot = IsHovered(vm, HitTestResult::DetailsStar);
             const bool renHot = IsHovered(vm, HitTestResult::DetailsRename);
-            if ((starHot || d.starred) &&
+            if (starHot &&
                 !controls.Widget(GlassWidget::Quiet, hit.star, {.hovered = starHot, .selected = d.starred})) {
                 MakeBrush(dc, d.starred ? WithAlpha(theme.accent, starHot ? 0.28f : 0.18f)
                                         : theme.fill_hover, brFillHover_);
                 FillRoundedRect(dc, brFillHover_.get(), hit.star.left, hit.star.top,
-                                22.0f * s, 22.0f * s, 5.0f * s);
+                                22.0f * s, 22.0f * s, 11.0f * s);
             }
             if (renHot && !controls.Widget(GlassWidget::Quiet, hit.rename, {.hovered = true})) {
                 MakeBrush(dc, theme.fill_hover, brFillHover_);
                 FillRoundedRect(dc, brFillHover_.get(), hit.rename.left, hit.rename.top,
-                                22.0f * s, 22.0f * s, 5.0f * s);
+                                22.0f * s, 22.0f * s, 11.0f * s);
             }
             // Preview on/off: accent-tinted while on, plain while off. Lives on
             // the name row so it is reachable with the well collapsed.
@@ -616,13 +616,13 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                     ? (dark_ui ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.36f)
                                : MixColor(theme.accent, HexColor(0x04070D), 0.30f))
                     : (vm.details.preview_enabled ? theme.accent : theme.text_secondary);
-                if ((prevHot || vm.details.preview_enabled) && !controls.Widget(GlassWidget::Quiet,
+                if (prevHot && !controls.Widget(GlassWidget::Quiet,
                         hit.preview_enable, {.hovered = prevHot, .selected = vm.details.preview_enabled})) {
                     MakeBrush(dc, vm.details.preview_enabled
                         ? WithAlpha(theme.accent, prevHot ? 0.32f : 0.22f) : theme.fill_hover,
                         brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), hit.preview_enable.left,
-                                    hit.preview_enable.top, 22.0f * s, 22.0f * s, 5.0f * s);
+                                    hit.preview_enable.top, 22.0f * s, 22.0f * s, 11.0f * s);
                 }
                 DrawIconText(hit.preview_enable.left, hit.preview_enable.top, 22.0f * s,
                              22.0f * s, L"\xE890", L"eye", eye_ink, 0.72f);
