@@ -130,7 +130,7 @@ struct LayoutPanelCallbacks {
 // A starting point's miniature window (installer MiniPreview); its height is
 // 10/16 of box's width. Also drawn by 设置 › 界面布局.
 void DrawLayoutMiniPreview(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, const D2D1_RECT_F& box,
-                           int mode, const Theme& theme, bool dark, float scale);
+                           int mode, const Theme& theme, bool dark, float scale, float corner_dip = 4.0f);
 
 // Theme flyout cards: Pulse's colors and each installed theme, drawn from
 // the colors they resolve to in the current look.

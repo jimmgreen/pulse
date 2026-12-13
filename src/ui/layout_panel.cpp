@@ -819,7 +819,7 @@ void LayoutPanel::StepHover(bool restart) {
 // Port of the installer's Wizard::MiniPreview (setup_ui.cpp), itself the
 // mockup's .mini CSS: one unit u = width / 120 and a 16:10 window.
 void DrawLayoutMiniPreview(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, const D2D1_RECT_F& box,
-                           int mode, const Theme& theme, bool dark, float scale) {
+                           int mode, const Theme& theme, bool dark, float scale, float corner_dip) {
     struct Cfg { bool sidebar, peek, lite, tabs, merge, toolbar, inline_cmd, status, tray, icons, roomy; };
     static const Cfg kCfg[] = {
         {false, true, true, false, true, false, false, false, false, true, true},     // zen
@@ -848,8 +848,24 @@ void DrawLayoutMiniPreview(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, 
                                                    radius, radius), brush, width);
     };
     const D2D1_RECT_F win{x0, y0, x0 + W, y0 + H};
-    dc->PushAxisAlignedClip(win, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    fill(win, sheet, 4 * scale);
+    const float corner = (std::max)(0.0f, corner_dip) * scale;
+    // Clip to the rounded window so the square title strip follows the corners
+    // (concentric with a glass tile around the preview).
+    bool layered = false;
+    {
+        ID2D1Factory* factory = nullptr;
+        dc->GetFactory(&factory);
+        ID2D1RoundedRectangleGeometry* geo = nullptr;
+        if (factory && SUCCEEDED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(win, corner, corner), &geo)) && geo) {
+            dc->PushLayer(D2D1::LayerParameters1(win, geo, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1.0f,
+                                                 nullptr, D2D1_LAYER_OPTIONS1_NONE), nullptr);
+            geo->Release();
+            layered = true;
+        }
+        if (factory) factory->Release();
+    }
+    if (!layered) dc->PushAxisAlignedClip(win, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    fill(win, sheet, corner);
 
     const float mt = 9 * u, pad = 3 * u;
     fill({x0, y0, x0 + W, y0 + mt}, title);
@@ -978,8 +994,9 @@ void DrawLayoutMiniPreview(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, 
     }
     if (!c.sidebar && c.peek)
         fill({x0 + .6f * u, y0 + H * .56f - 5 * u, x0 + 1.6f * u, y0 + H * .56f + 5 * u}, LpAlpha(accent, .45f), u);
-    dc->PopAxisAlignedClip();
-    stroke_rc(win, stroke, 4 * scale, 1.0f);
+    if (layered) dc->PopLayer();
+    else dc->PopAxisAlignedClip();
+    stroke_rc(win, stroke, corner, 1.0f);
 }
 
 void LayoutPanel::DrawMiniPreview(ID2D1DeviceContext* dc, const D2D1_RECT_F& box, int mode, const Theme& theme) {

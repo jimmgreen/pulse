@@ -1625,7 +1625,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 painter_.StrokeRoundedRect(c, radius, SettingsGlassControls::Edge(theme.stroke_card,
                     WithAlpha(theme.accent, changed ? 0.5f : 1.0f), emphasis), (1.0f + emphasis) * scale_);
                 MakeBrush(dc,theme.accent,brFillHover_);
-                DrawLayoutMiniPreview(dc,brFillHover_.get(),lay.uil_preview[i],i,theme,dark_ui,scale_);
+                // 12 px inset inside the 18 px tile: a concentric 6 px window.
+                DrawLayoutMiniPreview(dc,brFillHover_.get(),lay.uil_preview[i],i,theme,dark_ui,scale_,
+                    glass_card ? kSettingsTileRadius-12.0f : 4.0f);
                 const auto pv=lay.uil_preview[i];
                 const bool beside=pv.right<c.right-120*scale_ && pv.bottom-pv.top<185*scale_;
                 const float tl=beside ? pv.right+14*scale_ : c.left+12*scale_;
