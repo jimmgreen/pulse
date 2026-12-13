@@ -218,10 +218,12 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         if (kit_content) painter_.SetGlassRowTheme(theme, saved_veil);
     };
     if (!floating_search) draw_search();
-    apply_nav_band(lay.nav_row[3]);
     MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
-    FillRect(dc, brStrokeDivider_.get(), lay.nav.left+16*scale_, lay.nav_row[3].top-12*scale_,
-        lay.nav.right-lay.nav.left-32*scale_, 1);
+    if (lay.nav_row[3].bottom > lay.nav_row[3].top) {  // dropped by a very low window
+        apply_nav_band(lay.nav_row[3]);
+        FillRect(dc, brStrokeDivider_.get(), lay.nav.left+16*scale_, lay.nav_row[3].top-12*scale_,
+            lay.nav.right-lay.nav.left-32*scale_, 1);
+    }
     // A low window lists 关于 with the other rows; the version line gives way.
     if (!compact_nav && lay.nav_row[3].bottom + 4*scale_ <= lay.nav.bottom-40*scale_) {
         const D2D1_RECT_F ver_rc = D2D1::RectF(lay.nav.left+20*scale_,lay.nav.bottom-40*scale_,lay.nav.right-12*scale_,lay.nav.bottom-16*scale_);

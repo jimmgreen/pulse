@@ -134,8 +134,10 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             if (!fits()) { pitch = 34.0f; row_h = 31.0f; sep = 11.0f; }
             if (!fits()) { pitch = 32.0f; row_h = 30.0f; sep = 9.0f; top_pad = 4.0f; }
             if (!fits()) { pitch = 30.0f; row_h = 28.0f; sep = 7.0f; }
+            if (!fits() && compact) { sep = 5.0f; top_pad = 2.0f; }
             if (!fits()) {
-                pitch = (std::max)(26.0f, (room - top_pad - kSettingsNavGroups * sep) / static_cast<float>(rows + 1));
+                // The icon rail needs only its 22 px glyph; labelled rows keep 26.
+                pitch = (std::max)(compact ? 24.0f : 26.0f, (room - top_pad - kSettingsNavGroups * sep) / static_cast<float>(rows + 1));
                 row_h = pitch - 2.0f;
             }
         }
@@ -164,6 +166,14 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             const float top = (std::max)(y + (pitch - row_h) * 0.5f * scale, y - sep * scale + 13.0f * scale);
             l.nav_row[3] = D2D1::RectF(l.nav.left + 8*scale, top, l.nav.right - 8*scale, top + row_h*scale);
         }
+        // A very low window still cannot hold every row: rows that would cross
+        // the rail's bottom edge are dropped (search still reaches their pages)
+        // rather than painted over the status bar.
+        const float rail_floor = l.nav.bottom - 4.0f * scale;
+        for (auto& row : l.nav_row)
+            if (row.bottom > rail_floor) row = {};
+        for (auto& line : l.nav_separator)
+            if (line.bottom > rail_floor) line = {};
         l.nav_row[6] = {};
         l.nav_row[kSettingsPageAi] = {};
         l.nav_row[kSettingsPageNativeExtensions] = {};

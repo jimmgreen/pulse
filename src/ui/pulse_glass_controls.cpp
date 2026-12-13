@@ -338,7 +338,8 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         if (kind == GlassWidget::MenuItem && !active && !state.selected && !state.checked) return true;
         const bool panel = kind == GlassWidget::Menu || kind == GlassWidget::Tooltip;
         const float r = std::min(radius, panel ? (position > 0 ? position :
-            kind == GlassWidget::Tooltip ? 8.0f : 14.0f) : 10.0f);
+            kind == GlassWidget::Tooltip ? 8.0f : 14.0f) :
+            kind == GlassWidget::Card && position > 0 ? position : 10.0f);
         const bool item = kind == GlassWidget::MenuItem;
         const bool toned = kind == GlassWidget::Card && color.a > 0;
         const auto tint = (item || toned) && color.a > 0 ? color : neutral;

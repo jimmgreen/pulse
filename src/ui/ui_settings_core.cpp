@@ -444,6 +444,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         const int theme_values[]={1,2,0};
         for(int i=0;i<3;++i) {
             const auto r=lay.theme_tile[i];auto preview=r;preview.bottom-=22*scale_;
+            // Liquid glass: the samples are wells in a 24 px card, rounded to match.
+            constexpr float kThemeTileRadius = 14.0f;
             const bool selected=vm.settings_theme==theme_values[i];
             if (glass_style_.Active()) {
                 // Keep the sample's own appearance independent of the surrounding theme.
@@ -456,7 +458,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                         painter_.FillRoundedRect({preview.left + l * unit, preview.top + t * scale_,
                             preview.left + r * unit, preview.top + d * scale_}, radius * unit, fill);
                     };
-                    glass_style_.Widget(GlassWidget::Card, preview, {}, sky);
+                    glass_style_.Widget(GlassWidget::Card, preview, {}, sky, kThemeTileRadius);
                     mini(6, 6, 82, 15, 4.5f, pane);
                     mini(9, 9, 25, 12, 1.5f, light);
                     mini(6, 19, 23, 50, 6, pane);
@@ -480,12 +482,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 }
                 const bool hot = IsHovered(vm, H::SettingsTheme, theme_values[i]);
                 const float emphasis = controls.Fraction(Group::Appearance, i, selected);
-                painter_.StrokeRoundedRect(preview, 10 * scale_,
+                painter_.StrokeRoundedRect(preview, kThemeTileRadius * scale_,
                     SettingsGlassControls::Edge(hot ? theme.text_secondary : theme.stroke_card, theme.accent, emphasis),
                     (1.0f + emphasis + (hot && vm.button_pressed ? 0.5f : 0.0f)) * scale_);
                 if (selected) glass_style_.Widget(GlassWidget::Check,
-                    {preview.right - 21 * scale_, preview.top + 3 * scale_,
-                     preview.right - 3 * scale_, preview.top + 21 * scale_}, {.checked = true}, theme.accent);
+                    {preview.right - 24 * scale_, preview.top + 6 * scale_,
+                     preview.right - 6 * scale_, preview.top + 24 * scale_}, {.checked = true}, theme.accent);
             } else {
                 MakeBrush(dc,i==0 ? HexColor(0xF1F3EE) : HexColor(0x1A1A1A),brFillHover_);
                 dc->FillRoundedRectangle(D2D1::RoundedRect(preview,5*scale_,5*scale_),brFillHover_.get());
