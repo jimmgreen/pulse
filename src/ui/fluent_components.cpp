@@ -4496,7 +4496,13 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
     // text, actions and close on top, at the same layout as the hit tests.
     const bool kit_bar = GlassMode() && spec.kind != InfoBarKind::Neutral &&
         Glass().Widget(GlassWidget::InfoBar, spec.bounds, {}, tone.glyph, dark_ ? 1.0f : 0.0f, static_cast<int>(spec.kind));
-    if (!kit_bar && !Glass().Widget(GlassWidget::Card, spec.bounds, {}, tone.fill)) {
+    // Neutral (compare, status strips): the same frosted panel and radius as
+    // the library's InfoBar, with a clear glass bead in place of a type colour.
+    const bool neutral_glass = !kit_bar && GlassMode() && !high_contrast_ && spec.kind == InfoBarKind::Neutral &&
+        Height(spec.bounds) >= Px(28.0f) && Width(spec.bounds) >= 2.0f * Height(spec.bounds) &&
+        Glass().Widget(GlassWidget::InfoBar, spec.bounds, {}, tone.glyph, dark_ ? 1.0f : 0.0f, 4);
+    const bool glass_bar = kit_bar || neutral_glass;
+    if (!glass_bar && !Glass().Widget(GlassWidget::Card, spec.bounds, {}, tone.fill)) {
         const float radius = stacked ? Px(8.0f) : Px(6.0f);
         FillRoundedRect(spec.bounds, radius, tone.fill);
         const float inset = 0.5f;
@@ -4504,7 +4510,14 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
                                       spec.bounds.right - inset, spec.bounds.bottom - inset),
                           radius - inset, tone.edge);
     }
-    if (!kit_bar) DrawStatusGlyph(spec.kind, lay.glyph, backdrop);
+    if (neutral_glass) {
+        // The clear bead carries an ink "i" in the zone's text colour.
+        const float cx = (lay.glyph.left + lay.glyph.right) * 0.5f, cy = (lay.glyph.top + lay.glyph.bottom) * 0.5f;
+        const float u = Px(1.25f);
+        ID2D1SolidColorBrush* ink = ScratchBrush(theme_->text);
+        dc_->DrawLine(D2D1::Point2F(cx, cy - 0.6f * u), D2D1::Point2F(cx, cy + 4.4f * u), ink, Px(1.9f), round_stroke_.get());
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy - 3.9f * u), 1.25f * u, 1.25f * u), ink);
+    } else if (!kit_bar) DrawStatusGlyph(spec.kind, lay.glyph, backdrop);
     DrawText(spec.title, lay.title, SectionFormat(), theme_->text, HorizontalAlignment::Left, tone.fill);
     if (!spec.message.empty() && lay.message.right > lay.message.left + Px(8.0f)) {
         if (stacked) {
@@ -4540,14 +4553,14 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
     for (int i = 0; i < 2; ++i) {
         if (spec.actions[i].empty()) continue;
         const auto& r = lay.actions[i];
-        if (kit_bar) {
+        if (glass_bar) {
             // The InfoBar's clear glass pill, always present; it swells on hover.
             Glass().Widget(GlassWidget::Button, r, {.hovered = spec.hovered_action == i});
         } else if (spec.hovered_action == i && !Glass().Widget(GlassWidget::Quiet, r, {.hovered = true})) {
             FillRoundedRect(r, Px(4.0f), high_contrast_ ? theme_->fill_hover : InfoMix(tone.fill, tone.glyph, dark_ ? 0.16f : 0.12f));
         }
         DrawText(spec.actions[i], r, i == 0 ? SectionFormat() : NavFormat(),
-                 kit_bar ? theme_->text : i == 0 ? tone.action : theme_->text_secondary, HorizontalAlignment::Center, tone.fill);
+                 glass_bar ? theme_->text : i == 0 ? tone.action : theme_->text_secondary, HorizontalAlignment::Center, tone.fill);
     }
     if (spec.show_close) {
         if (spec.state.hovered && !Glass().Widget(GlassWidget::Quiet, lay.close, spec.state))

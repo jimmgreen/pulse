@@ -419,6 +419,32 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         return true;
     case GlassWidget::InfoBar:
         if (rect.w < 2.0f * rect.h) return false;
+        if (stops == 4) {
+            // Neutral: the InfoBar's frosted panel (radius 18) and a clear glass
+            // bead where the type bead sits, both in the zone's polarity.
+            const bool zone_dark = position > 0.5f;
+            lg::Theme zone = lg::rt::MakeGlassTheme(zone_dark);
+            zone.motion_scale = 0;
+            const float r = std::min(18.0f, rect.h * 0.5f);
+            lg::GlassPaint glass;
+            glass.material = lg::Material::Frosted();
+            glass.shape = {rect, r};
+            glass.dark = zone_dark;
+            glass.alpha = 0.93f;
+            lg::PaintGlass(painter, c.root, glass);
+            lg::PaintFrostedOverlay(painter, {rect, r}, zone_dark, lg::DefaultFrostedTint(zone_dark));
+            const float d = std::min(28.0f, rect.h - 8.0f);
+            const lg::Rect bead{rect.x + 26.0f - d * 0.5f, cy - d * 0.5f, d, d};
+            auto lens = material;
+            lens.shadow *= 0.46f;
+            fluent::ControlState rest = state;
+            rest.enabled = true;
+            rest.hovered = rest.pressed = rest.focused = false;
+            c.button.Material(lens);
+            c.button.Render(painter, zone, bead, rest);
+            painter.FillRoundedRect(bead, d * 0.5f, Opacity(zone_dark ? lg::Color::Hex(0x273f5f) : white, 0.28f));
+            return true;
+        }
         // The panel takes the zone's ink polarity (position 1 = dark), like the
         // text Pulse draws on it, so a dark theme over a light wallpaper stays light.
         if ((position > 0.5f) != dark) {

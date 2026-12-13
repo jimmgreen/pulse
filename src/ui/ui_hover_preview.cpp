@@ -364,11 +364,12 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         if (IsRectEmpty(&r)) return;
         hover_card_rect_ = D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
                                       static_cast<float>(r.right), static_cast<float>(r.bottom));
-        const LONG inset = static_cast<LONG>(std::ceil(kInset * s));
+        const auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
+        const LONG inset = static_cast<LONG>(std::ceil((look.glass ? kInset + 2.0f : kInset) * s));
         hover_embedded_archive_rect_ = {r.left + inset, r.top + inset, r.right - inset, r.bottom - inset};
         auto surface = theme;
-        if (!DrawInFrameFlyout(hover_card_rect_, kRadius * s, surface))
-            DrawSnackPlate(dc, hover_card_rect_, kRadius * s, MakeSnackPalette(theme, high_contrast), s, high_contrast);
+        if (!DrawInFrameFlyout(hover_card_rect_, look.card_r, surface))
+            DrawSnackPlate(dc, hover_card_rect_, look.card_r, MakeSnackPalette(theme, high_contrast), s, high_contrast);
         return;  // The child paints its own name, controls, status and tree.
     }
     // Renew Office cards' budgeted thumbnail uploads, including timer-only paints.

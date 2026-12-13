@@ -426,7 +426,12 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const std::wstring count = std::to_wstring(i == 7 ? vm.settings_shortcut_issues : vm.settings_pack_updates);
             const float bw = (std::max)(18.0f * scale_, painter_.MeasureBadgeWidth(count) - 10.0f * scale_);
             const float mid = (rc.top + rc.bottom) * 0.5f;
-            const D2D1_RECT_F badge = compact_nav
+            const bool dot = compact_nav && glass_style_.Workspace() && !IsHighContrast();
+            // NavigationView, collapsed: the count becomes a ringed dot on the icon's corner.
+            const float dot_x = rc.left + (13.0f + 11.0f + 7.0f) * scale_, dot_y = mid - 7.0f * scale_;
+            const D2D1_RECT_F badge = dot
+                ? D2D1::RectF(dot_x - 4.0f * scale_, dot_y - 4.0f * scale_, dot_x + 4.0f * scale_, dot_y + 4.0f * scale_)
+                : compact_nav
                 ? D2D1::RectF(rc.left + 26.0f * scale_, rc.top + 4.0f * scale_, rc.left + 26.0f * scale_ + bw, rc.top + 20.0f * scale_)
                 : D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 9.0f * scale_, rc.right - 10.0f * scale_, mid + 9.0f * scale_);
             if (glass_style_.Workspace() && !IsHighContrast()) {
@@ -438,8 +443,19 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             }
             painter_.FillRoundedRect(badge, (badge.bottom - badge.top) * 0.5f, i == 8 ? theme.accent
                                      : nav_dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A));
-            painter_.DrawText(count, badge, compositor_->SmallFormat(), D2D1::ColorF(0xFFFFFF),
-                              fluent::HorizontalAlignment::Center);
+            if (!dot) painter_.DrawText(count, badge, compositor_->SmallFormat(), D2D1::ColorF(0xFFFFFF),
+                                        fluent::HorizontalAlignment::Center);
+        }
+        if (((i == kSettingsPageAssistant && vm.settings_assistant_new) || i == kSettingsPageUiLayout) && compact_nav &&
+            glass_style_.Workspace() && !IsHighContrast()) {
+            // 新, collapsed: an accent dot with the same bright ring.
+            const float mid = (rc.top + rc.bottom) * 0.5f;
+            const float dot_x = rc.left + (13.0f + 11.0f + 7.0f) * scale_, dot_y = mid - 7.0f * scale_, ring = 1.5f * scale_;
+            painter_.FillRoundedRect(D2D1::RectF(dot_x - 4.0f * scale_ - ring, dot_y - 4.0f * scale_ - ring,
+                                                 dot_x + 4.0f * scale_ + ring, dot_y + 4.0f * scale_ + ring),
+                                     4.0f * scale_ + ring, nav_dark ? D2D1::ColorF(0x0B1220, 0.9f) : D2D1::ColorF(0xFFFFFF, 0.95f));
+            painter_.FillRoundedRect(D2D1::RectF(dot_x - 4.0f * scale_, dot_y - 4.0f * scale_, dot_x + 4.0f * scale_, dot_y + 4.0f * scale_),
+                                     4.0f * scale_, theme.accent);
         }
         // AI 助手: 新 until it was opened in this run.
         if (((i == kSettingsPageAssistant && vm.settings_assistant_new) || i == kSettingsPageUiLayout) && !compact_nav) {

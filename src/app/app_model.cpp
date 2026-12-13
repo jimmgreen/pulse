@@ -3110,6 +3110,11 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
         out.banner_actions[0] = banner.actions[0];
         out.banner_actions[1] = banner.actions[1];
         out.banner_dismissible = banner.dismissible;
+        static const int shot_kind = [] {
+            wchar_t kind[4]{};
+            return GetEnvironmentVariableW(L"PULSE_SHOT_BANNER_KIND", kind, ARRAYSIZE(kind)) > 0 ? _wtoi(kind) : -1;
+        }();
+        if (shot_kind >= 0 && shot_kind <= 4) out.banner_kind = shot_kind;
     }
     out.content_results = tab->content_results;
     out.search_snippets = tab->search_snippets;
