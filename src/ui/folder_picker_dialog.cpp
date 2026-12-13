@@ -6229,14 +6229,15 @@ private:
         if (key == VK_TAB && !KeyDown(VK_SHIFT) && pick < count && jump_.rows[static_cast<size_t>(pick)].group != kJumpCreate) {
             const auto& row = jump_.rows[static_cast<size_t>(pick)];
             if (!row.file) { ExpandJumpRow(row.path); return true; }
-            SetWindowTextW(path_edit_, row.path.c_str());
-            SendMessageW(path_edit_, EM_SETSEL, row.path.size(), row.path.size());
+            const auto text = DisplayPath(row.path);
+            SetWindowTextW(path_edit_, text.c_str());
+            SendMessageW(path_edit_, EM_SETSEL, text.size(), text.size());
             return true;
         }
         return false;
     }
     static std::wstring FolderLabel(const PickerOpenFolder& folder) {
-        if (!folder.label.empty()) return folder.label;
+        if (!folder.label.empty()) return path::FriendlyPathText(folder.label);
         return PickerLeafName(folder.path);
     }
     void SyncJumpStrip() {

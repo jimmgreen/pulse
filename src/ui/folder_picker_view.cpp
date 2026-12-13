@@ -1,6 +1,7 @@
 #include "../common/windows_compat.h"
 #include "folder_picker_view.h"
 
+#include "../common/display_path.h"
 #include "../common/localization.h"
 #include "store_icons.h"
 #include "command_icons.h"
@@ -2117,16 +2118,18 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
             right = kr.left - Dip(scale, 8.0f);
         }
         if (!row.note.empty()) {
-            const float nw = typography::MeasureLine(&compositor, compositor.SmallFormat(), row.note) + Dip(scale, 14.0f);
+            const auto note = path::FriendlyPathText(row.note);
+            const float nw = typography::MeasureLine(&compositor, compositor.SmallFormat(), note) + Dip(scale, 14.0f);
             const auto nr = D2D1::RectF(right - nw, cy - Dip(scale, 10.0f), right, cy + Dip(scale, 10.0f));
             painter.FillRoundedRect(nr, Dip(scale, 4.0f), WithAlpha(theme.text, 0.06f));
-            painter.DrawText(row.note, nr, compositor.SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Center);
+            painter.DrawText(note, nr, compositor.SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Center);
             right = nr.left - Dip(scale, 10.0f);
         }
         const float tx = icon.right + Dip(scale, 12.0f);
         const float tw = std::max(0.0f, right - tx);
         const auto name_r = D2D1::RectF(tx, r.top + Dip(scale, 4.0f), tx + tw, r.top + Dip(scale, 25.0f));
-        const std::wstring name = FitEnd(compositor, compositor.TextFormat(), row.name, tw);
+        // Fit the visible text, keeping the original path for activation and selection.
+        const auto name = FitEnd(compositor, compositor.TextFormat(), path::FriendlyPathText(row.name), tw);
         // Mark the typed part of the name (case-insensitive) like the mockup's highlight.
         if (!p.query.empty() && row.group != kJumpCreate) {
             std::wstring lower_name = name, lower_query = p.query;
@@ -2141,7 +2144,8 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
             }
         }
         painter.DrawText(name, name_r, compositor.TextFormat(), theme.text);
-        painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), row.path, tw), D2D1::RectF(tx, r.top + Dip(scale, 24.0f), tx + tw, r.bottom - Dip(scale, 4.0f)),
+        const auto detail = FitEnd(compositor, compositor.SmallFormat(), path::FriendlyPathText(row.path), tw);
+        painter.DrawText(detail, D2D1::RectF(tx, r.top + Dip(scale, 24.0f), tx + tw, r.bottom - Dip(scale, 4.0f)),
                          compositor.SmallFormat(), theme.text_secondary);
     }
     // Foot: the keys, then the matching note on the right.

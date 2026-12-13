@@ -6,6 +6,8 @@
 //       Checks layout and hit tests at 100%, 150% and 200% for every mode and
 //       writes footer PNGs in light, dark and high contrast to out_dir
 //       (default build\file-picker-visual).
+//   pulse_file_picker_view_test.exe --jump-paths [out_dir]
+//       Compares native and display paths in the real jump panel.
 //   pulse_file_picker_view_test.exe --selection [out_dir]
 //       Checks the production Pulse-selection band and writes its DPI/theme matrix.
 //   pulse_file_picker_view_test.exe --save-draft [out_dir]
@@ -300,6 +302,64 @@ bool RenderShowcase(Compositor& compositor, fluent::Painter& painter, float scal
     }
     if (FAILED(dc->EndDraw())) return false;
     return compositor.SaveSnapshot(out.c_str());
+}
+
+void CheckJumpPaths(Compositor& compositor, const std::wstring& output) {
+    PickerJumpPanel panel;
+    panel.open = true;
+    panel.selected = -1;
+    panel.hover = 2;
+    panel.titles[kJumpOpen] = pulse::l10n::Get(pulse::l10n::StringId::PickerOpenFolders);
+    panel.titles[kJumpRecent] = pulse::l10n::Get(pulse::l10n::StringId::Recent);
+    panel.hints[0] = L"选择"; panel.hints[1] = L"进入"; panel.hints[2] = L"补全路径"; panel.hints[4] = L"返回";
+    panel.rows = {
+        {kJumpOpen, L"下载", LR"(\\?\C:\Users\SS\Downloads)"},
+        {kJumpOpen, L"桌面", LR"(\??\C:\Users\SS\Desktop)"},
+        {kJumpOpen, L"D:\\", LR"(\\?\D:\)"},
+        {kJumpOpen, LR"(\\?\UNC\server\共享)", LR"(\\?\UNC\server\共享)"},
+        {kJumpOpen, L"施工图", LR"(\\?\UNC\server\共享\工程项目\施工图)"},
+        {kJumpRecent, L"清单.xlsx", LR"(\??\unc\server\共享\归档\清单.xlsx)", {}, {}, false, true},
+    };
+    PickerJumpPanel plain = panel;
+    plain.rows[0].path = LR"(C:\Users\SS\Downloads)";
+    plain.rows[1].path = LR"(C:\Users\SS\Desktop)";
+    plain.rows[2].path = L"D:\\";
+    plain.rows[3].name = plain.rows[3].path = LR"(\\server\共享)";
+    plain.rows[4].path = LR"(\\server\共享\工程项目\施工图)";
+    plain.rows[5].path = LR"(\\server\共享\归档\清单.xlsx)";
+    const std::wstring suffix = L"\\" + std::wstring(280, L'长');
+    panel.rows[4].path += suffix;
+    plain.rows[4].path += suffix;
+    for (float scale : {1.0f, 1.5f, 2.0f}) {
+        const int width = static_cast<int>((scale == 1.5f ? 360 : 540) * scale);
+        const int height = static_cast<int>(420 * scale);
+        compositor.Resize(width, height);
+        compositor.RecreateTextFormats(scale);
+        fluent::Painter painter(&compositor);
+        painter.SetScale(scale);
+        const bool hc = scale == 2.0f;
+        const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(scale == 1.0f, HexColor(0x0078D4));
+        const auto layout = LayoutPickerJump(panel, D2D1::RectF(12 * scale, 0, width - 12 * scale, 8 * scale),
+                                             static_cast<float>(width), height - 8 * scale, scale);
+        Check(layout.rows.size() == panel.rows.size() && layout.rows.back().bottom > layout.rows.back().top,
+              "all jump paths fit the test viewport", scale, 0);
+        auto render = [&](const PickerJumpPanel& model, std::vector<uint32_t>& pixels) {
+            auto* dc = compositor.Dc();
+            dc->BeginDraw();
+            dc->Clear(theme.bg);
+            painter.BeginFrame(theme, hc);
+            DrawPickerJump(compositor, painter, theme, model, layout, hc);
+            RECT region{0, 0, width, height};
+            return SUCCEEDED(dc->EndDraw()) && compositor.ReadPixels(region, pixels) && !pixels.empty();
+        };
+        std::vector<uint32_t> expected, actual;
+        const bool drawn = render(plain, expected) && render(panel, actual);
+        Check(drawn && expected == actual, "extended and ordinary jump paths render identical pixels", scale, 0);
+        const auto png = output + L"\\jump-paths-" + std::to_wstring(static_cast<int>(100 * scale)) + L".png";
+        Check(compositor.SaveSnapshot(png.c_str()), "jump paths screenshot saved", scale, 0);
+        Check(panel.rows[2].path == LR"(\\?\D:\)" && panel.rows[3].path == LR"(\\?\UNC\server\共享)" &&
+              panel.rows[4].path.ends_with(suffix), "rendering preserves navigation targets", scale, 0);
+    }
 }
 
 void CheckPulseSelection(Compositor& compositor, const std::wstring& output) {
@@ -642,13 +702,14 @@ int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     pulse::compat::EnableDpiAwareness();
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
+    const bool jump_paths_only = argc > 1 && std::wstring_view(argv[1]) == L"--jump-paths";
     const bool options_only = argc > 1 && std::wstring_view(argv[1]) == L"--options";
     const bool formats_only = argc > 1 && std::wstring_view(argv[1]) == L"--formats";
     const bool footer_only = argc > 1 && std::wstring_view(argv[1]) == L"--selection-footer";
     const bool selection_only = argc > 1 && std::wstring_view(argv[1]) == L"--selection";
     const bool save_draft_only = argc > 1 && std::wstring_view(argv[1]) == L"--save-draft";
     const bool labels_only=argc>1 && std::wstring_view(argv[1])==L"--labels";
-    const std::wstring output = (labels_only || options_only || formats_only || selection_only || save_draft_only) ? (argc>2 ? argv[2] : L"bench_data\\picker-label-layout") : argc > 1 ? argv[1] : L"build\\file-picker-visual";
+    const std::wstring output = (labels_only || options_only || formats_only || selection_only || save_draft_only || jump_paths_only) ? (argc>2 ? argv[2] : L"bench_data\\picker-label-layout") : argc > 1 ? argv[1] : L"build\\file-picker-visual";
     CreateDirectoryW(output.c_str(), nullptr);
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -661,6 +722,12 @@ int wmain(int argc, wchar_t** argv) {
     {
         Compositor compositor;
         if (!compositor.Init(hwnd)) return 2;
+        if (jump_paths_only) {
+            CheckJumpPaths(compositor, output);
+            compositor.Shutdown(); DestroyWindow(hwnd); CoUninitialize();
+            std::printf("JUMP_PATH_FAILURES=%d\n", g_failures);
+            return g_failures ? 1 : 0;
+        }
         if (save_draft_only) {
             CheckSaveDraft(compositor, output);
             compositor.Shutdown(); DestroyWindow(hwnd); CoUninitialize();
