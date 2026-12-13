@@ -21,7 +21,7 @@ public:
     DeviceWorker& operator=(const DeviceWorker&) = delete;
 
     // Runs `task` on the STA thread, in posting order. With a budget, a task
-    // still running after budget_ms abandons its thread and `on_stuck` runs
+    // running for budget_ms (excluding queue time) abandons its thread and `on_stuck` runs
     // on a pool thread (the task itself keeps running until its call returns).
     void Post(std::function<void()> task, uint32_t budget_ms = 0,
               std::function<void()> on_stuck = {});
@@ -29,6 +29,10 @@ public:
     // Asks the live thread to finish its current task and exit; waits up to
     // wait_ms. Threads are never joined: a stuck one cannot hold up exit.
     void Stop(uint32_t wait_ms);
+
+    // A timed-out task may return after its successor has published new
+    // data. Only the live STA may commit results to a shared device cache.
+    bool OnLiveThread() const;
 
     // Tests / diagnostics.
     bool HasThread() const;

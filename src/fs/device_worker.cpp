@@ -16,6 +16,8 @@ namespace {
 struct Task {
     uint64_t seq = 0;
     std::function<void()> run;
+    uint32_t budget_ms = 0;
+    std::function<void()> on_stuck;
 };
 
 // One thread's queue. A lane is abandoned when its running task overran its
@@ -23,6 +25,7 @@ struct Task {
 struct Lane {
     std::condition_variable cv;
     std::deque<Task> queue;
+    std::thread::id thread_id;
     uint64_t running = 0;  // seq of the task in progress, 0 = idle
     bool abandoned = false;
     bool exit_requested = false;
@@ -43,9 +46,13 @@ struct DeviceWorker::Core {
 
 namespace {
 
+void ArmBudget(const std::shared_ptr<DeviceWorker::Core>& core, const std::shared_ptr<Lane>& lane,
+               Task& task);
+
 void LaneLoop(std::shared_ptr<DeviceWorker::Core> core, std::shared_ptr<Lane> lane) {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     std::unique_lock<std::mutex> lock(core->mutex);
+    lane->thread_id = std::this_thread::get_id();
     for (;;) {
         if (lane->abandoned || lane->exit_requested) break;
         if (lane->queue.empty()) {
@@ -59,6 +66,9 @@ void LaneLoop(std::shared_ptr<DeviceWorker::Core> core, std::shared_ptr<Lane> la
         lane->queue.pop_front();
         lane->running = task.seq;
         lock.unlock();
+        // Queue time is not driver time. Bind the watchdog to the lane
+        // that actually took the task, including after a previous timeout.
+        if (task.budget_ms) ArmBudget(core, lane, task);
         if (task.run) task.run();
         task.run = nullptr;  // captured state is released on this thread
         lock.lock();
@@ -113,6 +123,22 @@ void CALLBACK BudgetExpired(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER time
     if (stuck && check->on_stuck) check->on_stuck();
 }
 
+void ArmBudget(const std::shared_ptr<DeviceWorker::Core>& core, const std::shared_ptr<Lane>& lane,
+               Task& task) {
+    auto check = std::make_unique<BudgetCheck>();
+    check->core = core;
+    check->lane = lane;
+    check->seq = task.seq;
+    check->on_stuck = std::move(task.on_stuck);
+    PTP_TIMER timer = CreateThreadpoolTimer(BudgetExpired, check.get(), nullptr);
+    if (!timer) return;
+    check.release();
+    ULARGE_INTEGER due{};
+    due.QuadPart = static_cast<ULONGLONG>(-static_cast<LONGLONG>(task.budget_ms) * 10000);
+    FILETIME ft{due.LowPart, due.HighPart};
+    SetThreadpoolTimer(timer, &ft, 0, 0);
+}
+
 } // namespace
 
 DeviceWorker::DeviceWorker(uint32_t idle_exit_ms) : core_(std::make_shared<Core>()) {
@@ -122,31 +148,16 @@ DeviceWorker::DeviceWorker(uint32_t idle_exit_ms) : core_(std::make_shared<Core>
 DeviceWorker::~DeviceWorker() { Stop(0); }
 
 void DeviceWorker::Post(std::function<void()> task, uint32_t budget_ms, std::function<void()> on_stuck) {
-    std::shared_ptr<Lane> lane;
-    uint64_t seq = 0;
-    {
-        std::lock_guard<std::mutex> lock(core_->mutex);
-        seq = ++core_->next_seq;
-        lane = core_->live && !core_->live->exited && !core_->live->exit_requested
-            ? core_->live : StartLaneLocked(core_);
-        lane->queue.push_back({seq, std::move(task)});
-        lane->cv.notify_one();
-    }
-    if (budget_ms == 0) return;
-    // The budget counts from the post: a task queued behind a slow one is
-    // only abandoned for its own overrun (running == seq when this fires).
-    auto check = std::make_unique<BudgetCheck>();
-    check->core = core_;
-    check->lane = lane;
-    check->seq = seq;
-    check->on_stuck = std::move(on_stuck);
-    PTP_TIMER timer = CreateThreadpoolTimer(BudgetExpired, check.get(), nullptr);
-    if (!timer) return;
-    check.release();
-    ULARGE_INTEGER due{};
-    due.QuadPart = static_cast<ULONGLONG>(-static_cast<LONGLONG>(budget_ms) * 10000);
-    FILETIME ft{due.LowPart, due.HighPart};
-    SetThreadpoolTimer(timer, &ft, 0, 0);
+    std::lock_guard<std::mutex> lock(core_->mutex);
+    auto lane = core_->live && !core_->live->exited && !core_->live->exit_requested
+        ? core_->live : StartLaneLocked(core_);
+    lane->queue.push_back({++core_->next_seq, std::move(task), budget_ms, std::move(on_stuck)});
+    lane->cv.notify_one();
+}
+
+bool DeviceWorker::OnLiveThread() const {
+    std::lock_guard<std::mutex> lock(core_->mutex);
+    return core_->live && core_->live->thread_id == std::this_thread::get_id();
 }
 
 void DeviceWorker::Stop(uint32_t wait_ms) {

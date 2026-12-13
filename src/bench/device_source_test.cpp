@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -228,7 +229,55 @@ DWORD Apartment() {
     return SUCCEEDED(CoGetApartmentType(&type, &qualifier)) ? static_cast<DWORD>(type) : 0xFFFFFFFF;
 }
 
+// The second request has a shorter budget than the one ahead of it. Both
+// calls stay in the driver until a third request has had a chance to run.
+void QueuedBudgetTests() {
+    using namespace std::chrono_literals;
+    struct Probe {
+        std::promise<void> release;
+        std::shared_future<void> gate = release.get_future().share();
+        std::promise<void> first_timeout, second_timeout, recovered;
+        std::promise<void> first_exit, second_exit;
+        std::atomic<int> stale_writes{0};
+        std::atomic<bool> live_write{false};
+    };
+    auto probe = std::make_shared<Probe>();
+    auto worker = std::make_shared<DeviceWorker>(5000);
+    worker->Post([probe, worker] {
+        probe->gate.wait();
+        if (worker->OnLiveThread()) ++probe->stale_writes;
+        probe->first_exit.set_value();
+    }, 400, [probe] { probe->first_timeout.set_value(); });
+    worker->Post([probe, worker] {
+        probe->gate.wait();
+        if (worker->OnLiveThread()) ++probe->stale_writes;
+        probe->second_exit.set_value();
+    }, 120, [probe] { probe->second_timeout.set_value(); });
+    worker->Post([probe, worker] {
+        probe->live_write = worker->OnLiveThread();
+        probe->recovered.set_value();
+    });
+    const auto deadline = std::chrono::steady_clock::now() + 4s;
+    const auto ready = [deadline](std::promise<void>& signal) {
+        return signal.get_future().wait_until(deadline) == std::future_status::ready;
+    };
+    const bool first = ready(probe->first_timeout);
+    const bool second = ready(probe->second_timeout);
+    const bool recovered = ready(probe->recovered);
+    Check(first && second, "worker: a queued request retains its own timeout after STA migration");
+    Check(recovered && worker->ThreadsAbandoned() == 2 && worker->ThreadsStarted() == 3,
+          "worker: a third request completes while both stalled calls are still blocked");
+    probe->release.set_value();
+    Check(probe->first_exit.get_future().wait_for(2s) == std::future_status::ready &&
+          probe->second_exit.get_future().wait_for(2s) == std::future_status::ready,
+          "worker: releasing both driver calls lets them exit");
+    Check(probe->live_write && probe->stale_writes == 0,
+          "worker: only the replacement STA may publish results, even after old calls return");
+    worker->Stop(1000);
+}
+
 void WorkerTests() {
+    QueuedBudgetTests();
     {
         DeviceWorker worker(200);
         Check(!worker.HasThread() && worker.ThreadsStarted() == 0, "worker: no thread before the first post");
@@ -318,6 +367,10 @@ void ShellSourceSmoke() {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--worker") == 0) {
+        WorkerTests();
+        return g_passed ? 0 : 1;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--this-pc") == 0) {
         DeviceInfo phone;
         phone.key = L"0123456789ab";
