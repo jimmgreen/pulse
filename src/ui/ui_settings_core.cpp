@@ -422,10 +422,13 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             ComPtr<ID2D1Factory> factory; dc->GetFactory(&factory);
             ComPtr<ID2D1RoundedRectangleGeometry> clip;
             if(factory.get()) factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(card,8*scale_,8*scale_),&clip);
-            if(clip.get()) dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(),clip.get()),nullptr);
-            MakeBrush(dc,WithAlpha(theme.text,dark_ui ? 0.045f : 0.028f),brFillHover_);
-            dc->FillRectangle(D2D1::RectF(band.left+1,band.top,band.right-1,band.bottom),brFillHover_.get());
-            if(clip.get()) dc->PopLayer();
+            // Liquid glass: no tinted plate nested in the white card; the guide line alone marks the dependents.
+            if(!glass_style_.Workspace()) {
+                if(clip.get()) dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(),clip.get()),nullptr);
+                MakeBrush(dc,WithAlpha(theme.text,dark_ui ? 0.045f : 0.028f),brFillHover_);
+                dc->FillRectangle(D2D1::RectF(band.left+1,band.top,band.right-1,band.bottom),brFillHover_.get());
+                if(clip.get()) dc->PopLayer();
+            }
             MakeBrush(dc,WithAlpha(theme.text_secondary,0.32f),brTextSecondary_);
             FillRoundedRect(dc,brTextSecondary_.get(),band.left+29*scale_,band.top+12*scale_,1.5f*scale_,
                 (std::max)(0.0f,band.bottom-band.top-24*scale_),0.75f*scale_);

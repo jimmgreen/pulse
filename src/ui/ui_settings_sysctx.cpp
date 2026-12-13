@@ -365,7 +365,10 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
         // 概览 row above the groups (the prototype's home scene).
         if (o.overview_row.right > o.overview_row.left) {
             const auto& r = o.overview_row;
-            if (glass && v->overview.shown) glass_style_.Draw(GlassPart::Selected, r);
+            if (glass && v->overview.shown) {
+                glass_style_.Draw(GlassPart::Selected, r);
+                DrawNavSelectionDrop(compositor_->Dc(), r, 0.0f, theme.accent, theme.text.g > 0.5f, s, 3.0f, 3.0f);
+            }
             else if (v->overview.shown) {
                 painter_.FillRoundedRect(r, 6 * s, theme.fill_selected);
                 painter_.FillRoundedRect(D2D1::RectF(r.left, r.top + 8 * s, r.left + 3 * s, r.bottom - 8 * s), 1.5f * s, theme.accent);
@@ -381,7 +384,10 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             const auto& r = o.scenes[i];
             const auto& scene = v->scenes[i];
             const bool active = !v->overview.shown && static_cast<int>(i) == v->scene;
-            if (glass && active) glass_style_.Draw(GlassPart::Selected, r);
+            if (glass && active) {
+                glass_style_.Draw(GlassPart::Selected, r);
+                DrawNavSelectionDrop(compositor_->Dc(), r, 0.0f, theme.accent, theme.text.g > 0.5f, s, 3.0f, 3.0f);
+            }
             else if (active) {
                 painter_.FillRoundedRect(r, 6 * s, theme.fill_selected);
                 painter_.FillRoundedRect(D2D1::RectF(r.left, r.top + 8 * s, r.left + 3 * s, r.bottom - 8 * s), 1.5f * s, theme.accent);

@@ -84,7 +84,10 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         for(int i=0;i<3;++i) {
             const auto& r=l.pulse_tab[i];
             const bool active=vm.settings_context_tab==i;
-            if (glass && active) glass_style_.Draw(GlassPart::Selected, r);
+            if (glass && active) {
+                glass_style_.Draw(GlassPart::Selected, r);
+                DrawNavSelectionDrop(compositor_->Dc(), r, 0.0f, theme.accent, theme.text.g > 0.5f, s, 3.0f, 3.0f);
+            }
             else if(active) {
                 painter_.FillRoundedRect(r,6*s,theme.fill_selected);
                 painter_.FillRoundedRect(D2D1::RectF(r.left,r.top+8*s,r.left+3*s,r.bottom-8*s),1.5f*s,theme.accent);

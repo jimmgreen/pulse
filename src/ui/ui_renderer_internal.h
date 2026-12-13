@@ -1348,6 +1348,27 @@ void ClearTextWidthCache() {
         }
     }
 
+    // NavigationView's selection drop: a short column of accent liquid with a
+    // bright rim on the left edge of a selected glass pill. `lead` (px) is how
+    // far the row the pill glides to lies ahead; the drop stretches toward it.
+    inline void DrawNavSelectionDrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& pill, float lead,
+                                     const D2D1_COLOR_F& accent, bool dark, float scale,
+                                     float inset = 5.0f, float width = 4.0f) {
+        if (!dc || pill.bottom <= pill.top || pill.right <= pill.left) return;
+        const float cur = (pill.top + pill.bottom) * 0.5f;
+        lead = std::clamp(lead, -36.0f * scale, 36.0f * scale);
+        const float half = (std::min)(8.0f * scale, (pill.bottom - pill.top) * 0.22f);
+        const float top = (std::min)(cur, cur + lead) - half, bottom = (std::max)(cur, cur + lead) + half;
+        const float w = width * scale, x = pill.left + inset * scale, ring = 1.5f * scale;
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+        if (FAILED(dc->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f)
+                                                  : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f), &brush)) || !brush) return;
+        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - ring, top - ring, x + w + ring, bottom + ring),
+                                                   w * 0.5f + ring, w * 0.5f + ring), brush.Get());
+        brush->SetColor(accent);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, top, x + w, bottom), w * 0.5f, w * 0.5f), brush.Get());
+    }
+
     // The strip takes a second line when its message does not fit beside the
     // title and the buttons; measured with the window font, a little generously.
     bool PaneBannerTwoLine(const PaneViewModel& pane, float width, float scale, Compositor* compositor) {

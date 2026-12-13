@@ -785,7 +785,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             fill = dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 26.0f / 255.0f}
                            : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 20.0f / 255.0f};
         }
-        if (!glass_style_.Draw(GlassPart::Selected, pill)) {
+        const bool glass_pill = glass_style_.Draw(GlassPart::Selected, pill);
+        if (!glass_pill) {
             MakeBrush(dc, fill, brFillSelected_);
             FillRoundedRect(dc, brFillSelected_.get(), pill.left, pill.top,
                             pill.right - pill.left, pill.bottom - pill.top, radius);
@@ -793,6 +794,12 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 painter_.StrokeRoundedRect(pill, radius, WithAlpha(accent_fg, dark_ui ? 0.30f : 0.24f), 1.0f);
                 DrawGlassCapsuleSpecularRim(dc, pill, radius, scale_, dark_ui, false);
             }
+        }
+        if (glass_pill && !compact) {
+            // NavigationView: the accent drop rides the pill's left edge and
+            // leans toward the row while the pill is still gliding.
+            const float lead_px = (slot.rc.top + slot.rc.bottom - pill.top - pill.bottom) * 0.5f;
+            DrawNavSelectionDrop(dc, pill, lead_px, theme.accent, dark_ui, scale_, 4.0f, 3.5f);
         }
         if (compact) {
             // Rail: an accent bar at the pill's left edge marks the current place.
