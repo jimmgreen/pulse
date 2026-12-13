@@ -3,7 +3,9 @@
 #include "app_ops_ui.h"
 #include "arrival_select.h"
 #include "../common/localization.h"
+#include "../common/runtime_log.h"
 #include "../ui/confirm_dialog.h"
+#include "../ops/portable_transfer_policy.h"
 
 namespace pulse {
 app::TreeTransferDestinations TreeTransferDestinationsForTab(const app::Tab& tab) {
@@ -22,7 +24,9 @@ bool SubmitTreeTransfer(AppState& s, const std::vector<std::wstring>& sources,
     using I = l10n::StringId;
     FILETIME now{}; GetSystemTimeAsFileTime(&now);
     const uint64_t group = (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
-    auto plan = app::PlanTreeTransfer(sources, targets, move, true, group);
+    const bool preserve_source = move && !targets.invalid && targets.folders.size() == 1 &&
+        ops::PreservePortableSource(sources, targets.folders.front());
+    auto plan = app::PlanTreeTransfer(sources, targets, move && !preserve_source, true, group);
     if (!plan.invalid_target.empty()) {
         ui::ConfirmDialogSpec error;
         error.title = l10n::Get(I::Copy);
@@ -34,6 +38,14 @@ bool SubmitTreeTransfer(AppState& s, const std::vector<std::wstring>& sources,
         return false;
     }
     if (plan.requests.empty()) return false;
+    if (preserve_source) {
+        ui::ConfirmDialogSpec copy;
+        copy.title = l10n::Get(I::OpMoveFailed);
+        copy.message = l10n::Get(I::TryInstead) + L" " + l10n::Get(I::Copy);
+        copy.confirm_text = l10n::Get(I::Copy);
+        copy.default_choice = ui::ConfirmChoice::Cancel;
+        if (!ui::ShowConfirmDialog(s.hwnd, copy, s.darkMode, s.accentColor)) return false;
+    }
     const bool fanout = plan.requests.size() > 1;
     const auto submitted = app::SubmitTreeTransferPlan(std::move(plan), [&] {
         const auto confirm = BuildTreeTransferConfirmation(targets);
@@ -42,11 +54,13 @@ bool SubmitTreeTransfer(AppState& s, const std::vector<std::wstring>& sources,
         if (fanout) request.undo_label = l10n::Get(I::TreeTransferCopyAllAction);
         uint64_t task = 0;
         if (!SubmitWithConflictResolution(s, std::move(request), &task)) return false;
+        if (preserve_source)
+            diagnostics::runtime::Event("portable_move_kept_source", {{"task", task}, {"route", 1}});
         ArmArrivalSelection(s, pane, task, 0);
         WatchQueuedTransfer(s, task);
         return true;
     });
-    if (moved) *moved = submitted && move && targets.folders.size() == 1;
+    if (moved) *moved = submitted && move && !preserve_source && targets.folders.size() == 1;
     return submitted != 0;
 }
 }

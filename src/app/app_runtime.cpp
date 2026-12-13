@@ -22,6 +22,7 @@
 #include "folder_alias.h"
 #include "app_wall_hint.h"
 #include "app_internal.h"
+#include "../ops/portable_transfer_policy.h"
 #include "button_press_hover.h"
 #include "staging_shelf_controller.h"
 #include "workspace_sidebar.h"
@@ -4619,11 +4620,20 @@ bool SubmitDeviceTransfer(AppState& s, std::vector<std::wstring> sources, const 
     for (auto& source : sources)
         req.sources.push_back(ops::IsShellItemId(source) ? std::move(source) : ClipboardPath(source));
     if (!ops::IsShellTransferRequest(req)) return false;
+    const bool preserve_source = move && ops::PreservePortableSource(req.sources, req.dest_dir);
+    if (preserve_source) req.type = ops::OpType::Copy;
     // Both ends re-list: the target, and the phone folder a move empties.
     req.refresh_directories.push_back(dest);
     if (const app::Tab* tab = ActiveTab(s); IsDeviceTab(tab) && _wcsicmp(tab->current_path.c_str(), dest.c_str()) != 0)
         req.refresh_directories.push_back(tab->current_path);
     const uint64_t id = s.ops.Submit(std::move(req));
+    if (id && preserve_source) {
+        using I = l10n::StringId;
+        diagnostics::runtime::Event("portable_move_kept_source", {{"task", id}, {"route", 2}});
+        s.notification_toast.Show(s.hwnd, l10n::Get(I::OpMoveFailed),
+            l10n::Get(I::TryInstead) + L" " + l10n::Get(I::Copy), false);
+        s.notification_toast.SetKind(ui::fluent::InfoBarKind::Informational);
+    }
     if (task) *task = id;
     return id != 0;
 }

@@ -1,6 +1,7 @@
 // app_input_drop.cpp — drop targets, drop execution, edge scroll while
 // dragging, and dragging files out (split from app_input.cpp).
 #include "../ui/settings_page_ids.h"
+#include "../ops/portable_transfer_policy.h"
 #include "extensions/native/command_contributions.h"
 #include "pane_layout_controls.h"
 #include "../ui/view_zoom.h"
@@ -1358,6 +1359,10 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
     });
     DWORD effect = layout_drop ? ((key_state & MK_SHIFT) ? DROPEFFECT_MOVE : DROPEFFECT_COPY) & allowed
         : FolderDropEffect(key_state, sources, s.dropDestDir, allowed, preferred_effect);
+    // Negotiate this before painting the badge and before returning an OLE effect.
+    // A MOVE reply could authorize the source application to remove its copy.
+    if (!fs::IsVirtualPath(s.dropDestDir))
+        effect = ops::PortableDropEffect(effect, allowed, sources, s.dropDestDir);
     const bool from_temp = file_sources && IsExternalTemporaryDrop(s, sources);
     if (from_temp && effect == DROPEFFECT_MOVE && (allowed & DROPEFFECT_COPY) &&
         (key_state & MK_SHIFT) == 0 && preferred_effect != DROPEFFECT_MOVE) {
