@@ -72,6 +72,34 @@ int main(int argc, char** argv) {
     const auto root = fs::absolute(fs::path("bench_data") /
         ("empty-completion-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64())));
     fs::create_directories(root);
+    {
+        const auto bin = root / "empty";
+        fs::create_directory(bin);
+        const std::vector<std::wstring> folders{bin.wstring()};
+        check(recycle::detail::BinEnumerationError(bin.wstring(), ERROR_ACCESS_DENIED) == ERROR_ACCESS_DENIED &&
+              recycle::detail::BinEnumerationError(bin.wstring(), ERROR_NOT_READY) == ERROR_NOT_READY,
+              "initial access denial and disconnected drive are not empty");
+        const auto invalid = root / "ordinary-file";
+        std::ofstream(invalid) << "preserve";
+        auto failed = recycle::EmptyFolders({invalid.wstring()}, {}, {}, 1);
+        check(failed.failed_entries == 1 && FAILED(recycle::FinalizeResult(failed, S_OK, {invalid.wstring()})),
+              "initial invalid root cannot succeed with zero Shell items");
+        const auto empty = recycle::EmptyFolders(folders, {}, {}, 1);
+        check(recycle::FinalizeResult(empty, S_OK, folders) == S_OK, "an accessible empty bin succeeds");
+        std::ofstream(bin / "$Inew") << "new";
+        check(FAILED(recycle::FinalizeResult(empty, S_OK, folders)) && fs::exists(bin / "$Inew"),
+              "new index after clean pass is reported and preserved");
+        for (int i = 0; i < 10; ++i) std::ofstream(bin / ("$I" + std::to_string(i))) << "index";
+        int probes = 0;
+        auto stopped = recycle::EmptyFolders(folders, [&] { return ++probes == 5; }, {}, 1);
+        check(stopped.cancelled && fs::exists(bin / "$Inew"), "cancel during initial listing leaves entries");
+        bool tail = false;
+        int reports = 0;
+        stopped = recycle::EmptyFolders(folders, [&] { return tail; }, [&](const auto&) {
+            if (++reports == 2) tail = true;
+        }, 1);
+        check(stopped.cancelled && fs::exists(bin / "$Inew"), "cancel before tail cleanup preserves indexes");
+    }
     for (bool orphan : {false, true}) {
         const auto bin = root / (orphan ? "orphan" : "payload");
         fs::create_directory(bin);

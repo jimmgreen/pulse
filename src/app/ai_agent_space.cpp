@@ -463,18 +463,6 @@ bool DriveSpace(wchar_t drive, uint64_t& total, uint64_t& free) {
 
 void SettleRecycle(AppState& s, std::shared_ptr<SpaceClean> sc);
 
-// 撤销: one group undo, then the card turns grey once the files are back.
-// Files behind one moved path: a temp folder counts what is inside it.
-// Both sides normalised: Recycle Bin entries spell folders their own way.
-uint64_t CleanFilesOf(const SpaceClean& sc, const std::wstring& path) {
-    const std::wstring want = fs::NormalizePath(path);
-    for (const app::ai::CleanCategory& cat : sc.scan.cats)
-        for (const app::ai::CleanItem& it : cat.items)
-            if (_wcsicmp(fs::NormalizePath(it.path).c_str(), want.c_str()) == 0)
-                return it.files ? static_cast<uint64_t>(it.files) : 1;
-    return 1;
-}
-
 // A 查看 tab lists files by path; reload it once they moved or came back.
 void RefreshCleanLists(AppState& s) { AiAssistantRefreshLists(s); }
 
@@ -539,6 +527,7 @@ void RunRecycle(AppState& s, std::shared_ptr<SpaceClean> sc) {
             if (sc->on[c][i]) {
                 sc->sources.push_back(sc->scan.cats[c].items[i].path);
                 sc->source_bytes.push_back(sc->scan.cats[c].items[i].bytes);
+                sc->source_files.push_back(sc->scan.cats[c].items[i].files);
                 sc->source_cat.push_back(c);
             }
     sc->moved.assign(sc->sources.size(), false);
@@ -547,10 +536,6 @@ void RunRecycle(AppState& s, std::shared_ptr<SpaceClean> sc) {
     FILETIME ft{};
     GetSystemTimeAsFileTime(&ft);
     sc->undo_group = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-    // $I records carry the deletion time; allow for a coarse clock.
-    const uint64_t since = sc->undo_group - 20000000ull;
-    sc->since.dwLowDateTime = static_cast<DWORD>(since);
-    sc->since.dwHighDateTime = static_cast<DWORD>(since >> 32);
     a.organized = true;
     AddStep(s, a, ui::AiIcon::Trash, Text(I::AiClRecStep),
             Fill(Fill(Text(I::AiClRecArg), L"{n}", Int(p.files)), L"{gb}", Gb1(p.bytes)), {});
@@ -563,27 +548,17 @@ void RunRecycle(AppState& s, std::shared_ptr<SpaceClean> sc) {
     r.sources = sc->sources;
     r.undo_group = sc->undo_group;
     r.undo_label = Text(I::AiClUndoLabel);
-    s.ops.Submit(std::move(r));
-    struct Watch { uint64_t started = 0, last_change = 0; size_t gone = 0; };
-    auto w = std::make_shared<Watch>();
-    w->started = w->last_change = Now();
-    AiChatPush(s, 150, [sc, w](AppState& st) {
+    r.delete_report = sc->report;
+    r.source_versions = sc->versions;
+    const auto task_id = s.ops.Submit(std::move(r));
+    if (!task_id) sc->report->ready.store(true);
+    AiChatPush(s, 150, [sc, task_id](AppState& st) {
         AiAgent& ag = Agent(st);
         if (ag.generation != sc->gen) return -1;
-        const uint64_t now = Now();
-        size_t gone = 0;
-        std::wstring next;
-        for (size_t i = 0; i < sc->sources.size(); ++i) {
-            if (!sc->moved[i] && !Exists(sc->sources[i])) sc->moved[i] = true;
-            if (sc->moved[i]) ++gone;
-            else if (next.empty()) {
-                next = Leaf(sc->sources[i]);
-            }
-        }
-        if (gone != w->gone) {
-            w->gone = gone;
-            w->last_change = now;
-        }
+        const bool finished = sc->CollectReceipts();
+        const size_t gone = sc->report->count.load();
+        const auto status = st.ops.Status();
+        const auto next = status.task_id == task_id ? status.current_item : std::wstring{};
         const float prog = sc->sources.empty() ? 1.0f : static_cast<float>(gone) / static_cast<float>(sc->sources.size());
         if (ui::AiStepView* step = LastStep(st, ag)) {
             step->progress = prog;
@@ -592,8 +567,7 @@ void RunRecycle(AppState& s, std::shared_ptr<SpaceClean> sc) {
         }
         AiChatSetChip(Chat(st), ui::StatusAiState::Busy,
                       Fill(Text(I::AiClChipRec), L"{p}", Num(static_cast<size_t>(prog * 100.0f + 0.5f))), prog);
-        const bool idle = !st.ops.Status().active;
-        if (gone >= sc->sources.size() || (idle && now - w->last_change > 2500) || now - w->started > 600000) {
+        if (finished) {
             SettleRecycle(st, sc);
             return -1;
         }
@@ -610,9 +584,7 @@ void SettleRecycle(AppState& s, std::shared_ptr<SpaceClean> sc) {
     size_t left = 0;
     for (size_t i = 0; i < sc->sources.size(); ++i) {
         const size_t ci = sc->source_cat[i];
-        uint64_t n = 1;
-        for (const auto& it : sc->scan.cats[ci].items)
-            if (it.path == sc->sources[i]) { n = it.files; break; }
+        const uint64_t n = sc->source_files[i];
         if (sc->moved[i]) {
             ++sc->moved_n;
             sc->moved_bytes += sc->source_bytes[i];
@@ -671,12 +643,13 @@ void SettleRecycle(AppState& s, std::shared_ptr<SpaceClean> sc) {
         r.mini.leg_recycle = Fill(Text(I::AiDkLegRecycle), L"{gb}", Gb1(sc->moved_bytes)) + L" GB";
         r.mini.leg_free = Text(I::AiDkLegFree);
         r.deny = Text(I::AiAsstUndo);
-        r.purge = Text(I::AiClPurge);
+        if (sc->report->CanPurge()) r.purge = Text(I::AiClPurge);
         sc->result_id = r.id;
         c.result_id = r.id;
         c.on_show = nullptr;
         c.on_undo = MakeCleanUndo(sc);
-        c.on_purge = [sc](AppState& st) { AskPurge(st, sc); };
+        c.on_purge = nullptr;
+        if (sc->report->CanPurge()) c.on_purge = [sc](AppState& st) { AskPurge(st, sc); };
         c.peek_text = Fill(Fill(Text(I::AiClPeek), L"{n}", Int(files)), L"{gb}", Gb1(sc->moved_bytes));
         c.peek_undo = true;
     }
@@ -698,10 +671,9 @@ void SettleRecycle(AppState& s, std::shared_ptr<SpaceClean> sc) {
     }
     out.data.set("moved", std::move(cats));
     out.data.set("recycle_bin_items_before", sc->bin_items_before);
-    out.data.set("note", "The files are in the Recycle Bin, so they still take space on the drive and free space has not "
-                         "changed yet. The user can undo with the card's Undo button, or free the space with its "
-                         "\xE6\xB0\xB8\xE4\xB9\x85\xE5\x88\xA0\xE9\x99\xA4\xE8\xBF\x99\xE4\xBA\x9B button, which deletes only "
-                         "this batch and leaves the rest of the Recycle Bin alone. Say so briefly.");
+    out.data.set("note", !sc->moved_n ? "No files were confirmed as recycled." : sc->report->CanPurge()
+        ? "The files still take space in the Recycle Bin. The result card offers Undo and permanent removal of this batch."
+        : "The files still take space in the Recycle Bin. The result card offers Undo. Do not suggest emptying the bin.");
     if (left) out.data.set("not_moved_note", "Some files did not move (in use or no permission).");
     AddToolResult(a, sc->call_id, out);
     ++a.call_index;
@@ -713,25 +685,13 @@ void SettleRecycle(AppState& s, std::shared_ptr<SpaceClean> sc) {
 void AskPurge(AppState& s, std::shared_ptr<SpaceClean> sc) {
     AiChat& ch = Chat(s);
     if (ch.busy || ch.confirm_id) return;
-    const std::vector<app::ai::BinHit> hits = [&] {
-        std::vector<std::wstring> moved;
-        for (size_t i = 0; i < sc->sources.size(); ++i)
-            if (sc->moved[i]) moved.push_back(sc->sources[i]);
-        return app::ai::FindInBin(moved, sc->since);
-    }();
-    if (hits.empty()) {
-        AiBlockView& note = ch.Add(AiBlockKind::Note, Now());
-        note.text = Text(I::AiClPurgeMissing);
-        Redraw(s);
-        return;
-    }
-    uint64_t bytes = 0, hit_files = 0;
-    for (const auto& h : hits) {
-        bytes += h.bytes;
-        hit_files += CleanFilesOf(*sc, h.original);
-    }
-    const app::ai::BinState bin = app::ai::ReadBin(sc->drive);
-    const uint64_t others = bin.items > hits.size() ? bin.items - hits.size() : 0;
+    if (!sc->report->CanPurge()) return;
+    const auto& hits = sc->report->pairs;
+    // Purge receipts are only issued for individually verified regular files.
+    const uint64_t hit_files = hits.size();
+    uint64_t bytes = 0;
+    for (const auto& hit : hits) bytes += hit.data.bytes;
+    const uint64_t others = sc->bin_items_before;
     AiChatSetChip(ch, ui::StatusAiState::Waiting, Text(I::AiAsstChipWaiting));
     AiBlockView& cf = ch.Add(AiBlockKind::Confirm, Now());
     cf.danger = true;
@@ -742,8 +702,7 @@ void AskPurge(AppState& s, std::shared_ptr<SpaceClean> sc) {
     cf.deny = Text(I::AiAsstDeny);
     cf.accept = Text(I::AiClPurgeAccept);
     ch.confirm_id = cf.id;
-    auto shared_hits = std::make_shared<std::vector<app::ai::BinHit>>(hits);
-    ch.on_confirm = [sc, shared_hits, others, hit_files](AppState& s3, bool accept) {
+    ch.on_confirm = [sc, others, hit_files](AppState& s3, bool accept) {
         AiChat& c3 = Chat(s3);
         if (AiBlockView* card = c3.Find(c3.confirm_id)) {
             card->done = true;
@@ -759,26 +718,36 @@ void AskPurge(AppState& s, std::shared_ptr<SpaceClean> sc) {
         AiChatSetChip(c3, ui::StatusAiState::Busy, Text(I::AiClChipPurge), 0.6f);
         ops::OpRequest r;
         r.type = ops::OpType::RealDelete;
-        for (const auto& h : *shared_hits) {
-            r.sources.push_back(h.payload);
-            if (!h.index.empty()) r.sources.push_back(h.index);
+        auto versions = std::make_shared<ops::receipt::Sources>();
+        for (const auto& hit : sc->report->pairs) {
+            r.sources.push_back(hit.payload);
+            versions->emplace(hit.payload, hit.data);
         }
-        s3.ops.Submit(std::move(r));
-        auto started = std::make_shared<uint64_t>(Now());
-        AiChatPush(s3, 200, [sc, shared_hits, others, started](AppState& s4) {
-            size_t left = 0;
+        r.source_versions = std::move(versions);
+        r.purge_batch = sc->report;
+        auto report = std::make_shared<ops::DeleteReport>();
+        r.delete_report = report;
+        if (!s3.ops.Submit(std::move(r))) report->ready.store(true);
+        AiChatPush(s3, 200, [sc, report, others](AppState& s4) {
+            if (Agent(s4).generation != sc->gen) return -1;
+            if (!report->ready.load(std::memory_order_acquire)) return 150;
             uint64_t freed = 0, freed_files = 0;
-            for (const auto& h : *shared_hits) {
-                if (Exists(h.payload)) {
-                    ++left;
-                    continue;
-                }
-                freed += h.bytes;
-                freed_files += CleanFilesOf(*sc, h.original);
+            for (const auto& hit : sc->report->pairs) {
+                if (!report->completed.contains(hit.payload)) continue;
+                freed += hit.data.bytes;
+                ++freed_files;
             }
-            if (left && !(Now() - *started > 2500 && !s4.ops.Status().active) && Now() - *started < 600000) return 150;
             recycle_empty::NotifyShell();
             AiChat& c4 = Chat(s4);
+            if (report->completed.size() != sc->report->pairs.size()) {
+                if (auto* old = c4.Find(sc->result_id)) old->purge.clear();
+                if (c4.result_id == sc->result_id) c4.on_purge = nullptr;
+                auto& note = c4.Add(AiBlockKind::Note, Now());
+                note.text = Text(I::OperationFailedMessage);
+                AiChatSetChip(c4, ui::StatusAiState::Done, Text(I::AiClChipInBin));
+                Redraw(s4);
+                return -1;
+            }
             uint64_t total = sc->total, free = sc->free_before;
             DriveSpace(sc->drive, total, free);
             // The earlier card can no longer undo.
@@ -855,6 +824,12 @@ void ToolFindCleanup(AppState& s, const app::ai::ModelToolCall& call, const json
     a.job = job;
     std::thread([job, sc, progress, drive] {
         app::ai::FindCleanup(drive, sc->scan, *progress, job->cancelled);
+        auto versions = std::make_shared<ops::receipt::Sources>();
+        for (const auto& category : sc->scan.cats) for (const auto& item : category.items) {
+            if (job->cancelled.load()) break;
+            versions->try_emplace(item.path, ops::receipt::Read(item.path));
+        }
+        sc->versions = std::move(versions);
         job->done.store(true);
     }).detach();
     const uint64_t started = Now();

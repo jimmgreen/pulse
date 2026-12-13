@@ -20,6 +20,7 @@ inline bool deny_first_enumeration = false;
 inline bool force_disposition_unsupported = false;
 inline std::atomic<size_t> disposition_probes{0};
 inline void (*after_mutation)() = nullptr;
+inline void (*before_child_open)(const std::wstring&) = nullptr;
 #endif
 // FILE_DISPOSITION_INFO_EX is spelled out because the Windows 8.1 build
 // targets headers older than it.
@@ -359,6 +360,8 @@ NativeDeleteOutcome DeleteNativeParallel(const std::wstring& source, std::atomic
     struct Folder {
         std::wstring path;
         Folder* parent = nullptr;
+        uint64_t listed_id = 0;
+        DWORD listed_volume = 0;
         DWORD attributes = FILE_ATTRIBUTE_DIRECTORY;
         std::atomic<int> pending{1};  // its own listing, plus each subfolder not yet gone
         size_t depth = 0;
@@ -464,6 +467,9 @@ NativeDeleteOutcome DeleteNativeParallel(const std::wstring& source, std::atomic
             ListingWork& summary;
             ~FlushDiscovery() { flush(folder, summary); }
         } flush_on_exit{flush_discovery, folder, summary};
+#ifdef PULSE_NATIVE_DELETE_TEST
+        if (folder.parent && before_child_open) before_child_open(folder.path);
+#endif
         HANDLE directory = CreateFileW(NativePath(folder.path).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
@@ -477,16 +483,14 @@ NativeDeleteOutcome DeleteNativeParallel(const std::wstring& source, std::atomic
         struct Close { HANDLE h; ~Close() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } } close{directory};
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(directory, &info)) { fail(GetLastError()); return; }
-        // Turned into a link since it was listed: the link goes, never what it points to.
-        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-            CloseHandle(directory);
-            close.h = INVALID_HANDLE_VALUE;
-            bool capability = true;
-            const DWORD code = DeleteNativeItem(folder.path, info.dwFileAttributes, capability);
-            if (code == ERROR_SUCCESS) mutation();
-            else if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) fail(code);
-            if (!folder.parent) root_gone.store(code == ERROR_SUCCESS);
-            folder.pending.store(-1);  // never removed again as a folder
+        const uint64_t actual_id = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+        if ((folder.parent && (!folder.listed_id || folder.listed_id != actual_id ||
+                               folder.listed_volume != info.dwVolumeSerialNumber)) ||
+            !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            // A queued name may now designate a different tree. Never walk or
+            // unlink the replacement, and forbid a path-based Shell retry.
+            enumeration_failed.store(true);
+            fail(ERROR_FILE_INVALID);
             return;
         }
         alignas(8) unsigned char buffer[16 * 1024];
@@ -526,6 +530,8 @@ NativeDeleteOutcome DeleteNativeParallel(const std::wstring& source, std::atomic
                         auto child = std::make_unique<Folder>();
                         child->path = JoinChild(folder.path, std::wstring(name, bytes / sizeof(wchar_t)).c_str());
                         child->parent = &folder;
+                        child->listed_id = static_cast<uint64_t>(entry->FileId.QuadPart);
+                        child->listed_volume = info.dwVolumeSerialNumber;
                         child->attributes = attributes;
                         child->depth = folder.depth + 1;
                         if constexpr (reports_work) ++summary.direct_children;

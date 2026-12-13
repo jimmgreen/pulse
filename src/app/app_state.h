@@ -717,6 +717,7 @@ struct AppState : AppCoreOwner {
     // them (FinishedTask::recycle_refused). WM_RECYCLE_REFUSED asks whether
     // to delete them for good.
     std::vector<std::wstring> recycleRefused;
+    ops::receipt::Sources recycleRefusedVersions;
     ops::RecycleRefusal recycleRefusal = ops::RecycleRefusal::None;
     // A drag from Pulse dropped into a folder a pane shows: its cards land on
     // the new rows (drag_drop.h LandDragStack). Times are ui::motion::NowMs.

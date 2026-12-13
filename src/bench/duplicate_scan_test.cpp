@@ -191,6 +191,11 @@ void TestRecyclePreflight() {
     result = PlanRecycle(demand, known, stop);
     Check(result.kind == RecycleDecisionKind::Permanent && result.drive == L'D',
           L"oversized file is classified as permanent on its own volume");
+    Check(!NeedsPermanentDelete(known(L'C', 850, stop), 850) &&
+          !NeedsPermanentDelete(known(L'D', 101, stop), 50) &&
+          NeedsPermanentDelete(known(L'D', 101, stop), 101) &&
+          !NeedsPermanentDelete({}, 101) && NeedsPermanentDelete({true, false}, 1),
+          L"split mixed drives and oversized files without promoting smaller or unknown files");
     const auto unknown = [](wchar_t drive, uint64_t, const std::atomic<bool>&) {
         return drive == L'C' ? RecycleCapacity{true, false} : RecycleCapacity{};
     };

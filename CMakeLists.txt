@@ -3111,6 +3111,9 @@ get_target_property(delete_delivery_libraries pulse_ops_bench LINK_LIBRARIES)
 list(REMOVE_ITEM delete_delivery_sources src/bench/ops_bench_main.cpp)
 add_executable(pulse_delete_delivery_test src/bench/delete_delivery_test.cpp ${delete_delivery_sources})
 target_link_libraries(pulse_delete_delivery_test PRIVATE ${delete_delivery_libraries})
+add_executable(pulse_delete_policy_test EXCLUDE_FROM_ALL src/bench/delete_policy_test.cpp ${delete_delivery_sources})
+target_compile_definitions(pulse_delete_policy_test PRIVATE PULSE_NATIVE_DELETE_TEST)
+target_link_libraries(pulse_delete_policy_test PRIVATE ${delete_delivery_libraries})
 # Uses only its own unique files, but exercises the real per-user Recycle Bin.
 add_executable(pulse_recycle_version_undo_test EXCLUDE_FROM_ALL
     src/bench/recycle_version_undo_test.cpp ${delete_delivery_sources})

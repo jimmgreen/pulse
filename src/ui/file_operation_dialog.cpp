@@ -1912,25 +1912,24 @@ private:
     void Measure() {
         files_ = folders_ = 0;
         total_ = 0;
-        const bool stat_all = info_.paths.size() <= 256;
+        const bool stat_all = info_.metadata.size() == info_.paths.size();
+        totals_known_ = stat_all;
         for (size_t i = 0; i < info_.paths.size(); ++i) {
             if (!stat_all && i >= kMaxRows) break;
             Item item;
             item.name = LeafName(info_.paths[i]);
             if (item.name.empty()) item.name = info_.paths[i];
-            WIN32_FILE_ATTRIBUTE_DATA data{};
-            if (GetFileAttributesExW(info_.paths[i].c_str(), GetFileExInfoStandard, &data)) {
-                item.directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (i < info_.metadata.size() && info_.metadata[i].Valid()) {
+                item.directory = info_.metadata[i].Directory();
                 if (!item.directory) {
-                    item.bytes = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+                    item.bytes = info_.metadata[i].bytes;
                     item.sized = true;
                 }
-            }
+            } else totals_known_ = false;
             item.directory ? ++folders_ : ++files_;
             total_ += item.bytes;
             if (items_.size() < kMaxRows) items_.push_back(std::move(item));
         }
-        totals_known_ = stat_all;
     }
 
     std::wstring Headline() const {
@@ -2157,7 +2156,8 @@ private:
             painter_.SetScale(scale_);
             CreateFormats();
             ImmAssociateContextEx(hwnd_, nullptr, 0);
-            focus_ = FocusCount() - 1; // the delete button, so Enter deletes
+            focus_ = FocusCount() - 2; // Cancel, with or without the Recycle alternative
+            keyboard_focus_ = true;
             return 0;
         case WM_NCCALCSIZE:
             return 0;
@@ -2225,7 +2225,10 @@ private:
                 if (vk && vk != VK_PROCESSKEY) wparam = vk;
             }
             if (wparam == VK_ESCAPE) { Complete(PermanentDeleteChoice::Cancel); return 0; }
-            if (wparam == VK_RETURN || wparam == VK_SPACE) { Activate(FocusTarget(focus_)); return 0; }
+            if (wparam == VK_RETURN || wparam == VK_SPACE) {
+                if (!(lparam & (1LL << 30))) Activate(FocusTarget(focus_));
+                return 0;
+            }
             if (wparam == VK_TAB || wparam == VK_LEFT || wparam == VK_RIGHT) {
                 const bool back = wparam == VK_LEFT || (wparam == VK_TAB && GetKeyState(VK_SHIFT) < 0);
                 focus_ = (focus_ + (back ? FocusCount() - 1 : 1)) % FocusCount();
@@ -3081,7 +3084,7 @@ TransferFailureView FileOperationWindow::FailureView() const {
     view.on = true;
     if (callbacks_.retry_failed)
         view.can_retry = std::any_of(board_->rows.begin(), board_->rows.end(), [](const FailureRow& row) {
-            return row.state == FailureRow::State::Failed;
+            return row.state == FailureRow::State::Failed && row.failure.retryable;
         });
     return view;
 }
@@ -3128,7 +3131,7 @@ void FileOperationWindow::RetryFailureRows(const std::vector<size_t>& rows) {
     for (size_t r : rows) {
         if (r >= board_->rows.size()) continue;
         const FailureRow& row = board_->rows[r];
-        if (row.state == FailureRow::State::Failed) by_task[row.origin_task].push_back(row.origin_index);
+        if (row.state == FailureRow::State::Failed && row.failure.retryable) by_task[row.origin_task].push_back(row.origin_index);
     }
     for (const auto& [task, indices] : by_task) {
         const auto spawns = callbacks_.retry_failed(task, indices);
@@ -4608,7 +4611,7 @@ void FileOperationWindow::Render() {
                                          glyph_format_.get());
             const std::wstring name = LeafName(row.failure.source);
             float action_left = kPadX + content_w - 6.0f;
-            if (row.state == FailureRow::State::Failed && callbacks_.retry_failed) {
+            if (row.state == FailureRow::State::Failed && row.failure.retryable && callbacks_.retry_failed) {
                 const auto button = Rect(s, action_left - retry_w, y + (kFailRowH - 24.0f) * 0.5f, retry_w, 24.0f);
                 failure_buttons_.push_back({ v, button });
                 const bool hot = hover_ == kHitFailRow + static_cast<int>(v);

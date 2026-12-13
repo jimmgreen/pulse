@@ -603,7 +603,7 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
                 native = native_recycle::RecycleItemNative(
                     source, native_limit, cancel,
                     hooks ? hooks->on_scan : native_recycle::ScanProgressFn{},
-                    false, {}, cached_bin);
+                    false, {}, cached_bin, hooks ? hooks->bound_source : nullptr, hooks ? hooks->pair : nullptr);
                 native.metrics.bin_max_bytes = limits.max_bytes;
                 native_stage.End(native.handled ? native.hr : S_FALSE);
             }
@@ -611,14 +611,7 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
                 try { hooks->on_native_metrics(native.metrics); } catch (...) {}
             }
             if (native.handled) {
-                result.hr = native.hr;
-                result.cancelled = native.cancelled || cancel.load() || result.hr == kCancelled;
-                if (result.cancelled && SUCCEEDED(result.hr)) result.hr = kCancelled;
-                if (native.mutated) result.mutated = true;
-                if (SUCCEEDED(result.hr)) {
-                    result.sources.push_back(source);
-                    if (!native.recycled_payload.empty())
-                        result.destinations.push_back(native.recycled_payload);
+                if (RecordNativeRecycle(native, cancel.load(), source, result)) {
                     if (cache) {
                         auto& state = cache->state();
                         if (!native.bin_dir.empty()) {
@@ -656,6 +649,10 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
                 break;
             }
 
+            if (hooks && hooks->bound_source) {
+                result.hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                break; // No path-based fallback for a bound duplicate.
+            }
             // Fallback path (uninitialized $Recycle.Bin, OneDrive/reparse root,
             // cross-volume mount point): preserve full Shell compatibility.
             // The bin's size limit: an item larger than the bin would be

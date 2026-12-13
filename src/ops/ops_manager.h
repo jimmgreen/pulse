@@ -18,6 +18,7 @@
 #include "file_lock_owner.h"
 #include "operation_item_control.h"
 #include "operation_receipt_types.h"
+#include "recycle_batch.h"
 #include "../common/rename_identity_types.h"
 #include "duplicate_cleanup_guard.h"
 #include "op_speed_graph.h"
@@ -134,7 +135,10 @@ struct OpRequest {
     bool lock_retry = false;
     bool retry_failed_items = false;
     receipt::Snapshot source_versions;
+    std::shared_ptr<DeleteReport> delete_report;
+    std::shared_ptr<const DeleteReport> purge_batch;
     receipt::Pending copied_move; // Already written. Only the verified source disposition may be retried.
+    bool offer_permanent_on_refusal = false; // Only an interactive, ordinary Delete may ask again.
     bool duplicate_cleanup = false;
     std::vector<DuplicateCleanupGroup> duplicate_groups;
     // Phone operations (IsShellTransferRequest): Pulse folders to re-list
@@ -254,6 +258,7 @@ struct OpFailure {
     std::wstring reason;        // in the user's words, without the path
     HRESULT hr = S_OK;
     receipt::Pending copied_move;
+    bool retryable = true;
 };
 
 enum class ExternalOutcome { None, Completed, Partial, Failed, Cancelled };
@@ -361,6 +366,7 @@ struct FinishedTask {
     // Recycle delete: sources the Recycle Bin would not take, untouched, and
     // the reason that covers them all (Location over Disabled over TooLarge).
     std::vector<std::wstring> recycle_refused;
+    receipt::Snapshot refused_versions;
     RecycleRefusal recycle_refusal = RecycleRefusal::None;
     std::optional<ControlledTransferResult> controlled_result;
 };

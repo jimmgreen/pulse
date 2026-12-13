@@ -687,10 +687,17 @@ namespace {
 ui::PermanentDeleteChoice ConfirmPermanentDelete(AppState& s, const std::vector<std::wstring>& paths,
                                                  bool no_recycle_bin, bool offer_recycle = false,
                                                  ui::PermanentDeleteInfo::NoBinReason reason =
-                                                     ui::PermanentDeleteInfo::NoBinReason::Location) {
+                                                     ui::PermanentDeleteInfo::NoBinReason::Location,
+                                                 const ops::receipt::Snapshot& versions = {}) {
     ui::PermanentDeleteInfo info;
     info.paths.reserve(paths.size());
-    for (const std::wstring& path : paths) info.paths.push_back(ClipboardPath(path));
+    for (const std::wstring& path : paths) {
+        info.paths.push_back(ClipboardPath(path));
+        if (versions && info.metadata.size() < 256) {
+            const auto found = versions->find(path);
+            info.metadata.push_back(found == versions->end() ? ops::receipt::Version{} : found->second);
+        }
+    }
     info.no_recycle_bin = no_recycle_bin;
     info.no_bin_reason = reason;
     info.offer_recycle = offer_recycle;
@@ -743,16 +750,22 @@ void NoteDeleteFinished(AppState& s, const ops::FinishedTask& done) {
         if (done.success) s.leavingDoneAt = ui::motion::NowMs();
         else s.leavingPaths.clear();
     }
-    if (done.type == ops::OpType::RecycleDelete && !done.recycle_refused.empty() && s.hwnd) {
+    if (done.type == ops::OpType::RecycleDelete && done.refused_versions && !done.recycle_refused.empty() && s.hwnd) {
         // Asked from a posted message: this runs inside the ops notification.
         const bool first = s.recycleRefused.empty();
-        s.recycleRefused.insert(s.recycleRefused.end(), done.recycle_refused.begin(), done.recycle_refused.end());
+        for (const auto& path : done.recycle_refused) {
+            const auto found = done.refused_versions->find(path);
+            if (found == done.refused_versions->end() || !found->second.Valid()) continue;
+            const auto [it, added] = s.recycleRefusedVersions.try_emplace(path, found->second);
+            if (added) s.recycleRefused.push_back(path);
+            else if (!it->second.Same(found->second)) it->second = {}; // conflicting batches cannot authorize either
+        }
         using Refusal = ops::RecycleRefusal;
         const Refusal why = done.recycle_refusal;
         if (why == Refusal::Location || s.recycleRefusal == Refusal::None ||
             (why == Refusal::Disabled && s.recycleRefusal == Refusal::TooLarge))
             s.recycleRefusal = why;
-        if (first) PostMessageW(s.hwnd, WM_RECYCLE_REFUSED, 0, 0);
+        if (first && !s.recycleRefused.empty()) PostMessageW(s.hwnd, WM_RECYCLE_REFUSED, 0, 0);
     }
     // A finished recycle no longer raises an Undo capsule: the status bar's
     // undo chip names the step and takes it back (Ctrl+Z still works).
@@ -888,7 +901,7 @@ void PollDeletePreflight(AppState& s) {
     const auto reason = request->reason;
     if (!permanent) {
         if (!direct.empty()) {
-            if (ConfirmPermanentDelete(s, direct, true, false, reason) != ui::PermanentDeleteChoice::Delete || !still_current()) return;
+            if (ConfirmPermanentDelete(s, direct, true, false, reason, request->versions) != ui::PermanentDeleteChoice::Delete || !still_current()) return;
             ops::OpRequest req;
             req.type = ops::OpType::RealDelete;
             req.sources = std::move(direct);
@@ -898,7 +911,8 @@ void PollDeletePreflight(AppState& s) {
         }
     }
     if (permanent) {
-        const auto choice = ConfirmPermanentDelete(s, paths, false, request->offer_recycle);
+        const auto choice = ConfirmPermanentDelete(s, paths, false, request->offer_recycle,
+                                                  ui::PermanentDeleteInfo::NoBinReason::Location, request->versions);
         if (choice == ui::PermanentDeleteChoice::Cancel || !still_current()) return;
         // 移到回收站 from the dialog: the user already confirmed, don't ask again.
         if (choice == ui::PermanentDeleteChoice::Recycle) permanent = false;
@@ -928,6 +942,7 @@ void PollDeletePreflight(AppState& s) {
     req.type = permanent ? ops::OpType::RealDelete : ops::OpType::RecycleDelete;
     req.sources = std::move(paths);
     req.source_versions = request->versions;
+    req.offer_permanent_on_refusal = !permanent && !request->permanent && !request->recycle_only;
     request->task_id = s.ops.Submit(std::move(req));
     if (request->task_id && request->recycle_only && !s.ops.RetainTask(request->task_id)) {
         s.ops.CancelTask(request->task_id);
@@ -944,20 +959,21 @@ void OfferPermanentDeleteForRefused(AppState& s) {
     const ops::RecycleRefusal refusal = s.recycleRefusal;
     s.recycleRefused.clear();
     s.recycleRefusal = ops::RecycleRefusal::None;
-    // What is still there (another task may have dealt with some meanwhile);
-    // a huge list is left to the delete to report.
-    if (paths.size() <= 256)
-        std::erase_if(paths, [](const std::wstring& path) {
-            return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
-        });
+    auto versions = std::make_shared<ops::receipt::Sources>();
+    versions->swap(s.recycleRefusedVersions);
+    std::erase_if(paths, [&](const std::wstring& path) {
+        const auto found = versions->find(path);
+        return found == versions->end() || !found->second.Valid();
+    });
     if (paths.empty()) return;
     using Reason = ui::PermanentDeleteInfo::NoBinReason;
     const Reason reason = refusal == ops::RecycleRefusal::Location ? Reason::Location
         : refusal == ops::RecycleRefusal::Disabled ? Reason::Disabled : Reason::TooLarge;
-    if (ConfirmPermanentDelete(s, paths, true, false, reason) != ui::PermanentDeleteChoice::Delete) return;
+    if (ConfirmPermanentDelete(s, paths, true, false, reason, versions) != ui::PermanentDeleteChoice::Delete) return;
     ops::OpRequest req;
     req.type = ops::OpType::RealDelete;
     req.sources = std::move(paths);
+    req.source_versions = std::move(versions);
     s.ops.Submit(std::move(req));
 }
 

@@ -20,11 +20,12 @@ public:
     File& operator=(const File&) = delete;
     HANDLE Get() const { return handle_; }
     explicit operator bool() const { return handle_ != INVALID_HANDLE_VALUE; }
-    Version Read() const {
+    Version Read() const { return FromHandle(handle_); }
+    static Version FromHandle(HANDLE handle) {
         BY_HANDLE_FILE_INFORMATION id{};
         FILE_BASIC_INFO times{};
-        if (!*this || !GetFileInformationByHandle(handle_, &id) ||
-            !GetFileInformationByHandleEx(handle_, FileBasicInfo, &times, sizeof(times))) return {};
+        if (handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(handle, &id) ||
+            !GetFileInformationByHandleEx(handle, FileBasicInfo, &times, sizeof(times))) return {};
         return {id.dwVolumeSerialNumber, id.nFileIndexHigh, id.nFileIndexLow, id.dwFileAttributes,
             (static_cast<uint64_t>(id.nFileSizeHigh) << 32) | id.nFileSizeLow,
             times.CreationTime.QuadPart, times.LastWriteTime.QuadPart, times.ChangeTime.QuadPart};

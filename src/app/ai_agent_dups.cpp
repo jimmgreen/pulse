@@ -12,6 +12,7 @@ namespace ai_agent {
 
 struct DupRun {
     app::ai::DupScan scan;
+    ops::receipt::Snapshot versions;
     bool newest = false;
     std::vector<std::wstring> labels;     // per root (下载, 图片, …)
     std::wstring where;                   // 图片、下载
@@ -22,7 +23,7 @@ struct DupRun {
     uint64_t started = 0, run_started = 0;
     wchar_t drive = L'C';                 // where most of the copies are
     app::ai::BinState bin;
-    size_t skipped = 0;                   // groups the pre-check left alone
+    size_t skipped = 0;                   // groups rejected by the worker
     std::vector<size_t> moved_root;       // per root: copies moved
 };
 
@@ -280,11 +281,11 @@ void SettleDupRecycle(AppState& s, std::shared_ptr<DupRun> run, std::shared_ptr<
             ++left;
         }
     }
+    run->skipped = sc->report->rejected_groups;
     // Per root, for the result line (下载 49 份 · 图片 6 份).
     for (const app::ai::DupGroup& g : run->scan.groups)
         for (const app::ai::DupFile& f : g.files)
-            for (size_t i = 0; i < sc->sources.size(); ++i)
-                if (sc->moved[i] && sc->sources[i] == f.path && f.root < per_root.size()) ++per_root[f.root];
+            if (f.root < per_root.size() && sc->report->completed.contains(f.path)) ++per_root[f.root];
     RefreshDupList(s, *run);
     const std::wstring size = SizeShort(sc->moved_bytes);
     EndStep(s, a, sc->moved_n > 0,
@@ -304,10 +305,9 @@ void SettleDupRecycle(AppState& s, std::shared_ptr<DupRun> run, std::shared_ptr<
     // Only groups that lost a copy count: a skipped or 都留 group is not "kept".
     size_t groups_moved = 0, kept_moved = 0;
     for (const app::ai::DupGroup& g : run->scan.groups) {
-        bool any = false;
-        for (const app::ai::DupFile& f : g.files)
-            for (size_t i = 0; i < sc->sources.size() && !any; ++i)
-                if (sc->moved[i] && sc->sources[i] == f.path) any = true;
+        const bool any = std::any_of(g.files.begin(), g.files.end(), [&](const auto& f) {
+            return sc->report->completed.contains(f.path);
+        });
         if (!any) continue;
         ++groups_moved;
         kept_moved += g.Kept();
@@ -352,12 +352,13 @@ void SettleDupRecycle(AppState& s, std::shared_ptr<DupRun> run, std::shared_ptr<
             r.lines.push_back(std::move(ln));
         }
         r.deny = Text(I::AiAsstUndo);
-        r.purge = Text(I::AiClPurge);
+        if (sc->report->CanPurge()) r.purge = Text(I::AiClPurge);
         sc->result_id = r.id;
         c.result_id = r.id;
         c.on_show = nullptr;
         c.on_undo = MakeCleanUndo(sc);
-        c.on_purge = [sc](AppState& st) { AskPurge(st, sc); };
+        c.on_purge = nullptr;
+        if (sc->report->CanPurge()) c.on_purge = [sc](AppState& st) { AskPurge(st, sc); };
         c.peek_text = Fill(Fill(Text(I::AiDupPeek), L"{n}", Int(sc->moved_n)), L"{size}", size);
         c.peek_undo = true;
     } else {
@@ -379,18 +380,11 @@ void SettleDupRecycle(AppState& s, std::shared_ptr<DupRun> run, std::shared_ptr<
     out.data.set("moved_by_folder", std::move(where));
     out.data.set("examples", DupJson(*run, 6));
     if (sc->moved_n) {
-        out.data.set("note", "The copies are in the Recycle Bin, so they still take space until it is emptied. The user can "
-                             "undo with the card's Undo button, or free the space with its "
-                             "\xE6\xB0\xB8\xE4\xB9\x85\xE5\x88\xA0\xE9\x99\xA4\xE8\xBF\x99\xE4\xBA\x9B button, which deletes "
-                             "only this batch. Say so briefly and name a group where all copies stayed, if any."
-                             + std::string(run->skipped ? " groups_skipped_because_files_changed: a file in those groups "
-                                                          "changed after the compare, so Pulse left the whole group "
-                                                          "untouched; say that plainly (not that its copies were kept on "
-                                                          "purpose) and offer to compare again."
-                                                        : ""));
+        out.data.set("note", sc->report->CanPurge()
+            ? "These copies are in the Recycle Bin. Undo or permanently remove only this batch from the result card."
+            : "These copies are in the Recycle Bin. The result card offers Undo. Do not suggest emptying the bin.");
     } else {
-        out.data.set("note", "Pulse moved nothing: files changed after the compare, so the guard stopped. Suggest running "
-                             "find_duplicates again.");
+        out.data.set("note", "No copies were confirmed as recycled. Check the task result before comparing again.");
     }
     if (run->skipped) out.data.set("groups_skipped_because_files_changed", static_cast<uint64_t>(run->skipped));
     if (left) out.data.set("not_moved", static_cast<uint64_t>(left));
@@ -412,35 +406,9 @@ void RunDupRecycle(AppState& s, std::shared_ptr<DupRun> run) {
         sb->open = true;
     }
     AiChatSetChip(Chat(s), ui::StatusAiState::Busy, Text(I::AiDupChipVerify), 0.1f);
-    // Pre-check each group on a worker: the guard is all or nothing, so a
-    // group whose files changed since the compare is dropped here.
-    auto ok = std::make_shared<std::vector<char>>(run->scan.groups.size(), 0);
-    auto job = std::make_shared<AiAgent::Job>();
-    a.job = job;
-    std::thread([run, ok, job] {
-        for (size_t gi = 0; gi < run->scan.groups.size(); ++gi) {
-            if (job->cancelled.load()) break;
-            const app::ai::DupGroup& g = run->scan.groups[gi];
-            if (!g.Extra()) continue;
-            const app::ai::DupFile& keeper = g.files[DupKeeper(g)];
-            bool same = true;
-            for (const app::ai::DupFile& f : g.files)
-                if (!f.keep && !app::ai::DupStillSame(keeper, f, job->cancelled)) {
-                    same = false;
-                    break;
-                }
-            (*ok)[gi] = same ? 1 : 0;
-        }
-        job->done.store(true);
-    }).detach();
-    AiChatPush(s, 60, [run, ok, job](AppState& st) {
-        AiAgent& ag = Agent(st);
-        if (ag.generation != run->gen) {
-            job->cancelled.store(true);
-            return -1;
-        }
-        if (!job->done.load()) return 60;
-        ag.job.reset();
+    // The operation worker performs the guarded byte comparison once.
+    AiChatPush(s, 0, [run](AppState& st) {
+        if (Agent(st).generation != run->gen) return -1;
         auto sc = std::make_shared<SpaceClean>();
         sc->dup = true;
         sc->drive = run->drive;
@@ -457,10 +425,6 @@ void RunDupRecycle(AppState& s, std::shared_ptr<DupRun> run) {
         for (size_t gi = 0; gi < run->scan.groups.size(); ++gi) {
             const app::ai::DupGroup& g = run->scan.groups[gi];
             if (!g.Extra()) continue;
-            if (!(*ok)[gi]) {
-                ++run->skipped;
-                continue;
-            }
             const app::ai::DupFile& keeper = g.files[DupKeeper(g)];
             ops::DuplicateCleanupGroup cg;
             cg.keeper = {keeper.path, keeper.bytes, keeper.mtime};
@@ -478,6 +442,7 @@ void RunDupRecycle(AppState& s, std::shared_ptr<DupRun> run) {
                 cat.bytes += f.bytes;
                 sc->sources.push_back(f.path);
                 sc->source_bytes.push_back(f.bytes);
+                sc->source_files.push_back(1);
                 sc->source_cat.push_back(0);
             }
             r.duplicate_groups.push_back(std::move(cg));
@@ -488,32 +453,20 @@ void RunDupRecycle(AppState& s, std::shared_ptr<DupRun> run) {
         FILETIME ft{};
         GetSystemTimeAsFileTime(&ft);
         sc->undo_group = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-        const uint64_t since = sc->undo_group - 20000000ull;
-        sc->since.dwLowDateTime = static_cast<DWORD>(since);
-        sc->since.dwHighDateTime = static_cast<DWORD>(since >> 32);
         if (sc->sources.empty()) {
             SettleDupRecycle(st, run, sc);
             return -1;
         }
         r.undo_group = sc->undo_group;
         r.undo_label = Text(I::AiDupUndoLabel);
-        st.ops.Submit(std::move(r));
-        struct Watch { uint64_t started = 0, last_change = 0; size_t gone = 0; };
-        auto w = std::make_shared<Watch>();
-        w->started = w->last_change = Now();
-        AiChatPush(st, 150, [run, sc, w](AppState& s2) {
+        r.source_versions = run->versions;
+        r.delete_report = sc->report;
+        if (!st.ops.Submit(std::move(r))) sc->report->ready.store(true);
+        AiChatPush(st, 150, [run, sc](AppState& s2) {
             AiAgent& a2 = Agent(s2);
             if (a2.generation != sc->gen) return -1;
-            const uint64_t now = Now();
-            size_t gone = 0;
-            for (size_t i = 0; i < sc->sources.size(); ++i) {
-                if (!sc->moved[i] && !Exists(sc->sources[i])) sc->moved[i] = true;
-                if (sc->moved[i]) ++gone;
-            }
-            if (gone != w->gone) {
-                w->gone = gone;
-                w->last_change = now;
-            }
+            const bool finished = sc->CollectReceipts();
+            const size_t gone = sc->report->count.load();
             const float prog = static_cast<float>(gone) / static_cast<float>(sc->sources.size());
             if (ui::AiStepView* step = LastStep(s2, a2)) {
                 step->progress = prog;
@@ -521,8 +474,7 @@ void RunDupRecycle(AppState& s, std::shared_ptr<DupRun> run) {
             }
             AiChatSetChip(Chat(s2), ui::StatusAiState::Busy,
                           Fill(Text(I::AiClChipRec), L"{p}", Num(static_cast<size_t>(prog * 100.0f + 0.5f))), prog);
-            const bool idle = !s2.ops.Status().active;
-            if (gone >= sc->sources.size() || (idle && now - w->last_change > 2500) || now - w->started > 600000) {
+            if (finished) {
                 SettleDupRecycle(s2, run, sc);
                 return -1;
             }
@@ -689,6 +641,12 @@ void ToolFindDuplicates(AppState& s, const app::ai::ModelToolCall& call, const j
     a.job = job;
     std::thread([job, run, progress] {
         app::ai::FindDuplicates(run->scan, 1024, *progress, job->cancelled);
+        auto versions = std::make_shared<ops::receipt::Sources>();
+        for (const auto& group : run->scan.groups) for (const auto& file : group.files) {
+            if (job->cancelled.load()) break;
+            versions->try_emplace(file.path, ops::receipt::Read(file.path));
+        }
+        run->versions = std::move(versions);
         if (run->newest)
             for (app::ai::DupGroup& g : run->scan.groups) app::ai::ApplyKeepRules(g, true);
         job->done.store(true);

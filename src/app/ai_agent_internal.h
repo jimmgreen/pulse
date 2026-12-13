@@ -8,6 +8,7 @@
 #include "ai_assistant.h"
 #include "ai_broker.h"
 #include "ai_cleanup_scan.h"
+#include "../ops/recycle_batch.h"
 #include "ai_dup_scan.h"
 #include "ai_model_key.h"
 #include "ai_providers.h"
@@ -225,12 +226,18 @@ struct SpaceClean {
     app::ai::BinState bin;
     // The batch once it went to the bin.
     std::vector<std::wstring> sources;
-    std::vector<uint64_t> source_bytes;
+    std::vector<uint64_t> source_bytes, source_files;
     std::vector<size_t> source_cat;
     std::vector<bool> moved;
     uint64_t moved_bytes = 0;
     size_t moved_n = 0;
-    FILETIME since{};
+    ops::receipt::Snapshot versions;
+    std::shared_ptr<ops::DeleteReport> report = std::make_shared<ops::DeleteReport>();
+    bool CollectReceipts() {
+        if (!report->ready.load(std::memory_order_acquire)) return false;
+        for (size_t i = 0; i < sources.size(); ++i) moved[i] = report->completed.contains(sources[i]);
+        return true;
+    }
     uint64_t undo_group = 0;
     uint32_t result_id = 0;
     uint64_t free_before = 0, total = 0;

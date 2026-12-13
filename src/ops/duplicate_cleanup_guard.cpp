@@ -1,4 +1,5 @@
 #include "duplicate_cleanup_guard.h"
+#include "operation_receipt.h"
 #include <algorithm>
 #include <array>
 #include <set>
@@ -38,7 +39,7 @@ HANDLE DuplicateCleanupGuard::Open(const DuplicateCleanupFile& file, bool keeper
 
 DuplicateCleanupGuard::Selection DuplicateCleanupGuard::ValidateSelection(
     const std::vector<DuplicateCleanupGroup>& groups, const std::vector<std::wstring>& sources,
-    const std::function<bool()>& cancelled) {
+    const std::function<bool()>& cancelled, const receipt::Snapshot& expected) {
     Selection result;
     if (groups.empty() || sources.empty() || !handles_.empty()) return result;
     const auto less = [](const std::wstring& a, const std::wstring& b) {
@@ -58,6 +59,15 @@ DuplicateCleanupGuard::Selection DuplicateCleanupGuard::ValidateSelection(
     }
     if (source != sources.size()) return result;
     result.plan_valid = true;
+    auto versions = std::make_shared<receipt::Sources>();
+    result.versions = versions;
+    const auto verified_handle = [&](HANDLE handle, const std::wstring& path) {
+        const auto actual = receipt::File::FromHandle(handle);
+        const auto* before = receipt::Find(expected, path);
+        if (!actual.Valid() || (expected && (!before || !before->Same(actual)))) return false;
+        versions->emplace(path, actual);
+        return true;
+    };
     std::array<unsigned char, 64 * 1024> kept_bytes{}, extra_bytes{};
     auto same = [&](HANDLE keeper, HANDLE candidate) {
         LARGE_INTEGER beginning{};
@@ -77,11 +87,11 @@ DuplicateCleanupGuard::Selection DuplicateCleanupGuard::ValidateSelection(
         if (cancelled()) break;
         const size_t start = handles_.size();
         const HANDLE keeper = Open(group.keeper, true);
-        bool valid = keeper != INVALID_HANDLE_VALUE;
+        bool valid = keeper != INVALID_HANDLE_VALUE && verified_handle(keeper, group.keeper.path);
         for (const auto& extra : group.extras) {
             if (!valid || cancelled()) { valid = false; break; }
             const HANDLE candidate = Open(extra, false);
-            valid = candidate != INVALID_HANDLE_VALUE && same(keeper, candidate);
+            valid = candidate != INVALID_HANDLE_VALUE && verified_handle(candidate, extra.path) && same(keeper, candidate);
         }
         if (valid) {
             for (const auto& extra : group.extras) result.accepted.push_back(extra.path);

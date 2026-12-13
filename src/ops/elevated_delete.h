@@ -19,9 +19,24 @@ enum class DeleteStage : uint32_t {
 using DeleteStageObserver = std::function<void(DeleteStage, bool, HRESULT)>;
 
 struct DeleteHooks {
+    const receipt::Version* bound_source = nullptr;
+    RecyclePair* pair = nullptr;
     native_recycle::ScanProgressFn on_scan;
     std::function<void(const native_recycle::RecycleMetrics&)> on_native_metrics;
 };
+
+// A cancellation may race the committed move. Publish both outcomes.
+inline bool RecordNativeRecycle(const native_recycle::NativeRecycleResult& native, bool cancelled,
+                                const std::wstring& source, ShellTransferResult& result) {
+    result.hr = native.hr;
+    result.cancelled = native.cancelled || cancelled || result.hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (result.cancelled && SUCCEEDED(result.hr)) result.hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (native.mutated) result.mutated = true;
+    if (FAILED(native.hr) || !native.mutated) return false;
+    result.sources.push_back(source);
+    if (!native.recycled_payload.empty()) result.destinations.push_back(native.recycled_payload);
+    return true;
+}
 
 // STA worker only. Recycle uses ITransferSource::RecycleItem, never DeleteItem.
 // Permanent deletion uses IFileOperation. Neither requests elevation or Shell UI.

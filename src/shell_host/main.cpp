@@ -1,6 +1,7 @@
 #include "context_working_directory.h"
 #include "host_log_batch.h"
 #include "recycle_restore_index.h"
+#include "../ops/shell_delete_result.h"
 #include "../common/recycle_restore.h"
 #include "../common/windows_compat.h"
 // main.cpp — pulse_shell.exe: windowless STA+COM shell-operation proxy.
@@ -249,7 +250,10 @@ public:
     IFACEMETHODIMP_(ULONG) Release() override { return 1; }
 
     IFACEMETHODIMP StartOperations() override { return CheckCancel(); }
-    IFACEMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
+    IFACEMETHODIMP FinishOperations(HRESULT hr) override {
+        if (track_delete_ && hr != S_OK && SUCCEEDED(item_failure_)) item_failure_ = FAILED(hr) ? hr : E_FAIL;
+        return S_OK;
+    }
 
     IFACEMETHODIMP PreRenameItem(DWORD, IShellItem* psi, LPCWSTR new_name) override {
         if (new_name) RememberName(new_name);
@@ -295,8 +299,16 @@ public:
         return CheckCancel();
     }
     IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT hr, IShellItem*) override {
+        if (delete_root_) {
+            delete_root_->Post(hr);
+            return CheckCancel();
+        }
+        if (track_delete_ && hr != S_OK && SUCCEEDED(item_failure_)) {
+            item_failure_ = FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+            last_failed_item_ = current_item_;
+        }
         NoteItemResult(hr);
-        ++items_done_;
+        if (hr == S_OK) ++items_done_;
         MaybeReport(items_done_ == total_items_);
         return CheckCancel();
     }
@@ -321,6 +333,7 @@ public:
     const std::wstring& last_failed_item() const { return last_failed_item_; }
     HRESULT item_failure() const { return item_failure_; }
     void NoteSetupFailure(const std::wstring& src) { last_failed_item_ = src; }
+    void track_delete(pulse::ops::ShellDeleteResult* root = nullptr) { track_delete_ = true; delete_root_ = root; }
     void set_recycle_only(bool value) { recycle_only_ = value; }
     // A transfer reports the whole operation's work (UpdateProgress), which
     // covers the files inside folders too; item counts then grow past the
@@ -342,6 +355,8 @@ private:
         }
     }
     void RememberName(LPCWSTR name) { current_item_ = name ? name : L""; }
+    bool track_delete_ = false;
+    pulse::ops::ShellDeleteResult* delete_root_ = nullptr;
     bool recycle_only_ = false;
     bool work_progress_ = false;
     void NoteItemResult(HRESULT hr) {
@@ -351,13 +366,14 @@ private:
         }
     }
     void MaybeReport(bool force = false) {
+        if (delete_root_) return;
         // Throttle to ~20 updates/sec to keep the pipe quiet.
         auto now = GetTickCount64();
         if (!force && now - last_send_ < 50) return;
         last_send_ = now;
         float pct;
         if (work_progress_) {
-            pct = has_byte_progress_ ? byte_percent_ : 0.0f;
+            pct = has_byte_progress_ ? byte_percent_ : -1.0f;
             SendProgress(req_id_, pct, current_item_, items_done_, (std::max)(items_done_, total_items_));
             return;
         }
@@ -1243,6 +1259,9 @@ void ExecuteShellTransfer(const Request& req) {
     if (SUCCEEDED(hr))
         hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
     ProgressSink sink(req.id, create ? 1 : req.sources.size());
+    std::vector<pulse::ops::ShellDeleteResult> roots(remove ? req.sources.size() : 0);
+    std::vector<std::unique_ptr<ProgressSink>> receipts;
+    if (remove) sink.track_delete();
     sink.set_work_progress(true);
     DWORD sink_cookie = 0;
     if (SUCCEEDED(hr)) {
@@ -1251,7 +1270,10 @@ void ExecuteShellTransfer(const Request& req) {
         DWORD flags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR;
         if (req.flags & STF_RENAME_ON_COLLISION) flags |= FOF_RENAMEONCOLLISION;
         hr = op->SetOperationFlags(flags);
-        if (SUCCEEDED(hr)) op->Advise(&sink, &sink_cookie);
+        if (SUCCEEDED(hr)) {
+            const HRESULT advised = op->Advise(&sink, &sink_cookie);
+            if (remove && advised != S_OK) hr = FAILED(advised) ? advised : E_UNEXPECTED;
+        }
     }
     bool setup_failed = FAILED(hr);
     if (SUCCEEDED(hr) && create) {
@@ -1270,7 +1292,12 @@ void ExecuteShellTransfer(const Request& req) {
             switch (req.op) {
             case STO_COPY: hr = op->CopyItem(item, dest, name, nullptr); break;
             case STO_MOVE: hr = op->MoveItem(item, dest, name, nullptr); break;
-            case STO_DELETE: hr = op->DeleteItem(item, nullptr); break;
+            case STO_DELETE:
+                receipts.push_back(std::make_unique<ProgressSink>(req.id, 1));
+                receipts.back()->track_delete(&roots[i]);
+                hr = op->DeleteItem(item, receipts.back().get());
+                if (SUCCEEDED(hr) && hr != S_OK) hr = E_FAIL;
+                break;
             default: hr = E_INVALIDARG; break;
             }
             item->Release();
@@ -1282,10 +1309,21 @@ void ExecuteShellTransfer(const Request& req) {
     if (SUCCEEDED(hr)) {
         hr = op->PerformOperations();
         BOOL aborted = FALSE;
-        op->GetAnyOperationsAborted(&aborted);
-        cancelled = g.cancel_id.load() == req.id || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
-                    (aborted && SUCCEEDED(hr) && SUCCEEDED(sink.item_failure()));
-        if (SUCCEEDED(hr) && FAILED(sink.item_failure())) hr = sink.item_failure();
+        const HRESULT query = op->GetAnyOperationsAborted(&aborted);
+        cancelled = g.cancel_id.load() == req.id;
+        if (remove) {
+            HRESULT item = sink.item_failure();
+            for (size_t i = 0; i < roots.size(); ++i) {
+                const HRESULT result = roots[i].Verify();
+                if (result == E_ABORT || result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) cancelled = true;
+                if (FAILED(result) && SUCCEEDED(item)) { item = result; sink.NoteSetupFailure(req.sources[i]); }
+            }
+            hr = pulse::ops::CheckShellDelete(hr, query, aborted, item, cancelled);
+        } else {
+            cancelled = cancelled || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+                        (aborted && SUCCEEDED(hr) && SUCCEEDED(sink.item_failure()));
+            if (SUCCEEDED(hr) && FAILED(sink.item_failure())) hr = sink.item_failure();
+        }
     }
     if (op) {
         if (sink_cookie) op->Unadvise(sink_cookie);

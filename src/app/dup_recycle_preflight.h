@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <thread>
@@ -48,7 +49,12 @@ RecycleDecision PlanRecycle(const std::map<wchar_t, RecycleDemand>& demand, Quer
     return insufficient ? tight : result;
 }
 
+inline bool NeedsPermanentDelete(const RecycleCapacity& cap, uint64_t bytes) {
+    return cap.known && (!cap.available || (cap.limit && bytes > cap.limit));
+}
+
 struct RecycleProbeJob {
+    std::map<wchar_t, RecycleCapacity> capacities;
     std::atomic<bool> cancel{false}, ready{false};
     RecycleDecision decision;
 };
@@ -57,10 +63,17 @@ struct RecycleProbeJob {
 // the wakeup; the owner must still validate the job and current tab.
 template<class Query, class Notify>
 bool StartRecycleProbe(std::shared_ptr<RecycleProbeJob> job, std::map<wchar_t, RecycleDemand> demand,
-                       Query query, Notify notify) {
+                       Query query, Notify notify, std::function<void()> prepare = {}) {
     try {
-        std::thread([job = std::move(job), demand = std::move(demand), query, notify] {
-            try { job->decision = PlanRecycle(demand, query, job->cancel); } catch (...) {}
+        std::thread([job = std::move(job), demand = std::move(demand), query, notify, prepare = std::move(prepare)] {
+            try {
+                if (prepare) prepare();
+                job->decision = PlanRecycle(demand, [&](wchar_t drive, uint64_t largest, const auto& cancel) {
+                    const auto cap = query(drive, largest, cancel);
+                    job->capacities[drive] = cap;
+                    return cap;
+                }, job->cancel);
+            } catch (...) {}
             job->ready.store(true, std::memory_order_release);
             notify();
         }).detach();

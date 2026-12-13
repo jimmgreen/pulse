@@ -1165,7 +1165,10 @@ bool ParseRecoveryEntry(const std::wstring& object, RecoveryEntry& entry) {
     entry.request.is_undo = json::ExtractBool(object, L"undo", false);
     entry.request.duplicate_cleanup = json::ExtractBool(object, L"duplicate_cleanup", false);
     entry.request.only_if_empty = json::ExtractBool(object, L"only_if_empty", false);
-    if (entry.request.type == OpType::EmptyRecycle) return entry.sequence != 0;
+    // A schema-1 journal has no object versions or snapshot of bin contents.
+    // Keep duplicate/real-delete markers only for the existing recovery warning.
+    if (entry.request.type == OpType::EmptyRecycle ||
+        (entry.request.type == OpType::RecycleDelete && !entry.request.duplicate_cleanup)) return false;
     return entry.sequence != 0 && !entry.request.sources.empty();
 }
 
@@ -1303,7 +1306,8 @@ bool OpsManager::RetryRecovery() {
         for (auto& recovery : pending_recovery_) {
             if (!recovery.request.dest_dir.empty())
                 recovery_cleanup_roots_.push_back(recovery.request.dest_dir);
-            if (recovery.request.type == OpType::RealDelete || recovery.request.duplicate_cleanup) {
+            if (recovery.request.type == OpType::RealDelete || recovery.request.type == OpType::RecycleDelete ||
+                recovery.request.type == OpType::EmptyRecycle || recovery.request.duplicate_cleanup) {
                 all_retryable = false;
                 continue;
             }
@@ -1337,9 +1341,10 @@ std::wstring OpsManager::JournalJsonLocked() const {
     std::wstring out = L"{\n  \"schema\":1,\n  \"entries\":[";
     bool first = true;
     auto append = [&](const QueueItem& item, bool active) {
-        if (item.req.copied_move || item.req.lock_retry || item.req.retry_failed_items) return;
+        if (item.req.purge_batch || item.req.copied_move || item.req.lock_retry || item.req.retry_failed_items) return;
         if (item.controlled || item.copy_remainder || item.req.rename_authorized || item.req.generated_output) return; // Session authority must never become path-only recovery requests.
-        if (item.req.sources.empty() && item.req.type != OpType::EmptyRecycle) return;
+        if (item.req.sources.empty() || item.req.type == OpType::EmptyRecycle ||
+            (item.req.type == OpType::RecycleDelete && !item.req.duplicate_cleanup)) return;
         // A phone operation is not resumed after a restart: the device may be
         // gone, and a half-done copy is left for the user to look at.
         if (IsShellTransferRequest(item.req)) return;
@@ -1495,6 +1500,7 @@ void OpsManager::Stop() {
         for (const auto& item : queue_) {
             if (!item.open_path.empty()) continue;
             FinishedTask finished;
+            if (item.req.delete_report) item.req.delete_report->ready.store(true, std::memory_order_release);
             finished.task_id = item.seq;
             finished.type = item.req.type;
             finished.sources = item.req.sources;
@@ -2153,6 +2159,10 @@ bool OpsManager::CancelTask(uint64_t task_id) {
             // Still queued: a transfer reads only this flag when it starts, so
             // without it the cancelled copy or move would run once its turn came.
             if (!active) {
+                // A cancelled queued delete has no completed items. Publish here
+                // even when the scheduler retires it without starting a worker.
+                if (auto report = std::move(target->req.delete_report))
+                    report->ready.store(true, std::memory_order_release);
                 target->transfer_cancelled = true;
                 target->transfer_paused = false;
             }
@@ -3928,6 +3938,7 @@ void OpsManager::WorkerThread() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             FinishedTask finished;
+            if (item.req.delete_report) item.req.delete_report->ready.store(true, std::memory_order_release);
             finished.task_id = item.seq;
             finished.type = item.req.type;
             finished.is_undo = item.req.is_undo;
@@ -3939,7 +3950,10 @@ void OpsManager::WorkerThread() {
                 finished.controlled_result = item.controlled->status.result;
                 RetainControlledLocked(item.controlled);
             }
-            finished.recycle_refused = std::move(recycle_refused_);
+            if (finished.success && !recycle_refused_.empty() && item.req.offer_permanent_on_refusal) {
+                finished.recycle_refused = std::move(recycle_refused_);
+                finished.refused_versions = item.req.source_versions;
+            }
             finished.recycle_refusal = recycle_refusal_;
             recycle_refused_.clear();
             if (!moved_sources_.empty()) {
@@ -8084,10 +8098,11 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
         SetStatus([](OpStatus& st) { st.phase = OpPhase::Verifying; st.percent = -1.0f; st.can_pause = false; });
         const auto cancelled = [&] { return stopping_.load() || shell_cancel_requested_.load(); };
         const auto start = GetTickCount64();
-        auto verified = req.type == OpType::RecycleDelete
-            ? duplicate_guard.ValidateSelection(req.duplicate_groups, req.sources, cancelled)
+        auto verified = (req.type == OpType::RecycleDelete || (req.type == OpType::RealDelete && req.source_versions))
+            ? duplicate_guard.ValidateSelection(req.duplicate_groups, req.sources, cancelled, req.source_versions)
             : DuplicateCleanupGuard::Selection{};
         unverified_sources = req.sources.size() - verified.accepted.size();
+        if (req.delete_report) req.delete_report->rejected_groups = verified.rejected_groups;
         diagnostics::runtime::Event("duplicate_cleanup_verification", {
             {"task", task_id}, {"bytes_read", verified.bytes_read}, {"groups", req.duplicate_groups.size()},
             {"accepted", verified.accepted.size()}, {"rejected_groups", verified.rejected_groups},
@@ -8103,8 +8118,8 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             });
             return;
         }
-        if (unverified_sources) {
 #ifdef PULSE_ELEVATED_HOST
+        if (unverified_sources) {
             // The app owns filtered guarded requests; never let the helper
             // fall back to using the original, unfiltered source list.
             SetStatus([&](OpStatus& st) {
@@ -8115,12 +8130,12 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 st.last_error = cleanup_verification_error();
             });
             return;
-#else
-            verified_cleanup = req;
-            verified_cleanup->sources = std::move(verified.accepted);
-            verified_cleanup->duplicate_groups.clear(); // handles in duplicate_guard are still alive
-#endif
         }
+#endif
+        verified_cleanup = req;
+        verified_cleanup->sources = std::move(verified.accepted);
+        verified_cleanup->source_versions = std::move(verified.versions);
+        verified_cleanup->duplicate_groups.clear(); // keeper and candidate handles still live
         SetStatus([](OpStatus& st) { st.phase = OpPhase::Running; st.percent = 0.0f; });
     }
 
@@ -8131,9 +8146,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
     }
 #endif
     if (req.type == OpType::EmptyRecycle) {
-        // Delete the payloads directly (recycle_empty.h has the numbers). The
-        // Shell only gets what is left, e.g. bins of folders redirected to a
-        // network share, and is told once at the end so Explorer refreshes.
+        // Delete the enumerated payloads. Shell queries below are read-only.
         SetStatus([](OpStatus& st) {
             st.can_pause = false;
             st.current_item = OpVerb(OpType::EmptyRecycle);
@@ -8165,7 +8178,6 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
         result.cancelled = result.cancelled || cancelled();
         HRESULT hr = S_OK;
         HRESULT initial_query = E_PENDING;
-        bool attempted_shell_empty = false;
         uint64_t shell_items = 0;
         if (!result.cancelled) {
             SHQUERYRBINFO left{};
@@ -8176,9 +8188,9 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             result.cancelled = result.cancelled || cancelled();
             if (!result.cancelled && initial_query == S_OK && left.i64NumItems > 0) {
                 shell_items = static_cast<uint64_t>(left.i64NumItems);
-                attempted_shell_empty = true;
-                hr = SHEmptyRecycleBinW(nullptr, nullptr,
-                    SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
+                // A second all-drives purge could consume arrivals after our pass.
+                // Recheck stale Shell counts below, without deleting anything else.
+                hr = HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY);
             }
         }
         result.cancelled = result.cancelled || cancelled();
@@ -8196,12 +8208,12 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                     if (status == S_OK) items = after.i64NumItems;
                     return status;
                 },
-                [&] { return recycle_empty::ConfirmEmptyFolders(bin_folders); },
+                [&] { return recycle_empty::ConfirmEmptyFolders(bin_folders, cancelled); },
                 cancelled, [](DWORD delay) { Sleep(delay); });
         }
         result.cancelled = result.cancelled || cancelled() || recycle_empty::IsCancellation(hr);
         const HRESULT completion = recycle_empty::FinalizeResult(result, hr, bin_folders,
-            verified.query, verified.items, verified.physical);
+            verified.query, verified.items, verified.physical, cancelled);
         diagnostics::runtime::Event("recycle_empty_result", {{"task", task_id},
             {"items", result.removed_items}, {"files", result.deleted_files},
             {"bytes", result.deleted_bytes}, {"failed", result.failed_entries},
@@ -8210,7 +8222,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             {"completion_hresult", static_cast<uint32_t>(completion)},
             {"verify_hresult", static_cast<uint32_t>(verified.query)},
             {"initial_query_hresult", static_cast<uint32_t>(initial_query)},
-            {"attempted_shell_empty", attempted_shell_empty}, {"verify_attempts", verified.attempts},
+            {"attempted_shell_empty", false}, {"verify_attempts", verified.attempts},
             {"verify_items_known", verified.items >= 0},
             {"verify_items", static_cast<uint64_t>(verified.items < 0 ? 0 : verified.items)},
             {"verify_physical_error", verified.physical},

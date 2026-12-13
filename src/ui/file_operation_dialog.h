@@ -271,6 +271,7 @@ ConflictDialogResult ShowFileConflictDialog(HWND owner,
 
 // Permanent delete confirmation.
 struct PermanentDeleteInfo {
+    std::vector<ops::receipt::Version> metadata; // preflight, in display order
     std::vector<std::wstring> paths;
     bool no_recycle_bin = false; // meant for the bin, but these items have none
     // Why there is no bin for them: the location has none, the bin is turned

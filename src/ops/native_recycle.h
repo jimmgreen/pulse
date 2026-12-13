@@ -18,6 +18,7 @@
 #include "../common/recycle_mutation_fence.h"
 #include "../common/worker_thread.h"
 #include "recycle_empty.h"
+#include "recycle_batch.h"
 
 #include <windows.h>
 #include <sherrors.h>
@@ -941,7 +942,9 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
                                              const ScanProgressFn& on_progress = {},
                                              bool emit_shell_notify = true,
                                              const std::wstring& bin_dir_override = {},
-                                             const std::wstring& cached_bin_dir = {}) {
+                                             const std::wstring& cached_bin_dir = {},
+                                             const receipt::Version* expected = nullptr,
+                                             RecyclePair* pair = nullptr) {
     NativeRecycleResult out;
     out.metrics.bin_max_bytes = max_bytes;
     if (cancel.load()) {
@@ -1057,6 +1060,18 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
         return out;
     }
 
+    // A duplicate may have been renamed since the final content comparison.
+    // Commit via the same handle we check, never a second lookup by name.
+    std::optional<receipt::File> bound;
+    if (expected) {
+        bound.emplace(source, DELETE, FILE_SHARE_READ);
+        if (!*bound || !expected->Same(bound->Read())) {
+            out.handled = true;
+            out.hr = HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+            return out;
+        }
+    }
+
     // 2. Atomically reserve $I v2 index and write metadata.
     const pulse::recycle::BinMutation mutation(true);
     const ULONGLONG idx_start = GetTickCount64();
@@ -1079,7 +1094,7 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
         ext_i_path = detail::ExtendedPath(i_path);
         ext_r_path = detail::ExtendedPath(r_path);
         if (GetFileAttributesW(ext_r_path.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
-        i_handle = CreateFileW(ext_i_path.c_str(), GENERIC_WRITE, 0, nullptr,
+        i_handle = CreateFileW(ext_i_path.c_str(), GENERIC_WRITE | (pair ? FILE_READ_ATTRIBUTES : 0), 0, nullptr,
                                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (i_handle != INVALID_HANDLE_VALUE) break;
         last_create_err = GetLastError();
@@ -1098,6 +1113,7 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
     const bool wrote = detail::WriteAll(i_handle, index_bytes.data(), index_bytes.size()) &&
                        FlushFileBuffers(i_handle);
     const DWORD write_err = wrote ? ERROR_SUCCESS : GetLastError();
+    const auto written_index = pair && wrote ? receipt::File::FromHandle(i_handle) : receipt::Version{};
     CloseHandle(i_handle);
     out.metrics.index_write_ms = GetTickCount64() - idx_start;
     if (!wrote) {
@@ -1109,7 +1125,21 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
 
     // 3. O(1) atomic same-volume rename into $R.
     const ULONGLONG move_start = GetTickCount64();
-    const BOOL moved = MoveFileExW(ext_source.c_str(), ext_r_path.c_str(), 0);
+    BOOL moved = FALSE;
+    if (cancel.load()) {
+        DeleteFileW(ext_i_path.c_str());
+        out.handled = out.cancelled = true;
+        out.hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        return out;
+    }
+    if (bound) {
+        const auto bytes = static_cast<DWORD>(ext_r_path.size() * sizeof(wchar_t));
+        std::vector<BYTE> storage(sizeof(FILE_RENAME_INFO) + bytes);
+        auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
+        rename->FileNameLength = bytes;
+        memcpy(rename->FileName, ext_r_path.data(), bytes);
+        moved = SetFileInformationByHandle(bound->Get(), FileRenameInfo, rename, static_cast<DWORD>(storage.size()));
+    } else moved = MoveFileExW(ext_source.c_str(), ext_r_path.c_str(), 0);
     const DWORD move_err = moved ? ERROR_SUCCESS : GetLastError();
     out.metrics.move_ms = GetTickCount64() - move_start;
 
@@ -1136,6 +1166,13 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
     out.mutated = true;
     out.hr = S_OK;
     out.recycled_payload = r_path;
+    if (pair && bound && written_index.Valid()) {
+        const auto index = receipt::Read(i_path);
+        if (index.volume == written_index.volume && index.high == written_index.high &&
+            index.low == written_index.low && index.created == written_index.created && index.bytes == written_index.bytes)
+            *pair = {source, r_path, i_path, bound->Read(), index};
+    }
+    bound.reset();
     out.metrics.used_native = true;
 
     if (emit_shell_notify) {
