@@ -1217,13 +1217,15 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
             const float s=scale_;
             const auto ill=D2D1::RectF(r.left+9*s,r.top+9*s,r.right-9*s,r.top+67*s);
+            // Concentric with the 18 px glass tile around it (9 px inset).
+            const float ill_r=(glass_style_.Active() ? kSettingsTileRadius-9.0f : 6.0f)*s;
             const float strip_bottom=std::round(ill.top+31*s);
             const auto strip_fill=ThemePackColorOr("surfaceTitle",vm.dark,dark_ui ? HexColor(0x1A1A1A) : HexColor(0xF1F3EE));
             const auto sheet_fill=glass_mode ? (dark_ui ? HexColor(0x262B35) : HexColor(0xFFFFFF)) : theme.surface_sheet;
-            painter_.FillRoundedRect(ill,6*s,strip_fill);
-            painter_.FillRoundedRect(D2D1::RectF(ill.left,strip_bottom,ill.right,ill.bottom),5*s,sheet_fill);
+            painter_.FillRoundedRect(ill,ill_r,strip_fill);
+            painter_.FillRoundedRect(D2D1::RectF(ill.left,strip_bottom,ill.right,ill.bottom),(std::max)(5*s,ill_r-s),sheet_fill);
             MakeBrush(dc,sheet_fill,brFillSelected_);
-            FillRect(dc,brFillSelected_.get(),ill.left,strip_bottom,(std::max)(0.0f,ill.right-ill.left),(std::min)(6*s,(std::max)(0.0f,ill.bottom-strip_bottom)));
+            FillRect(dc,brFillSelected_.get(),ill.left,strip_bottom,(std::max)(0.0f,ill.right-ill.left),(std::min)(ill_r,(std::max)(0.0f,ill.bottom-strip_bottom)));
             const float inner_w=(std::max)(0.0f,ill.right-ill.left-16*s);
             const float gap=4*s;
             const float side_w=(std::max)(0.0f,(inner_w-gap*2)*0.27f);
@@ -1316,7 +1318,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 painter_.FillRoundedRect(D2D1::RectF(addr.left+6*s,am-1.2f*s,addr.left+6*s+seg_w,am+1.2f*s),1*s,WithAlpha(theme.text_secondary,0.45f));
                 painter_.FillRoundedRect(D2D1::RectF(addr.left+12*s+seg_w,am-1.2f*s,addr.left+12*s+seg_w*1.8f,am+1.2f*s),1*s,WithAlpha(theme.text_secondary,0.30f));
             }
-            painter_.StrokeRoundedRect(ill,6*s,theme.stroke_card,1);
+            painter_.StrokeRoundedRect(ill,ill_r,theme.stroke_card,1);
             painter_.DrawText(l10n::Get(style_labels[i]),D2D1::RectF(r.left+7*scale_,r.top+72*scale_,r.right-7*scale_,r.bottom-6*scale_),compositor_->SmallFormat(),foreground,fluent::HorizontalAlignment::Center);
         }
         label(lay.tab_layout_card,l10n::Get(I::SettingsTabLayout),l10n::Get(I::SettingsTabLayoutDesc),L"\xE8A0");
@@ -1342,19 +1344,20 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             // underline real tabs have; faint rows of files under it.
             const auto ill=D2D1::RectF(r.left+9*scale_,r.top+9*scale_,r.right-9*scale_,r.top+63*scale_);
             const float s=scale_;
+            const float ill_r=(glass_style_.Active() ? kSettingsTileRadius-9.0f : 6.0f)*s;
             const auto strip_fill=ThemePackColorOr("tabBackground",vm.dark,dark_ui ? HexColor(0x1C1C1C) : HexColor(0xE9EDE6));
             const auto content_fill=ThemePackColorOr("surfaceCard",vm.dark,dark_ui ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF));
             const auto tab_fill=WithAlpha(theme.text,dark_ui ? 0.07f : 0.06f);
             const auto ink=enabled ? theme.text_secondary : theme.text_disabled;
             const auto accent=enabled ? preview_accent : theme.text_disabled;
             const auto folder=enabled ? theme.icon_folder : theme.text_disabled;
-            painter_.FillRoundedRect(ill,6*s,strip_fill);
-            painter_.StrokeRoundedRect(ill,6*s,theme.stroke_card,1);
+            painter_.FillRoundedRect(ill,ill_r,strip_fill);
+            painter_.StrokeRoundedRect(ill,ill_r,theme.stroke_card,1);
             const int rows=i==0 ? 1 : 2;
             const float tab_h=11*s,row_gap=2*s,strip_top=ill.top+5*s;
             const float strip_bottom=strip_top+rows*tab_h+(rows-1)*row_gap;
             const auto content=D2D1::RectF(ill.left+4*s,strip_bottom,ill.right-4*s,ill.bottom-4*s);
-            painter_.FillRoundedRect(content,3*s,content_fill);
+            painter_.FillRoundedRect(content,(std::max)(3*s,ill_r-4*s),content_fill);
             for(int k=0;k<3;++k) {
                 const float y=content.top+(5+k*5.5f)*s;
                 if(y+2*s>content.bottom-2*s) break;
