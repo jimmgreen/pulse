@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <utility>
 
 namespace pulse::preview {
@@ -23,17 +24,29 @@ inline RequestCancelState& CurrentRequestCancelState() noexcept {
 class RequestCancelScope {
 public:
     RequestCancelScope(const std::atomic<uint32_t>* slot, uint32_t request_id) noexcept
-        : prev_(std::exchange(CurrentRequestCancelState(), RequestCancelState{slot, request_id})) {}
+        : prev_(std::exchange(CurrentRequestCancelState(), RequestCancelState{slot, request_id})),
+          outer_(std::exchange(current_, this)) {}
 
     ~RequestCancelScope() noexcept {
         CurrentRequestCancelState() = prev_;
+        current_ = outer_;
+    }
+
+    // The host keeps this scope through the response write. Defer at most
+    // one expensive destruction to its end, still on the owning thread.
+    // Outside a request or when occupied, release immediately.
+    static void ReleaseAtRequestEnd(std::shared_ptr<void> resource) noexcept {
+        if (current_ && !current_->retired_) current_->retired_ = std::move(resource);
     }
 
     RequestCancelScope(const RequestCancelScope&) = delete;
     RequestCancelScope& operator=(const RequestCancelScope&) = delete;
 
 private:
+    inline static thread_local RequestCancelScope* current_ = nullptr;
     RequestCancelState prev_;
+    RequestCancelScope* outer_;
+    std::shared_ptr<void> retired_;
 };
 
 inline bool IsCurrentRequestCancelled() noexcept {

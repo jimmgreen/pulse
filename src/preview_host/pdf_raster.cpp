@@ -4,6 +4,7 @@
 #include "request_cancel.h"
 #include "../../third_party/pdfium/include/fpdfview.h"
 #include "../../third_party/pdfium/include/fpdf_annot.h"
+#include "../../third_party/pdfium/include/fpdf_edit.h"
 #include "../../third_party/pdfium/include/fpdf_formfill.h"
 #include "../../third_party/pdfium/include/fpdf_progressive.h"
 #include "../../third_party/pdfium/include/fpdf_text.h"
@@ -12,6 +13,7 @@
 #include "../../third_party/pdfium/include/fpdf_doc.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -81,6 +83,7 @@ struct PdfApi {
     PDF_FN(FPDFBookmark_GetTitle); PDF_FN(FPDFBookmark_GetDest);
     PDF_FN(FPDFBookmark_GetAction); PDF_FN(FPDFAction_GetDest);
     PDF_FN(FPDFDest_GetDestPageIndex);
+    PDF_FN(FPDFPage_CountObjects);
     PDF_FN(FPDFPage_GetAnnotCount); PDF_FN(FPDFPage_GetAnnot);
     PDF_FN(FPDFAnnot_GetSubtype); PDF_FN(FPDFPage_CloseAnnot);
     PDF_FN(FPDFDOC_InitFormFillEnvironment); PDF_FN(FPDFDOC_ExitFormFillEnvironment);
@@ -121,6 +124,7 @@ struct PdfApi {
         PDF_OPT(FPDFBookmark_GetTitle); PDF_OPT(FPDFBookmark_GetDest);
         PDF_OPT(FPDFBookmark_GetAction); PDF_OPT(FPDFAction_GetDest);
         PDF_OPT(FPDFDest_GetDestPageIndex);
+        PDF_OPT(FPDFPage_CountObjects);
         PDF_OPT(FPDFPage_GetAnnotCount); PDF_OPT(FPDFPage_GetAnnot);
         PDF_OPT(FPDFAnnot_GetSubtype); PDF_OPT(FPDFPage_CloseAnnot);
         PDF_OPT(FPDFDOC_InitFormFillEnvironment); PDF_OPT(FPDFDOC_ExitFormFillEnvironment);
@@ -301,7 +305,18 @@ struct CachedPdfDoc {
     std::array<std::pair<int, UINT>, 64> seen{};
     size_t next_seen = 0;
 
+    // Only memory-backed documents can retain a parsed page. A custom
+    // reader is detached from its file between host requests.
+    FPDF_PAGE parsed = nullptr;
+    int parsed_index = -1;
+
+    void DropParsed() {
+        if (parsed) api->FPDF_ClosePage_fn(std::exchange(parsed, nullptr));
+        parsed_index = -1;
+    }
+
     ~CachedPdfDoc() {
+        DropParsed();
         if (doc && api && api->FPDF_CloseDocument_fn) {
             api->FPDF_CloseDocument_fn(doc);
             doc = nullptr;
@@ -312,13 +327,14 @@ struct CachedPdfDoc {
 struct PdfDocCache {
     static constexpr size_t kMaxDocs = 2;
     static constexpr size_t kPageBytesPerDoc = 96u << 20;
+    static constexpr size_t kParsedPrivateLimit = 256u << 20;
     std::mutex mutex;
     std::vector<std::shared_ptr<CachedPdfDoc>> entries;
     uint64_t use_seq = 0;
     PdfCacheStats stats{};
 
-    // The document has already been reopened and its identity checked. Never
-    // reuse scaled pixels for another zoom level or retain PDFium page handles.
+    // Each lookup follows a fresh file identity check. Only the exact
+    // render size can satisfy a raster request.
     std::shared_ptr<const CachedPdfPage> Page(CachedPdfDoc& doc, int index, UINT edge) {
         std::lock_guard lock(mutex);
         auto& pages = doc.rasters;
@@ -332,12 +348,12 @@ struct PdfDocCache {
     }
 
     void Remember(CachedPdfDoc& doc, int index, UINT edge, UINT width, UINT height,
-                  UINT source_width, UINT source_height, const std::vector<unsigned char>& pixels) {
+                  UINT source_width, UINT source_height, const std::vector<unsigned char>& pixels,
+                  bool costly) {
         if (!doc.stamp.valid || pixels.size() > kPageBytesPerDoc ||
             (doc.reader && doc.reader->failed) || IsCurrentRequestCancelled()) return;
-        // A linear read already holds the visible bitmaps in the view. Once
-        // the same page is enlarged, retain that detail on its first render
-        // so returning to the zoom level does not rasterize the page again.
+        // Cheap, sequential pages stay in the view only. Keep expensive
+        // drawings immediately so the first zoom-out does not replay them.
         {
             std::lock_guard lock(mutex);
             const auto key = std::pair{index, edge};
@@ -346,7 +362,7 @@ struct PdfDocCache {
                     [=](const auto& prior) { return prior.first == index && prior.second && prior.second < edge; });
                 doc.seen[doc.next_seen] = key;
                 doc.next_seen = (doc.next_seen + 1) % doc.seen.size();
-                if (!enlarged) return;
+                if (!enlarged && !costly) return;
             }
         }
         try {
@@ -374,9 +390,41 @@ struct PdfDocCache {
         }
     }
 
+    // PDFium is used serially on the host request thread. Transfer ownership
+    // to the request until all progressive rendering and form callbacks end.
+    // A cancelled or failed render closes its page instead of republishing it.
+    FPDF_PAGE TakeParsed(CachedPdfDoc& doc, int index) {
+        std::lock_guard lock(mutex);
+        if (!doc.parsed || doc.parsed_index != index) return nullptr;
+        ++stats.parsed_hits;
+        doc.parsed_index = -1;
+        return std::exchange(doc.parsed, nullptr);
+    }
+
+    static bool CanRetainParsed() {
+        // The raster LRU cannot account for PDFium's object and image storage.
+        PROCESS_MEMORY_COUNTERS_EX usage{};
+        usage.cb = sizeof(usage);
+        return GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&usage),
+                                    sizeof(usage)) && usage.PrivateUsage <= kParsedPrivateLimit;
+    }
+
+    void KeepParsed(CachedPdfDoc& doc, int index, FPDF_PAGE& page) {
+        if (!page || doc.mem_bytes.empty() || !doc.stamp.valid ||
+            IsCurrentRequestCancelled() || !CanRetainParsed()) return;
+        std::lock_guard lock(mutex);
+        doc.DropParsed();
+        doc.parsed = std::exchange(page, nullptr);
+        doc.parsed_index = index;
+        ++stats.parsed_stores;
+    }
+
     void DropPages() {
         std::lock_guard lock(mutex);
-        for (const auto& doc : entries) doc->rasters.clear();
+        for (const auto& doc : entries) {
+            doc->rasters.clear();
+            doc->DropParsed();
+        }
     }
 
     std::shared_ptr<CachedPdfDoc> Find(const std::wstring& path, const PreviewFileStamp& stamp,
@@ -394,12 +442,21 @@ struct PdfDocCache {
         return nullptr;
     }
 
+    static void Retire(std::shared_ptr<CachedPdfDoc> doc) {
+        if (!doc->parsed) return;
+        // Closing a vector drawing can destroy tens of thousands of objects.
+        // Release its bitmap storage now, and close the detached in-memory
+        // document after replying, before reading the next request.
+        doc->rasters.clear();
+        if (CanRetainParsed()) RequestCancelScope::ReleaseAtRequestEnd(std::move(doc));
+    }
+
     void Insert(std::shared_ptr<CachedPdfDoc> doc_entry) {
         std::lock_guard lock(mutex);
         for (auto& existing : entries) {
             if (existing->path == doc_entry->path) {
                 doc_entry->last_used = ++use_seq;
-                existing = std::move(doc_entry);
+                Retire(std::exchange(existing, std::move(doc_entry)));
                 ++stats.loads;
                 return;
             }
@@ -407,6 +464,7 @@ struct PdfDocCache {
         if (entries.size() >= kMaxDocs) {
             auto victim = std::min_element(entries.begin(), entries.end(),
                 [](const auto& a, const auto& b) { return a->last_used < b->last_used; });
+            Retire(std::move(*victim));
             entries.erase(victim);
             ++stats.evictions;
         }
@@ -693,16 +751,24 @@ void AppendBookmarkTree(PdfApi& api, FPDF_DOCUMENT doc, FPDF_BOOKMARK parent, ui
     }
 }
 
-std::wstring ReadSinglePageText(PdfApi& api, FPDF_DOCUMENT doc, int page_index, bool* partial = nullptr,
+std::wstring ReadSinglePageText(PdfApi& api, const LoadedPdfSession& session, int page_index, bool* partial = nullptr,
                                 std::wstring* geometry = nullptr) {
     const auto missing = [&] { if (partial) *partial = true; return std::wstring{}; };
     if (!api.FPDFText_LoadPage_fn || !api.FPDFText_ClosePage_fn ||
         !api.FPDFText_CountChars_fn || !api.FPDFText_GetText_fn) {
         return missing();
     }
-    FPDF_PAGE page = api.FPDF_LoadPage_fn(doc, page_index);
+    // Text and geometry extraction are synchronous and read-only. Keep the
+    // current drawing available for zoom while indexing the rest of the file.
+    const auto* entry = session.cached_doc.get();
+    const auto saved = entry && entry->parsed_index == page_index ? entry->parsed : nullptr;
+    FPDF_PAGE page = saved ? saved : api.FPDF_LoadPage_fn(session.doc, page_index);
     if (!page) return missing();
-    struct PageGuard { PdfApi& api; FPDF_PAGE p; ~PageGuard() { api.FPDF_ClosePage_fn(p); } } pg{api, page};
+    struct PageGuard {
+        PdfApi& api;
+        FPDF_PAGE p;
+        ~PageGuard() { if (p) api.FPDF_ClosePage_fn(p); }
+    } pg{api, saved ? nullptr : page};
     FPDF_TEXTPAGE tp = api.FPDFText_LoadPage_fn(page);
     if (!tp) return missing();
     struct TpGuard { PdfApi& api; FPDF_TEXTPAGE t; ~TpGuard() { api.FPDFText_ClosePage_fn(t); } } tg{api, tp};
@@ -815,11 +881,17 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
         }
     }
     trace.Log("page_load_begin");
-    FPDF_PAGE page = api.FPDF_LoadPage_fn(doc, index);
-    trace.Log("page_load_end");
+    const auto started = std::chrono::steady_clock::now();
+    const auto retained = reusable ? DocCache().TakeParsed(*sess.cached_doc, index) : nullptr;
+    FPDF_PAGE page = retained ? retained : api.FPDF_LoadPage_fn(doc, index);
+    const auto loaded = std::chrono::steady_clock::now();
+    trace.Log(retained ? "parsed_page_hit" : "page_load_end");
     struct PageOwner {
         PdfApi& api; FPDF_PAGE p; PdfTrace& trace;
-        ~PageOwner() { if (p) api.FPDF_ClosePage_fn(p); trace.Log("page_released"); }
+        ~PageOwner() {
+            if (p) api.FPDF_ClosePage_fn(p);
+            trace.Log(p ? "page_released" : "page_retained");
+        }
     } page_owner{api, page, trace};
     if (cancelled_or_budget()) return false;
     if (!page) {
@@ -880,7 +952,8 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     trace.Log("render_end");
 
     if (cancelled_or_budget()) return false;
-    if (HasPageWidgets(api, page)) {
+    const bool widgets = HasPageWidgets(api, page);
+    if (widgets) {
         if (cancelled_or_budget()) return false;
         PdfWidgetLayer forms(api, doc, page, index);
         if (cancelled_or_budget()) return false;
@@ -901,7 +974,19 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     height = static_cast<UINT>(bh);
     stride = static_cast<UINT>(pitch);
     if (reusable) {
-        DocCache().Remember(*sess.cached_doc, index, edge, width, height, source_width, source_height, rendered);
+        const bool dense = api.FPDFPage_CountObjects_fn && api.FPDFPage_CountObjects_fn(page) >= 512;
+        // Nested forms and image-heavy pages can take multiple frames to
+        // paint even with few top-level objects. Skip the timing heuristic
+        // for tiny documents so scheduling stalls alone cannot admit them.
+        const bool slow = sess.cached_doc->stamp.size >= 16u * 1024u &&
+                          std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(48);
+        const bool costly = dense || widgets || slow;
+        DocCache().Remember(*sess.cached_doc, index, edge, width, height, source_width, source_height,
+                            rendered, costly);
+        if (cancelled_or_budget()) return false;
+        if (retained || dense || widgets || loaded - started >= std::chrono::milliseconds(8)) {
+            DocCache().KeepParsed(*sess.cached_doc, index, page_owner.p);
+        }
         if (cancelled_or_budget()) return false;
     }
     pixels.swap(rendered);
@@ -926,7 +1011,7 @@ bool ExtractPdfTextPayload(const std::wstring& path, uint32_t token, std::wstrin
         const uint32_t page = token & kPdfGeometryPageMask;
         if (page >= static_cast<uint32_t>(sess.pages)) return false;
         out = L"PULSEPDFG\t1\n";
-        ReadSinglePageText(api, sess.doc, static_cast<int>(page), nullptr, &out);
+        ReadSinglePageText(api, sess, static_cast<int>(page), nullptr, &out);
         if (cancelled()) { out.clear(); return false; }
         return true;
     }
@@ -934,7 +1019,7 @@ bool ExtractPdfTextPayload(const std::wstring& path, uint32_t token, std::wstrin
     const bool continuation = (token & ~kPdfGeometryPageMask) == kPdfTextContinueToken;
     if (!initial && !continuation) {
         const int idx = static_cast<int>((std::min)(token, static_cast<uint32_t>(sess.pages - 1)));
-        out = ReadSinglePageText(api, sess.doc, idx);
+        out = ReadSinglePageText(api, sess, idx);
         if (cancelled()) { out.clear(); return false; }
         return true;
     }
@@ -956,7 +1041,7 @@ bool ExtractPdfTextPayload(const std::wstring& path, uint32_t token, std::wstrin
             return false;
         }
         bool page_incomplete = false;
-        const auto page_text = ReadSinglePageText(api, sess.doc, p, &page_incomplete);
+        const auto page_text = ReadSinglePageText(api, sess, p, &page_incomplete);
         if (!page_text.empty()) {
             std::wstring row = L"P\t" + std::to_wstring(p) + L"\t";
             AppendSanitizedField(row, page_text);

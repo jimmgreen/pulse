@@ -1,8 +1,10 @@
 #include "../preview_host/pdf_raster.h"
 #include "../preview_host/request_cancel.h"
+#include "../common/pdf_find_geometry.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 
 namespace {
 int failures = 0;
@@ -83,6 +85,24 @@ int wmain(int argc, wchar_t** argv) {
         return RasterizePdfFile(file.wstring(), edge, r.pixels, r.width, r.height, r.stride,
             r.source_width, r.source_height, &r.error, page, &r.pages, false);
     };
+    std::weak_ptr<int> retired;
+    {
+        std::atomic<uint32_t> cancel{73};
+        RequestCancelScope outer(&cancel, 73);
+        auto resource = std::make_shared<int>(1);
+        retired = resource;
+        RequestCancelScope::ReleaseAtRequestEnd(std::move(resource));
+        auto extra = std::make_shared<int>(2);
+        std::weak_ptr<int> overflow = extra;
+        RequestCancelScope::ReleaseAtRequestEnd(std::move(extra));
+        {
+            RequestCancelScope inner(&cancel, 74);
+            Check(!IsCurrentRequestCancelled() && !retired.expired() && overflow.expired(),
+                  "nested request preserves outer retirement and retains at most one resource");
+        }
+        Check(IsCurrentRequestCancelled() && !retired.expired(), "outer cancellation and lifetime restored");
+    }
+    Check(retired.expired() && !IsCurrentRequestCancelled(), "request end releases retired data and cancellation state");
     const auto stores = GetPdfCacheStats().page_stores;
     Raster original;
     Check(render_file(path, 2048, 0, original) && original.width == 2048 && original.height == 1024 &&
@@ -119,6 +139,54 @@ int wmain(int argc, wchar_t** argv) {
     Check(render_file(path, 2048, 0, again) && again.pixels == original.pixels &&
           GetPdfCacheStats().page_hits == page_hits + 1, "clearing documents also releases cached PDF pages");
 
+    {
+        const auto drawing = directory / L"drawing.pdf";
+        auto layers = objects;
+        layers[2] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R "
+                    "/Resources << /Font << /F1 7 0 R >> >> >>";
+        layers.emplace_back("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        std::string paths;
+        for (int i = 0; i < 600; ++i) paths += "1 1 2 2 re f\n";
+        paths += red + "BT /F1 8 Tf 4 86 Td (Needle) Tj ET\n";
+        layers[3] = "<< /Length " + std::to_string(paths.size()) + " >>\nstream\n" + paths + "endstream";
+        auto bytes = MakePdf(layers);
+        { std::ofstream file(drawing, std::ios::binary); file << bytes; }
+
+        ClearPdfDocumentCache();
+        const auto before = GetPdfCacheStats();
+        Raster fit, detail, back;
+        Check(render_file(drawing, 1024, 0, fit) && GetPdfCacheStats().parsed_stores == before.parsed_stores + 1 &&
+              GetPdfCacheStats().page_stores == before.page_stores + 1,
+              "dense vector page retains its first raster and parsed objects");
+        std::wstring text;
+        Check(ExtractPdfTextPayload(drawing.wstring(), pulse::kPdfTextIndexToken, text) &&
+              text.find(L"P\t0\tNeedle") != std::wstring::npos && text.find(L"N\t2\n") != std::wstring::npos &&
+              ExtractPdfTextPayload(drawing.wstring(), 0, text) && text == L"Needle" &&
+              ExtractPdfTextPayload(drawing.wstring(), pulse::kPdfGeometryToken, text) &&
+              text.starts_with(L"PULSEPDFG\t1\n") && text.find(L"\n0\t") != std::wstring::npos,
+              "index, copy and highlight geometry remain available on a retained vector page");
+        Check(render_file(drawing, 1536, 0, detail) && detail.width == 1536 &&
+              GetPdfCacheStats().parsed_hits == before.parsed_hits + 1 &&
+              render_file(drawing, 1024, 0, back) && back.pixels == fit.pixels &&
+              GetPdfCacheStats().page_hits == before.page_hits + 1,
+              "zoom after indexing reuses parsed objects and first zoom-out reuses exact pixels");
+
+        const auto update = directory / L"drawing-update.pdf";
+        bytes.replace(bytes.find(red), red.size(), blue);
+        bytes.replace(bytes.find("Needle"), 6, "Change");
+        { std::ofstream file(update, std::ios::binary); file << bytes; }
+        std::filesystem::last_write_time(update, std::filesystem::last_write_time(drawing));
+        const auto cached = GetPdfCacheStats();
+        Check(MoveFileExW(update.c_str(), drawing.c_str(), MOVEFILE_REPLACE_EXISTING) &&
+              ExtractPdfTextPayload(drawing.wstring(), 0, text) && text == L"Change" &&
+              render_file(drawing, 1024, 0, back) && back.pixels != fit.pixels &&
+              GetPdfCacheStats().parsed_hits == cached.parsed_hits && GetPdfCacheStats().page_hits == cached.page_hits,
+              "atomic replacement invalidates retained objects, text and pixels at unchanged size and timestamp");
+        ClearPdfDocumentCache();
+        std::filesystem::remove(update);
+        std::filesystem::remove(drawing);
+    }
+
     const auto sealed = directory / L"widgets.pdf";
     auto widgets = objects;
     widgets[0] = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R 9 0 R] /SigFlags 3 >> >>";
@@ -143,14 +211,30 @@ int wmain(int argc, wchar_t** argv) {
     Raster mark, thumb, turned, resized;
     Check(render_file(sealed, 1024, 0, mark) && correct_marks(mark),
           "signature appearance under a parent field and ordinary stamp render while the hidden field stays hidden");
+    const auto first_signed = GetPdfCacheStats();
+    Check(render_file(sealed, 1536, 0, resized) && correct_marks(resized) &&
+          GetPdfCacheStats().parsed_hits == first_signed.parsed_hits + 1 &&
+          render_file(sealed, 1024, 0, again) && again.pixels == mark.pixels &&
+          GetPdfCacheStats().page_hits == first_signed.page_hits + 1,
+          "reopening the widget layer on a parsed page preserves visible and hidden signature states");
+    const auto pre_grid = GetPdfCacheStats();
     Check(RasterizePdfFile(sealed.wstring(), 256, thumb.pixels, thumb.width, thumb.height, thumb.stride,
                            thumb.source_width, thumb.source_height, &thumb.error, 0, &thumb.pages, true) && correct_marks(thumb),
           "grid thumbnail includes visible PDF widgets");
     Check(render_file(sealed, 1024, 1, turned) && turned.pixels != mark.pixels &&
-          render_file(sealed, 2048, 0, resized) && correct_marks(resized) &&
-          render_file(sealed, 1024, 0, again) && again.pixels == mark.pixels &&
+          render_file(sealed, 2048, 0, resized) && correct_marks(resized),
+          "signed page renders after thumbnail and page switch");
+    Check(GetPdfCacheStats().parsed_hits == pre_grid.parsed_hits,
+          "entering the thumbnail budget evicts the retained signed page");
+    Check(GetPdfCacheStats().page_hits == pre_grid.page_hits &&
+          GetPdfCacheStats().parsed_stores == pre_grid.parsed_stores + 1,
+          "first signed render after the grid creates a new parsed page");
+    Check(render_file(sealed, 1024, 0, again) && again.pixels == mark.pixels &&
           render_file(sealed, 1024, 0, again) && again.pixels == mark.pixels,
           "signature stays aligned through zoom, paging and cached replay");
+    Check(GetPdfCacheStats().parsed_hits == pre_grid.parsed_hits + 1 &&
+          GetPdfCacheStats().page_hits == pre_grid.page_hits + 1,
+          "only the new parsed page and the newly rendered fit size are reused after the grid");
     const auto zoom_hits = GetPdfCacheStats().page_hits;
     Check(render_file(sealed, 2048, 0, again) && again.pixels == resized.pixels &&
           correct_marks(again) && GetPdfCacheStats().page_hits == zoom_hits + 1,

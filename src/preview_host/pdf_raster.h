@@ -35,6 +35,8 @@ struct PdfCacheStats {
     uint64_t evictions = 0;
     uint64_t page_hits = 0;
     uint64_t page_stores = 0;
+    uint64_t parsed_hits = 0;
+    uint64_t parsed_stores = 0;
 };
 
 void ClearPdfDocumentCache() noexcept;
