@@ -1045,6 +1045,14 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
                      std::function<bool()> esc_consumed, const std::wstring& source_view, bool dark) {
     // Recycle rows name the original path, which may now belong to a new file.
     if (paths.empty() || fs::IsRecycleViewPath(source_view)) return DROPEFFECT_NONE;
+    // A foreign OLE target may implement MOVE as copy-and-delete itself.
+    // Phone sources have no verifiable filesystem identity for that protocol.
+    const bool shell_items = std::any_of(paths.begin(), paths.end(), IsShellItemId);
+    if (shell_items) {
+        if (!(allowed_effects & DROPEFFECT_COPY) ||
+            !std::all_of(paths.begin(), paths.end(), IsShellItemId)) return DROPEFFECT_NONE;
+        allowed_effects = DROPEFFECT_COPY;
+    }
 
     IDataObject* data = nullptr;
     FileDataObject* fallback = nullptr;
@@ -1053,7 +1061,7 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
     // (CFSTR_SHELLIDLIST is still rendered lazily if an external shell target
     // asks for it). Shell item ids (phone/MTP) have no CF_HDROP form and still
     // build the shell IDataObject.
-    if (IsShellItemId(paths.front())) {
+    if (shell_items) {
         if (FAILED(CreateShellFilesDataObject(paths, &data)) || !data)
             return DROPEFFECT_NONE;
         WriteDwordFormat(data, (CLIPFORMAT)PreferredEffectFormat(), allowed_effects);
@@ -1072,9 +1080,19 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
     // often answer LINK, and without it they show the no-drop cursor (#235).
     // Preferred DropEffect above keeps only the caller's copy/move, so drop
     // targets that pick a default (Explorer, Pulse) still copy or move.
-    const HRESULT drag_hr = ::DoDragDrop(data, source, allowed_effects | DROPEFFECT_LINK, &effect);
+    const DWORD offered = shell_items ? allowed_effects : allowed_effects | DROPEFFECT_LINK;
+    const HRESULT drag_hr = ::DoDragDrop(data, source, offered, &effect);
     g_active_drag_visual = nullptr;
-    if (effect == DROPEFFECT_NONE && drag_hr == DRAGDROP_S_DROP) {
+    if (shell_items) {
+        if (drag_hr == DRAGDROP_S_DROP && !source->Cancelled()) {
+            if (effect == DROPEFFECT_NONE)
+                effect = ReadDwordFormat(data, static_cast<CLIPFORMAT>(PerformedEffectFormat()));
+            if (effect != DROPEFFECT_COPY) effect = DROPEFFECT_NONE;
+        } else {
+            effect = DROPEFFECT_NONE;
+        }
+    }
+    if (!shell_items && effect == DROPEFFECT_NONE && drag_hr == DRAGDROP_S_DROP) {
         // Optimized move (Pulse, Explorer): the target moved the items itself
         // and reports NONE so that we do not delete them; it still moved.
         const DWORD logical = fallback ? fallback->LogicalEffect()
@@ -1090,7 +1108,7 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
         visual->Finish(effect, !dropped);
         visual = nullptr;
     }
-    if (effect == DROPEFFECT_NONE) {
+    if (!shell_items && effect == DROPEFFECT_NONE) {
         if (fallback && fallback->PerformedEffect() != 0) {
             effect = fallback->PerformedEffect();
         } else if (!fallback) {

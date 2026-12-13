@@ -55,6 +55,11 @@ namespace {
 int failures = 0;
 int passed = 0;
 int native_calls = 0;
+DWORD native_allowed = 0;
+DWORD native_preferred = 0;
+DWORD native_forced_effect = 0;
+bool native_forge_performed_move = false;
+bool native_cancel = false;
 std::vector<std::wstring> native_paths;
 void Check(bool ok, const char* label) {
     printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
@@ -158,6 +163,18 @@ pulse::ui::DragVisual* CreateRecordingVisual(const std::vector<std::wstring>&, b
 
 HRESULT WINAPI AuditNativeDrag(IDataObject* data, IDropSource*, DWORD allowed, DWORD* effect) {
     ++native_calls;
+    native_allowed = allowed;
+    native_preferred = pulse::ui::PreferredDropEffect(data);
+    if (native_forge_performed_move) {
+        pulse::ui::WriteDwordFormat(data,
+            static_cast<CLIPFORMAT>(pulse::ui::PerformedEffectFormat()), DROPEFFECT_MOVE);
+        pulse::ui::WriteDwordFormat(data,
+            static_cast<CLIPFORMAT>(pulse::ui::LogicalPerformedEffectFormat()), DROPEFFECT_MOVE);
+    }
+    if (native_cancel || native_forced_effect != 0) {
+        *effect = native_forced_effect;
+        return native_cancel ? DRAGDROP_S_CANCEL : DRAGDROP_S_DROP;
+    }
     pulse::ui::ExtractHDropPaths(data, native_paths);
     if (g_audit_visual) {
         Check(pulse::ui::DragVisualActive() && g_visual_records.back().feedback.empty(),
@@ -1275,7 +1292,52 @@ void RunVirtualDropReaderTests() {
 
 } // namespace
 
+static int PortableExportTest() {
+    using namespace pulse::ui;
+    const auto drag = [](const std::vector<std::wstring>& paths, DWORD effects) {
+        return DoFileDragDrop(paths, effects, {}, std::wstring{}, false);
+    };
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const auto root = std::filesystem::current_path() / std::to_wstring(GetCurrentProcessId());
+    std::filesystem::create_directories(root);
+    const auto leaf = root / L"portable-export-fixture.txt";
+    { std::ofstream f(leaf, std::ios::binary); f << "safe portable data"; }
+    IShellItem* item = nullptr;
+    const HRESULT made = SHCreateItemFromParsingName(leaf.c_str(), nullptr, IID_PPV_ARGS(&item));
+    Check(SUCCEEDED(made) && item, "create real Shell PIDL for synthetic file");
+    if (!item) return 1;
+    const auto id = pulse::shell_id::FromItem(item);
+    item->Release();
+    Check(!id.empty(), "encode Shell ID");
+    Check(drag({id}, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_COPY &&
+          native_allowed == DROPEFFECT_COPY && native_preferred == DROPEFFECT_COPY,
+          "portable source advertises COPY only to external OLE target");
+    const int entered = native_calls;
+    Check(drag({id}, DROPEFFECT_MOVE) == DROPEFFECT_NONE && native_calls == entered,
+          "portable MOVE-only source does not enter OLE");
+    Check(drag({leaf.wstring(), id}, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_NONE &&
+          native_calls == entered, "mixed local and portable data is not handed over as local file");
+    native_forced_effect = DROPEFFECT_MOVE;
+    Check(drag({id}, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_NONE,
+          "unpermitted native move is never reported as success");
+    native_forced_effect = 0;
+    native_forge_performed_move = true;
+    native_cancel = true;
+    Check(drag({id}, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_NONE,
+          "cancelled portable operation ignores forged performed Move effect");
+    native_cancel = false;
+    native_forced_effect = DROPEFFECT_MOVE;
+    native_forge_performed_move = false;
+    Check(drag({leaf.wstring()}, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_MOVE &&
+          (native_allowed & DROPEFFECT_MOVE) != 0, "ordinary local data still supports MOVE");
+    Check(ReadBytes(leaf) == "safe portable data", "all cases leave the synthetic source untouched");
+    if (SUCCEEDED(co)) CoUninitialize();
+    printf("Portable export: %d passed, %d failed\n", passed, failures);
+    return failures ? 1 : 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && wcscmp(argv[1], L"--portable-export") == 0) return PortableExportTest();
     if (argc == 2 && wcscmp(argv[1], L"--wheel") == 0) return WheelRoutingTest();
     if (argc == 2 && wcscmp(argv[1], L"--edge-scroll") == 0) return EdgeScrollTest();
     using namespace pulse::ui;
