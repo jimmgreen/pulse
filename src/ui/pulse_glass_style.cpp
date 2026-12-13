@@ -292,6 +292,9 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     if (kind == GlassWidget::Slider) scale = std::min(scale, h / 25.0f);
     if (kind == GlassWidget::Progress || kind == GlassWidget::Activity) scale = std::min(scale, h / 6.0f);
     if (kind == GlassWidget::Spinner) scale = h / 34.0f;
+    if (kind == GlassWidget::Split) scale = h / 36.0f;
+    // Pulse strips are 32 DIP; taller two-line bars keep a 34 DIP bead row.
+    if (kind == GlassWidget::InfoBar) scale = std::min(h, 34.0f * s.scale) / 44.0f;
     if (scale <= 0.0f) return false;
     const bool use_host = kind != GlassWidget::Menu || !state.selected;
     const bool prepare_host = use_host && !s.painted && !s.controls_ready;
@@ -313,6 +316,7 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     switch (kind) {
     case GlassWidget::Button: case GlassWidget::Quiet: case GlassWidget::Accent: case GlassWidget::Field:
     case GlassWidget::Search: case GlassWidget::Segment: case GlassWidget::Segmented: case GlassWidget::Chip:
+    case GlassWidget::Split:
         if (drawn) s.slabs.push_back(ToDip(rect, s.scale));   // 它上面不再叠玻璃
         break;
     default:

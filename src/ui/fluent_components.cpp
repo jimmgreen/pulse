@@ -4491,7 +4491,12 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
     const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, high_contrast_, backdrop);
     const InfoBarLayout lay = LayoutInfoBar(spec);
     const bool stacked = Height(spec.bounds) >= Px(56.0f) && !spec.message.empty();
-    if (!Glass().Widget(GlassWidget::Card, spec.bounds, {}, tone.fill)) {
+    // Liquid glass: the library's InfoBar (frosted panel, a wash of the type
+    // colour fading out on the left, a solid glass type bead). Pulse keeps its
+    // text, actions and close on top, at the same layout as the hit tests.
+    const bool kit_bar = GlassMode() && !stacked && spec.kind != InfoBarKind::Neutral &&
+        Glass().Widget(GlassWidget::InfoBar, spec.bounds, {}, tone.glyph, dark_ ? 1.0f : 0.0f, static_cast<int>(spec.kind));
+    if (!kit_bar && !Glass().Widget(GlassWidget::Card, spec.bounds, {}, tone.fill)) {
         const float radius = stacked ? Px(8.0f) : Px(6.0f);
         FillRoundedRect(spec.bounds, radius, tone.fill);
         const float inset = 0.5f;
@@ -4499,7 +4504,7 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
                                       spec.bounds.right - inset, spec.bounds.bottom - inset),
                           radius - inset, tone.edge);
     }
-    DrawStatusGlyph(spec.kind, lay.glyph, backdrop);
+    if (!kit_bar) DrawStatusGlyph(spec.kind, lay.glyph, backdrop);
     DrawText(spec.title, lay.title, SectionFormat(), theme_->text, HorizontalAlignment::Left, tone.fill);
     if (!spec.message.empty() && lay.message.right > lay.message.left + Px(8.0f)) {
         if (stacked) {
@@ -4535,10 +4540,14 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
     for (int i = 0; i < 2; ++i) {
         if (spec.actions[i].empty()) continue;
         const auto& r = lay.actions[i];
-        if (spec.hovered_action == i && !Glass().Widget(GlassWidget::Quiet, r, {.hovered = true}))
+        if (kit_bar) {
+            // The InfoBar's clear glass pill, always present; it swells on hover.
+            Glass().Widget(GlassWidget::Button, r, {.hovered = spec.hovered_action == i});
+        } else if (spec.hovered_action == i && !Glass().Widget(GlassWidget::Quiet, r, {.hovered = true})) {
             FillRoundedRect(r, Px(4.0f), high_contrast_ ? theme_->fill_hover : InfoMix(tone.fill, tone.glyph, dark_ ? 0.16f : 0.12f));
+        }
         DrawText(spec.actions[i], r, i == 0 ? SectionFormat() : NavFormat(),
-                 i == 0 ? tone.action : theme_->text_secondary, HorizontalAlignment::Center, tone.fill);
+                 kit_bar ? theme_->text : i == 0 ? tone.action : theme_->text_secondary, HorizontalAlignment::Center, tone.fill);
     }
     if (spec.show_close) {
         if (spec.state.hovered && !Glass().Widget(GlassWidget::Quiet, lay.close, spec.state))

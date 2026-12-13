@@ -1287,19 +1287,25 @@ D2D1_RECT_F MainRenderer::NewArrowRect(float w) const {
 D2D1_RECT_F MainRenderer::NewArrowSegment(const D2D1_RECT_F& create, bool compact) const {
     if (create.right <= create.left) return create;
     if (NewPrimary() == 2) return create;   // menu-only New: the whole button opens the menu
-    const float arrow = (compact ? 28.0f : 32.0f) * scale_;
+    float arrow = (compact ? 28.0f : 32.0f) * scale_;
+    // Liquid glass: the SplitButton's drop half is a round bead as tall as the
+    // button, plus half its 3-unit neck.
+    if (glass_style_.Active() && !IsHighContrast())
+        arrow = (create.bottom - create.top) * (1.0f + 1.5f / 36.0f);
     return D2D1::RectF(std::max(create.left, create.right - arrow), create.top, create.right, create.bottom);
 }
 float MainRenderer::NewButtonWidthPx(bool compact) const {
     // Compact: icon button + chevron segment at a fixed width, as before no text
     // measuring. The full button labels the folder action and adds a gap so the
     // label never runs into the segment divider.
-    if (compact || !ui_chrome_.toolbar_labels) return (kCommandIconButtonDip + 28.0f) * scale_;
+    // Liquid glass split (not menu-only): a 36 DIP capsule, the neck and the bead.
+    const float split_extra = glass_style_.Active() && !IsHighContrast() && NewPrimary() != 2 ? 12.0f : 0.0f;
+    if (compact || !ui_chrome_.toolbar_labels) return (kCommandIconButtonDip + 28.0f + split_extra) * scale_;
     // .newbtn: 8 + icon 18 + 7 + label (13 semibold) + 10, then the 28 DIP chevron segment.
     IDWriteTextFormat* const label = compositor_ ? compositor_->TabActiveFormat() : nullptr;
     if (!label) return painter_.MeasureButtonWidth(NewButtonLabel(), NewButtonGlyph(), true) + 12.0f * scale_;
     // Menu-only 新建 ▾ (v7): no segment divider, so the chevron follows the label.
-    const float tail = NewPrimary() == 2 ? 58.0f : 75.0f;
+    const float tail = NewPrimary() == 2 ? 58.0f : 75.0f + split_extra * 0.5f;
     return std::ceil(typography::MeasureLine(compositor_, label, NewButtonLabel())) + tail * scale_;
 }
 std::wstring MainRenderer::NewButtonLabel() const {

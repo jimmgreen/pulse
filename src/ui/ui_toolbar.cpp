@@ -1235,9 +1235,28 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     create.skip_glyph=true;   // drawn below at the toolbar's icon size
     const bool kit_create = tb_glass && glass_style_.Workspace();
     if (kit_create) set_tb_zone(MakeTheme(vm.dark, theme.accent), 0.0f);
-    painter_.DrawButton(create);
     const bool newMainHot=primary_enabled && IsHovered(vm,HitTestResult::NewButton);
     const bool newArrowHot=IsHovered(vm,HitTestResult::NewButtonArrow);
+    // Liquid glass: the library's SplitButton, a capsule and a round drop bead
+    // fused by a thin neck; the half under the pointer swells on its own.
+    bool split_drawn=false;
+    if (kit_create && !IsHighContrast() && newArrow.left > layout.create.left && newArrow.right > newArrow.left) {
+        fluent::ControlState split_state{};
+        split_state.enabled=primary_enabled;
+        split_state.hovered=newMainHot || newArrowHot;
+        split_drawn=glass_style_.Widget(GlassWidget::Split,layout.create,split_state,theme.accent,
+                                        newArrowHot ? 1.0f : newMainHot ? 0.0f : -1.0f);
+    }
+    if (split_drawn) {
+        if (!create.text.empty()) {
+            const D2D1_COLOR_F label_ink=!primary_enabled ? theme.text_disabled
+                : (vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232));
+            painter_.DrawText(create.text,D2D1::RectF(layout.create.left+33*scale_,layout.create.top,
+                                  newArrow.left-4*scale_,layout.create.bottom),
+                              compositor_->TabActiveFormat(),label_ink,fluent::HorizontalAlignment::Left);
+        }
+    } else {
+    painter_.DrawButton(create);
     if (newMainHot || newArrowHot) {
         D2D1_RECT_F hot=layout.create;
         if (newArrowHot) hot.left=newArrow.left; else hot.right=newArrow.left;
@@ -1245,6 +1264,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         create.state.hovered=true;
         painter_.DrawButton(create);
         dc->PopAxisAlignedClip();
+    }
     }
     {
         // The painter's accent-subtle ink in its glyph slot; on glass the
@@ -1262,7 +1282,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         DrawIconText(layout.create.left+8*scale_,layout.create.top,20*scale_,layout.create.bottom-layout.create.top,
                      primary_glyph.c_str(),L"",primary_ink);
     }
-    if (newArrow.right > newArrow.left && newArrow.left > layout.create.left) {
+    if (!split_drawn && newArrow.right > newArrow.left && newArrow.left > layout.create.left) {
         // .newbtn .arr::before: the ink at 30%.
         auto divider=IsHighContrast() ? theme.text
             : painter_.GlassMode() && !kit_create && primary_enabled

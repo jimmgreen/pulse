@@ -14,7 +14,10 @@ namespace fluent { struct ControlState; }
 enum class GlassWidget {
     Button, Quiet, Accent, Field, Check, Radio, Switch, Slider, Track, Segment,
     Badge, Menu, MenuItem, Tooltip, ScrollThumb, Progress, Activity, Spinner, Tag, Card, Sheet,
-    Search, Chip, Divider, Count, Segmented
+    Search, Chip, Divider, Count, Segmented,
+    // LiquidGlassUI SplitButton (position: -1 none, 0 main, 1 drop hovered)
+    // and InfoBar panel + type bead (stops: 0 info, 1 success, 2 warning, 3 error).
+    Split, InfoBar
 };
 
 enum class GlassPart {

@@ -17,6 +17,9 @@
 #include <lg/Segmented.h>
 #include <lg/Slider.h>
 #include <lg/Switch.h>
+#include <lg/SplitButton.h>
+#include <lg/InfoBar.h>
+#include <lg/runtime/Theme.h>
 #include <algorithm>
 #include <cmath>
 #include <type_traits>
@@ -97,6 +100,44 @@ protected:
     void Draw(lg::Painter&, const lg::Theme&) override {}
 };
 
+// The library's split button: Pulse owns layout, hit tests and the menu, so
+// the hovered half is replayed as a pointer move and the springs snap
+// (motion_scale is 0 here). Label and icon stay Pulse's own text and glyph.
+class HostedSplit final : public lg::SplitButton {
+public:
+    void Render(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, bool enabled, int hot) {
+        Enabled(enabled);
+        lg::SplitButton::Arrange(rect);
+        constexpr float h = 36.0f, neck = 3.0f;
+        if (enabled && hot == 0) lg::SplitButton::OnMouseMove({std::max(1.0f, (rect.w - h - neck) * 0.5f), h * 0.5f}, 0);
+        else if (enabled && hot == 1) lg::SplitButton::OnMouseMove({rect.w - h * 0.5f, h * 0.5f}, 0);
+        else lg::SplitButton::OnMouseLeave();
+        lg::SplitButton::TickMotion(0.0f);
+        lg::SplitButton::Prepare(painter, theme);
+        lg::SplitButton::Draw(painter, theme);
+    }
+protected:
+    void Prepare(lg::Painter&, const lg::Theme&) override {}
+    void Draw(lg::Painter&, const lg::Theme&) override {}
+};
+
+// The library's InfoBar without text, action or close: the frosted panel, the
+// wash of the type colour on the left and the solid glass type bead. Pulse
+// draws its own title, message, actions and close on top (its hit tests).
+class HostedInfo final : public lg::InfoBar {
+public:
+    HostedInfo() { Closable(false); Compact(true); }
+    void Render(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, int severity) {
+        Severity(static_cast<lg::InfoSeverity>(std::clamp(severity, 0, 3)));
+        lg::InfoBar::Arrange(rect);
+        lg::InfoBar::Prepare(painter, theme);
+        lg::InfoBar::Draw(painter, theme);
+    }
+protected:
+    void Prepare(lg::Painter&, const lg::Theme&) override {}
+    void Draw(lg::Painter&, const lg::Theme&) override {}
+};
+
 lg::Color Opacity(lg::Color c, float a) {
     c.a = a;
     return c;
@@ -164,6 +205,8 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
     Hosted<lg::Segmented>& quad = root.Add<Hosted<lg::Segmented>>();
     Hosted<lg::Segmented>& triple = root.Add<Hosted<lg::Segmented>>();
     Hosted<lg::Segmented>& segment = root.Add<Hosted<lg::Segmented>>();
+    HostedSplit& split = root.Add<HostedSplit>();
+    HostedInfo& info = root.Add<HostedInfo>();
 
     explicit Impl(lg::StackPanel& owner) : root(owner) {
         check.SizeClass(lg::CheckboxSize::Small);
@@ -369,6 +412,22 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     case GlassWidget::ScrollThumb:
         painter.FillRoundedRectLinear(rect, radius, color, Opacity(color, color.a * 0.83f));
         painter.StrokeRoundedRect(rect, radius, Opacity(white, color.a * 0.65f), 0.85f);
+        return true;
+    case GlassWidget::Split:
+        if (rect.w < 2.0f * rect.h) return false;
+        c.split.Render(painter, theme, rect, state.enabled, position < -0.5f ? -1 : position < 0.5f ? 0 : 1);
+        return true;
+    case GlassWidget::InfoBar:
+        if (rect.w < 2.0f * rect.h) return false;
+        // The panel takes the zone's ink polarity (position 1 = dark), like the
+        // text Pulse draws on it, so a dark theme over a light wallpaper stays light.
+        if ((position > 0.5f) != dark) {
+            lg::Theme zone = lg::rt::MakeGlassTheme(position > 0.5f);
+            zone.motion_scale = 0;
+            c.info.Render(painter, zone, rect, stops);
+        } else {
+            c.info.Render(painter, theme, rect, stops);
+        }
         return true;
     case GlassWidget::Badge:
     case GlassWidget::Button:

@@ -3026,6 +3026,19 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
     out.banner_title = tab->banner_title;
     out.banner_message = tab->banner_message;
     out.banner_kind = tab->net_readonly ? 2 : 0;  // refined below, once the view kind is known
+    {
+        // PULSE_SHOT_BANNER="title|message": a fixed InfoBar strip over the
+        // file list, for banner shots (navigation would clear a tab's own).
+        static const std::wstring shot_banner = [] {
+            wchar_t text[512]{};
+            return GetEnvironmentVariableW(L"PULSE_SHOT_BANNER", text, ARRAYSIZE(text)) > 0 ? std::wstring(text) : std::wstring();
+        }();
+        if (!shot_banner.empty()) {
+            const size_t bar = shot_banner.find(L'|');
+            out.banner_title = shot_banner.substr(0, bar);
+            out.banner_message = bar == std::wstring::npos ? std::wstring() : shot_banner.substr(bar + 1);
+        }
+    }
     out.filter_map.reset();
     out.tag_dots.reset();
     out.loading = tab->loading;

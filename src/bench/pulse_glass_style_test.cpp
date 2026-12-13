@@ -166,6 +166,12 @@ void ExerciseWidgets(PulseGlassStyle& style, float scale) {
           style.Widget(GlassWidget::Count, {177 * scale, 60 * scale, 212 * scale, 82 * scale}, {}, tint, 0, 0, L"2") &&
           style.Widget(GlassWidget::Divider, {12 * scale, 88 * scale, 285 * scale, 120 * scale}, {}, {}, 0, 0, L"Navigation"),
           "search, shortcut chip, count and caption divider");
+    for (float half : {-1.0f, 0.0f, 1.0f})
+        Check(style.Widget(GlassWidget::Split, {20 * scale, 128 * scale, 92 * scale, 160 * scale}, {}, tint, half),
+              "split button with each half hovered");
+    for (int severity = 0; severity < 4; ++severity)
+        Check(style.Widget(GlassWidget::InfoBar, {12 * scale, 200 * scale, 300 * scale, 232 * scale}, {}, tint, 0, severity),
+              "info bar panel and type bead");
     for (int count : {2, 3, 4}) {
         for (int i = 0; i < count; ++i)
             Check(style.Widget(GlassWidget::Segmented, {24, 122, 306, 158}, {}, {}, static_cast<float>(i), count),
