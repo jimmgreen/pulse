@@ -8,6 +8,7 @@ extern "C" {
 #define PULSE_ACTIONS_INTERFACE_NAME "pulse.actions"
 #define PULSE_ACTIONS_VERSION_1 1u
 #define PULSE_ACTIONS_VERSION_2 2u
+#define PULSE_ACTIONS_VERSION_3 3u
 /* UI-thread only, strictly typed workspace action bridge bound to the calling
    plugin's owner window and CallerBinding generation. Never accepts internal
    action IDs or arbitrary paths.
@@ -198,6 +199,81 @@ typedef struct PulseActionsV2 {
     PulseStatus(PULSE_CALL *selection_apply)(void* context, uint64_t revision, uint32_t mode,
         const uint32_t* rows, uint32_t count);
 } PulseActionsV2;
+enum {
+    PULSE_ACTION_PANE_FOCUSED = 1u, /* Within this tab */
+    PULSE_ACTION_PANE_LOADING = 2u,
+    PULSE_ACTION_PANE_DIRECTORY = 4u, /* Loaded ordinary directory */
+    PULSE_ACTION_GROUP_NONE = 0u,
+    PULSE_ACTION_GROUP_NAME = 1u,
+    PULSE_ACTION_GROUP_DATE = 2u,
+    PULSE_ACTION_GROUP_TYPE = 3u,
+    PULSE_ACTION_GROUP_SIZE = 4u,
+    PULSE_ACTION_GROUP_TAG = 5u,
+    PULSE_ACTION_GROUP_COLUMN = 6u
+};
+typedef struct PulseActionPane {
+    uint32_t size;
+    uint32_t flags;
+    PulseStringView directory; /* Empty unless PANE_DIRECTORY. */
+} PulseActionPane;
+typedef struct PulseActionWorkspace {
+    uint32_t size;
+    uint32_t tab;
+    uint32_t tab_count;
+    uint32_t active;
+    uint32_t pinned;
+    uint32_t color;
+    uint32_t layout;
+    uint32_t count;
+    const PulseActionPane* panes; /* Screen order, as for pane_focus. */
+} PulseActionWorkspace;
+typedef void(PULSE_CALL *PulseActionWorkspaceFn)(void* user, const PulseActionWorkspace* workspace);
+
+/* V2 prefix. workspace_read reads one window tab. pane_read pages its loaded
+   panes without activating either tab or pane. Both require context.read and
+   files.readDirectory. Borrowed callbacks use the view_read lifetime rules.
+   pane_read has a separate read-only revision, valid for the same tab and
+   pane indices only. A new pane scan supersedes the previous pane scan.
+   view_set_filter and view_set_group consume a focused view_read revision and
+   use the V2 permissions. Filter uses the built-in name/tag expression (empty
+   clears, max 511 UTF-16 code units). Grouping follows the UI including its
+   folder preference. For COLUMN supply a visible pulse.columns id owned by
+   this package in Details, otherwise pass an empty column_id. */
+typedef struct PulseActionsV3 {
+    uint32_t size;
+    uint32_t version;
+    void* context;
+    PulseStatus(PULSE_CALL *nav_back)(void* context);
+    PulseStatus(PULSE_CALL *nav_forward)(void* context);
+    PulseStatus(PULSE_CALL *nav_up)(void* context);
+    PulseStatus(PULSE_CALL *nav_refresh)(void* context);
+    PulseStatus(PULSE_CALL *tab_new)(void* context);
+    PulseStatus(PULSE_CALL *tab_close_active)(void* context);
+    PulseStatus(PULSE_CALL *tab_duplicate)(void* context);
+    PulseStatus(PULSE_CALL *tab_activate)(void* context, uint32_t index);
+    PulseStatus(PULSE_CALL *tab_set_pinned)(void* context, uint32_t index, uint32_t pinned);
+    PulseStatus(PULSE_CALL *tab_set_color)(void* context, uint32_t index, uint32_t color);
+    PulseStatus(PULSE_CALL *tab_query_state)(void* context, PulseTabState* out);
+    PulseStatus(PULSE_CALL *set_layout)(void* context, uint32_t layout_preset);
+    PulseStatus(PULSE_CALL *pane_focus)(void* context, uint32_t pane_index);
+    PulseStatus(PULSE_CALL *pane_query_state)(void* context, PulsePaneState* out);
+    PulseStatus(PULSE_CALL *view_set_mode)(void* context, uint32_t mode);
+    PulseStatus(PULSE_CALL *view_set_sort)(void* context, uint32_t column, uint32_t descending);
+    PulseStatus(PULSE_CALL *selection_select_all)(void* context);
+    PulseStatus(PULSE_CALL *selection_invert)(void* context);
+    PulseStatus(PULSE_CALL *selection_clear)(void* context);
+    PulseStatus(PULSE_CALL *view_read)(void* context, uint64_t revision, uint32_t offset,
+        uint32_t limit, PulseActionViewFn callback, void* user);
+    PulseStatus(PULSE_CALL *view_reveal)(void* context, uint64_t revision, uint32_t row);
+    PulseStatus(PULSE_CALL *selection_apply)(void* context, uint64_t revision, uint32_t mode,
+        const uint32_t* rows, uint32_t count);
+    PulseStatus(PULSE_CALL *workspace_read)(void* context, uint32_t tab,
+        PulseActionWorkspaceFn callback, void* user);
+    PulseStatus(PULSE_CALL *pane_read)(void* context, uint32_t tab, uint32_t pane, uint64_t revision,
+        uint32_t offset, uint32_t limit, PulseActionViewFn callback, void* user);
+    PulseStatus(PULSE_CALL *view_set_filter)(void* context, uint64_t revision, PulseStringView expression);
+    PulseStatus(PULSE_CALL *view_set_group)(void* context, uint64_t revision, uint32_t group, PulseStringView column_id);
+} PulseActionsV3;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

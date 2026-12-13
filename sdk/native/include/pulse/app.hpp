@@ -22,6 +22,7 @@
 // Post() and TaskProgress are the worker-safe entry points.
 #pragma once
 #include "client.hpp"
+#include "workspace.hpp"
 #include "resources.h"
 #include <cstddef>
 #include <cstdint>
@@ -379,6 +380,8 @@ public:
     CommandBuilder& Hidden(bool value = true) { Flag(PULSE_COMMAND_HIDDEN, value); return *this; }
     // Suggests a toolbar button: pinned once on first sight (max 2 per package); the user can remove it.
     CommandBuilder& Toolbar(bool value = true) { Flag(PULSE_COMMAND_TOOLBAR, value); return *this; }
+    CommandBuilder& ContextMenu(bool value = true) { Flag(PULSE_COMMAND_NO_CONTEXT_MENU, !value); return *this; }
+    CommandBuilder& Enabled(bool value = true) { Flag(PULSE_COMMAND_DISABLED, !value); return *this; }
     // Registers the command. The handler gets an owned copy of the selection.
     inline PulseStatus Run(std::function<void(const Selection&)> handler);
 private:
@@ -402,13 +405,17 @@ public:
     // Show/hide or check/uncheck without re-registering (needs pulse.commands V2).
     PulseStatus SetHidden(bool hidden) { return SetFlag(PULSE_COMMAND_HIDDEN, hidden); }
     PulseStatus SetChecked(bool checked) { return SetFlag(PULSE_COMMAND_CHECKED, checked); }
+    PulseStatus SetContextMenu(bool visible) { return SetFlag(PULSE_COMMAND_NO_CONTEXT_MENU, !visible); }
+    PulseStatus SetEnabled(bool enabled) { return SetFlag(PULSE_COMMAND_DISABLED, !enabled); }
 private:
     friend class App;
     friend class CommandBuilder;
     PulseStatus SetFlag(uint32_t flag, bool on) {
         if (!registration_) return PULSE_ERROR_STATE;
-        flags_ = on ? (flags_ | flag) : (flags_ & ~flag);
-        return registration_->SetFlags(flags_);
+        const auto next = on ? (flags_ | flag) : (flags_ & ~flag);
+        const auto status = registration_->SetFlags(next);
+        if (status == PULSE_OK) flags_ = next;
+        return status;
     }
     std::shared_ptr<CommandRegistration> registration_;
     uint32_t flags_ = 0;
@@ -490,6 +497,7 @@ public:
     FilesClient* Files() noexcept { return files_.Get(host_); }
     DirectoriesClient* Directories() noexcept { return directories_.Get(host_); }
     FileOpsClient* FileOps() noexcept { return fileops_.Get(host_); }
+    WorkspaceClient* Workspace() noexcept { return workspace_.Get(host_); }
     ActionsClient* Actions() noexcept { return actions_.Get(host_); }
     StagingClient* Staging() noexcept { return staging_.Get(host_); }
     UiMountClient* UiMount() noexcept { return ui_mount_.Get(host_); }
@@ -975,7 +983,7 @@ private:
         d.modifiers = s.modifiers_;
         d.detail = View(e.detail);
         d.group = View(e.group);
-        d.flags = e.handle.flags_ | (s.submenu_ ? static_cast<uint32_t>(PULSE_COMMAND_GROUP_SUBMENU) : 0u);
+        d.flags = e.handle.flags_;
         d.icon_name = View(s.icon_name_);
         return d;
     }
@@ -983,7 +991,8 @@ private:
         if (!active_ || !handler) return PULSE_ERROR_STATE;
         if (!has_v2_ && !commands_v1_.register_command) return PULSE_ERROR_UNAVAILABLE;
         auto entry = std::make_unique<CommandEntry>(std::move(builder));
-        entry->handle.flags_ = entry->spec.flags_ & ~static_cast<uint32_t>(PULSE_COMMAND_GROUP_SUBMENU);
+        entry->handle.flags_ = entry->spec.flags_;
+        if (entry->spec.submenu_) entry->handle.flags_ |= PULSE_COMMAND_GROUP_SUBMENU;
         entry->handle.registration_ = std::make_shared<CommandRegistration>();
         const auto descriptor = Describe(*entry);
         auto fn = [this, handler = std::move(handler)](PulseCommandId, const PulseContextSelectionSnapshot& snapshot) {
@@ -1159,6 +1168,7 @@ private:
         directories_.Reset();
         fileops_.Reset();
         actions_.Reset();
+        workspace_.Reset();
         staging_.Reset();
         ui_mount_.Reset();
         ui_data_.Reset();
@@ -1183,6 +1193,7 @@ private:
     LazyService<DirectoriesClient> directories_;
     LazyService<FileOpsClient> fileops_;
     LazyService<ActionsClient> actions_;
+    LazyService<WorkspaceClient> workspace_;
     LazyService<StagingClient> staging_;
     LazyService<UiMountClient> ui_mount_;
     LazyService<UiDataClient> ui_data_;

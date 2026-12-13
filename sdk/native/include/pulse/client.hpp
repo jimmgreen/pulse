@@ -5718,6 +5718,7 @@ struct ActionViewPage {
 };
 
 class ActionsClient {
+    friend class WorkspaceClient;
     PulseActionsV1 api_{};
     // V1 stays usable on older hosts. Only request V2 when a plugin needs it.
     mutable std::optional<Host> host_;

@@ -56,8 +56,14 @@ enum {
        time it sees the flag (at most 2 per package, only while the toolbar has room, never
        while HIDDEN); the user may remove it and it does not come back. Clearing the flag
        later does not unpin. */
-    PULSE_COMMAND_TOOLBAR = 64u
+    PULSE_COMMAND_TOOLBAR = 64u,
+    /* Omit from the context menu only. Can be combined with TOOLBAR.
+       DISABLED keeps a pinned button in place and blocks all invocations.
+       Older hosts reject these bits with PULSE_ERROR_ARGUMENT. */
+    PULSE_COMMAND_NO_CONTEXT_MENU = 128u,
+    PULSE_COMMAND_DISABLED = 256u
 };
+#define PULSE_COMMAND_EXTENDED_FLAGS (PULSE_COMMAND_ALL_FLAGS | PULSE_COMMAND_NO_CONTEXT_MENU | PULSE_COMMAND_DISABLED)
 /* Descriptors from SDKs before detail/group/flags end here. */
 #define PULSE_COMMAND_DESCRIPTOR_SIZE_V1 ((uint32_t)offsetof(PulseCommandDescriptor, detail))
 /* Descriptors from SDKs before icon_name/group_icon end here. */

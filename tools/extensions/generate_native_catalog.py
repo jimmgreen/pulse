@@ -41,6 +41,7 @@ EXPERIMENTAL_INTERFACES = (
     "pulse.columns",
     "pulse.statusbar",
     "pulse.fileevents",
+    "pulse.messaging",
     "pulse.actions",
     "pulse.decorators",
     "pulse.sidebar",
@@ -243,14 +244,21 @@ def outputs():
     mount_v1 = header_interface("ui_mount.h", "pulse.ui.mount", "PulseUiMountV1",
                                 "PULSE_UI_MOUNT_INTERFACE", "PULSE_UI_MOUNT_VERSION_1",
                                 ["set", "get", "subscribe", "unsubscribe"])
-    mount = header_interface("ui_mount.h", "pulse.ui.mount", "PulseUiMountV2",
+    mount_v2 = header_interface("ui_mount.h", "pulse.ui.mount", "PulseUiMountV2",
                              "PULSE_UI_MOUNT_INTERFACE", "PULSE_UI_MOUNT_VERSION_2",
                              ["set", "get", "subscribe", "unsubscribe", "supported_placements"],
                              version=2)
+    mount = header_interface("ui_mount.h", "pulse.ui.mount", "PulseUiMountV3",
+                             "PULSE_UI_MOUNT_INTERFACE", "PULSE_UI_MOUNT_VERSION_3",
+                             mount_v2["operations"] + ["get_bounds", "set_window_bounds", "activate",
+                                                       "register_drop_target", "unregister_drop_target"], version=3)
     mount.update({
+        "window": "V3 reads bounds and activates a panel. Only independent windows can be repositioned. Screen positions are pixels, dimensions and client drop rectangles are DIPs.",
+        "drop": "Panel-local enter, over, leave and drop. Only DROP carries borrowed file paths. A target can accept COPY or decline. The host does not perform a file operation.",
         "thread": "All calls and callbacks run on owner UI thread",
         "supportedVersions": [{"version": 1, "table": "PulseUiMountV1", "operations": mount_v1["operations"]},
-                              {"version": 2, "table": "PulseUiMountV2", "operations": mount["operations"]}],
+                              {"version": 2, "table": "PulseUiMountV2", "operations": mount_v2["operations"]},
+                              {"version": 3, "table": "PulseUiMountV3", "operations": mount["operations"]}],
         "placements": {"window": 0, "sidebar": 1, "workspace": 2, "sidebar_right": 3, "bottom": 4},
         "panel": "Uses the existing pulse.ui.model panel; moving preserves the HWND, tree, state, subscriptions and data bindings.",
         "ownership": "Up to 8 native panels may coexist in the owner's extension dock container (SIDEBAR, SIDEBAR_RIGHT and BOTTOM; Tab Strip appears at >=2 panels, 0 pixels at <=1 panel) while WORKSPACE and legacy declared sidebars remain single-slot exclusive per owner. Multiple independent owned windows are allowed. Closing, stopping or destroying owner releases dock tabs and slots.",
@@ -273,6 +281,7 @@ def outputs():
                                  "register_menu_provider", "unregister_menu_provider"],
                                 version=3)
     commands.update({
+        "commandFlags": "NO_CONTEXT_MENU omits a command from context menus without disabling a toolbar pin. DISABLED blocks invocation until cleared. Older hosts reject unknown bits.",
         "thread": "Owner UI thread for command/provider registration and command invoke callbacks; V3 menu provider query callbacks run on a dedicated per-provider worker thread under a shared 30 ms pre-popup deadline",
         "limits": {"commandsPerAttachment": 32, "menuProvidersPerPackage": 1, "menuProviderTimeoutMs": 30, "menuProviderSelectionPaths": 64, "menuProviderDynamicItems": 16, "menuProviderOverrides": 32, "selectionEntries": 4096, "extensions": 32, "extensionBytes": 32},
         "supportedVersions": [{"version": 1, "table": "PulseCommandsV1", "operations": commands_v1["operations"]},
@@ -531,6 +540,15 @@ def outputs():
         "lifetime": "Event strings are borrowed for the callback; unsubscribe returns after a running callback for the subscription returned; session close removes every subscription.",
         "documentation": "sdk/native/include/pulse/fileevents.h"
     })
+    messaging = header_interface("messaging.h", "pulse.messaging", "PulseMessagingV1",
+                                 "PULSE_MESSAGING_INTERFACE_NAME", "PULSE_MESSAGING_VERSION_1",
+                                 ["register_service", "unregister_service", "call", "subscribe", "unsubscribe", "publish"])
+    messaging.update({
+        "thread": "Synchronous on the owner UI thread. Register during activation, send after activation.",
+        "scope": "Different active packages in one owner window. Explicit service and topic registration only. Sender identity is supplied by Pulse.",
+        "limits": {"services": 16, "subscriptions": 32, "nameBytes": 64, "payloadBytes": 65536},
+        "documentation": "sdk/native/include/pulse/messaging.h"
+    })
     actions_v1 = header_interface("actions.h", "pulse.actions", "PulseActionsV1",
                                "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_1",
                                ["nav_back", "nav_forward", "nav_up", "nav_refresh",
@@ -539,16 +557,22 @@ def outputs():
                                 "set_layout", "pane_focus", "pane_query_state",
                                 "view_set_mode", "view_set_sort",
                                 "selection_select_all", "selection_invert", "selection_clear"])
-    actions = header_interface("actions.h", "pulse.actions", "PulseActionsV2",
+    actions_v2 = header_interface("actions.h", "pulse.actions", "PulseActionsV2",
                                "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_2",
                                actions_v1["operations"] + ["view_read", "view_reveal", "selection_apply"], version=2)
+    actions = header_interface("actions.h", "pulse.actions", "PulseActionsV3",
+                               "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_3", actions_v2["operations"] +
+                               ["workspace_read", "pane_read", "view_set_filter", "view_set_group"], version=3)
     actions.update({
+        "workspace": "V3 reads one tab in screen order or a paged listing without changing focus. Each attachment has a separate read-only pane revision. Filter and group changes consume a focused view_read revision. Custom groups use a visible column owned by the caller.",
         "supportedVersions": [{"version": 1, "table": "PulseActionsV1", "operations": actions_v1["operations"]},
-                              {"version": 2, "table": "PulseActionsV2", "operations": actions["operations"]}],
+                              {"version": 2, "table": "PulseActionsV2", "operations": actions_v2["operations"]},
+                              {"version": 3, "table": "PulseActionsV3", "operations": actions["operations"]}],
         "view": "V2 pages the focused ordinary listing after filtering and group collapse. Start at revision=0/offset=0. Reuse the returned revision for further pages, reveal without selecting, or one atomic selection (replace/add/remove/toggle). Re-read on ERROR_STATE. Borrowed callback data expires on return.",
         "resourceDeclarations": {op: ["context.read", "files.readCurrentDirectory"]
-                                 for op in ("view_read", "view_reveal", "selection_apply")},
-        "resourceDeclarationPolicy": "V1 operations are unchanged. Each new V2 operation requires both declarations in the caller's manifest and returns PULSE_ERROR_PERMISSION if either is absent.",
+                                 for op in ("view_read", "view_reveal", "selection_apply", "view_set_filter", "view_set_group")}
+                                | {op: ["context.read", "files.readDirectory"] for op in ("workspace_read", "pane_read")},
+        "resourceDeclarationPolicy": "V1 operations are unchanged. Each new V2/V3 operation requires both declarations in the caller's manifest and returns PULSE_ERROR_PERMISSION if either is absent.",
         "limits": {"viewPageRows": 256, "selectionRows": 4096, "activeViewRevisionsPerAttachment": 1},
         "thread": "Owner UI thread for all calls",
         "presentation": "Strictly typed workspace action bridge bound to the calling plugin's owner window and CallerBinding generation: navigation (back/forward/up/refresh), tab management (new/close/duplicate/activate/pin/color/query, protecting last and pinned tabs), pane layout & focus (presets 0..4, focus, query), view mode/sort, and selection manipulation on loaded ordinary directories.",
@@ -655,8 +679,8 @@ def outputs():
         "shutdown": "host stop suppresses pending work; plugin must join producers before destroy returns; context lives through destroy",
         "documentation": "sdk/native/include/pulse/dispatch.h",
     })
-    refreshed_names = ("pulse.files", "pulse.resources", "pulse.ui.events", "pulse.dispatch", "pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs", "pulse.icons", "pulse.diagnostics", "pulse.pickers", "pulse.workbench", "pulse.tray", "pulse.search", "pulse.shell", "pulse.associations", "pulse.vfs", "pulse.columns", "pulse.statusbar", "pulse.fileevents", "pulse.actions", "pulse.decorators", "pulse.sidebar", "pulse.ai.tools")
-    catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [files, resources, ui_events, dispatch, model, data, directories, context, fileops, mount, commands, preview, tasks, staging, settings_pages, dialogs, icons, diagnostics, pickers, workbench, tray, search, shell, associations, vfs, columns, statusbar, fileevents, actions, decorators, sidebar, ai_tools]
+    refreshed_names = ("pulse.files", "pulse.resources", "pulse.ui.events", "pulse.dispatch", "pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs", "pulse.icons", "pulse.diagnostics", "pulse.pickers", "pulse.workbench", "pulse.tray", "pulse.search", "pulse.shell", "pulse.associations", "pulse.vfs", "pulse.columns", "pulse.statusbar", "pulse.fileevents", "pulse.messaging", "pulse.actions", "pulse.decorators", "pulse.sidebar", "pulse.ai.tools")
+    catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [files, resources, ui_events, dispatch, model, data, directories, context, fileops, mount, commands, preview, tasks, staging, settings_pages, dialogs, icons, diagnostics, pickers, workbench, tray, search, shell, associations, vfs, columns, statusbar, fileevents, messaging, actions, decorators, sidebar, ai_tools]
     from native_author_mcp import TOOLS
     catalog["authoring"] = {
         "mcpServer": "tools/extensions/native_author_mcp.py",
@@ -671,8 +695,8 @@ def outputs():
     schema = json.loads((ROOT / "schemas/extensions/manifest.schema.json").read_text(encoding="utf-8"))
     catalog.pop("resourcePermissions", None)
     catalog["resourceDeclarations"] = copy.deepcopy(schema["properties"]["resources"])
-    catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The new pulse.actions V2 "
-                                            "view and selection operations check both declared resources. "
+    catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The new pulse.actions V2/V3 "
+                                            "view, workspace and selection operations check both declared resources. "
                                             "Native DLLs run in process with the user's privileges.")
     for interface in catalog["interfaces"]:
         iface_name = interface.get("name")

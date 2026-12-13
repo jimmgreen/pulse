@@ -134,7 +134,7 @@ struct CommandsAdapter::State : std::enable_shared_from_this<State> {
         return result;
     }
     static bool Matches(const Command& command, const Selection& selected) {
-        if ((command.info.flags & PULSE_COMMAND_HIDDEN) != 0) return false;
+        if ((command.info.flags & (PULSE_COMMAND_HIDDEN | PULSE_COMMAND_DISABLED)) != 0) return false;
         if (!selected.valid || selected.entries.size() < command.minimum || selected.entries.size() > command.maximum) return false;
         if (selected.entries.empty()) {
             return command.extensions.empty() || command.exclude || (command.kinds & PULSE_COMMAND_BACKGROUND) != 0;
@@ -207,7 +207,7 @@ struct CommandsAdapter::State : std::enable_shared_from_this<State> {
         command.info.modifiers = source->modifiers;
         command.info.package = package;
         if (has_v2) {
-            if (source->flags & ~static_cast<uint32_t>(PULSE_COMMAND_ALL_FLAGS)) return PULSE_ERROR_ARGUMENT;
+            if (source->flags & ~static_cast<uint32_t>(PULSE_COMMAND_EXTENDED_FLAGS)) return PULSE_ERROR_ARGUMENT;
             command.detail = CopyOptional(source->detail, 160);
             command.info.group = CopyOptional(source->group, 32);
             command.info.flags = source->flags;
@@ -309,7 +309,7 @@ struct CommandsAdapter::State : std::enable_shared_from_this<State> {
     }
     static PulseStatus PULSE_CALL SetCommandFlags(void* context, PulseCommandId id, uint32_t flags) {
         auto* self = static_cast<State*>(context);
-        if (!self || id < kFirst || id >= kLast || (flags & ~static_cast<uint32_t>(PULSE_COMMAND_ALL_FLAGS)) != 0)
+        if (!self || id < kFirst || id >= kLast || (flags & ~static_cast<uint32_t>(PULSE_COMMAND_EXTENDED_FLAGS)) != 0)
             return PULSE_ERROR_ARGUMENT;
         if (!self->Ready()) return PULSE_ERROR_STATE;
         const auto it = self->commands.find(static_cast<int>(id));

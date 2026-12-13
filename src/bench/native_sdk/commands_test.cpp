@@ -178,6 +178,18 @@ int main() {
             (v2_rows[1].flags & PULSE_COMMAND_CHECKED) != 0,
             "updated command reflects new title, resolved icon_name, group_icon, and checked flag");
 
+        const auto toolbar_flags = dyn_desc.flags | PULSE_COMMAND_TOOLBAR | PULSE_COMMAND_NO_CONTEXT_MENU;
+        check(dyn_reg.SetFlags(toolbar_flags) == PULSE_OK &&
+            CommandsAdapter::Entries(owner2)[1].enabled, "toolbar command can opt out of the context menu");
+        const int before_disabled = v2_fix.called;
+        check(dyn_reg.SetFlags(toolbar_flags | PULSE_COMMAND_DISABLED) == PULSE_OK &&
+            !CommandsAdapter::Entries(owner2)[1].enabled &&
+            !CommandsAdapter::LivePackageCommands(owner2, "demo.tools")[1].hidden_by_plugin,
+            "temporary disabled state preserves command visibility");
+        CommandsAdapter::Invoke(owner2, static_cast<int>(original_id));
+        check(v2_fix.called == before_disabled && dyn_reg.SetFlags(0x80000000u) == PULSE_ERROR_ARGUMENT,
+            "disabled command cannot run and unknown flags are rejected");
+
         // Dynamic hide via set_command_flags
         check(dyn_reg.SetFlags(dyn_desc.flags | PULSE_COMMAND_HIDDEN) == PULSE_OK, "set_command_flags sets PULSE_COMMAND_HIDDEN");
         const auto summaries = CommandsAdapter::LivePackageCommands(owner2, "demo.tools");

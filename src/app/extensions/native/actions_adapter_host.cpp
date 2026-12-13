@@ -1,5 +1,5 @@
 #include "actions_adapter_host.h"
-#include "actions_view.h"
+#include "actions_workspace.h"
 #include "../../actions/action_state.h"
 #include "../../app_commands.h"
 #include "../../app_input.h"
@@ -308,7 +308,64 @@ ActionsBackend MakeActionsBackend(HWND owner) {
         InvalidateRect(owner, nullptr, FALSE);
         return PULSE_OK;
     };
+    backend.can_read_workspace = [](const CallerBinding& caller) {
+        const auto* manifest = PackageManifest(caller.Package().slot);
+        return manifest && AllowsActionWorkspace(*manifest);
+    };
+    backend.workspace_read = [owner](const CallerBinding& caller, uint32_t index, ActionWorkspaceResult& result) -> PulseStatus {
+        const auto* state = ResolveLiveOwner(owner, caller);
+        if (!state) return PULSE_ERROR_STATE;
+        const auto& tabs = state->window_tabs;
+        if (index >= tabs.items.size() || !tabs.items[index]) return PULSE_ERROR_ARGUMENT;
+        const auto& tab = *tabs.items[index];
+        result.info.tab_count = static_cast<uint32_t>(tabs.items.size());
+        result.info.active = index == tabs.active;
+        result.info.pinned = tab.pinned;
+        result.info.color = TabColorEnumFromRgb(tab.marker_rgb);
+        result.info.layout = LayoutPresetToAbi(tab.layout);
+        const auto panes = app::actions::PanesOnScreen(tab);
+        return DescribeActionPanes(panes, index == tabs.active ? state->pane : tab.FocusedPane(), result);
+    };
+    auto secondary = std::make_shared<ActionsView>();
+    backend.pane_read = [owner, secondary](const CallerBinding& caller, uint32_t index, uint32_t pane, bool begin,
+                                           uint32_t offset, uint32_t limit, ActionViewResult& result) -> PulseStatus {
+        const auto* state = ResolveLiveOwner(owner, caller);
+        if (!state) return PULSE_ERROR_STATE;
+        const auto& tabs = state->window_tabs.items;
+        const auto invalid = begin ? PULSE_ERROR_ARGUMENT : PULSE_ERROR_STATE;
+        if (index >= tabs.size() || !tabs[index]) return invalid;
+        const auto panes = app::actions::PanesOnScreen(*tabs[index]);
+        if (pane >= panes.size()) return invalid;
+        return secondary->Read(panes[pane], &state->places, begin, offset, limit, result);
+    };
     auto view = std::make_shared<ActionsView>();
+    backend.view_set_filter = [owner, view](const CallerBinding& caller, const std::wstring& text) -> PulseStatus {
+        auto* state = ResolveLiveOwner(owner, caller);
+        if (!state || state->filterEditing) return PULSE_ERROR_STATE;
+        ui::PaneViewModel model;
+        const auto status = view->Validate(state->pane, &state->places, model);
+        if (status != PULSE_OK) return status;
+        auto& tab = state->pane->view;
+        if (tab.filter_text == text) return PULSE_OK;
+        CancelScrollAnimation(*state);
+        ApplyActionFilter(tab, text);
+        state->scrollTargetY = 0;
+        InvalidateRect(owner, nullptr, FALSE);
+        return PULSE_OK;
+    };
+    backend.view_set_group = [owner, view](const CallerBinding& caller, uint32_t group,
+                                           const std::wstring& column) -> PulseStatus {
+        auto* state = ResolveLiveOwner(owner, caller);
+        if (!state || state->filterEditing) return PULSE_ERROR_STATE;
+        ui::PaneViewModel model;
+        const auto status = view->Validate(state->pane, &state->places, model);
+        if (status != PULSE_OK) return status;
+        if (model.compare_active) return PULSE_ERROR_UNAVAILABLE;
+        const auto by = ResolveActionGroup(model, group, caller.Package().id, column);
+        if (!by) return PULSE_ERROR_UNAVAILABLE;
+        SetGroupBy(*state, static_cast<int>(*by));
+        return PULSE_OK;
+    };
     backend.can_read_view = [](const CallerBinding& caller) {
         const auto* manifest = PackageManifest(caller.Package().slot);
         return manifest && AllowsActionView(*manifest);

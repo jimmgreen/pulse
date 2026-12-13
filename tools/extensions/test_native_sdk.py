@@ -120,7 +120,7 @@ def validate(root):
     for name, filename in (("pulse.files", "files.h"), ("pulse.resources", "resources.h"),
                            ("pulse.ui.events", "ui_events.h"), ("pulse.dispatch", "dispatch.h"),
                            ("pulse.directories", "directories.h"), ("pulse.context", "context.h"),
-                           ("pulse.fileops", "fileops.h"), ("pulse.actions", "actions.h"), ("pulse.ui.mount", "ui_mount.h"), ("pulse.commands", "commands.h"), ("pulse.icons", "icons.h"), ("pulse.dialogs", "dialogs.h"), ("pulse.diagnostics", "diagnostics.h"), ("pulse.pickers", "pickers.h"), ("pulse.workbench", "workbench.h"), ("pulse.tray", "tray.h"), ("pulse.search", "search.h"), ("pulse.shell", "shell.h"), ("pulse.associations", "associations.h"), ("pulse.vfs", "vfs.h"), ("pulse.columns", "columns.h"), ("pulse.statusbar", "statusbar.h"), ("pulse.fileevents", "fileevents.h"), ("pulse.decorators", "decorators.h"), ("pulse.sidebar", "sidebar.h"), ("pulse.ai.tools", "ai_tools.h"), ("pulse.preview", "preview.h"), ("pulse.tasks", "tasks.h"), ("pulse.staging", "staging.h"), ("pulse.settings.pages", "settings_pages.h")):
+                           ("pulse.fileops", "fileops.h"), ("pulse.actions", "actions.h"), ("pulse.ui.mount", "ui_mount.h"), ("pulse.commands", "commands.h"), ("pulse.icons", "icons.h"), ("pulse.dialogs", "dialogs.h"), ("pulse.diagnostics", "diagnostics.h"), ("pulse.pickers", "pickers.h"), ("pulse.workbench", "workbench.h"), ("pulse.tray", "tray.h"), ("pulse.search", "search.h"), ("pulse.shell", "shell.h"), ("pulse.associations", "associations.h"), ("pulse.vfs", "vfs.h"), ("pulse.columns", "columns.h"), ("pulse.statusbar", "statusbar.h"), ("pulse.fileevents", "fileevents.h"), ("pulse.messaging", "messaging.h"), ("pulse.decorators", "decorators.h"), ("pulse.sidebar", "sidebar.h"), ("pulse.ai.tools", "ai_tools.h"), ("pulse.preview", "preview.h"), ("pulse.tasks", "tasks.h"), ("pulse.staging", "staging.h"), ("pulse.settings.pages", "settings_pages.h")):
         interface = next(item for item in catalog["interfaces"] if item["name"] == name)
         header_path = "sdk/native/include/pulse/" + filename
         if header_path not in manifest["files"]:
@@ -164,6 +164,7 @@ def main():
 #pragma pack(push, 1)
 #include <pulse/abi.h>
 #include <pulse/actions.h>
+#include <pulse/messaging.h>
 #include <pulse/ui.h>
 #include <pulse/files.h>
 #include <pulse/directories.h>
@@ -198,6 +199,10 @@ def main():
 #include <pulse/dispatch.h>
 struct RestoredPacking { char c; uint64_t value; };
 #pragma pack(pop)
+#include <pulse/messaging.hpp>
+#include <pulse/workspace.hpp>
+#include <pulse/panel.hpp>
+#include <pulse/file_writer.hpp>
 static_assert(offsetof(RestoredPacking, value) == 1);
 static_assert(alignof(PulseHostV1) == 8);
 static_assert(alignof(PulseIconsV1) == 8);
@@ -233,6 +238,9 @@ static_assert(alignof(PulsePreviewProviderV2) == 8);
 static_assert(PULSE_PREVIEW_RESULT_SIZE_V1 == offsetof(PulsePreviewResult, text_content));
 static_assert(PULSE_COLUMN_VALUE_V1_SIZE == offsetof(PulseColumnValue, has_sort_number));
 static_assert(PULSE_COLUMN_VALUE_V2_SIZE == sizeof(PulseColumnValue));
+static_assert(offsetof(PulseActionsV3, workspace_read) == sizeof(PulseActionsV2));
+static_assert(offsetof(PulseUiMountV3, get_bounds) == sizeof(PulseUiMountV2));
+static_assert(alignof(PulseMessagingV1) == 8);
 static_assert(alignof(PulseUiMountV2) == 8);
 static_assert(offsetof(PulseUiMountV2, unsubscribe) == offsetof(PulseUiMountV1, unsubscribe));
 static_assert(offsetof(PulseUiMountV2, supported_placements) == sizeof(PulseUiMountV1));
@@ -339,7 +347,7 @@ static_assert(alignof(PulseDispatchV1) == 8);
 static_assert(offsetof(PulseUiModelString, value) == 8);
 int main() { return 0; }
 ''', encoding="utf-8")
-            (abi / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.25)\nproject(NativeAbiCheck LANGUAGES CXX)\nadd_executable(abi_check main.cpp)\ntarget_include_directories(abi_check PRIVATE "${PULSE_SDK_INCLUDE}")\n', encoding="utf-8")
+            (abi / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.25)\nproject(NativeAbiCheck LANGUAGES CXX)\nadd_executable(abi_check main.cpp)\ntarget_compile_features(abi_check PRIVATE cxx_std_20)\ntarget_include_directories(abi_check PRIVATE "${PULSE_SDK_INCLUDE}")\n', encoding="utf-8")
             for command in (["cmake", "-S", str(abi.resolve()), "-B", str((abi / "build").resolve()), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DPULSE_SDK_INCLUDE=" + str(root / "sdk/native/include")], ["cmake", "--build", str((abi / "build").resolve())]):
                 subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
             for example in ("basic", "quickstart", "file-columns", "archive-dialog", "rename-panel", "inspector", "reactive-panel", "live-data", "directory-browser", "file-operations", "directory-transfer", "directory-workbench"):
@@ -355,7 +363,8 @@ int main() { return 0; }
             # Reference samples under sdk/native/samples: the out-of-process worker always,
             # the 7-Zip archive sample when its third-party engine is supplied.
             samples = [("sandboxed-worker", [], ("pulse_sandboxed_worker.dll", "sandboxed_worker.exe")),
-                       ("view-selection", [], ("pulse_view_selection.dll",))]
+                       ("view-selection", [], ("pulse_view_selection.dll",)),
+                       ("workspace-tools", [], ("pulse_workspace_tools.dll",))]
             if args.sevenzip_dir:
                 samples.append(("archive", ["-DPULSE_7ZIP_DIR=" + str(args.sevenzip_dir.resolve())], ("pulse_archive.dll",)))
             for sample, extra, outputs in samples:

@@ -2,7 +2,7 @@
 
 目标是开发者编写自己的 DLL，使用 Pulse 的真实 UI 和可复用服务，然后安装挂载到 Pulse。当前发布为 Windows x64/MSVC/C++20 开发预览。能力边界见 [原生 SDK](../sdk/native/README.md)，规划不等于已实现接口。
 
-> **稳定性分层（Frozen vs Experimental）**：当前公开契约共包含 **32 个可查询宿主服务接口**（加上核心入口 ABI），分为 **`frozen`**（核心入口 ABI 与 `pulse.files`、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`、`pulse.commands`、`pulse.preview`、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`、`pulse.dialogs` 共 12 个宿主服务接口）与 **`experimental`**（`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`、`pulse.icons`、`pulse.diagnostics`、`pulse.pickers`、`pulse.workbench`、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`、`pulse.columns`、`pulse.statusbar`、`pulse.fileevents`、`pulse.actions`、`pulse.decorators`、`pulse.sidebar`、`pulse.ai.tools` 共 20 个 UI、矢量绘图、诊断、选择器、工作台、动作桥接、深度装饰、自定义侧栏、受控 AI 工具及宿主集成接口，调用方须支持 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI` 优雅降级）。完整 1.0 冻结标准、兼容矩阵、弃用窗口（至少 2 个次版本且满 180 天）及跨进程 worker 迁移指南见 [生命周期、支持窗口与迁移策略][lifecycle-policy]。
+> **稳定性分层（Frozen vs Experimental）**：当前公开契约共包含 **33 个可查询宿主服务接口**（加上核心入口 ABI），分为 **`frozen`**（核心入口 ABI 与 `pulse.files`、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`、`pulse.commands`、`pulse.preview`、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`、`pulse.dialogs` 共 12 个宿主服务接口）与 **`experimental`**（`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`、`pulse.icons`、`pulse.diagnostics`、`pulse.pickers`、`pulse.workbench`、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`、`pulse.columns`、`pulse.statusbar`、`pulse.fileevents`、`pulse.messaging`、`pulse.actions`、`pulse.decorators`、`pulse.sidebar`、`pulse.ai.tools` 共 21 个 UI、矢量绘图、诊断、选择器、工作台、动作桥接、深度装饰、自定义侧栏、受控 AI 工具及宿主集成接口，调用方须支持 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI` 优雅降级）。完整 1.0 冻结标准、兼容矩阵、弃用窗口（至少 2 个次版本且满 180 天）及跨进程 worker 迁移指南见 [生命周期、支持窗口与迁移策略][lifecycle-policy]。
 
 [lifecycle-policy]: extensions-sdk-lifecycle-and-support.md
 
@@ -48,6 +48,8 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json st
 ## 4. 实现业务与验证
 
 要按自定义条件选择文件，可直接参考 [view-selection](../sdk/native/samples/view-selection/README.md)。声明 `context.read` 和 `files.readCurrentDirectory` 后，调用 `App::SelectMatching` 即可按名称、大小、时间或属性匹配当前列表。需要逐页处理、滚动定位或增减选区时，使用 [pulse.actions V2](../sdk/native/include/pulse/actions.h)。旧宿主可继续使用 V1。
+
+要读取多个标签页、设置筛选和分组，或使用拖放、独立浮窗、文件写入与跨插件通信，请参阅 [SDK 开发指南](../sdk/native/README.md#workspace-sdk)。`App::Workspace()` 返回空指针时可隐藏对应命令。跨窗格数据另需 `context.read` 和 `files.readDirectory`。
 
 - 按公开接口查询 UI、文件、资源与派发函数表；不把宿主内部动作 ID 当作 C++ 服务。
 - 耗时任务放插件后台线程；按线程/回调寿命契约回到 UI 更新；停用时取消并收回工作。

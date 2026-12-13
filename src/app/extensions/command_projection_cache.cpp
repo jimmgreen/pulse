@@ -99,7 +99,7 @@ bool ValidCommand(const ProjectedCommand& cmd) noexcept {
         cmd.min_selection > cmd.max_selection || (cmd.kinds == PULSE_COMMAND_BACKGROUND && cmd.min_selection > 0)) {
         return false;
     }
-    if ((cmd.flags & ~static_cast<uint32_t>(PULSE_COMMAND_ALL_FLAGS)) != 0) return false;
+    if ((cmd.flags & ~static_cast<uint32_t>(PULSE_COMMAND_EXTENDED_FLAGS)) != 0) return false;
     if (!ValidKey(cmd.virtual_key, cmd.modifiers)) return false;
     if (cmd.extensions.size() > kMaximumExtensions) return false;
     return std::all_of(cmd.extensions.begin(), cmd.extensions.end(),

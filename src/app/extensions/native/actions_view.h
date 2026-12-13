@@ -122,6 +122,10 @@ class ActionsView {
     }
 
 public:
+    PulseStatus Validate(const app::Pane* pane, const app::PlacesCatalog* places, ui::PaneViewModel& view) const {
+        return Resolve(pane, places, view);
+    }
+
     PulseStatus Read(const app::Pane* pane, const app::PlacesCatalog* places, bool begin,
                      uint32_t offset, uint32_t limit, ActionViewResult& result) {
         ui::PaneViewModel view;

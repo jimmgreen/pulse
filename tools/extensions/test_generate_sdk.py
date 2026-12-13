@@ -7,6 +7,30 @@ import template_catalog
 
 
 class GenerationTests(unittest.TestCase):
+    def test_discovery_preserves_manifest_constraints(self):
+        schema = read_json(SCHEMA)
+        description = describe(schema)
+        self.assertTrue(description["manifestSchemaPath"].endswith("/" + SCHEMA.name))
+        self.assertEqual(schema, read_json(SCHEMA))
+
+        def compare(original, compact):
+            if isinstance(original, dict):
+                self.assertEqual(set(original) - set(compact),
+                                 {"description"} if isinstance(original.get("description"), str) else set())
+                for key in compact:
+                    compare(original[key], compact[key])
+            elif isinstance(original, list):
+                self.assertEqual(len(original), len(compact))
+                for a, b in zip(original, compact):
+                    compare(a, b)
+            else:
+                self.assertEqual(original, compact)
+
+        compare(schema, description["manifestSchema"])
+        from generate_sdk import discovery_schema
+        literal = {"const": {"description": "required value"}}
+        self.assertEqual(discovery_schema(literal), literal)
+
     def test_native_manifest_contract(self):
         schema = read_json(SCHEMA)
         self.assertEqual(set(schema["properties"]), {"apiVersion", "id", "name", "resources", "native", "activation", "contributes", "showcase"})

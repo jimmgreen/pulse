@@ -50,6 +50,7 @@ struct FakeHost {
     void* locale_user = nullptr;
     int locale_unsubscribes = 0;
     std::vector<std::pair<std::string, std::string>> snacks;
+    bool legacy_flags = false;
     bool offer = true;  // false: every interface is unavailable
 
     PulseHostV1 Host() { return {sizeof(PulseHostV1), PULSE_ABI_VERSION_1, this, &FakeHost::Query}; }
@@ -107,6 +108,8 @@ struct FakeHost {
         auto& self = Self(ctx);
         const auto it = self.commands.find(id);
         if (it == self.commands.end() || !it->second.live) return PULSE_ERROR_ARGUMENT;
+        if (self.legacy_flags && (flags & ~static_cast<uint32_t>(PULSE_COMMAND_ALL_FLAGS)))
+            return PULSE_ERROR_ARGUMENT;
         it->second.flags = flags;
         return PULSE_OK;
     }
@@ -334,6 +337,18 @@ void TestLifecycle() {
         Check(handle && handle->SetHidden(false) == PULSE_OK && bg && !(bg->flags & PULSE_COMMAND_HIDDEN), "SetHidden(false)");
         Check(handle && handle->SetChecked(true) == PULSE_OK && bg && (bg->flags & PULSE_COMMAND_CHECKED) &&
               !(bg->flags & PULSE_COMMAND_HIDDEN), "SetChecked keeps the other flags");
+        auto* grouped = g_probe->FindCommand("tidy");
+        Check(grouped && grouped->SetEnabled(false) == PULSE_OK && grouped->SetContextMenu(false) == PULSE_OK &&
+              tidy && (tidy->flags & PULSE_COMMAND_DISABLED) && (tidy->flags & PULSE_COMMAND_NO_CONTEXT_MENU) &&
+              (tidy->flags & PULSE_COMMAND_GROUP_SUBMENU) && (tidy->flags & PULSE_COMMAND_TOOLBAR),
+              "changing toolbar state keeps the existing submenu and pin");
+        Check(grouped && grouped->SetEnabled(true) == PULSE_OK && grouped->SetContextMenu(true) == PULSE_OK,
+              "restore command surfaces");
+        fake.legacy_flags = true;
+        Check(handle && handle->SetEnabled(false) == PULSE_ERROR_ARGUMENT &&
+              handle->SetChecked(false) == PULSE_OK && bg && !(bg->flags & PULSE_COMMAND_DISABLED),
+              "a rejected new bit does not poison a later V2 update");
+        fake.legacy_flags = false;
 
         const char* dir = "C:\\work";
         const PulseContextSelectionEntry entries[] = {

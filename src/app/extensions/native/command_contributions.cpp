@@ -520,6 +520,7 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
                                                      std::string_view only_package, bool any_selection) {
     std::vector<CommandInfo> commands;
     for (auto& info : AllCommandEntries(owner, waiting_for_seven_zip, only_package, !any_selection)) {
+        if (info.flags & (PULSE_COMMAND_NO_CONTEXT_MENU | PULSE_COMMAND_DISABLED)) continue;
         if (any_selection) info.enabled = true;
         if (!info.enabled) continue;
         if (owner.ctxMenuPrefs.PlacementForExtension(info.package) == app::ExtensionMenuPlacement::Hidden) continue;

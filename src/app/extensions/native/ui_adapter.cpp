@@ -3,6 +3,7 @@
 #include "../../../ui/extension_panel.h"
 #include "diagnostics_adapter.h"
 #include "dock_container.h"
+#include "panel_drop.h"
 #include "ui_model.h"
 #include "ui_data_adapter.h"
 #include <algorithm>
@@ -97,6 +98,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
         uint64_t delivered_revision = 0;
     };
     std::map<uint64_t, MountSubscription> mount_subscriptions;
+    PanelDropTarget::Ptr drop_target;
     std::function<RECT(uint32_t)> host_bounds;
     std::function<void(bool, int)> host_sidebar;
     PulseUiMountInfo mount_info{sizeof(PulseUiMountInfo), PULSE_UI_MOUNT_WINDOW, 0, 0, 96, 0, 0, 0, 0};
@@ -371,6 +373,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
     bool Panel(uint64_t id) const { return Valid() && id && id == panel_id && panel.IsOpen(); }
     void Closed() {
         const bool notify_owner = embedded && panel_id != 0;
+        drop_target.reset();
         ReleaseMount();
         mount_subscriptions.clear();
         requested_dock = PULSE_UI_MOUNT_WINDOW;
@@ -656,6 +659,77 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
             return self.mount_subscriptions.erase(token) ? PULSE_OK : PULSE_ERROR_STATE;
         });
     }
+    PanelScale ScaleFor(uint64_t id) {
+        return [weak = weak_from_this(), id] {
+            const auto self = weak.lock();
+            return self && self->Panel(id) ? self->panel.DpiScale() : 0.0f;
+        };
+    }
+    static PulseStatus PULSE_CALL MountGetBounds(void *context, uint64_t panel, PulseUiPanelBounds *bounds) {
+        return Guard(context, [&](State &self) -> PulseStatus {
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            if (self.embedded) return PULSE_ERROR_UNAVAILABLE;
+            return GetPanelBounds(self.panel.Hwnd(), self.panel.DpiScale(), bounds);
+        });
+    }
+    static PulseStatus PULSE_CALL MountSetWindowBounds(void *context, uint64_t panel, const PulseUiPanelBounds *bounds) {
+        return Guard(context, [&](State &self) -> PulseStatus {
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            if (self.embedded) return PULSE_ERROR_UNAVAILABLE;
+            if (self.mount_info.placement != PULSE_UI_MOUNT_WINDOW) return PULSE_ERROR_STATE;
+            const auto result = SetPanelWindowBounds(self.panel.Hwnd(), self.ScaleFor(panel), bounds);
+            if (result == PULSE_OK) self.CaptureMount();
+            return result;
+        });
+    }
+    static PulseStatus PULSE_CALL MountActivate(void *context, uint64_t panel) {
+        return Guard(context, [&](State &self) -> PulseStatus {
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            if (self.embedded) return PULSE_ERROR_UNAVAILABLE;
+            const HWND foreground = GetForegroundWindow();
+            if (!foreground || GetAncestor(foreground, GA_ROOTOWNER) != GetAncestor(self.owner, GA_ROOTOWNER))
+                return PULSE_ERROR_STATE;
+            if (IsDockPlacement(self.mount_info.placement) &&
+                !DockContainer::Instance().ActivatePanel(self.OwnerKey(), panel)) return PULSE_ERROR_STATE;
+            if (!self.Panel(panel) || !self.panel.IsVisible()) return PULSE_ERROR_STATE;
+            const HWND window = self.panel.Hwnd();
+            const HWND root = GetAncestor(window, GA_ROOT);
+            if (!IsWindowEnabled(root) || IsIconic(root)) return PULSE_ERROR_STATE;
+            if (GetActiveWindow() != root) SetActiveWindow(root);
+            if (!self.Panel(panel) || GetActiveWindow() != root) return PULSE_ERROR_STATE;
+            if (!IsChild(window, GetFocus())) SetFocus(window);
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            self.CaptureMount();
+            return self.mount_info.focused ? PULSE_OK : PULSE_ERROR_STATE;
+        });
+    }
+    static PulseStatus PULSE_CALL RegisterDropTarget(void *context, uint64_t panel, const PulseUiDropRegion *region,
+                                                     PulseUiDropFn callback, void *user, uint64_t *token) {
+        if (token) *token = 0;
+        return Guard(context, [&](State &self) -> PulseStatus {
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            if (self.embedded) return PULSE_ERROR_UNAVAILABLE;
+            if (!callback || !token) return PULSE_ERROR_ARGUMENT;
+            const auto listener = [weak = self.weak_from_this(), panel, callback, user](
+                                       const PulseUiDropEvent &event) -> uint32_t {
+                const auto state = weak.lock();
+                if (!state || !state->Panel(panel)) return PULSE_UI_DROP_NONE;
+                ++state->callbacks;
+                uint32_t effect = PULSE_UI_DROP_NONE;
+                try { effect = callback(user, panel, &event); } catch (...) {}
+                --state->callbacks;
+                return effect;
+            };
+            const uint64_t id = ++next_identity;
+            const auto result = PanelDropTarget::Register(self.drop_target, self.panel.Hwnd(), self.ScaleFor(panel),
+                                                          id, region, listener);
+            if (result == PULSE_OK) *token = id;
+            return result;
+        });
+    }
+    static PulseStatus PULSE_CALL UnregisterDropTarget(void *context, uint64_t token) {
+        return Guard(context, [&](State &self) { return PanelDropTarget::Unregister(self.drop_target, token); });
+    }
     static PulseStatus PULSE_CALL Close(void *context, uint64_t panel) {
         return Guard(context, [&](State &self) -> PulseStatus {
             if (!self.Panel(panel))
@@ -748,6 +822,16 @@ PulseStatus UiAdapter::QueryMount(uint32_t version, void *table, uint32_t size) 
         const PulseUiMountV2 value{sizeof(PulseUiMountV2), PULSE_UI_MOUNT_VERSION_2, state_.get(),
             State::MountSetV2, State::MountGet, State::MountSubscribe, State::MountUnsubscribe,
             State::MountSupportedPlacements};
+        std::memcpy(table, &value, sizeof(value));
+        return PULSE_OK;
+    }
+    if (version == PULSE_UI_MOUNT_VERSION_3) {
+        if (size != sizeof(PulseUiMountV3)) return PULSE_ERROR_ABI;
+        if (!state_->Valid()) return PULSE_ERROR_STATE;
+        const PulseUiMountV3 value{sizeof(PulseUiMountV3), PULSE_UI_MOUNT_VERSION_3, state_.get(),
+            State::MountSetV2, State::MountGet, State::MountSubscribe, State::MountUnsubscribe,
+            State::MountSupportedPlacements, State::MountGetBounds, State::MountSetWindowBounds,
+            State::MountActivate, State::RegisterDropTarget, State::UnregisterDropTarget};
         std::memcpy(table, &value, sizeof(value));
         return PULSE_OK;
     }

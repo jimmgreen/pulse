@@ -25,7 +25,21 @@ struct ActionViewResult {
 
 bool AllowsActionView(const Manifest& manifest) noexcept;
 
+bool AllowsActionWorkspace(const Manifest& manifest) noexcept;
+
+struct ActionWorkspaceResult {
+    PulseActionWorkspace info{};
+    std::vector<PulseActionPane> panes;
+    std::vector<std::string> directories;
+};
+
 struct ActionsBackend {
+    std::function<bool(const CallerBinding&)> can_read_workspace;
+    std::function<PulseStatus(const CallerBinding&, uint32_t, ActionWorkspaceResult&)> workspace_read;
+    std::function<PulseStatus(const CallerBinding&, uint32_t, uint32_t, bool, uint32_t, uint32_t,
+                              ActionViewResult&)> pane_read;
+    std::function<PulseStatus(const CallerBinding&, const std::wstring&)> view_set_filter;
+    std::function<PulseStatus(const CallerBinding&, uint32_t, const std::wstring&)> view_set_group;
     std::function<bool(const CallerBinding&)> live;
     std::function<PulseStatus(const CallerBinding&)> nav_back;
     std::function<PulseStatus(const CallerBinding&)> nav_forward;

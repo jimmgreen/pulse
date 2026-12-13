@@ -381,6 +381,7 @@ target_compile_options(pulse_native_staging_test PRIVATE /W4 /permissive- /utf-8
 add_executable(pulse_native_settings_pages_test
     src/bench/native_sdk/settings_pages_test.cpp
     src/app/extensions/native/settings_pages_adapter.cpp
+    src/app/extensions/native/panel_drop.cpp
     src/app/extensions/native/ui_adapter.cpp src/app/extensions/native/dock_container.cpp src/app/extensions/native/ui_data_adapter.cpp
     src/app/extensions/native/ui_model.cpp
     ${PULSE_EXTENSION_PANEL_RENDER_SOURCES}
@@ -389,8 +390,33 @@ target_compile_features(pulse_native_settings_pages_test PRIVATE cxx_std_20)
 target_compile_definitions(pulse_native_settings_pages_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(pulse_native_settings_pages_test PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(pulse_native_settings_pages_test PRIVATE
-    d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 oleacc oleaut32 windowscodecs comctl32 pulse_localization)
+    d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 oleacc oleaut32 shell32 uuid windowscodecs comctl32 pulse_localization)
 # The hosted controls use Common Controls v6 exports.
 target_link_options(pulse_native_settings_pages_test PRIVATE
     "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'")
 pulse_enable_lumatext(pulse_native_settings_pages_test)
+
+foreach(_role IN ITEMS provider requester)
+    add_library(pulse_native_messaging_${_role} SHARED EXCLUDE_FROM_ALL
+        "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/messaging_probe.cpp")
+    target_include_directories(pulse_native_messaging_${_role} PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+    target_compile_features(pulse_native_messaging_${_role} PRIVATE cxx_std_20)
+    target_compile_options(pulse_native_messaging_${_role} PRIVATE /W4 /WX /permissive- /utf-8)
+endforeach()
+target_compile_definitions(pulse_native_messaging_provider PRIVATE PULSE_TEST_MESSAGING_PROVIDER)
+
+add_executable(pulse_native_messaging_test EXCLUDE_FROM_ALL
+    src/bench/native_sdk/messaging_test.cpp src/app/extensions/native/messaging_adapter.cpp
+    src/app/extensions/authorization.cpp)
+target_link_libraries(pulse_native_messaging_test PRIVATE bcrypt)
+add_executable(pulse_native_panel_drop_test EXCLUDE_FROM_ALL
+    src/bench/native_sdk/panel_drop_test.cpp src/app/extensions/native/panel_drop.cpp)
+target_link_libraries(pulse_native_panel_drop_test PRIVATE ole32 user32 shell32 uuid)
+add_executable(pulse_native_file_writer_test EXCLUDE_FROM_ALL
+    src/bench/native_sdk/file_writer_test.cpp src/app/extensions/native/staging_adapter.cpp)
+foreach(_test IN ITEMS pulse_native_messaging_test pulse_native_panel_drop_test pulse_native_file_writer_test)
+    target_include_directories(${_test} PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+    target_compile_features(${_test} PRIVATE cxx_std_20)
+    target_compile_definitions(${_test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(${_test} PRIVATE /W4 /permissive- /utf-8)
+endforeach()

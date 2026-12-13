@@ -18,6 +18,12 @@ bool AllowsActionView(const Manifest& manifest) noexcept {
            std::find(resources.begin(), resources.end(), "files.readCurrentDirectory") != resources.end();
 }
 
+bool AllowsActionWorkspace(const Manifest& manifest) noexcept {
+    const auto& resources = manifest.resources;
+    return std::find(resources.begin(), resources.end(), "context.read") != resources.end() &&
+           std::find(resources.begin(), resources.end(), "files.readDirectory") != resources.end();
+}
+
 struct ActionsAdapter::State : std::enable_shared_from_this<State> {
     CallerBinding caller;
     ActionsBackend backend;
@@ -25,7 +31,8 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
     DWORD thread = GetCurrentThreadId();
     bool closed = false;
     bool reading = false;
-    uint64_t view_revision = 0;
+    uint64_t view_revision = 0, pane_revision = 0;
+    uint32_t read_tab = 0, read_pane = 0;
 
     State(CallerBinding binding, ActionsBackend impl, std::shared_ptr<DiagnosticsSink> sink)
         : caller(std::move(binding)), backend(std::move(impl)), diagnostics(std::move(sink)) {}
@@ -313,22 +320,78 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
 
     static PulseStatus PULSE_CALL ViewRead(void* context, uint64_t revision, uint32_t offset,
                                           uint32_t limit, PulseActionViewFn callback, void* user) noexcept {
-        return Guard(context, "view_read", [&](State& self) -> PulseStatus {
-            if (!callback || (!revision && offset) || !limit || limit > PULSE_ACTION_PAGE_LIMIT)
-                return self.Fail(PULSE_ERROR_ARGUMENT, "view_read", "page", "invalid callback, offset or limit");
-            const auto status = self.CheckView("view_read", revision);
+        return ReadPage(context, false, 0, 0, revision, offset, limit, callback, user);
+    }
+
+    static PulseStatus PULSE_CALL PaneRead(void* context, uint32_t tab, uint32_t pane, uint64_t revision,
+                                          uint32_t offset, uint32_t limit, PulseActionViewFn callback, void* user) noexcept {
+        return ReadPage(context, true, tab, pane, revision, offset, limit, callback, user);
+    }
+
+    PulseStatus CheckWorkspace(std::string_view op) const {
+        if (reading) return PULSE_ERROR_STATE;
+        if (!backend.can_read_workspace) return PULSE_ERROR_UNAVAILABLE;
+        return backend.can_read_workspace(caller) ? PULSE_OK :
+            Fail(PULSE_ERROR_PERMISSION, op, "resources", "requires context.read and files.readDirectory");
+    }
+
+    template<class Callback, class T>
+    PulseStatus Deliver(Callback callback, void* user, const T& result) {
+        reading = true;
+        const crash_guard::CallScope scope(caller.Package().id.c_str());
+        try { callback(user, &result); }
+        catch (...) { reading = false; return PULSE_ERROR_STATE; }
+        reading = false;
+        return PULSE_OK;
+    }
+
+    static PulseStatus PULSE_CALL WorkspaceRead(void* context, uint32_t tab, PulseActionWorkspaceFn callback,
+                                               void* user) noexcept {
+        return Guard(context, "workspace_read", [&](State& self) -> PulseStatus {
+            if (!callback) return PULSE_ERROR_ARGUMENT;
+            const auto status = self.CheckWorkspace("workspace_read");
             if (status != PULSE_OK) return status;
-            if (!self.backend.view_read) return PULSE_ERROR_UNAVAILABLE;
+            if (!self.backend.workspace_read) return PULSE_ERROR_UNAVAILABLE;
+            ActionWorkspaceResult result;
+            const auto read = self.backend.workspace_read(self.caller, tab, result);
+            if (read != PULSE_OK) return read;
+            if (!self.Valid() || result.directories.size() != result.panes.size()) return PULSE_ERROR_STATE;
+            for (size_t i = 0; i < result.panes.size(); ++i) {
+                const auto& path = result.directories[i];
+                result.panes[i].size = sizeof(PulseActionPane);
+                result.panes[i].directory = {path.data(), static_cast<uint32_t>(path.size())};
+            }
+            result.info.size = sizeof(result.info);
+            result.info.tab = tab;
+            result.info.count = static_cast<uint32_t>(result.panes.size());
+            result.info.panes = result.panes.data();
+            return self.Deliver(callback, user, result.info);
+        });
+    }
+
+    static PulseStatus ReadPage(void* context, bool cross, uint32_t tab, uint32_t pane, uint64_t revision,
+                                uint32_t offset, uint32_t limit, PulseActionViewFn callback, void* user) noexcept {
+        const char* op = cross ? "pane_read" : "view_read";
+        return Guard(context, op, [&](State& self) -> PulseStatus {
+            if (!callback || (!revision && offset) || !limit || limit > PULSE_ACTION_PAGE_LIMIT)
+                return self.Fail(PULSE_ERROR_ARGUMENT, op, "page", "invalid callback, offset or limit");
+            const auto status = cross ? self.CheckWorkspace(op) : self.CheckView(op, revision);
+            if (status != PULSE_OK) return status;
+            auto& token = cross ? self.pane_revision : self.view_revision;
+            if (cross && revision && (revision != token || self.read_tab != tab || self.read_pane != pane))
+                return PULSE_ERROR_STATE;
+            if (cross ? !self.backend.pane_read : !self.backend.view_read) return PULSE_ERROR_UNAVAILABLE;
             ActionViewResult result;
-            const auto read = self.backend.view_read(self.caller, !revision, offset, limit, result);
-            if (read != PULSE_OK)
-                return self.Fail(read, "view_read", "page", "cannot read this view or page");
+            const auto read = cross ? self.backend.pane_read(self.caller, tab, pane, !revision, offset, limit, result)
+                                    : self.backend.view_read(self.caller, !revision, offset, limit, result);
+            if (read != PULSE_OK) return self.Fail(read, op, "page", "cannot read this view or page");
             if (!self.Valid() || result.items.size() != result.names.size() || result.items.size() > limit)
                 return PULSE_ERROR_STATE;
             if (!revision) {
-                // A token from another session must never match this session's first page.
+                // Never reuse a focused revision in another session or a read-only pane.
                 static std::atomic<uint64_t> next{1};
-                self.view_revision = next.fetch_add(1, std::memory_order_relaxed);
+                token = next.fetch_add(1, std::memory_order_relaxed);
+                if (cross) { self.read_tab = tab; self.read_pane = pane; }
             }
             const auto view = [](const std::string& s) {
                 return PulseStringView{s.data(), static_cast<uint32_t>(s.size())};
@@ -336,7 +399,7 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
             auto& page = result.page;
             page.size = sizeof(page);
             page.offset = offset;
-            page.revision = self.view_revision;
+            page.revision = token;
             page.directory = view(result.directory);
             page.filter = view(result.filter);
             page.count = static_cast<uint32_t>(result.items.size());
@@ -345,12 +408,44 @@ struct ActionsAdapter::State : std::enable_shared_from_this<State> {
                 result.items[i].name = view(result.names[i]);
             }
             page.items = result.items.data();
-            self.reading = true;
-            const crash_guard::CallScope scope(self.caller.Package().id.c_str());
-            try { callback(user, &page); }
-            catch (...) { self.reading = false; self.view_revision = 0; return PULSE_ERROR_STATE; }
-            self.reading = false;
-            return PULSE_OK;
+            const auto delivered = self.Deliver(callback, user, page);
+            if (delivered != PULSE_OK) token = 0;
+            return delivered;
+        });
+    }
+
+    static PulseStatus PULSE_CALL ViewSetFilter(void* context, uint64_t revision, PulseStringView expression) noexcept {
+        return ChangeRule(context, revision, false, 0, expression);
+    }
+
+    static PulseStatus PULSE_CALL ViewSetGroup(void* context, uint64_t revision, uint32_t group,
+                                              PulseStringView column) noexcept {
+        return ChangeRule(context, revision, true, group, column);
+    }
+
+    static PulseStatus ChangeRule(void* context, uint64_t revision, bool grouping, uint32_t group,
+                                  PulseStringView text) noexcept {
+        const auto op = grouping ? "view_set_group" : "view_set_filter";
+        return Guard(context, op, [&](State& self) -> PulseStatus {
+            if (!revision || group > PULSE_ACTION_GROUP_COLUMN || (text.length && !text.data) ||
+                (grouping && ((group == PULSE_ACTION_GROUP_COLUMN) != (text.length != 0))) ||
+                text.length > (grouping ? 64u : 2044u)) return PULSE_ERROR_ARGUMENT;
+            const auto status = self.CheckView(op, revision);
+            if (status != PULSE_OK) return status;
+            std::wstring value;
+            if (text.length) {
+                wchar_t buffer[511];
+                const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data,
+                    static_cast<int>(text.length), buffer, static_cast<int>(std::size(buffer)));
+                if (!count || std::any_of(buffer, buffer + count, [](wchar_t c) { return c < 32; }))
+                    return PULSE_ERROR_ARGUMENT;
+                value.assign(buffer, static_cast<size_t>(count));
+            }
+            if (grouping ? !self.backend.view_set_group : !self.backend.view_set_filter) return PULSE_ERROR_UNAVAILABLE;
+            const auto changed = grouping ? self.backend.view_set_group(self.caller, group, value)
+                                          : self.backend.view_set_filter(self.caller, value);
+            if (changed == PULSE_OK) self.view_revision = 0;
+            return changed;
         });
     }
 
@@ -429,6 +524,21 @@ PulseActionsV1 ActionsAdapter::Table() const noexcept {
 PulseStatus ActionsAdapter::Query(uint32_t version, void* out_table, uint32_t out_size) const noexcept {
     try {
         if (!state_ || !state_->Valid()) return PULSE_ERROR_STATE;
+        if (version == PULSE_ACTIONS_VERSION_3) {
+            if (!out_table || out_size < sizeof(PulseActionsV3)) return PULSE_ERROR_ARGUMENT;
+            static_assert(offsetof(PulseActionsV3, workspace_read) == sizeof(PulseActionsV2));
+            PulseActionsV3 table{};
+            const auto status = Query(PULSE_ACTIONS_VERSION_2, &table, sizeof(table));
+            if (status != PULSE_OK) return status;
+            table.size = sizeof(table);
+            table.version = version;
+            table.workspace_read = State::WorkspaceRead;
+            table.pane_read = State::PaneRead;
+            table.view_set_filter = State::ViewSetFilter;
+            table.view_set_group = State::ViewSetGroup;
+            std::memcpy(out_table, &table, sizeof(table));
+            return PULSE_OK;
+        }
         if (version == PULSE_ACTIONS_VERSION_2) {
             if (!out_table || out_size < sizeof(PulseActionsV2)) return PULSE_ERROR_ARGUMENT;
             static_assert(offsetof(PulseActionsV2, view_read) == sizeof(PulseActionsV1));

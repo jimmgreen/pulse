@@ -14,10 +14,10 @@ Related references:
 
 ## 1. Stability Tiers & 1.0 Freeze Matrix
 
-Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 32 queryable host service interfaces + Core Entry ABI) into two machine-enforced stability tiers recorded in `sdk/native/api-catalog.json` (`interfaces[*].stabilityTier` and top-level `stability`) and `schemas/extensions/api_metadata.json`:
+Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 33 queryable host service interfaces + Core Entry ABI) into two machine-enforced stability tiers recorded in `sdk/native/api-catalog.json` (`interfaces[*].stabilityTier` and top-level `stability`) and `schemas/extensions/api_metadata.json`:
 
 - **`frozen` (Core Entry ABI + 12 host service interfaces)**: Binary layout, struct field offsets, calling convention (`PULSE_CALL` / `__cdecl` under `#pragma pack(push, 8)`), function pointer signatures, status codes, and ownership/cancellation semantics are locked for the `1.x` ABI major line (`PULSE_ABI_MAJOR = 1` / `PULSE_ABI_VERSION_1 = 1u`). Evolution is strictly append-only via versioned struct prefixes or new interface names.
-- **`experimental` (20 host service interfaces: declarative/retained UI, vector drawing, diagnostics, pickers, workbench, tray, search, shell, file associations, virtual filesystems, details columns/badges, status bar, file-operation events, workspace actions, deep decorators, custom sidebar sections & controlled AI tools)**: Available for opt-in use in Preview 3 (`PULSE_SDK_PREVIEW = 3`), but still undergoing layout, control-set, vector drawing, data-binding, and host-integration refinement prior to binary freeze. Extensions querying `experimental` interfaces **must** handle `PULSE_ERROR_UNAVAILABLE` or `PULSE_ERROR_ABI` (`std::nullopt` in C++20 `TryQuery` helpers / `nullptr` in `pulse::sdk::App` optional accessors) gracefully and degrade to `frozen` command/task/dialog flows when unavailable.
+- **`experimental` (21 host service interfaces: declarative/retained UI, vector drawing, diagnostics, pickers, workbench, tray, search, shell, file associations, virtual filesystems, details columns/badges, status bar, file-operation events, plugin messaging, workspace actions, deep decorators, custom sidebar sections & controlled AI tools)**: Available for opt-in use in Preview 3 (`PULSE_SDK_PREVIEW = 3`), but still undergoing layout, control-set, vector drawing, data-binding, and host-integration refinement prior to binary freeze. Extensions querying `experimental` interfaces **must** handle `PULSE_ERROR_UNAVAILABLE` or `PULSE_ERROR_ABI` (`std::nullopt` in C++20 `TryQuery` helpers / `nullptr` in `pulse::sdk::App` optional accessors) gracefully and degrade to `frozen` command/task/dialog flows when unavailable.
 
 ### 1.1 Core Entry ABI & 32-Interface Stability Matrix
 
@@ -39,7 +39,7 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 
 | `pulse.ui.model` | `include/pulse/ui_model.h` | `1` | `PulseUiModelV1` | Owner UI thread (`PULSE_PREVIEW_UI_MODEL` copied on preview worker) | `experimental` |
 | `pulse.ui.events` | `include/pulse/ui_events.h` | `1` | `PulseUiEventsV1` | Owner UI thread | `experimental` |
 | `pulse.ui.data` | `include/pulse/ui_data.h` | `1` | `PulseUiDataV1` | `publish` any thread; registration/binding/requests on owner UI thread | `experimental` |
-| `pulse.ui.mount` | `include/pulse/ui_mount.h` | `1`, `2` | `PulseUiMountV1` ⊂ `PulseUiMountV2` | Owner UI thread | `experimental` |
+| `pulse.ui.mount` | `include/pulse/ui_mount.h` | `1`, `2`, `3` | `PulseUiMountV1` ⊂ `PulseUiMountV2` ⊂ `PulseUiMountV3` | Owner UI thread | `experimental` |
 | `pulse.icons` | `include/pulse/icons.h` | `1`, `2` | `PulseIconsV1` ⊂ `PulseIconsV2` | Owner UI thread | `experimental` |
 | `pulse.diagnostics` | `include/pulse/diagnostics.h` | `1`, `2` | `PulseDiagnosticsV1` ⊂ `PulseDiagnosticsV2` | `get_last_error`/`clear_last_error` on owner UI thread; V2 `log` any thread | `experimental` |
 | `pulse.pickers` | `include/pulse/pickers.h` | `1` | `PulsePickersV1` | Owner UI thread | `experimental` |
@@ -52,7 +52,8 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 
 | `pulse.columns` | `include/pulse/columns.h` | `1` | `PulseColumnsV1` | Owner UI thread (provider query batches on background worker) | `experimental` |
 | `pulse.statusbar` | `include/pulse/statusbar.h` | `1` | `PulseStatusBarV1` | Owner UI thread (click callbacks on the owner UI thread) | `experimental` |
 | `pulse.fileevents` | `include/pulse/fileevents.h` | `1` | `PulseFileEventsV1` | Owner UI thread (event callbacks on the owner UI thread) | `experimental` |
-| `pulse.actions` | `include/pulse/actions.h` | `1` | `PulseActionsV1` | Owner UI thread | `experimental` |
+| `pulse.messaging` | `include/pulse/messaging.h` | `1` | `PulseMessagingV1` | Owner UI thread, synchronous, active peers within one window | `experimental` |
+| `pulse.actions` | `include/pulse/actions.h` | `1`, `2`, `3` | `PulseActionsV1` ⊂ `PulseActionsV2` ⊂ `PulseActionsV3` | Owner UI thread | `experimental` |
 | `pulse.decorators` | `include/pulse/decorators.h` | `1` | `PulseDecoratorsV1` | Owner UI thread (item/details queries on dedicated host workers) | `experimental` |
 | `pulse.sidebar` | `include/pulse/sidebar.h` | `1` | `PulseSidebarV1` | Owner UI thread (`set_item_badge` is any-thread safe) | `experimental` |
 | `pulse.ai.tools` | `include/pulse/ai_tools.h` | `1` | `PulseAiToolsV1` | Owner UI thread (tool invoke & context providers on background workers) | `experimental` |

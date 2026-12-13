@@ -31,6 +31,7 @@
 #include "dock_container.h"
 #include "statusbar_adapter.h"
 #include "fileevents_adapter.h"
+#include "messaging_adapter.h"
 #include "vfs_adapter_host.h"
 #include "directories_adapter.h"
 #include "fileops_adapter.h"
@@ -299,6 +300,7 @@ struct Session : std::enable_shared_from_this<Session> {
     std::unique_ptr<AiToolsAdapter> ai_tools;
     std::unique_ptr<StatusBarAdapter> statusbar;
     std::unique_ptr<FileEventsAdapter> fileevents;
+    std::unique_ptr<MessagingAdapter> messaging;
     std::unique_ptr<IconsAdapter> icons;
     std::unique_ptr<DirectoriesAdapter> directories;
     std::unique_ptr<FileOpsAdapter> fileops;
@@ -334,6 +336,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (ai_tools && ai_tools->CallbackActive()) ++count;
         if (statusbar && statusbar->CallbackActive()) ++count;
         if (fileevents && fileevents->CallbackActive()) ++count;
+        if (messaging && messaging->CallbackActive()) ++count;
         if (actions && actions->CallbackActive()) ++count;
         if (dialogs && dialogs->CallbackActive()) ++count;
         if (settings_pages && settings_pages->InCallback()) ++count;
@@ -455,6 +458,7 @@ struct Session : std::enable_shared_from_this<Session> {
             if (ai_tools) ai_tools->Close();
             if (statusbar) statusbar->Close();
             if (fileevents) fileevents->Close();
+            if (messaging) messaging->Close();
             if (diagnostics) diagnostics->Close();
             if (settings_pages) settings_pages->Close();
             if (commands) commands->Close();
@@ -570,6 +574,7 @@ PulseStatus PULSE_CALL Query(void* context, PulseStringView name, uint32_t versi
     if (Name(name, PULSE_AI_TOOLS_INTERFACE_NAME)) return session->ai_tools->Query(version, out, size);
     if (Name(name, PULSE_STATUSBAR_INTERFACE_NAME)) return session->statusbar->Query(version, out, size);
     if (Name(name, PULSE_FILEEVENTS_INTERFACE_NAME)) return session->fileevents->Query(version, out, size);
+    if (Name(name, PULSE_MESSAGING_INTERFACE_NAME)) return session->messaging->Query(version, out, size);
     if (Name(name, PULSE_ICONS_INTERFACE_NAME)) return session->icons->Query(version, out, size);
     if (Name(name, PULSE_UI_MODEL_INTERFACE)) return session->ui->QueryModel(version, out, size);
     if (Name(name, PULSE_UI_DATA_INTERFACE)) return session->ui->QueryData(version, out, size);
@@ -786,6 +791,10 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->ai_tools = std::make_unique<AiToolsAdapter>(manifest->id, is_live, session->diagnostics_sink);
     session->statusbar = std::make_unique<StatusBarAdapter>(owner.hwnd, manifest->id, is_live, session->diagnostics_sink);
     session->fileevents = std::make_unique<FileEventsAdapter>(manifest->id, is_live, session->diagnostics_sink);
+    session->messaging = std::make_unique<MessagingAdapter>(*binding, is_live, [weak] {
+        const auto value = weak.lock();
+        return value && value->module && value->module->Active();
+    });
     session->icons = std::make_unique<IconsAdapter>(manifest->id, is_live);
     session->files = std::make_unique<FilesAdapter>(owner, *binding);
     session->resources = std::make_unique<ResourcesAdapter>(owner, *binding);

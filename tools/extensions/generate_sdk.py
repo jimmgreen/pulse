@@ -28,14 +28,26 @@ def read_json(path):
 
 
 
+def discovery_schema(node):
+    """Keep validation rules inline. The annotated schema ships in the SDK."""
+    if isinstance(node, list):
+        return [discovery_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    # Keep literal values and properties named "description" (e.g. showcase).
+    return {key: value if key in ("const", "enum", "default", "examples") else discovery_schema(value)
+            for key, value in node.items() if key != "description" or not isinstance(value, str)}
+
+
 def describe(schema, metadata=None):
     description = {
-        "apiVersion": 1, "manifestSchema": schema,
+        "apiVersion": 1, "manifestSchema": discovery_schema(schema),
+        "manifestSchemaPath": "schemas/extensions/manifest.schema.json",
         "limits": {"manifestBytes": 65536, "idBytes": 64, "labelBytes": 128},
         "capabilities": [], "bindings": [],
         "templates": list(template_catalog.names()),
         "developerFeatures": ["nativePackages"],
-        "developmentNotes": ["Review and explicitly enable native DLLs. Resources inform installation review. New pulse.actions V2 operations also check declarations. Metadata validation does not execute a DLL."],
+        "developmentNotes": ["Review and explicitly enable native DLLs. Resources inform installation review. New pulse.actions V2/V3 operations also check declarations. Metadata validation does not execute a DLL."],
         "nativeSdk": {"abiVersion": 1, "status": "developer-preview",
                       "trust": "trusted-in-process-not-sandboxed", "catalogPath": "sdk/native/api-catalog.json",
                       "catalog": read_json(ROOT / "sdk/native/api-catalog.json")},
