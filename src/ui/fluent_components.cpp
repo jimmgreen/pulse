@@ -4494,7 +4494,7 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
     // Liquid glass: the library's InfoBar (frosted panel, a wash of the type
     // colour fading out on the left, a solid glass type bead). Pulse keeps its
     // text, actions and close on top, at the same layout as the hit tests.
-    const bool kit_bar = GlassMode() && !stacked && spec.kind != InfoBarKind::Neutral &&
+    const bool kit_bar = GlassMode() && spec.kind != InfoBarKind::Neutral &&
         Glass().Widget(GlassWidget::InfoBar, spec.bounds, {}, tone.glyph, dark_ ? 1.0f : 0.0f, static_cast<int>(spec.kind));
     if (!kit_bar && !Glass().Widget(GlassWidget::Card, spec.bounds, {}, tone.fill)) {
         const float radius = stacked ? Px(8.0f) : Px(6.0f);

@@ -343,6 +343,24 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 MakeBrush(dc, theme.accent, brFillSelected_);
                 const float bar_h = (std::min)(20.0f * scale_, (rc.bottom - rc.top) * 0.45f);
                 FillRoundedRect(dc, brFillSelected_.get(), rc.left, (rc.top + rc.bottom - bar_h) * 0.5f, 3*scale_, bar_h, 1.5f*scale_);
+            } else if (!IsHighContrast()) {
+                // NavigationView: a drop of accent liquid on the glass pill's
+                // left edge. While the pill glides, the drop's head runs ahead
+                // toward the new row and the tail stays behind (a short column).
+                const D2D1_RECT_F& to = lay.nav_row[nav_page];
+                const float cur = (rc.top + rc.bottom) * 0.5f, dst = (to.top + to.bottom) * 0.5f;
+                const float lead = std::clamp(dst - cur, -36.0f * scale_, 36.0f * scale_);
+                const float half = (std::min)(8.0f * scale_, (rc.bottom - rc.top) * 0.22f);
+                const float top = (std::min)(cur, cur + lead) - half, bottom = (std::max)(cur, cur + lead) + half;
+                const float bead_w = 4.0f * scale_, bead_x = rc.left + 5.0f * scale_;
+                const D2D1_COLOR_F bead = theme.accent;
+                // A bright rim keeps the accent drop distinct on a tinted pill.
+                const D2D1_COLOR_F glow = nav_dark ? D2D1::ColorF(0xFFFFFF, 0.28f) : D2D1::ColorF(0xFFFFFF, 0.92f);
+                MakeBrush(dc, glow, brFillSelected_);
+                FillRoundedRect(dc, brFillSelected_.get(), bead_x - 1.5f * scale_, top - 1.5f * scale_,
+                                bead_w + 3.0f * scale_, bottom - top + 3.0f * scale_, (bead_w + 3.0f * scale_) * 0.5f);
+                MakeBrush(dc, bead, brFillSelected_);
+                FillRoundedRect(dc, brFillSelected_.get(), bead_x, top, bead_w, bottom - top, bead_w * 0.5f);
             }
         }
     }
@@ -411,6 +429,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const D2D1_RECT_F badge = compact_nav
                 ? D2D1::RectF(rc.left + 26.0f * scale_, rc.top + 4.0f * scale_, rc.left + 26.0f * scale_ + bw, rc.top + 20.0f * scale_)
                 : D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 9.0f * scale_, rc.right - 10.0f * scale_, mid + 9.0f * scale_);
+            if (glass_style_.Workspace() && !IsHighContrast()) {
+                // NavigationView badge: a bright ring lifts the count off the glass.
+                const float ring = 1.5f * scale_;
+                painter_.FillRoundedRect(D2D1::RectF(badge.left - ring, badge.top - ring, badge.right + ring, badge.bottom + ring),
+                                         (badge.bottom - badge.top) * 0.5f + ring,
+                                         nav_dark ? D2D1::ColorF(0x0B1220, 0.9f) : D2D1::ColorF(0xFFFFFF, 0.95f));
+            }
             painter_.FillRoundedRect(badge, (badge.bottom - badge.top) * 0.5f, i == 8 ? theme.accent
                                      : nav_dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A));
             painter_.DrawText(count, badge, compositor_->SmallFormat(), D2D1::ColorF(0xFFFFFF),
