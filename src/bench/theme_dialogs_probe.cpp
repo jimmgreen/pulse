@@ -70,7 +70,8 @@ FILETIME Now() {
 }
 
 bool RunScenes(const std::filesystem::path& root, const std::wstring& prefix, D2D1_COLOR_F accent, FILE* log) {
-    const bool dark = true;
+    // PULSE_TEST_LIGHT=1 renders the same scenes in the light scheme.
+    const bool dark = Env(L"PULSE_TEST_LIGHT") != L"1";
     int shown = 0;
     // One dialog: tag its frames, close it after `ms`, and for a modeless one pump until then.
     const auto scene = [&](const wchar_t* name, DWORD ms, const auto& open) {
