@@ -4914,6 +4914,59 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
     }
     }
+    if ((glass_style_.Active() || glass_mode) && !IsHighContrast()) {
+        // 液态玻璃标题栏：最小化/最大化/关闭收进一枚与左侧标题按钮组同高的玻璃胶囊，
+        // 每个按钮是一枚圆形镜片：静止时只有图形，悬停浮起镜片，关闭悬停为红色着色玻璃 + 白色图形。
+        // 命中区域不变（仍是右上角三个 46 DIP 宽的整格，含贴边与 Snap 布局），只换画法。
+        const float half = (std::min)(18.0f * scale_, h * 0.5f - 4.0f * scale_);
+        const float top = y + h * 0.5f - half, bottom = y + h * 0.5f + half;
+        const float pad = 2.0f * scale_;
+        const float cell = bottom - top - 2.0f * pad;
+        const float cap_right = right - 8.0f * scale_;
+        const float cap_left = cap_right - 3.0f * cell - 2.0f * pad;
+        const D2D1_RECT_F capsule = D2D1::RectF(cap_left, top, cap_right, bottom);
+        if (glass_style_.Active() && !glass_mode) {
+            glass_style_.Draw(GlassPart::Navigation, capsule);
+        } else {
+            // 旧玻璃模式：与标题按钮组同样的胶囊底 + 高光边。
+            const float r = half;
+            MakeBrush(dc, theme.fill_input, brFillHover_);
+            FillRoundedRect(dc, brFillHover_.get(), capsule.left, capsule.top, capsule.right - capsule.left,
+                            capsule.bottom - capsule.top, r);
+            painter_.StrokeRoundedRect(capsule, r, theme.stroke_card, 1.0f);
+            DrawGlassCapsuleSpecularRim(dc, capsule, r, scale_, dark_ui, false, &glass_brushes_);
+        }
+        auto draw_cap = [&](int i, HitTestResult::Region hit, const wchar_t* glyph, const wchar_t* fallback) {
+            const float l = cap_left + pad + cell * static_cast<float>(i);
+            const D2D1_RECT_F lens = D2D1::RectF(l + pad, top + 2.0f * pad, l + cell - pad, bottom - 2.0f * pad);
+#if defined(PULSE_WITH_TEST_HOOKS) || defined(PULSE_WITH_SELFTEST)
+            // 截图用：PULSE_TEST_CAPTION_HOT=0/1/2 让最小化/最大化/关闭显示悬停态。
+            static const int forced_hot = [] {
+                wchar_t v[8]{};
+                return GetEnvironmentVariableW(L"PULSE_TEST_CAPTION_HOT", v, 8) ? _wtoi(v) : -1;
+            }();
+            const bool hot = IsHovered(vm, hit) || forced_hot == i;
+#else
+            const bool hot = IsHovered(vm, hit);
+#endif
+            const bool close = hit == HitTestResult::Close;
+            if (hot) {
+                fluent::ControlState st;
+                st.hovered = true;
+                st.pressed = vm.button_pressed;
+                const D2D1_COLOR_F tint = close
+                    ? CaptionCloseFill(theme.danger, theme.danger_hover, vm.button_pressed) : D2D1_COLOR_F{};
+                if (!glass_style_.Widget(close ? GlassWidget::Accent : GlassWidget::Quiet, lens, st, tint))
+                    painter_.FillRoundedRect(lens, (lens.bottom - lens.top) * 0.5f, close ? tint : theme.fill_hover);
+            }
+            DrawIconText(l, top, cell, bottom - top, glyph, fallback, hot && close ? HexColor(0xFFFFFF) : theme.text);
+        };
+        draw_cap(0, HitTestResult::Minimize, command_icons::kGlyphCapMinimize, L"_");
+        if (vm.maximized) draw_cap(1, HitTestResult::Maximize, command_icons::kGlyphCapRestore, L"[]");
+        else draw_cap(1, HitTestResult::Maximize, command_icons::kGlyphCapMaximize, L"\u25A1");
+        draw_cap(2, HitTestResult::Close, command_icons::kGlyphCapClose, L"x");
+        return;
+    }
     // Window controls, right-aligned in Win11 order: min, max/restore, close.
     const float ctrlY = y;
     const float ctrlH = h;

@@ -1728,8 +1728,13 @@ void Painter::DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole r
         fill = high_contrast_ ? theme_->fill_selected
                               : dark_ ? Rgba(0xFFFFFF, 12) : Rgba(0x000000, 12);
     }
+    // 玻璃标题按钮与主窗口一致：居中的圆形镜片（直径 = 格子短边 - 12 DIP），而非撑满格子的圆角块。
+    const float lens_side = (std::max)(Px(16.0f), (std::min)(bounds.right - bounds.left, bounds.bottom - bounds.top) - Px(12.0f));
+    const float lens_cx = (bounds.left + bounds.right) * 0.5f, lens_cy = (bounds.top + bounds.bottom) * 0.5f;
+    const D2D1_RECT_F lens = D2D1::RectF(lens_cx - lens_side * 0.5f, lens_cy - lens_side * 0.5f,
+                                         lens_cx + lens_side * 0.5f, lens_cy + lens_side * 0.5f);
     if (draw_fill && !Glass().Widget(role == TitleBarButtonRole::Close ? GlassWidget::Accent : GlassWidget::Quiet,
-                                     Inset(bounds, Px(3.0f)), state, fill)) {
+                                     lens, state, fill)) {
         dc_->FillRectangle(bounds, ScratchBrush(fill));
     }
 
