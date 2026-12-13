@@ -4928,8 +4928,9 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         const float pad = 2.0f * scale_;
         // 每格就是命中格（ctrlW），镜片居中其中：指针在哪个图形上，镜片就在哪个图形上。
         const float cell = ctrlW;
-        const float cap_right = right - 4.0f * scale_;
-        const float cap_left = right - 3.0f * ctrlW + 4.0f * scale_;
+        // 胶囊正好包住三颗珠（珠离右边 6 DIP，见 bead_shift；珠半径 12 DIP），两头各留 4 DIP。
+        const float cap_right = right - 6.0f * scale_ - ctrlW * 0.5f + 16.0f * scale_;
+        const float cap_left = right - 6.0f * scale_ - ctrlW * 2.5f - 16.0f * scale_;
         const D2D1_RECT_F capsule = D2D1::RectF(cap_left, top, cap_right, bottom);
         if (glass_style_.Active() && !glass_mode) {
             glass_style_.Draw(GlassPart::Navigation, capsule);
@@ -4945,7 +4946,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         // 液态悬停：一枚镜片在三个按钮间滑动并拉伸（GlidePlate），从无到有时由小鼓起，
         // 离开时缩回消失，按下时略微压扁；滑近关闭时逐渐染成红色玻璃，叉号随之变白。
         // 圆珠整体离窗口右边缘留出空隙；点击区仍然贴到角落（最大化时甩到右上角照样能关）。
-        const float bead_shift = 8.0f * scale_;
+        const float bead_shift = 6.0f * scale_;
         D2D1_RECT_F lenses[3];
         for (int i = 0; i < 3; ++i) {
             const float cx = right - ctrlW * (2.5f - static_cast<float>(i)) - bead_shift;
@@ -4981,7 +4982,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             const float prox = plate.alpha > 0.0f
                 ? std::clamp(1.0f - std::fabs(plate_cx - bx) / cell, 0.0f, 1.0f) * plate.alpha : 0.0f;
             const float squash = cap_pressed && hot_i == i ? 0.92f : 1.0f;
-            const float br = 11.0f * scale_ * (1.0f + 0.18f * prox) * squash;
+            const float br = 12.0f * scale_ * (1.0f + 0.16f * prox) * squash;
             const D2D1_RECT_F bead = D2D1::RectF(bx - br, by - br, bx + br, by + br);
             fluent::ControlState st;
             st.hovered = true;

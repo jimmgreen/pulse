@@ -34,7 +34,9 @@ constexpr float kFooterHeight = 30.0f;
 constexpr float kHeaderPadLeft = 14.0f;
 constexpr float kBadgeSize = 26.0f;
 constexpr float kIconButton = 30.0f;
-constexpr float kCloseWidth = kCaptionButtonWidth;
+// 关闭珠：32 DIP 一格、离右边 6 DIP；右上角各按钮珠心相距约 32 DIP（与对话框一致）。
+constexpr float kCloseWidth = 32.0f;
+constexpr float kCloseEdge = 6.0f;
 constexpr float kTitleMin = 96.0f;    // narrower title areas fold the next level
 constexpr float kMetaMin = 200.0f;    // the meta line needs this much
 constexpr float kOpenTextMax = 190.0f;
@@ -425,7 +427,8 @@ void QuickPreviewWindow::LayoutHeader() {
     HeaderLayout h;
     // The dialogs' caption button, at the top of the taller header (the
     // whole column under it still closes, NcHitTest).
-    h.close = D2D1::RectF(width - kCloseWidth * s, 0, width, (std::min)(header, kDialogTitleBarHeight * s));
+    h.close = D2D1::RectF(width - (kCloseWidth + kCloseEdge) * s, 0, width - kCloseEdge * s,
+                          (std::min)(header, kDialogTitleBarHeight * s));
     const bool has_nav = HasNavigation();
     h.nav_visible = has_nav;
     h.counter_text.clear();
@@ -447,7 +450,7 @@ void QuickPreviewWindow::LayoutHeader() {
     // count, in a pill (no second pair of arrows).
     const bool edge_nav = Immersive() && has_nav && message_owner_ && width >= 360.0f * s;
     const auto title_room = [&](bool tools, bool open_text, bool counter) {
-        float right = kCloseWidth * s + 2.0f * s + (button + 4.0f * s) * (immersive_tools ? 5.0f : 3.0f);  // close, more, size, pin
+        float right = (kCloseWidth + kCloseEdge) * s + 2.0f * s + (button + 2.0f * s) * (immersive_tools ? 5.0f : 3.0f);  // close, more, size, pin
         right += open_text ? open_full : button;                                 // open
         if (has_nav) right += 8.0f * s + (edge_nav ? 12.0f * s : button * 2.0f) + (counter ? counter_w : 0.0f);  // nav
         if (tools) right += tools_w + 8.0f * s + 13.0f * s;                     // pill + separator
@@ -479,16 +482,16 @@ void QuickPreviewWindow::LayoutHeader() {
     // Right to left.
     float x = h.close.left - 2.0f * s;
     h.more = D2D1::RectF(x - button, cy - button * 0.5f, x, cy + button * 0.5f);
-    x = h.more.left - 4.0f * s;
+    x = h.more.left - 2.0f * s;
     h.size = D2D1::RectF(x - button, cy - button * 0.5f, x, cy + button * 0.5f);
-    x = h.size.left - 4.0f * s;
+    x = h.size.left - 2.0f * s;
     h.pin = D2D1::RectF(x - button, cy - button * 0.5f, x, cy + button * 0.5f);
-    x = h.pin.left - 4.0f * s;
+    x = h.pin.left - 2.0f * s;
     if (immersive_tools) {
         h.info = D2D1::RectF(x - button, cy - button * 0.5f, x, cy + button * 0.5f);
-        x = h.info.left - 4.0f * s;
+        x = h.info.left - 2.0f * s;
         h.rotate = D2D1::RectF(x - button, cy - button * 0.5f, x, cy + button * 0.5f);
-        x = h.rotate.left - 4.0f * s;
+        x = h.rotate.left - 2.0f * s;
     }
     const float open_w = h.open_text ? open_full : button;
     h.open = D2D1::RectF(x - open_w, cy - button * 0.5f, x, cy + button * 0.5f);
@@ -723,14 +726,26 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     DrawGalleryFilter(dc);
 
     // Close.
-    if (close_hover_) {
+    // 关闭是一颗圆珠（与对话框、主窗口标题栏一致）：平时可见，悬停变红；高对比度仍整格高亮。
+    const float close_cx = (header_.close.left + header_.close.right) * 0.5f;
+    const float close_cy = (header_.close.top + header_.close.bottom) * 0.5f;
+    const float close_r = (std::max)(8.0f * s, (std::min)(12.0f * s, (std::min)(header_.close.right - header_.close.left,
+        header_.close.bottom - header_.close.top) * 0.5f - 3.0f * s));
+    const D2D1_RECT_F close_bead = D2D1::RectF(close_cx - close_r, close_cy - close_r, close_cx + close_r, close_cy + close_r);
+    {
         ComPtr<ID2D1SolidColorBrush> red;
         // As the main title bar's close: the theme pack's danger when white reads on it.
         const auto color = p.high_contrast ? p.hover
             : CaptionCloseFill(ThemePackColorOr("danger", dark_, HexColor(0xC42B1C)));
-        if (!glass.Widget(GlassWidget::Accent, header_.close, {.hovered = true}, color)) {
-            CreateUiBrush(dc, color, &red);
-            if (red.get()) dc->FillRectangle(header_.close, red.get());
+        if (p.high_contrast) {
+            if (close_hover_) {
+                CreateUiBrush(dc, color, &red);
+                if (red.get()) dc->FillRectangle(header_.close, red.get());
+            }
+        } else if (!glass.Widget(close_hover_ ? GlassWidget::Accent : GlassWidget::Quiet, close_bead, {.hovered = true},
+                                 close_hover_ ? color : D2D1_COLOR_F{})) {
+            CreateUiBrush(dc, close_hover_ ? color : dark_ ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.055f), &red);
+            if (red.get()) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(close_cx, close_cy), close_r, close_r), red.get());
         }
     }
     ComPtr<ID2D1SolidColorBrush> close_ink;
@@ -740,7 +755,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     ComPtr<ID2D1StrokeStyle> close_stroke;
     command_icons::CreateStrokeStyle(dc, &close_stroke);
     if (close_ink.get() && !command_icons::Draw(dc, close_ink.get(), close_stroke.get(), command_icons::Icon::CapClose,
-                                                command_icons::CenteredBounds(header_.close, kCaptionIcon * s)))
+                                                command_icons::CenteredBounds(close_bead, (p.high_contrast ? kCaptionIcon : 15.0f) * s)))
         DrawLegacyIcon(dc, compositor_.DwriteFactory(), kCloseGlyph, header_.close, close_ink.get());
 }
 

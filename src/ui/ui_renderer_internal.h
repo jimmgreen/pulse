@@ -2879,7 +2879,8 @@ struct TitleChrome {
 
 // `buttons`: kinds left to right, -1 a divider (kept only between two buttons).
 // 液态玻璃标题栏：三颗圆珠排得更紧（画廊约 34 DIP 一格）；经典样式保持 Win11 的 46 DIP。
-inline float CaptionCellDip(bool liquid) { return liquid ? 34.0f : 46.0f; }
+// 液态玻璃：标题栏圆珠每格 32 DIP（与所有对话框右上角的圆珠同一间距）。
+inline float CaptionCellDip(bool liquid) { return liquid ? 32.0f : 46.0f; }
 
 TitleChrome MakeTitleChrome(float window_w, float scale, float title_h, const std::vector<int>& buttons,
                             float cell_dip = 46.0f) {

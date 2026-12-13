@@ -1610,8 +1610,9 @@ void GitWindow::Layout() {
     toolbar_ = D2D1::RectF(0, title_h, w, title_h + kToolbarH * s);
     status_ = D2D1::RectF(0, (std::max)(toolbar_.bottom, h - kStatusH * s), w, h);
 
-    const float cap_w = 46.0f * s;
-    caption_close_ = D2D1::RectF(w - cap_w, 0, w, title_h);
+    // 三颗挨在一起的圆珠：每格 32 DIP、离右边 6 DIP（与对话框右上角一致）。
+    const float cap_w = 32.0f * s;
+    caption_close_ = D2D1::RectF(w - 6.0f * s - cap_w, 0, w - 6.0f * s, title_h);
     caption_max_ = D2D1::RectF(caption_close_.left - cap_w, 0, caption_close_.left, title_h);
     caption_min_ = D2D1::RectF(caption_max_.left - cap_w, 0, caption_max_.left, title_h);
 
