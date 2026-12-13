@@ -85,6 +85,10 @@ uint32_t WINAPI FixtureGetHookMask() noexcept {
 
 } // namespace
 
+#if defined(_M_IX86)
+// Match the public name in dialog_core32.def for both fixture generations.
+#pragma comment(linker, "/EXPORT:PulseDialogCoreQueryV1=_PulseDialogCoreQueryV1@4")
+#endif
 extern "C" __declspec(dllexport) HRESULT WINAPI PulseDialogCoreQueryV1(PulseDialogCoreV1* out) noexcept {
     if (!out || out->size < sizeof(PulseDialogCoreV1)) return E_INVALIDARG;
     PulseDialogCoreV1 t{};
