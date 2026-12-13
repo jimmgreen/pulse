@@ -250,12 +250,17 @@ fs::DeviceError DeviceRegistry::ListFolder(const std::wstring& path, std::vector
             job->cv.notify_all();
         },
         kListBudgetMs,
-        [job] {
+        [this, job] {
+            fs::DeviceError reason = fs::DeviceError::TimedOut;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (stopped_) reason = fs::DeviceError::Cancelled;
+            }
             std::lock_guard<std::mutex> lock(job->mutex);
             job->cancel = true;
             if (job->done) return;
             job->done = true;
-            job->error = fs::DeviceError::TimedOut;
+            job->error = reason;
             job->cv.notify_all();
         });
     std::unique_lock<std::mutex> lock(job->mutex);
@@ -263,12 +268,7 @@ fs::DeviceError DeviceRegistry::ListFolder(const std::wstring& path, std::vector
         job->cv.wait_for(lock, std::chrono::milliseconds(100));
         if (job->done) break;
         lock.unlock();
-        bool stop = cancelled && cancelled();
-        {
-            // Stop drops pending work, including jobs that have not started.
-            std::lock_guard<std::mutex> registry_lock(mutex_);
-            stop = stop || stopped_;
-        }
+        const bool stop = cancelled && cancelled();
         lock.lock();
         if (stop && !job->done) {
             job->cancel = true;

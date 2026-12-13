@@ -276,7 +276,76 @@ void QueuedBudgetTests() {
     worker->Stop(1000);
 }
 
+void BackpressureTests() {
+    using namespace std::chrono_literals;
+    struct Probe {
+        std::promise<void> started, start, release;
+        std::shared_future<void> gate = release.get_future().share();
+        std::atomic<int> blocked{0}, rejected{0}, ran{0};
+    };
+    constexpr int slots = DeviceWorker::kMaxLanes;
+    constexpr int pending = DeviceWorker::kMaxPending;
+    auto probe = std::make_shared<Probe>();
+    DeviceWorker worker(5000);
+    const auto reject = [probe] { ++probe->rejected; };
+    const auto unexpected = [probe] { ++probe->ran; };
+    // Hold the lane to deterministically fill the queue before any timer runs.
+    worker.Post([probe] {
+        probe->started.set_value();
+        probe->start.get_future().wait();
+    });
+    Check(probe->started.get_future().wait_for(3s) == std::future_status::ready,
+          "pressure: initial STA running");
+    for (int i = 0; i < slots; ++i)
+        worker.Post([probe] {
+            ++probe->blocked;
+            probe->gate.wait();
+        }, 180, reject);
+    for (int i = 0; i < pending; ++i) worker.Post(unexpected, 1000, reject);
+    Check(probe->rejected == slots && probe->ran == 0, "pressure: queue overflow fails immediately");
+    probe->start.set_value();
+    const auto end = std::chrono::steady_clock::now() + 4s;
+    while (probe->rejected < pending + slots && !probe->ran && std::chrono::steady_clock::now() < end)
+        Sleep(5);
+    Check(probe->blocked == slots && worker.ThreadsStarted() == slots &&
+          worker.ThreadsAbandoned() == slots && !worker.HasThread(),
+          "pressure: stalled driver calls cannot exceed the STA cap");
+    Check(probe->rejected == pending + slots && probe->ran == 0,
+          "pressure: saturation releases every queued waiter exactly once");
+    for (int i = 0; i < 100; ++i) worker.Post(unexpected, 1000, reject);
+    Check(probe->rejected == pending + slots + 100 && probe->ran == 0 && worker.ThreadsStarted() == slots,
+          "pressure: a refresh storm while saturated does not spawn or queue more work");
+    probe->release.set_value();
+    const auto recovery = std::chrono::steady_clock::now() + 3s;
+    auto recovered = std::make_shared<std::atomic_bool>(false);
+    while (!recovered->load() && std::chrono::steady_clock::now() < recovery) {
+        if (!worker.HasThread()) worker.Post([recovered] { *recovered = true; });
+        Sleep(5);
+    }
+    Check(*recovered && worker.ThreadsStarted() == slots + 1,
+          "pressure: once the driver returns a fresh request can run");
+    worker.Stop(1000);
+
+    auto closing = std::make_shared<Probe>();
+    DeviceWorker stop;
+    const auto closed = [closing] { ++closing->rejected; };
+    stop.Post([closing] {
+        closing->started.set_value();
+        closing->gate.wait();
+    }, 5000, closed);
+    const bool running = closing->started.get_future().wait_for(3s) == std::future_status::ready;
+    stop.Post([closing] { ++closing->ran; }, 5000, closed);
+    const auto before = std::chrono::steady_clock::now();
+    stop.Stop(10);
+    stop.Post([closing] { ++closing->ran; }, 5000, closed);
+    Check(running && closing->rejected == 3 && !closing->ran && stop.ThreadsStarted() == 1 &&
+              std::chrono::steady_clock::now() - before < 1s,
+          "pressure: stop settles active, queued and late submissions without waiting for the driver");
+    closing->release.set_value();
+}
+
 void WorkerTests() {
+    BackpressureTests();
     QueuedBudgetTests();
     {
         DeviceWorker worker(200);
