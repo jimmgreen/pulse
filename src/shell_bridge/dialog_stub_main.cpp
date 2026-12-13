@@ -224,16 +224,23 @@ DWORD ReadPointer(const std::wstring& root, PointerInfo& out) noexcept {
 }
 
 bool RequiresNativeDialogHost() noexcept {
-    // The executable identity is fixed for the lifetime of this DLL.
-    static const bool native = []() noexcept {
-        try {
-            std::wstring image(32768, L'\0');
-            const DWORD size = GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
-            if (!size || size >= image.size()) return true;
-            return pulse::takeover_exclusions::RequiresNativeDialogs(std::wstring_view(image.data(), size));
-        } catch (...) { return true; }
-    }();
-    return native;
+    // Windows may still request the registered COM factory for an opted-out
+    // host. Return the native factory before pinning the stub or loading Core.
+    namespace exclusions = pulse::takeover_exclusions;
+    try {
+        std::wstring image(32768, L'\0');
+        const DWORD size = GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
+        if (!size || size >= image.size()) return true;
+        image.resize(size);
+        if (exclusions::RequiresNativeDialogs(image) || exclusions::IsBuiltInSecuritySoftware(image)) return true;
+        std::wstring local(32768, L'\0');
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local.data(), static_cast<DWORD>(local.size()));
+        if (!n || n >= local.size()) return true;
+        local.resize(n);
+        return exclusions::ExcludedInProfile(local, image);
+    } catch (...) {
+        return true;
+    }
 }
 
 HRESULT NativeComDlgGetClassObject(REFCLSID clsid, REFIID iid, void** out) noexcept {

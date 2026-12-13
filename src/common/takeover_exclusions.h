@@ -13,7 +13,7 @@
 // in-process dialog DLLs link different libraries (the DLLs have no JSON).
 // The file is UTF-8 text, one program per line: "<file name>\t<full path>".
 // Matching uses the executable file name, case-insensitively; the path is
-// shown in Settings only. A missing or unreadable file excludes nothing.
+// shown in Settings only. A missing file means no overrides. An unreadable policy blocks activation.
 #pragma once
 #include <windows.h>
 #include <shlobj.h>
@@ -227,14 +227,24 @@ inline std::string Serialize(const std::vector<Entry>& entries) {
     return out;
 }
 
-// False (and an empty list) when the file is missing, too large or unreadable.
-inline bool Load(const std::wstring& file, std::vector<Entry>& out) noexcept {
+// Settings can show an empty list on error. Admission must distinguish a missing
+// list from one whose contents could not be checked.
+inline bool Load(const std::wstring& file, std::vector<Entry>& out, bool* missing = nullptr) noexcept {
+    if (missing) *missing = false;
     out.clear();
     if (file.empty()) return false;
     try {
         const HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
+        if (h == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            if (missing) *missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+            return false;
+        }
+        struct FileCloser {
+            HANDLE handle;
+            ~FileCloser() { CloseHandle(handle); }
+        } closer{h};
         LARGE_INTEGER size{};
         std::string data;
         bool ok = GetFileSizeEx(h, &size) && size.QuadPart >= 0 && static_cast<uint64_t>(size.QuadPart) <= kMaxFileBytes;
@@ -243,13 +253,32 @@ inline bool Load(const std::wstring& file, std::vector<Entry>& out) noexcept {
             DWORD read = 0;
             ok = data.empty() || (ReadFile(h, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) && read == data.size());
         }
-        CloseHandle(h);
         if (!ok) return false;
         out = Parse(data);
         return true;
     } catch (...) {
         out.clear();
         return false;
+    }
+}
+
+inline bool ExcludedByFile(const std::wstring& file, std::wstring_view image) noexcept {
+    bool missing = false;
+    std::vector<Entry> entries;
+    if (!Load(file, entries, &missing)) return !missing;
+    return Contains(entries, image);
+}
+
+// The thin COM entry module has no shell32 import. Callers supply the target
+// user's LocalAppData rather than ever falling back to the service profile.
+inline bool ExcludedInProfile(std::wstring_view local, std::wstring_view image) noexcept {
+    if (local.empty() || image.empty()) return true;
+    try {
+        while (!local.empty() && (local.back() == L'\\' || local.back() == L'/')) local.remove_suffix(1);
+        if (local.empty()) return true;
+        return ExcludedByFile(std::wstring(local) + L"\\Pulse\\" + kFileName, image);
+    } catch (...) {
+        return true;
     }
 }
 
@@ -319,7 +348,11 @@ public:
         return true;
     }
     bool Matches(std::wstring_view image_path) noexcept { (void)Refresh(); return Contains(entries_, image_path); }
-    bool Excludes(std::wstring_view image_path) noexcept { return IsBuiltInSecuritySoftware(image_path) || Matches(image_path); }
+    // The UI may cache rows. Never reuse a stale negative decision at launch.
+    bool Excludes(std::wstring_view image_path) const noexcept {
+        return RequiresNativeDialogs(image_path) || IsBuiltInSecuritySoftware(image_path) ||
+               ExcludedByFile(file_, image_path);
+    }
     const std::vector<Entry>& Entries() const noexcept { return entries_; }
 
 private:

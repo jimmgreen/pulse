@@ -273,12 +273,31 @@ int main() {
         check(tex::Add(list, L"C:\\Program Files\\Vendor\\Defender\u4e2d\u6587.exe") &&
               !tex::Add(list, L"D:\\other\\DEFENDER\u4e2d\u6587.EXE") && tex::Add(list, L"C:\\x\\b.exe"),
               "add keeps one entry per file name");
+        tex::Watcher startup(file, 60000);
+        check(!startup.Excludes(L"C:\\Other\\B.exe"), "missing policy leaves normal apps alone");
         check(tex::Save(file, list), "list saves");
+        check(startup.Excludes(L"C:\\Other\\B.exe") && !startup.Excludes(L"C:\\Other\\b-helper.exe"),
+              "a newly excluded process cannot use a cached miss before the next poll");
+        const HANDLE locked = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(locked != INVALID_HANDLE_VALUE && tex::ExcludedByFile(file, L"b.exe"),
+              "a temporarily unreadable policy cannot admit a listed app");
+        if (locked != INVALID_HANDLE_VALUE) CloseHandle(locked);
+        const std::wstring profile_file = tex::ListPath(dir + L"\\Pulse");
+        std::vector<tex::Entry> full_list;
+        for (size_t i = 0; i < tex::kMaxEntries; ++i)
+            tex::Add(full_list, L"app-" + std::to_wstring(i) + L".exe");
+        const auto last_name = L"APP-" + std::to_wstring(tex::kMaxEntries - 1) + L".EXE";
+        check(tex::Save(profile_file, full_list) && tex::ExcludedInProfile(dir, last_name) &&
+              !tex::ExcludedInProfile(dir + L"\\other", last_name),
+              "per-user policy honors all 128 entries without leaking to another profile");
+        DeleteFileW(profile_file.c_str());
+        RemoveDirectoryW((dir + L"\\Pulse").c_str());
         tex::Watcher watcher(file, 0);
         check(watcher.Matches(L"E:\\y\\defender\u4e2d\u6587.exe") && watcher.Entries().size() == 2 &&
               watcher.Entries()[0].path == L"C:\\Program Files\\Vendor\\Defender\u4e2d\u6587.exe",
               "watcher reads the saved list (unicode name and path)");
         check(tex::Remove(list, L"B.EXE") && tex::Save(file, list), "remove by file name and save");
+        check(!startup.Excludes(L"B.EXE"), "removing an entry applies on next launch");
         check(!watcher.Matches(L"C:\\x\\b.exe") && watcher.Matches(L"defender\u4e2d\u6587.exe"),
               "watcher rereads the list after it changes");
         DeleteFileW(file.c_str());

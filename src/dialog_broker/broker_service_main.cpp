@@ -1,6 +1,7 @@
 #include "deferred_cleanup.h"
 #include "etw_process_watcher.h"
 #include "process_admission.h"
+#include "user_dialog_policy.h"
 #include "stub_injector.h"
 #include "../common/dialog_admin_trust.h"
 #include "../common/dialog_bridge_paths.h"
@@ -153,18 +154,10 @@ DWORD WINAPI ServiceCtrlHandler(DWORD control, DWORD, void*, void*) noexcept {
     }
 }
 
-bool ProcessUserHasPulseTakeoverEnabled(DWORD pid) noexcept {
-    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!proc) return false;
-    HANDLE token = nullptr;
-    const bool tok_ok = OpenProcessToken(proc, TOKEN_QUERY, &token) != FALSE;
-    CloseHandle(proc);
-    if (!tok_ok || !token) return false;
-
+bool UserHasPulseTakeoverEnabled(HANDLE token) noexcept {
     BYTE user_buf[256]{};
     DWORD len = 0;
     const bool info_ok = GetTokenInformation(token, TokenUser, user_buf, sizeof(user_buf), &len) != FALSE;
-    CloseHandle(token);
     if (!info_ok) return false;
 
     LPWSTR sid_str = nullptr;
@@ -207,6 +200,23 @@ bool ProcessUserHasPulseTakeoverEnabled(DWORD pid) noexcept {
         }
     }
     return false;
+}
+
+enum class DialogPermission { Unavailable, Native, Allowed };
+
+DialogPermission ProcessDialogPermission(DWORD pid, std::wstring_view image, bool require_opt_in) noexcept {
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return DialogPermission::Unavailable;
+    HANDLE token = nullptr;
+    const bool tok_ok = OpenProcessToken(proc, TOKEN_QUERY | TOKEN_DUPLICATE, &token) != FALSE;
+    CloseHandle(proc);
+    if (!tok_ok || !token) return DialogPermission::Unavailable;
+    DialogPermission permission = DialogPermission::Unavailable;
+    if (!require_opt_in || UserHasPulseTakeoverEnabled(token)) {
+        permission = broker::UserExcludesDialogs(token, image) ? DialogPermission::Native : DialogPermission::Allowed;
+    }
+    CloseHandle(token);
+    return permission;
 }
 
 struct BrokerRuntime {
@@ -576,11 +586,11 @@ struct BrokerRuntime {
             MarkTrackedResult(cand.pid, creation_time, false);
             return;
         }
-        // Never inject into processes belonging to a user who has not explicitly
-        // enabled Pulse file dialog takeover in HKCU. Leave unsettled so enabling
-        // takeover later can still attach on a subsequent scan.
-        if (require_user_opt_in && !ProcessUserHasPulseTakeoverEnabled(cand.pid)) {
-            MarkTrackedResult(cand.pid, creation_time, false);
+        // A listed app stays native until it restarts. A user who hasn't opted in
+        // yet can still enable takeover later. This also guards refresh of a loaded module.
+        const auto permission = ProcessDialogPermission(cand.pid, info.image_path, require_user_opt_in);
+        if (permission != DialogPermission::Allowed) {
+            MarkTrackedResult(cand.pid, creation_time, permission == DialogPermission::Native);
             return;
         }
 
