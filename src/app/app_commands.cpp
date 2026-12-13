@@ -3042,15 +3042,11 @@ void StartCtxQuery(AppState& s, std::vector<std::wstring> paths,
 static bool DeviceCtxTarget(const app::Tab& tab, const std::vector<int>& indices,
                             std::vector<std::wstring>& paths, std::wstring& ext) {
     if (!IsDeviceTab(&tab)) return false;
-    paths.clear();
-    for (int index : indices) {
-        if (index < 0 || index >= static_cast<int>(tab.EntryCount())) continue;
-        const std::wstring& id = tab.EntryAt(static_cast<size_t>(index)).shell_id;
-        if (id.empty()) {  // a row without its shell id gets no shell rows at all
-            paths.clear();
-            break;
-        }
-        paths.push_back(id);
+    // Consume the whole selection or none. A stale index must not drop just
+    // one of the requested rows and expose a command for the remainder.
+    if (app::ReadDeviceSelectionRows(tab, indices, &paths) == app::DeviceSelectionAccess::Unavailable) {
+        ext.clear();
+        return true;  // Still a device selection: never retry its virtual paths as local files.
     }
     ext = std::wstring(kDeviceVerbKeyPrefix) + StaticVerbKey(tab, indices);
     return true;
@@ -3063,61 +3059,54 @@ void MaybePrefetchHoverCtxMenu(AppState& s) {
     if (s.ctxHoverSince == 0 || now - s.ctxHoverSince < 150) return;
     app::Pane* pane = s.hoverPaneIndex >= 0 ? PaneAtSlot(s, s.hoverPaneIndex) : s.pane;
     app::Tab* tab = pane ? pane->ActiveTab() : nullptr;
-    if (!tab || !tab->snapshot || (fs::IsVirtualPath(tab->current_path) && !IsDeviceTab(tab))) return;
+    // MTP/PTP shares a slow device connection with actual browsing and copies.
+    // Leave its Shell verbs to explicit right-clicks, including This PC below.
+    if (!tab || !tab->snapshot || fs::IsVirtualPath(tab->current_path) || IsDeviceTab(tab)) return;
     if (s.hoverRow >= tab->CountBound()) return;
     std::wstring path = EntryFullPath(*tab, s.hoverRow);
     if (path.empty() || path == s.ctxHoverPrefetched) return;
-    if (!IsDeviceTab(tab)) {
-        // Speculative COM menu queries spin up dozens of shell-extension threads
-        // that contend with the single head on mechanical HDDs and stall on
-        // network/cloud/removable media. Defer until the user actually right-clicks.
-        if (fs::IsUncPath(path) || fs::IsRemoteLikeDrive(path)) {
+    // Speculative COM menu queries spin up dozens of shell-extension threads
+    // that contend with the single head on mechanical HDDs and stall on
+    // network/cloud/removable media. Defer until the user actually right-clicks.
+    if (fs::IsUncPath(path) || fs::IsRemoteLikeDrive(path)) {
+        s.ctxHoverPrefetched = path;
+        return;
+    }
+    const wchar_t letter = fs::DriveLetterOf(path);
+    if (letter) {
+        const wchar_t root[4] = {letter, L':', L'\\', L'\0'};
+        const UINT dtype = GetDriveTypeW(root);
+        if (dtype != DRIVE_FIXED && dtype != DRIVE_RAMDISK) {
             s.ctxHoverPrefetched = path;
             return;
         }
-        const wchar_t letter = fs::DriveLetterOf(path);
-        if (letter) {
-            const wchar_t root[4] = {letter, L':', L'\\', L'\0'};
-            const UINT dtype = GetDriveTypeW(root);
-            if (dtype != DRIVE_FIXED && dtype != DRIVE_RAMDISK) {
+        if (dtype == DRIVE_FIXED) {
+            const auto seek = fs::CachedSeekPenalty(path);
+            if (seek == fs::SeekPenalty::Spinning) {
                 s.ctxHoverPrefetched = path;
                 return;
             }
-            if (dtype == DRIVE_FIXED) {
-                const auto seek = fs::CachedSeekPenalty(path);
-                if (seek == fs::SeekPenalty::Spinning) {
-                    s.ctxHoverPrefetched = path;
-                    return;
+            if (seek == fs::SeekPenalty::Unknown && !fs::SeekPenaltyProbed(path)) {
+                if (fs::TryBeginSeekPenaltyProbe(path)) {
+                    s.worker.EnqueueIo([probe_root = std::wstring(root)] {
+                        fs::ProbeSeekPenalty(probe_root);
+                    });
                 }
-                if (seek == fs::SeekPenalty::Unknown && !fs::SeekPenaltyProbed(path)) {
-                    if (fs::TryBeginSeekPenaltyProbe(path)) {
-                        s.worker.EnqueueIo([probe_root = std::wstring(root)] {
-                            fs::ProbeSeekPenalty(probe_root);
-                        });
-                    }
-                    return;
-                }
+                return;
             }
         }
     }
     s.ctxHoverPrefetched = path;
-    if (std::wstring phone = PcDeviceShellId(*tab, {s.hoverRow}); !phone.empty()) {
-        StartCtxQuery(s, {std::move(phone)}, false, std::wstring(kDeviceVerbKeyPrefix) + L"pc");
-        return;
-    }
-    std::vector<std::wstring> paths;
-    std::wstring ext;
-    if (IsDeviceTab(tab)) {
-        DeviceCtxTarget(*tab, tab->IsSelected(s.hoverRow) ? tab->SelectedIndices() : std::vector<int>{s.hoverRow},
-                        paths, ext);
-    } else if (tab->IsSelected(s.hoverRow)) {
-        paths = SelectedFullPaths(*tab);
-        ext = StaticVerbKey(*tab, tab->SelectedIndices());
-    } else {
-        paths.push_back(path);
-        ext = StaticVerbKey(*tab, { s.hoverRow });
-    }
-    if (!paths.empty()) StartCtxQuery(s, std::move(paths), false, ext);
+    const bool selected = tab->IsSelected(s.hoverRow);
+    const auto indices = selected ? tab->SelectedIndices() : std::vector<int>{s.hoverRow};
+    // A selected drive can share a menu with a phone. Check the entire request
+    // without looking up a Shell ID or asking the device registry.
+    if (tab->current_path.empty() && std::any_of(indices.begin(), indices.end(), [&](int index) {
+            return index >= 0 && static_cast<size_t>(index) < tab->EntryCount() &&
+                   tab->EntryAt(static_cast<size_t>(index)).pc_device != 0;
+        })) return;
+    auto paths = selected ? SelectedFullPaths(*tab) : std::vector<std::wstring>{path};
+    if (!paths.empty()) StartCtxQuery(s, std::move(paths), false, StaticVerbKey(*tab, indices));
 }
 
 // Drain Explorer-menu replies already sitting in the queue. COM handlers are
@@ -3372,7 +3361,7 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, std::optional<RECT> chip_
     std::vector<std::wstring> device_ids;
     std::wstring device_ext;
     std::wstring pc_device = tab ? PcDeviceShellId(*tab, tab->SelectedIndices()) : std::wstring{};
-    if (tab && !paths.empty() && DeviceCtxTarget(*tab, tab->SelectedIndices(), device_ids, device_ext)) {
+    if (tab && DeviceCtxTarget(*tab, tab->SelectedIndices(), device_ids, device_ext)) {
         if (!device_ids.empty()) StartCtxQuery(s, device_ids, false, device_ext);
         else s.context_menu.Close();
     } else if (!pc_device.empty()) {
