@@ -337,9 +337,12 @@ TransferChrome MakeTransferChrome(float scale, float width, float height,
                                   const fluent::Painter& painter, const TransferLabels& labels) {
     TransferChrome chrome;
     const float title = ScaleDip(scale, kCaptionH);
-    const float caption = ScaleDip(scale, kCaptionButtonWidth);
-    chrome.close = D2D1::RectF(width - caption, 0, width, title);
-    chrome.minimize = D2D1::RectF(width - caption * 2.0f, 0, width - caption, title);
+    // 最小化 / 关闭是两颗挨在一起的圆珠（画廊 Window Frame）：每格 32 DIP、离右边 6 DIP，
+    // 珠心相距 32 DIP，不再按 46 DIP 的系统按钮宽度拉开。
+    const float caption = ScaleDip(scale, 32.0f);
+    const float edge = ScaleDip(scale, 6.0f);
+    chrome.close = D2D1::RectF(width - edge - caption, 0, width - edge, title);
+    chrome.minimize = D2D1::RectF(width - edge - caption * 2.0f, 0, width - edge - caption, title);
     const float footer_h = ScaleDip(scale, kFooterH);
     const float footer_top = height - footer_h;
     const float pad = ScaleDip(scale, kPadX);
@@ -4534,7 +4537,8 @@ void FileOperationWindow::Render() {
         const auto capsule = compact_progress ? plot
             : glass_preparing ? Rect(s, kPadX, graph_top+4.0f, content_w, 5.0f)
             : Rect(s, kPadX + 16.0f, graph_top + graph_h * 0.5f - 2.0f, (std::max)(content_w - 32.0f, 0.0f), 4.0f);
-        if (!compact_progress && !glass_preparing) painter_.FillRoundedRect(plot, radius, track);
+        // 玻璃卡片里已经有一块柔和的白底：曲线 / 进度线直接画在上面，不再套一层灰底板。
+        if (!compact_progress && !glass_preparing && !glass_transfer) painter_.FillRoundedRect(plot, radius, track);
         const bool clipped = PushRoundedClip(dc, plot, radius);
         if (indeterminate) {
             fluent::ProgressSpec bar{};
