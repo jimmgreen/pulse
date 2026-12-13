@@ -7571,12 +7571,19 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         factory->Release();
                     }
                 }
-                MakeBrush(dc, IsHighContrast() ? theme.text : WithAlpha(theme.accent, 0.75f), brFillInput_);
                 const D2D1_RECT_F rc = D2D1::RectF(bg.left + inset, bg.top + scale_,
                                                    bg.right - inset, bg.bottom - scale_);
-                dc->DrawRoundedRectangle(
-                    D2D1::RoundedRect(rc, theme.radius_control * scale_, theme.radius_control * scale_),
-                    brFillInput_.get(), 1.0f * scale_, dashStroke_.get());
+                const auto ring = D2D1::RoundedRect(rc, theme.radius_control * scale_, theme.radius_control * scale_);
+                if (glass_style_.Workspace() && !IsHighContrast()) {
+                    // 玻璃上虚线框显得生硬：改为极淡的强调色底 + 实线柔光环，与选中（实心玻璃）仍可区分。
+                    MakeBrush(dc, WithAlpha(theme.accent, 0.07f), brFillInput_);
+                    dc->FillRoundedRectangle(ring, brFillInput_.get());
+                    MakeBrush(dc, WithAlpha(theme.accent, 0.42f), brFillInput_);
+                    dc->DrawRoundedRectangle(ring, brFillInput_.get(), 1.25f * scale_);
+                } else {
+                    MakeBrush(dc, IsHighContrast() ? theme.text : WithAlpha(theme.accent, 0.75f), brFillInput_);
+                    dc->DrawRoundedRectangle(ring, brFillInput_.get(), 1.0f * scale_, dashStroke_.get());
+                }
             }
 
             if (draw_shapes && treeRow) {

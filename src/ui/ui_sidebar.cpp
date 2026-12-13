@@ -308,7 +308,11 @@ float SidebarRowCornerCap(const D2D1_RECT_F& rc) noexcept { return (rc.bottom - 
 
 // 主题包 sidebar (concept v6): line icons from the command set instead of the
 // colour Fluent pictures and shell icons, so the pane takes the pack's colours.
-bool ThemedSidebarIcons() noexcept { return !IsHighContrast() && ActiveThemePalette() != nullptr; }
+// 液态玻璃工作区同样用线条图标：彩色 Fluent 小图在玻璃上显得杂，线条图标随强调色，
+// 与工具栏、菜单是同一套光学网格（command_icons）。
+bool ThemedSidebarIcons(bool glass = false) noexcept {
+    return !IsHighContrast() && (glass || ActiveThemePalette() != nullptr);
+}
 
 // The mockup's section shapes and colours (SECTIONS in the v6 concept).
 command_icons::Icon SectionIcon(int id) noexcept {
@@ -1046,7 +1050,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 const D2D1_RECT_F rail_rc = D2D1::RectF(
                     slot.rc.left + rail_pad_x, slot.rc.top + rail_pad_y,
                     slot.rc.right - rail_pad_x, slot.rc.bottom - rail_pad_y);
-                if (group.extension_icon_id == 0 && ThemedSidebarIcons() &&
+                if (group.extension_icon_id == 0 && ThemedSidebarIcons(glass_style_.Workspace()) &&
                     SectionIcon(group.id) != command_icons::Icon::None) {
                     // 主题包: the section's line icon in its tone, as the wide header draws it.
                     DrawThemedSidebarIcon(SectionIcon(group.id), rail_rc, SectionTone(group.id, theme), theme);
@@ -1170,7 +1174,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 !(item.icon_thumbnail_attrs & FILE_ATTRIBUTE_DIRECTORY);
             const bool bitmap = thumbnail && DrawSidebarContentThumbnail(thumbnail_cache_, dc, icon_rc, item, notify_hwnd_) == PreviewDrawResult::Bitmap;
             // 主题包: the rail takes the same line icons as the wide rows (not the colour pictures).
-            const command_icons::Icon themed_rail = ThemedSidebarIcons() && !item.is_tag && item.extension_icon_id == 0 &&
+            const command_icons::Icon themed_rail = ThemedSidebarIcons(glass_style_.Workspace()) && !item.is_tag && item.extension_icon_id == 0 &&
                 item.workspace_index < 0 && !item.icon_thumbnail
                 ? command_icons::FromGlyph(item.icon_glyph) : command_icons::Icon::None;
             if (item.extension_icon_id != 0) {
@@ -1368,7 +1372,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             header.glyph = group.icon_glyph;
             if (group.extension_icon_id != 0 && header.glyph.empty()) header.glyph = L" ";
             header.has_trailing_action = group.add_action != SidebarAddAction::None;
-            const bool themed_header = ThemedSidebarIcons() && group.extension_icon_id == 0 &&
+            const bool themed_header = ThemedSidebarIcons(glass_style_.Workspace()) && group.extension_icon_id == 0 &&
                                        SectionIcon(group.id) != command_icons::Icon::None;
             const int header_svg = group.extension_icon_id != 0 || themed_header ? 0 : FluentSvgIdForGlyph(header.glyph);
             if (themed_header && header.glyph.empty()) header.glyph = L" ";
@@ -1638,7 +1642,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             drive.state = state;
             drive.drop_target = slot.run == vm.sidebar_drop_index;
             drive.icon_color = item.icon_color;
-            const bool themed_drive = ThemedSidebarIcons();
+            const bool themed_drive = ThemedSidebarIcons(glass_style_.Workspace());
             const int drive_svg = themed_drive ? 0 : FluentSvgIdForGlyph(item.icon_glyph);
             drive.skip_glyph = themed_drive || (!IsHighContrast() && drive_svg != 0 && EnsureFluentSvg(drive_svg, true));
             painter_.DrawDriveSidebarItem(drive);
@@ -1737,7 +1741,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                              !app::AliasStore::Instance().Empty() && app::AliasStore::Instance().ShowMark() &&
                              app::AliasStore::Instance().Shown(item.path) == item.label;
             // 主题包: the row's shape in the accent; a folder as the pack's file icon.
-            const command_icons::Icon themed_row = ThemedSidebarIcons() && !item.is_tag &&
+            const command_icons::Icon themed_row = ThemedSidebarIcons(glass_style_.Workspace()) && !item.is_tag &&
                 item.extension_icon_id == 0 && item.workspace_index < 0 && !item.icon_thumbnail
                 ? command_icons::FromGlyph(item.icon_glyph) : command_icons::Icon::None;
             const bool themed_folder = themed_row == command_icons::Icon::Folder &&
