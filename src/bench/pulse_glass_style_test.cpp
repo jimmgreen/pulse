@@ -161,6 +161,16 @@ void ExerciseWidgets(PulseGlassStyle& style, float scale) {
     Check(draw(GlassWidget::Field, 14, 240, 110, 28, 2) &&
           draw(GlassWidget::Progress, 140, 250, 105, 6, 0) &&
           draw(GlassWidget::Badge, 266, 242, 50, 20, 0), "focused input, progress, badge");
+    Check(draw(GlassWidget::Search, 26, 8, 230, 40, 2) &&
+          style.Widget(GlassWidget::Chip, {20, 60, 170, 84}, {}, {}, 0, 0, L"Ctrl + K") &&
+          style.Widget(GlassWidget::Count, {177, 60, 212, 82}, {}, tint, 0, 0, L"2") &&
+          style.Widget(GlassWidget::Divider, {12, 88, 285, 120}, {}, {}, 0, 0, L"Navigation"),
+          "search, shortcut chip, count and caption divider");
+    for (int count : {2, 3, 4}) {
+        for (int i = 0; i < count; ++i)
+            Check(style.Widget(GlassWidget::Segmented, {24, 122, 306, 158}, {}, {}, static_cast<float>(i), count),
+                  "complete equal-width segmented track");
+    }
     for (float phase : {0.72f, 0.14f}) {
         Check(style.Widget(GlassWidget::Activity, {26, 286, 195, 292}, {}, tint, phase) &&
               style.Widget(GlassWidget::Spinner, {210, 270, 244, 304}, {}, tint, phase) &&
@@ -292,10 +302,12 @@ bool Run() {
     vm->background_image = L"user-wallpaper";
     style.Begin(dc.Get(), *vm, theme, 1.0f, false, false);
     Check(!style.DrawBackdrop(full), "wallpaper remains owned by Pulse");
+    Check(style.Workspace(), "wallpaper keeps the glass workspace layout");
     vm->background_image.clear();
     vm->window_effect = WindowEffect::LiquidGlass;
     style.Begin(dc.Get(), *vm, theme, 1.0f, false, false);
     Check(!style.DrawBackdrop(full), "live desktop remains owned by Pulse");
+    Check(style.Workspace(), "live material keeps the glass workspace layout");
     style.Begin(dc.Get(), *vm, theme, 1.0f, true, false);
     Check(!style.Active(), "embedded picker keeps its renderer");
     style.Begin(dc.Get(), *vm, theme, 1.0f, false, true);

@@ -26,7 +26,9 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
         painter_.DrawText(value, r, is_small ? compositor_->SmallFormat() : compositor_->TextFormat(),
                           is_small ? theme.text_secondary : theme.text);
     };
+    const bool glass = painter_.GlassWorkspace();
     auto card = [&](D2D1_RECT_F r) {
+        if (glass && glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
         if (r.bottom <= r.top) return;
         MakeBrush(dc, WithAlpha(theme.surface_card, card_alpha_), brFillInput_);
         MakeBrush(dc, theme.stroke_card, brStrokeCard_);
@@ -35,6 +37,8 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
     };
     auto divider_below = [&](D2D1_RECT_F r) {
         if (r.bottom <= r.top) return;
+        if (glass && glass_style_.Widget(GlassWidget::Divider,
+            D2D1::RectF(r.left + 16*s,r.bottom-s,r.right-16*s,r.bottom+s), {})) return;
         MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
         FillRect(dc, brStrokeDivider_.get(), r.left + 16*s, r.bottom, r.right - r.left - 32*s, 1);
     };
@@ -62,7 +66,11 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
     };
 
     // 允许 AI 应用连接 / 连接 Claude.
-    card(o.main_card);
+    const bool pair = o.enable_row.right < o.setup_row.left;
+    if (pair) {
+        card(o.enable_row);
+        card(o.setup_row);
+    } else card(o.main_card);
     if (hovered(kAiToggle)) {
         MakeBrush(dc, theme.fill_hover, brFillHover_);
         const auto& r = o.enable_row;
@@ -75,7 +83,7 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
         state.hovered = hovered(kAiToggle);
         painter_.DrawSwitch(o.toggle, L"", state);
     }
-    divider_below(o.enable_row);
+    if (!pair) divider_below(o.enable_row);
     row_text(o.setup_row, L"\xE943", ai_text::SetupTitle(), ai_text::SetupDesc(), o.copy.left);
     button(o.copy, ai_text::CopyConfig(), kAiCopyConfig);
     if (o.broken.bottom > o.broken.top) {
@@ -91,19 +99,28 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
     // AI 应用可以做的事: icon, title with its count and tag (查看与界面 81 个动作 默认打开),
     // what it covers, the switch; 只能你自己做 dimmed without one.
     if (!o.groups.empty()) {
-        text(ai_text::GroupsSection(), o.groups_section);
-        card(o.groups_card);
+        if (glass) glass_style_.Widget(GlassWidget::Divider, o.groups_section, {}, {}, 0, 0, ai_text::GroupsSection());
+        else {
+            text(ai_text::GroupsSection(), o.groups_section);
+            card(o.groups_card);
+        }
         for (size_t i = 0; i < o.groups.size() && i < v->groups.size(); ++i) {
             const AiGroupRowView& g = v->groups[i];
             const auto& r = o.groups[i];
             const int target = kAiGroupBase + static_cast<int>(i);
-            if (!g.locked && hovered(target)) {
+            if (glass) {
+                card(r);
+                const auto icon = D2D1::RectF(r.left+12*s,r.top+12*s,r.left+44*s,r.top+44*s);
+                glass_style_.Widget(GlassWidget::Button, icon, {.enabled = !g.locked, .hovered = hovered(target)});
+                if (!g.locked && hovered(target))
+                    painter_.FillRoundedRect(r,21*s,WithAlpha(theme.accent,0.09f));
+            } else if (!g.locked && hovered(target)) {
                 MakeBrush(dc, theme.fill_hover, brFillHover_);
                 FillRoundedRect(dc, brFillHover_.get(), r.left + 4*s, r.top + 4*s, r.right - r.left - 8*s, r.bottom - r.top - 6*s, 4*s);
             }
             const float controls = g.locked ? r.right - 16*s : o.group_toggles[i].left;
             const float right = controls - 14*s;
-            DrawIconText(r.left + 16*s, r.top + 20*s, 24*s, 24*s, g.icon.c_str(), L"", theme.text_secondary, g.locked ? 0.6f : 0.85f);
+            DrawIconText(r.left + 16*s, r.top + (glass ? 16 : 20)*s, 24*s, 24*s, g.icon.c_str(), L"", glass && !g.locked ? theme.accent : theme.text_secondary, g.locked ? 0.6f : 0.85f);
             float x = r.left + 54*s;
             painter_.DrawText(g.title, D2D1::RectF(x, r.top + 12*s, right, r.top + 36*s), compositor_->TextFormat(),
                               g.locked ? theme.text_secondary : theme.text);
@@ -134,14 +151,15 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
                 state.hovered = hovered(target);
                 painter_.DrawSwitch(o.group_toggles[i], L"", state);
             }
-            if (i + 1 < o.groups.size()) divider_below(r);
+            if (!glass && i + 1 < o.groups.size()) divider_below(r);
         }
         painter_.DrawWrappedCaption(ai_text::GroupsFoot(), D2D1::Point2F(o.groups_foot.left, o.groups_foot.top),
                                     o.groups_foot.right - o.groups_foot.left, theme.text_secondary);
     }
 
     // 应用.
-    text(ai_text::AppsSection(), o.apps_section);
+    if (glass) glass_style_.Widget(GlassWidget::Divider, o.apps_section, {}, {}, 0, 0, ai_text::AppsSection());
+    else text(ai_text::AppsSection(), o.apps_section);
     card(o.apps_card);
     empty_text(o.apps_empty, ai_text::AppsEmpty());
     for (size_t i = 0; i < o.clients.size() && i < v->clients.size(); ++i) {
@@ -166,7 +184,8 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
     }
 
     // 始终允许.
-    text(ai_text::RulesSection(), o.rules_section);
+    if (glass) glass_style_.Widget(GlassWidget::Divider, o.rules_section, {}, {}, 0, 0, ai_text::RulesSection());
+    else text(ai_text::RulesSection(), o.rules_section);
     card(o.rules_card);
     empty_text(o.rules_empty, ai_text::RulesEmpty());
     for (size_t i = 0; i < o.rules.size() && i < v->rules.size(); ++i) {

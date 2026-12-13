@@ -921,11 +921,21 @@ bool ProbeSettingsPagesFocusRetention(AppState& owner, const ui::WindowViewModel
     auto hidden = detail;
     hidden.settings_open = false;
     SyncSettingsPagesHost(owner, hidden);
-    const bool left = !host.visible;
+    const bool pending = host.visible && host.hide_pending;
+    SettingsPagesFramePresented(owner.hwnd);
+    const bool parked = host.parked && !host.hide_pending;
+    SyncSettingsPagesHost(owner, detail);
+    const bool resumed = host.visible && host.focused && !host.parked;
+    // Also exercise leaving for long enough to release the parked views.
+    SyncSettingsPagesHost(owner, hidden);
+    SettingsPagesFramePresented(owner.hwnd);
+    host.parked_at -= kParkMs;
+    SyncSettingsPagesHost(owner, hidden);
+    const bool left = !host.visible && !host.parked;
     SyncSettingsPagesHost(owner, detail);
     const bool returned = host.focused && host.visible;
     CloseSettingsPagesHost(owner.hwnd);
-    return entered && left && returned;
+    return entered && pending && parked && resumed && left && returned;
 }
 #endif
 }

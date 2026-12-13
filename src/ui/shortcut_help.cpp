@@ -1,5 +1,7 @@
 #include "dialog_glass_link.h"
 #include "shortcut_help.h"
+#include "fluent_components.h"
+#include "pulse_glass_style.h"
 #include "window_material.h"
 #include "../common/windows_compat.h"
 #include "../common/localization.h"
@@ -147,16 +149,41 @@ ShortcutHelpLayout LayoutShortcutHelp(float width, float height, float scale) {
     return l;
 }
 
-void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
-                      float scale, float scroll, bool close_hover) {
+static ShortcutHelpLayout HelpLayout(float width, float height, float s, bool glass) {
+    if (!glass) return LayoutShortcutHelp(width, height, s);
+    ShortcutHelpLayout l;
+    const float w = std::clamp(width - 32*s, 0.0f, 980*s);
+    l.narrow = w < 790*s;
+    const size_t cols = l.narrow ? 1 : 2;
+    for (const auto& group : HelpGroups()) {
+        const auto rows = (group.rows.size() + cols - 1) / cols;
+        l.content_height += (50.0f + 36.0f * static_cast<float>(rows)) * s;
+    }
+    const float header = (l.narrow ? 102 : 82) * s;
+    const float footer = (l.narrow ? 54 : 44) * s;
+    const float h = std::clamp(height - 32*s, 0.0f, header + l.content_height + footer);
+    l.card = D2D1::RectF((width-w)/2, (height-h)/2, (width+w)/2, (height+h)/2);
+    l.close = D2D1::RectF(l.card.right-52*s, l.card.top+14*s, l.card.right-18*s, l.card.top+48*s);
+    l.body = D2D1::RectF(l.card.left+20*s, l.card.top+header, l.card.right-20*s, l.card.bottom-footer);
+    l.max_scroll = std::max(0.0f, l.content_height - (l.body.bottom-l.body.top));
+    return l;
+}
+
+static void RenderHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent, float scale,
+                       float scroll, bool close_hover, PulseGlassStyle& style) {
     auto* dc = compositor.Dc();
     if (!dc) return;
-    const auto l = LayoutShortcutHelp(static_cast<float>(compositor.Width()),
-                                      static_cast<float>(compositor.Height()), scale);
+    style.BeginControls(dc, dark, scale, IsHighContrast());
+    const bool glass = style.Active();
+    const auto l = HelpLayout(static_cast<float>(compositor.Width()),
+                              static_cast<float>(compositor.Height()), scale, glass);
     bool light = dark;
     const bool optical = !IsHighContrast() && dialog_glass::Draw(compositor, l.card, scale,
         dark, light, nullptr, nullptr, 14.0f * scale);
-    if (optical) dark = light;
+    if (optical && light != dark) {
+        dark = light;
+        style.BeginControls(dc, dark, scale, IsHighContrast());
+    }
     const auto surface = ThemePackColorOr("surfaceFlyout", dark, dark ? HexColor(0x20242E) : HexColor(0xFFFFFF));
     const auto ink = ThemePackColorOr("text", dark, dark ? HexColor(0xE7EAF5) : HexColor(0x303C54));
     const auto muted = ThemePackColorOr("textSecondary", dark, dark ? HexColor(0xA7B3CA) : HexColor(0x71819D));
@@ -207,7 +234,10 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
         r.left-=i*scale; r.right+=i*scale; r.top-=(i-4)*scale; r.bottom+=(i+4)*scale;
         fill(r, D2D1::ColorF(0,0,0,0.012f), 18);
     }
-    if (!optical) fill(l.card, surface, 14);
+    if (glass) {
+        if (!optical) fill(l.card, dark ? HexColor(0x18283E) : HexColor(0xE7F0F9), 24);
+        style.Widget(GlassWidget::Sheet, l.card, {});
+    } else if (!optical) fill(l.card, surface, 14);
     const float left = l.card.left + kPad*scale;
     text(l10n::Get(Id::HintActShortcuts),
          D2D1::RectF(left,l.card.top+18*scale,l.close.left-8*scale,l.card.top+48*scale),
@@ -215,7 +245,10 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
     text(l10n::Get(Id::HelpDescription),
          D2D1::RectF(left,l.card.top+52*scale,l.card.right-kPad*scale,
                      l.body.top-6*scale),12.5f,muted);
-    if (close_hover) {
+    if (glass) {
+        style.Widget(close_hover ? GlassWidget::Accent : GlassWidget::Button, l.close,
+                     {.hovered = close_hover}, theme.danger);
+    } else if (close_hover) {
         ComPtr<ID2D1Factory> factory;
         dc->GetFactory(&factory);
         ComPtr<ID2D1RoundedRectangleGeometry> card_clip;
@@ -243,34 +276,69 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
 
     dc->PushAxisAlignedClip(l.body,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     const float top = l.body.top - std::clamp(scroll,0.0f,l.max_scroll);
-    const float gap = kColumnGap*scale;
-    const float column_w = l.narrow ? l.body.right-l.body.left
-                                    : (l.body.right-l.body.left-gap)/2;
-    const auto groups = HelpGroups();
-    float y = top;
-    for (size_t gi = 0; gi < groups.size(); ++gi) {
-        const bool right_column = !l.narrow && gi >= kLeftGroups;
-        if (!l.narrow && gi == kLeftGroups) y = top;
-        const float x0 = right_column ? l.body.left+column_w+gap : l.body.left;
-        const float x1 = x0 + column_w;
-        const auto& group = groups[gi];
-        text(l10n::Get(group.title), D2D1::RectF(x0,y+8*scale,x1,y+kGroupH*scale),
-             12, heading, true);
-        y += kGroupH*scale;
-        for (const auto& row : group.rows) {
-            const float key_w = std::min(column_w*0.62f, text_width(row.keys)+14*scale);
-            const auto key = D2D1::RectF(x1-key_w, y+(kRowH-22)/2*scale,
-                                         x1, y+(kRowH+22)/2*scale);
-            text(l10n::Get(row.label), D2D1::RectF(x0,y+(kRowH-20)/2*scale,
-                 key.left-10*scale,y+(kRowH+20)/2*scale),13,ink);
-            fill(key,ThemePackColorOr("surfaceCard",dark,dark?HexColor(0x282E3B):HexColor(0xF7F8FC)),4);
-            brush->SetColor(line);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(key,4*scale,4*scale),brush.get(),scale);
-            text(row.keys,D2D1::RectF(key.left+7*scale,key.top+3*scale,key.right-2*scale,key.bottom),
-                 11.5f,muted);
-            y += kRowH*scale;
-            brush->SetColor(line);
-            dc->DrawLine({x0,y},{x1,y},brush.get(),scale*0.75f);
+    if (glass) {
+        const size_t cols = l.narrow ? 1 : 2;
+        const float gap = 16 * scale;
+        const float w = (l.body.right - l.body.left + gap) / static_cast<float>(cols) - gap;
+        float y = top;
+        for (const auto& group : HelpGroups()) {
+            const auto rows = (group.rows.size() + cols - 1) / cols;
+            const float bottom = y + (50 + 36 * static_cast<float>(rows)) * scale;
+            if (y >= l.body.bottom) break;
+            if (bottom <= l.body.top) { y = bottom; continue; }
+            style.Widget(GlassWidget::Divider, D2D1::RectF(l.body.left, y, l.body.right, y + 40*scale),
+                         {}, {}, 0, 0, l10n::Get(group.title));
+            style.Widget(GlassWidget::Sheet, D2D1::RectF(l.body.left, y+36*scale, l.body.right, bottom-8*scale), {});
+            for (size_t i = 0; i < group.rows.size(); ++i) {
+                const auto& row = group.rows[i];
+                const float x = l.body.left + static_cast<float>(i % cols) * (w + gap);
+                const float t = y + (40 + 36 * static_cast<float>(i / cols)) * scale;
+                if (t + 34*scale < l.body.top || t > l.body.bottom) continue;
+                const float key_w = std::clamp(text_width(row.keys) + 30*scale, 44*scale,
+                                               std::max(44*scale, w * 0.67f));
+                const auto key = D2D1::RectF(x+w-key_w-5*scale,t+4*scale,x+w-5*scale,t+28*scale);
+                if (i >= cols)
+                    style.Widget(GlassWidget::Divider, D2D1::RectF(x+12*scale,t-3*scale,x+w-12*scale,t-scale), {});
+                text(l10n::Get(row.label), D2D1::RectF(x+14*scale,t+6*scale,key.left-6*scale,t+28*scale),13,ink);
+                if (text_width(row.keys) + 26*scale < key_w) {
+                    style.Widget(GlassWidget::Chip, key, {}, {}, 0, 0, row.keys);
+                } else {
+                    style.Widget(GlassWidget::Button, key, {});
+                    text(row.keys, D2D1::RectF(key.left+8*scale,key.top+3*scale,key.right-4*scale,key.bottom),11.5f,muted);
+                }
+            }
+            y = bottom;
+        }
+    } else {
+        const float gap = kColumnGap*scale;
+        const float column_w = l.narrow ? l.body.right-l.body.left
+                                        : (l.body.right-l.body.left-gap)/2;
+        const auto groups = HelpGroups();
+        float y = top;
+        for (size_t gi = 0; gi < groups.size(); ++gi) {
+            const bool right_column = !l.narrow && gi >= kLeftGroups;
+            if (!l.narrow && gi == kLeftGroups) y = top;
+            const float x0 = right_column ? l.body.left+column_w+gap : l.body.left;
+            const float x1 = x0 + column_w;
+            const auto& group = groups[gi];
+            text(l10n::Get(group.title), D2D1::RectF(x0,y+8*scale,x1,y+kGroupH*scale),
+                 12, heading, true);
+            y += kGroupH*scale;
+            for (const auto& row : group.rows) {
+                const float key_w = std::min(column_w*0.62f, text_width(row.keys)+14*scale);
+                const auto key = D2D1::RectF(x1-key_w, y+(kRowH-22)/2*scale,
+                                             x1, y+(kRowH+22)/2*scale);
+                text(l10n::Get(row.label), D2D1::RectF(x0,y+(kRowH-20)/2*scale,
+                     key.left-10*scale,y+(kRowH+20)/2*scale),13,ink);
+                fill(key,ThemePackColorOr("surfaceCard",dark,dark?HexColor(0x282E3B):HexColor(0xF7F8FC)),4);
+                brush->SetColor(line);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(key,4*scale,4*scale),brush.get(),scale);
+                text(row.keys,D2D1::RectF(key.left+7*scale,key.top+3*scale,key.right-2*scale,key.bottom),
+                     11.5f,muted);
+                y += kRowH*scale;
+                brush->SetColor(line);
+                dc->DrawLine({x0,y},{x1,y},brush.get(),scale*0.75f);
+            }
         }
     }
     dc->PopAxisAlignedClip();
@@ -284,10 +352,17 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
     }
 }
 
+void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
+                      float scale, float scroll, bool close_hover) {
+    PulseGlassStyle style;
+    RenderHelp(compositor, dark, accent, scale, scroll, close_hover, style);
+}
+
 namespace {
 struct HelpWindow {
     HWND hwnd{};
     Compositor compositor;
+    PulseGlassStyle style;
     bool dark=false, done=false, hover=false;
     // Set by a button press inside this window. The release of the click that
     // opened the help (pressed in the owner) must not dismiss it.
@@ -299,7 +374,7 @@ struct HelpWindow {
         if (!dc) return;
         dc->BeginDraw();
         dc->Clear(D2D1::ColorF(0.12f,0.16f,0.23f,0.40f));
-        DrawShortcutHelp(compositor,dark,accent,scale,scroll,hover);
+        RenderHelp(compositor,dark,accent,scale,scroll,hover,style);
         if (SUCCEEDED(dc->EndDraw())) compositor.Present();
     }
     static LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
@@ -310,8 +385,8 @@ struct HelpWindow {
             SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
         }
         if (!self) return DefWindowProcW(hwnd,msg,wp,lp);
-        const auto l=LayoutShortcutHelp(static_cast<float>(self->compositor.Width()),
-            static_cast<float>(self->compositor.Height()),self->scale);
+        const auto l=HelpLayout(static_cast<float>(self->compositor.Width()),
+            static_cast<float>(self->compositor.Height()),self->scale,self->style.Active());
         auto inside=[&](D2D1_RECT_F r) {
             return GET_X_LPARAM(lp)>=r.left && GET_X_LPARAM(lp)<=r.right &&
                    GET_Y_LPARAM(lp)>=r.top && GET_Y_LPARAM(lp)<=r.bottom;

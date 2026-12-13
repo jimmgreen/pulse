@@ -171,8 +171,9 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
     };
     auto button_w = [&](std::wstring_view text) { return painter ? painter->MeasureButtonWidth(text) : 88.0f * s; };
     auto section = [&](bool first) {
-        y += first ? 4.0f * s : 22.0f * s;
-        const auto r = D2D1::RectF(left, y, right, y + 30.0f * s);
+        const bool glass = painter && painter->GlassWorkspace();
+        y += (glass ? (first ? 0.0f : 6.0f) : (first ? 4.0f : 22.0f)) * s;
+        const auto r = D2D1::RectF(left, y, right, y + (glass ? 44.0f : 30.0f) * s);
         y = r.bottom;
         return r;
     };
@@ -195,7 +196,7 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
 
     o.enabled_row = row(asst_text::T(I::AsstEnabledDesc), inner_right - 56.0f * s);
     o.enabled_toggle = place(o.enabled_row, inner_right, 42.0f * s);
-    y += 18.0f * s;
+    if (!painter || !painter->GlassWorkspace()) y += 18.0f * s;
 
     // 模型服务.
     o.model_section = section(true);
@@ -331,6 +332,44 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
             const float w = button_w(asst_text::T(I::AsstEdit));
             o.url_row = row(asst_text::UrlCaption(v), inner_right - w);
             o.url_buttons[0] = place(o.url_row, inner_right, w);
+        }
+        // Give the two choices their own controls below the descriptions.
+        // EDIT hosts continue to use the full-width form while editing.
+        if (painter && painter->GlassWorkspace() && right-left >= 810*s &&
+            !v.model_editing && !v.url_editing && o.think_row.bottom > o.think_row.top && v.needs_key) {
+            const float gap = 14*s;
+            const float w = (right-left-gap)*0.5f;
+            const float second = right-w;
+            const float caption_w = w-68*s;
+            const float desc = (std::max)(caption_h(asst_text::T(I::AsstModelDesc2), caption_w),
+                                          caption_h(asst_text::ThinkCaption(v), caption_w));
+            const float top = o.model_row.top+gap;
+            y = top + 94*s + desc;
+            o.model_row = D2D1::RectF(left, top, left+w, y);
+            o.think_row = D2D1::RectF(second, top, right, y);
+            const auto controls = D2D1::RectF(left,y-46*s,right,y-14*s);
+            o.model_choice = place(controls, left+w-16*s, w-32*s);
+            if (o.think_value.right > o.think_value.left)
+                o.think_value = place(controls, inner_right, o.think_value.right-o.think_value.left, 24);
+            if (o.think_slider.right > o.think_slider.left)
+                o.think_slider = place(controls, o.think_value.left-12*s, o.think_value.left-second-32*s,
+                                       fluent::StepSliderHeight(s)/s);
+            if (o.think_toggle.right > o.think_toggle.left)
+                o.think_toggle = place(controls, second+58*s, 42*s);
+            const float key_end = left + w - 16*s;
+            const float a = o.key_buttons[0].right - o.key_buttons[0].left;
+            const float b = o.key_buttons[1].right - o.key_buttons[1].left;
+            const float c = o.url_buttons[0].right - o.url_buttons[0].left;
+            const float sub = (std::max)(caption_h(asst_text::KeyCaption(v), w-92*s-a-b),
+                                         caption_h(asst_text::UrlCaption(v), w-84*s-c));
+            const float next = y + gap;
+            y = next + 54*s + sub;
+            o.key_row = D2D1::RectF(left, next, left+w, y);
+            o.url_row = D2D1::RectF(second, next, right, y);
+            o.key_buttons[1] = place(o.key_row, key_end, b);
+            o.key_buttons[0] = place(o.key_row, key_end-b-8*s, a);
+            o.url_buttons[0] = place(o.url_row, inner_right, c);
+            if (!v.others.empty()) y += gap;
         }
         // 其他已保存的服务: chips under the title, wrapping.
         if (!v.others.empty()) {

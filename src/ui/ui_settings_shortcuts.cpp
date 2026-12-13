@@ -27,6 +27,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
     const ShortcutsLayout& o = l.shortcuts;
     const float s = scale_;
     const bool dark = ShortcutsDark(theme);
+    const bool glass = painter_.GlassWorkspace();
     const D2D1_COLOR_F amber = dark ? D2D1::ColorF(0xE8B04A) : D2D1::ColorF(0xB7791F);
     const D2D1_COLOR_F red = dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A);
     const D2D1_COLOR_F green = dark ? D2D1::ColorF(0x5CC489) : D2D1::ColorF(0x2E8B57);
@@ -75,11 +76,16 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         for (size_t i = 0; i < caps.size(); ++i) {
             const float w = ShortcutCapWidth(&painter_, caps[i], s);
             const auto r = D2D1::RectF(x, mid - h * 0.5f, x + w, mid + h * 0.5f);
-            painter_.FillRoundedRect(r, 4 * s, face);
-            painter_.StrokeRoundedRect(r, 4 * s, edge, 1);
-            // A slightly heavier bottom edge reads as a key.
-            painter_.FillRoundedRect(D2D1::RectF(r.left + 2 * s, r.bottom - 1.5f * s, r.right - 2 * s, r.bottom), 0,
-                                     WithAlpha(edge, 0.6f));
+            if (glass) {
+                glass_style_.Widget(GlassWidget::Button, r, {.enabled = !muted});
+                if (level >= 2) painter_.StrokeRoundedRect(r, h * 0.5f, edge, 1);
+            } else {
+                painter_.FillRoundedRect(r, 4 * s, face);
+                painter_.StrokeRoundedRect(r, 4 * s, edge, 1);
+                // A slightly heavier bottom edge reads as a key.
+                painter_.FillRoundedRect(D2D1::RectF(r.left + 2 * s, r.bottom - 1.5f * s, r.right - 2 * s, r.bottom), 0,
+                                         WithAlpha(edge, 0.6f));
+            }
             painter_.DrawText(caps[i], D2D1::RectF(r.left + 2 * s, r.top, r.right - 2 * s, r.bottom), small_fmt, ink,
                               fluent::HorizontalAlignment::Center);
             x += w + 3 * s;
@@ -101,9 +107,16 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         field.state.focused = v->search_focused || v->finding;
         field.state.hovered = hot(kScSearch);
         field.trailing_width = o.search_clear.right > o.search_clear.left ? 22.0f : 0.0f;
-        painter_.DrawTextField(field);
+        if (glass && glass_style_.Widget(GlassWidget::Search, o.search, field.state, theme.accent)) {
+            if (!show_caps)
+                painter_.DrawText(field.text.empty() ? field.placeholder : field.text,
+                    D2D1::RectF(o.search.left + 37 * s, o.search.top, o.search.right - (14 + field.trailing_width) * s,
+                                o.search.bottom), compositor_->TextFormat(), field.text.empty() ? theme.text_secondary : theme.text);
+        } else {
+            painter_.DrawTextField(field);
+        }
         if (!v->search_focused) shortcut_caret_focus_ = false;
-        const float text_left = o.search.left + 10 * s + 18 * s + 6 * s;
+        const float text_left = o.search.left + (glass ? 37 : 34) * s;
         if (show_caps) {
             draw_caps(v->find_caps, text_left, (o.search.top + o.search.bottom) * 0.5f, 0, false);
         } else if (v->search_focused && [&] {
@@ -143,8 +156,13 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
     {
         const int issues = v->red + v->amber;
         const D2D1_COLOR_F tone = issues ? (v->red ? red : amber) : v->probing ? theme.text_secondary : green;
-        painter_.FillRoundedRect(o.strip, 8 * s, WithAlpha(tone, dark ? 0.12f : 0.08f));
-        painter_.StrokeRoundedRect(o.strip, 8 * s, WithAlpha(tone, 0.30f), 1);
+        if (glass) {
+            glass_style_.Widget(GlassWidget::Sheet, o.strip, {});
+            painter_.FillRoundedRect(o.strip, 21 * s, WithAlpha(tone, 0.065f));
+        } else {
+            painter_.FillRoundedRect(o.strip, 8 * s, WithAlpha(tone, dark ? 0.12f : 0.08f));
+            painter_.StrokeRoundedRect(o.strip, 8 * s, WithAlpha(tone, 0.30f), 1);
+        }
         const float head_mid = o.strip.top + 22 * s;
         DrawIconText(o.strip.left + 10 * s, head_mid - 10 * s, 20 * s, 20 * s,
                      issues ? L"\xE7BA" : v->probing ? L"\xE895" : L"\xE73E", L"!", tone, 0.72f);
@@ -156,6 +174,8 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             const auto& r = o.chips[i];
             const D2D1_COLOR_F c = level_color(v->chips[i].level);
             const bool over = hot(kScChipBase + static_cast<int>(i));
+            if (glass && r.right - r.left >= SysCtxTextWidth(&painter_, v->chips[i].text, s) + 20 * s &&
+                glass_style_.Widget(GlassWidget::Chip, r, {.hovered = over}, {}, 0, 0, v->chips[i].text)) continue;
             painter_.FillRoundedRect(r, (r.bottom - r.top) * 0.5f, WithAlpha(c, over ? 0.22f : 0.13f));
             painter_.DrawText(v->chips[i].text, D2D1::RectF(r.left + 7 * s, r.top, r.right - 7 * s, r.bottom), small_fmt,
                               dark ? theme.text : c, fluent::HorizontalAlignment::Center);
@@ -174,11 +194,14 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
     // ---- filter bar ---------------------------------------------------------------
     {
         const auto track = D2D1::RectF(o.seg[0].left - 3 * s, o.seg[0].top - 3 * s, o.seg[2].right + 3 * s, o.seg[2].bottom + 3 * s);
-        painter_.FillRoundedRect(track, 8 * s, subtle);
+        if (glass) glass_style_.Widget(GlassWidget::Segmented, track, {}, {}, static_cast<float>(v->filter), 3);
+        else painter_.FillRoundedRect(track, 8 * s, subtle);
         for (int i = 0; i < 3; ++i) {
             const auto& r = o.seg[i];
             const bool on = v->filter == i;
-            if (on) {
+            if (glass) {
+                if (!on && hot(kScFilterBase + i)) glass_style_.Draw(GlassPart::Hover, r);
+            } else if (on) {
                 painter_.FillRoundedRect(r, 6 * s, dark ? WithAlpha(D2D1::ColorF(0xFFFFFF), 0.10f) : D2D1::ColorF(0xFFFFFF));
                 painter_.StrokeRoundedRect(r, 6 * s, theme.stroke_card, 1);
             } else if (hot(kScFilterBase + i)) {
@@ -198,21 +221,34 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
     for (const auto& card : o.cards) {
         if (card.rect.bottom < l.content.top || card.rect.top > l.content.bottom) continue;
         const auto& group = v->groups[static_cast<size_t>(card.group)];
-        painter_.FillRoundedRect(card.rect, 10 * s, theme.fill_input);
-        painter_.StrokeRoundedRect(card.rect, 10 * s, theme.stroke_card, 1);
-        const float title_w = text_width(group.title, title_format);
-        painter_.DrawText(group.title, D2D1::RectF(card.head.left + 16 * s, card.head.top, card.head.right - 16 * s, card.head.bottom),
-                          title_format, theme.text);
-        if (group.issues > 0) {
-            const std::wstring n = std::to_wstring(group.issues);
-            const float bx = card.head.left + 16 * s + title_w + 8 * s;
-            const float mid = (card.head.top + card.head.bottom) * 0.5f;
-            const auto badge = D2D1::RectF(bx, mid - 9 * s, bx + (std::max)(18 * s, SysCtxTextWidth(&painter_, n, s) - 8 * s), mid + 9 * s);
-            painter_.FillRoundedRect(badge, 9 * s, level_color(group.level));
-            painter_.DrawText(n, badge, small_fmt, D2D1::ColorF(0xFFFFFF), fluent::HorizontalAlignment::Center);
+        if (glass) {
+            const auto body = D2D1::RectF(card.rect.left, card.head.bottom - 4*s, card.rect.right, card.rect.bottom - 2*s);
+            if (!card.rows.empty()) glass_style_.Widget(GlassWidget::Sheet, body, {});
+            const auto label = group.title + L"   " + std::to_wstring(group.rows.size());
+            glass_style_.Widget(GlassWidget::Divider, card.head, {}, {}, 0, 0, label);
+            if (group.issues > 0) {
+                const float y = (card.head.top + card.head.bottom) * 0.5f;
+                glass_style_.Widget(GlassWidget::Count,
+                    D2D1::RectF(card.head.right - 32*s, y - 10*s, card.head.right, y + 10*s),
+                    {}, level_color(group.level), 0, 0, std::to_wstring(group.issues));
+            }
+        } else {
+            painter_.FillRoundedRect(card.rect, 10 * s, theme.fill_input);
+            painter_.StrokeRoundedRect(card.rect, 10 * s, theme.stroke_card, 1);
+            const float title_w = text_width(group.title, title_format);
+            painter_.DrawText(group.title, D2D1::RectF(card.head.left + 16 * s, card.head.top, card.head.right - 16 * s, card.head.bottom),
+                              title_format, theme.text);
+            if (group.issues > 0) {
+                const std::wstring n = std::to_wstring(group.issues);
+                const float bx = card.head.left + 16 * s + title_w + 8 * s;
+                const float mid = (card.head.top + card.head.bottom) * 0.5f;
+                const auto badge = D2D1::RectF(bx, mid - 9 * s, bx + (std::max)(18 * s, SysCtxTextWidth(&painter_, n, s) - 8 * s), mid + 9 * s);
+                painter_.FillRoundedRect(badge, 9 * s, level_color(group.level));
+                painter_.DrawText(n, badge, small_fmt, D2D1::ColorF(0xFFFFFF), fluent::HorizontalAlignment::Center);
+            }
+            painter_.FillRoundedRect(D2D1::RectF(card.head.left + 12 * s, card.head.bottom - 1, card.head.right - 12 * s, card.head.bottom),
+                                     0, theme.stroke_divider);
         }
-        painter_.FillRoundedRect(D2D1::RectF(card.head.left + 12 * s, card.head.bottom - 1, card.head.right - 12 * s, card.head.bottom),
-                                 0, theme.stroke_divider);
         for (const auto& rl : card.rows) {
             const auto& row = group.rows[static_cast<size_t>(rl.row)];
             const auto& r = rl.rect;
@@ -224,7 +260,13 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             row_hot = row_hot || add_hot;
             const bool editing = v->pop.action == row.action &&
                 (v->pop.kind == ShortcutPopView::Record || v->pop.kind == ShortcutPopView::Range || v->pop.kind == ShortcutPopView::Info);
-            if (row.level >= 2) {
+            if (glass) {
+                if (r.bottom < l.content.top || r.top > l.content.bottom) continue;
+                if (row.found || editing || row_hot) glass_style_.Draw(GlassPart::Selected, r, row_hot);
+                if (r.top > card.head.bottom + s)
+                    glass_style_.Widget(GlassWidget::Divider, D2D1::RectF(r.left + 12*s, r.top - 4*s, r.right - 12*s, r.top - 2*s), {});
+                if (row.level >= 2) painter_.FillRoundedRect(r, 19 * s, WithAlpha(level_color(row.level), 0.10f));
+            } else if (row.level >= 2) {
                 const D2D1_COLOR_F c = level_color(row.level);
                 painter_.FillRoundedRect(r, 6 * s, WithAlpha(c, dark ? 0.14f : 0.08f));
                 painter_.FillRoundedRect(D2D1::RectF(r.left, r.top + 7 * s, r.left + 3 * s, r.bottom - 7 * s), 1.5f * s, c);
@@ -244,9 +286,14 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
                 tx += 12 * s;
             }
             auto tag = [&](std::wstring_view text) {
-                const float w = SysCtxTextWidth(&painter_, text, s) - 2 * s;
+                const float w = SysCtxTextWidth(&painter_, text, s) + (glass ? 7 : -2) * s;
                 if (tx + w > rl.name_right) return;
                 const auto t = D2D1::RectF(tx, mid - 9 * s, tx + w, mid + 9 * s);
+                if (glass) {
+                    glass_style_.Widget(GlassWidget::Chip, t, {}, {}, 0, 0, text);
+                    tx += w + 4 * s;
+                    return;
+                }
                 painter_.FillRoundedRect(t, 9 * s, subtle);
                 painter_.DrawText(text, t, small_fmt, theme.text_secondary, fluent::HorizontalAlignment::Center);
                 tx += w + 4 * s;
@@ -281,8 +328,11 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             if (row.fixed && !rl.keys.empty())
                 DrawIconText(rl.keys.front().left - 20 * s, mid - 8 * s, 16 * s, 16 * s, L"\xE72E", L"", theme.text_disabled, 0.6f);
             if (rl.add.right > rl.add.left && (row_hot || row.bindings.empty())) {
-                if (add_hot) painter_.FillRoundedRect(rl.add, 6 * s, theme.fill_hover);
-                painter_.StrokeRoundedRect(rl.add, 6 * s, theme.stroke_card, 1);
+                if (glass) glass_style_.Widget(GlassWidget::Button, rl.add, {.hovered = add_hot});
+                else {
+                    if (add_hot) painter_.FillRoundedRect(rl.add, 6 * s, theme.fill_hover);
+                    painter_.StrokeRoundedRect(rl.add, 6 * s, theme.stroke_card, 1);
+                }
                 const float ax = (rl.add.left + rl.add.right) * 0.5f;
                 DrawIconText(ax - 8 * s, mid - 8 * s, 16 * s, 16 * s, L"\xE710", L"+", theme.text_secondary, 0.55f);
             }

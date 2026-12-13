@@ -956,7 +956,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         }
     }
     if (InlineCommands()) {
-        // v7 tool row: <- -> ^ | address (star inside) | New v | [Details Icons Sort] | search | details pane.
+        // Wide floating rows keep the location fields together and dock actions at the end.
         // Paste stays on Ctrl+V and the context menus, not the row.
         // Refresh lives on F5 and the address bar's menu; Sort, Group and Filter share the last
         // segment's menu. Split panes keep their own view buttons, so only Sort joins the row then.
@@ -971,7 +971,10 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
             search_w = span_dip < 640.0f ? button
                 : (search_pref_dip_ > 0.0f ? search_pref_dip_ : std::clamp(span_dip * 0.2f, 160.0f, 248.0f)) * scale_;
         }
-        const float fixed = create_width + divider + view_group + 6.0f * scale_ +
+        const bool grouped = floating_chrome_ && !TitleAddress() && span_dip >= 740.0f && search_w > 0.0f;
+        const float field_gap = (grouped ? 10.0f : 6.0f) * scale_;
+        const float action_gap = (grouped ? 16.0f : 6.0f) * scale_;
+        const float fixed = create_width + divider + view_group + field_gap + action_gap +
                             (search_w > 0.0f ? search_w + gap : 0.0f) + button;
         const ResponsiveNavigation nav = MakeResponsiveNavigation(right, left, title_bar_height_, margin_, scale_,
                                                                   navigation_can_forward_, -1.0f, 0.0f, BarHeightDip());
@@ -993,13 +996,10 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         float x = row_right;
         out.commands[6] = {x - button, top, x, bottom};                       // details pane
         x = out.commands[6].left - gap;
-        if (search_w > 0.0f) {
+        if (!grouped) {
             out.search = {x - search_w, field_top, x, field_bottom};
-            x = out.search.left;
-        } else {
-            out.search = {x, field_top, x, field_bottom};
+            x = out.search.left - action_gap;
         }
-        x -= 6.0f * scale_;
         const float group_left = x - view_group;
         float sx = group_left + seg_pad;
         if (pane_header_folded_) {
@@ -1010,7 +1010,13 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         if (toolbar_show_sort_) out.sort = {sx, top + seg_pad, sx + seg_button, bottom - seg_pad};
         x = group_left - divider;
         out.create = {x - create_width, top, x, bottom};
-        const float address_right = (std::max)(nav_right, out.create.left - 6.0f * scale_);
+        x = out.create.left;
+        if (grouped) {
+            x -= action_gap;
+            out.search = {x - search_w, field_top, x, field_bottom};
+            x = out.search.left;
+        }
+        const float address_right = (std::max)(nav_right, x - field_gap);
         out.address = {nav_right, field_top, address_right, field_bottom};
         out.address_text = out.address;
         if (!embedded_ && !TabStripShown()) {
@@ -3720,7 +3726,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             DrawFlyoutShadow(dc, card, 10 * scale_, scale_, hist_dark);
             painter_.FillRoundedRect(card, 10 * scale_, history_plate);
             painter_.StrokeRoundedRect(card, 10 * scale_, surface.stroke_card);
-        } else if (!glass_style_.Workspace()) {
+        } else if (!native_canvas) {
             // Desktop glass needs a scrim behind rows. The native flyout
             // already owns that tint; a second opaque fill erases its lens.
             painter_.FillRoundedRect(card, 10 * scale_, WithAlpha(history_plate, 0.93f));

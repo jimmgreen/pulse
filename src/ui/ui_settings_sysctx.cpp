@@ -57,6 +57,27 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
     const D2D1_COLOR_F track = WithAlpha(theme.text, dark ? 0.06f : 0.05f);
     const D2D1_COLOR_F faint = WithAlpha(theme.text_secondary, 0.45f);
     IDWriteTextFormat* title_format = SysCtxTitleFormat();
+    if (painter_.GlassWorkspace()) {
+        const auto track_rect = D2D1::RectF(pulse.left, pulse.top, system.right, system.bottom);
+        glass_style_.Widget(GlassWidget::Segmented, track_rect, {}, {}, system_current ? 1.0f : 0.0f, 2);
+        if (other_hovered) glass_style_.Draw(GlassPart::Hover, system_current ? pulse : system);
+        auto label = [&](D2D1_RECT_F r, I id, bool selected, int pending) {
+            if (pending > 0) {
+                const auto n = std::to_wstring(pending);
+                const float width = (std::max)(28 * s, painter_.MeasureBadgeWidth(n));
+                const float mid = (r.top + r.bottom) * 0.5f;
+                r.right -= 8 * s;
+                glass_style_.Widget(GlassWidget::Count, D2D1::RectF(r.right-width, mid-10*s, r.right, mid+10*s),
+                                    {}, theme.accent, 0, 0, n);
+                r.right -= width;
+            }
+            painter_.DrawText(l10n::Get(id), r, selected ? title_format : compositor_->TextFormat(),
+                              selected ? theme.text : theme.text_secondary, fluent::HorizontalAlignment::Center);
+        };
+        label(pulse, I::CtxLayerPulseTitle, !system_current, 0);
+        label(system, I::CtxLayerSystemTitle, system_current, system_pending);
+        return;
+    }
     // Scene in a 96x64 box: shapes in that grid, scaled to `box`.
     auto scene = [&](const D2D1_RECT_F& box, bool windows, bool current) {
         const float u = (box.right - box.left) / 96.0f;
@@ -194,7 +215,9 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                          enabled ? theme.text : theme.text_disabled, 0.72f);
         }
     };
+    const bool glass = painter_.GlassWorkspace();
     auto card = [&](const D2D1_RECT_F& r, float radius = 10.0f) {
+        if (glass && glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
         painter_.FillRoundedRect(r, radius * s, theme.fill_input);
         painter_.StrokeRoundedRect(r, radius * s, theme.stroke_card, 1);
     };
@@ -214,6 +237,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                          WithAlpha(theme.text_secondary, opacity), 0.8f);
     };
     auto divider = [&](float x0, float x1, float y0) {
+        if (glass && glass_style_.Widget(GlassWidget::Divider, D2D1::RectF(x0, y0-s, x1, y0+s), {})) return;
         painter_.FillRoundedRect(D2D1::RectF(x0, y0, x1, y0 + 1), 0, theme.stroke_divider);
     };
 
@@ -223,7 +247,8 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
     // Page commands: quiet caption-sized buttons, a fill only under the pointer.
     auto head_button = [&](const D2D1_RECT_F& r, std::wstring_view text, const wchar_t* glyph, int hit, bool enabled) {
         if (r.right <= r.left) return;
-        if (enabled && hovered(hit)) painter_.FillRoundedRect(r, 6 * s, theme.fill_hover);
+        if (glass) glass_style_.Widget(GlassWidget::Button, r, {.enabled = enabled, .hovered = enabled && hovered(hit)});
+        else if (enabled && hovered(hit)) painter_.FillRoundedRect(r, 6 * s, theme.fill_hover);
         const D2D1_COLOR_F color = enabled ? theme.text_secondary : theme.text_disabled;
         const float mid = (r.top + r.bottom) * 0.5f;
         DrawIconText(r.left + 6 * s, mid - 8 * s, 16 * s, 16 * s, glyph, L"", color, 0.62f);
@@ -335,7 +360,8 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
         // 概览 row above the groups (the prototype's home scene).
         if (o.overview_row.right > o.overview_row.left) {
             const auto& r = o.overview_row;
-            if (v->overview.shown) {
+            if (glass && v->overview.shown) glass_style_.Draw(GlassPart::Selected, r);
+            else if (v->overview.shown) {
                 painter_.FillRoundedRect(r, 6 * s, theme.fill_selected);
                 painter_.FillRoundedRect(D2D1::RectF(r.left, r.top + 8 * s, r.left + 3 * s, r.bottom - 8 * s), 1.5f * s, theme.accent);
             } else if (hovered(kSysCtxOverview)) {
@@ -350,7 +376,8 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             const auto& r = o.scenes[i];
             const auto& scene = v->scenes[i];
             const bool active = !v->overview.shown && static_cast<int>(i) == v->scene;
-            if (active) {
+            if (glass && active) glass_style_.Draw(GlassPart::Selected, r);
+            else if (active) {
                 painter_.FillRoundedRect(r, 6 * s, theme.fill_selected);
                 painter_.FillRoundedRect(D2D1::RectF(r.left, r.top + 8 * s, r.left + 3 * s, r.bottom - 8 * s), 1.5f * s, theme.accent);
             } else if (hovered(kSysCtxSceneBase + static_cast<int>(i))) {
@@ -382,7 +409,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
 
     // ---- entry list ---------------------------------------------------------------
     if (o.list_card.right > o.list_card.left) {
-        card(o.list_card);
+        if (!glass || !v->overview.shown) card(o.list_card);
         const auto& h = o.list_head;
         const std::wstring head_title = v->overview.shown ? std::wstring(sysctx_text::Overview()) : v->scene_title;
         const std::wstring head_keys = v->overview.shown ? sysctx_text::OverviewKey(*v) : v->scene_keys;
@@ -430,8 +457,12 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             const D2D1_COLOR_F salmon = dark ? D2D1::ColorF(0xFFB4AC) : red;
             auto ov_card = [&](const D2D1_RECT_F& r, const wchar_t* title, const wchar_t* caption) {
                 if (r.right <= r.left) return;
-                painter_.FillRoundedRect(r, 10 * s, subtle);
-                painter_.StrokeRoundedRect(r, 10 * s, theme.stroke_card, 1);
+                if (glass) {
+                    if (title) glass_style_.Widget(GlassWidget::Sheet, r, {});
+                } else {
+                    painter_.FillRoundedRect(r, 10 * s, subtle);
+                    painter_.StrokeRoundedRect(r, 10 * s, theme.stroke_card, 1);
+                }
                 if (!title) return;
                 painter_.DrawText(title, D2D1::RectF(r.left + 14 * s, r.top + 12 * s, r.right - 14 * s, r.top + 34 * s),
                                   title_format, theme.text);
@@ -454,9 +485,17 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             const D2D1_COLOR_F tones[4] = {theme.text, violet, salmon, theme.text};
             for (size_t i = 0; i < g.stats.size(); ++i) {
                 const auto& r = g.stats[i];
-                painter_.FillRoundedRect(r, 8 * s, tile);
+                if (glass) {
+                    glass_style_.Widget(GlassWidget::Sheet, r, {});
+                    painter_.FillRoundedRect(r, 21*s, WithAlpha(tones[i], dark ? 0.09f : 0.045f));
+                } else painter_.FillRoundedRect(r, 8 * s, tile);
                 painter_.DrawText(std::to_wstring(values[i]), D2D1::RectF(r.left + 12 * s, r.top + 6 * s, r.right - 8 * s, r.top + 36 * s),
                                   stat_format, tones[i]);
+                if (glass) {
+                    painter_.DrawWrappedCaption(sysctx_text::Stat(static_cast<int>(i)),
+                        {r.left + 12*s, r.top + 32*s}, r.right - r.left - 22*s, theme.text_secondary);
+                    continue;
+                }
                 painter_.DrawText(sysctx_text::Stat(static_cast<int>(i)),
                                   D2D1::RectF(r.left + 12 * s, r.top + 36 * s, r.right - 8 * s, r.bottom - 4 * s),
                                   compositor_->SmallFormat(), theme.text_secondary);

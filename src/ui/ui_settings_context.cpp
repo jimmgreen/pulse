@@ -54,7 +54,9 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> b;dc->CreateSolidColorBrush(c,&b);
         if(b) dc->DrawRoundedRectangle(D2D1::RoundedRect(r,radius,radius),b.Get(),w);
     };
+    const bool glass = painter_.GlassWorkspace();
     auto hline=[&](float x0,float x1,float y,const D2D1_COLOR_F& c) {
+        if (glass && glass_style_.Widget(GlassWidget::Divider, D2D1::RectF(x0,y-scale_,x1,y+scale_), {})) return;
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> b;dc->CreateSolidColorBrush(c,&b);
         if(b) dc->DrawLine(D2D1::Point2F(x0,y),D2D1::Point2F(x1,y),b.Get(),1);
     };
@@ -64,6 +66,7 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
     const D2D1_COLOR_F subtle=WithAlpha(theme.text,dark ? 0.06f : 0.05f);
     IDWriteTextFormat* title_format=SysCtxTitleFormat();
     auto card=[&](const D2D1_RECT_F& r) {
+        if (glass && glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
         painter_.FillRoundedRect(r,10*s,theme.fill_input);
         painter_.StrokeRoundedRect(r,10*s,theme.stroke_card,1);
     };
@@ -81,7 +84,8 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         for(int i=0;i<3;++i) {
             const auto& r=l.pulse_tab[i];
             const bool active=vm.settings_context_tab==i;
-            if(active) {
+            if (glass && active) glass_style_.Draw(GlassPart::Selected, r);
+            else if(active) {
                 painter_.FillRoundedRect(r,6*s,theme.fill_selected);
                 painter_.FillRoundedRect(D2D1::RectF(r.left,r.top+8*s,r.left+3*s,r.bottom-8*s),1.5f*s,theme.accent);
             } else if(hot_hit(64+i)) {
@@ -131,10 +135,13 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
             static constexpr I kStyles[]={I::SettingsContextIconOriginal,I::SettingsContextIconWide,I::SettingsContextIconNarrow};
             const int style=std::clamp(vm.settings_context_icon_style,0,2);
             const auto value=D2D1::RectF(r.right-12*s-56*s,mid-11*s,r.right-12*s,mid+11*s);
-            painter_.FillRoundedRect(value,5*s,hot ? theme.fill_hover : theme.fill_input);
-            painter_.StrokeRoundedRect(value,5*s,theme.stroke_card,1);
-            painter_.DrawText(l10n::Get(kStyles[style]),value,compositor_->SmallFormat(),theme.text,
-                              fluent::HorizontalAlignment::Center);
+            if (glass) glass_style_.Widget(GlassWidget::Chip, value, {.hovered = hot}, {}, 0, 0, l10n::Get(kStyles[style]));
+            else {
+                painter_.FillRoundedRect(value,5*s,hot ? theme.fill_hover : theme.fill_input);
+                painter_.StrokeRoundedRect(value,5*s,theme.stroke_card,1);
+                painter_.DrawText(l10n::Get(kStyles[style]),value,compositor_->SmallFormat(),theme.text,
+                                  fluent::HorizontalAlignment::Center);
+            }
             painter_.DrawText(l10n::Get(I::SettingsContextLargeIcons),D2D1::RectF(r.left+36*s,r.top,value.left-8*s,r.bottom),
                               compositor_->SmallFormat(),theme.text);
         }
@@ -164,7 +171,8 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         painter_.DrawText(title,D2D1::RectF(h.left+14*s,h.top,h.left+14*s+title_w,h.bottom),title_format,theme.text);
         const auto [total,off]=PulseMenuCounts(vm,surface);
         const std::wstring keys=l10n::Get(l10n::StringId::Text3350).c_str()+std::to_wstring(total)+l10n::Get(l10n::StringId::Items_2).c_str()+
-                                std::to_wstring(total-off)+l10n::Get(l10n::StringId::Shown).c_str()+std::to_wstring(off)+l10n::Get(l10n::StringId::Hidden_3).c_str();
+                                std::to_wstring(total-off)+l10n::Get(l10n::StringId::Shown).c_str()+std::to_wstring(off)+(l10n::effective_language() == l10n::Language::EnUS ?
+                                l10n::Get(l10n::StringId::Hidden_3).c_str() : L"");
         painter_.DrawText(keys,D2D1::RectF(h.left+24*s+title_w,h.top,l.pulse_restore.left-8*s,h.bottom),compositor_->SmallFormat(),theme.text_secondary);
         // 恢复默认: the page's quiet head button, live once something changed.
         bool any=vm.settings_builtin_hidden!=0 || vm.settings_layout_custom;
@@ -189,8 +197,17 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
             const auto& r=l.pulse_preset[i];
             const bool on=static_cast<int>(active)==i;
             const bool hover=i<3 && !on && hot_hit(60+i);
-            painter_.FillRoundedRect(r,13*s,on ? WithAlpha(theme.accent,0.16f) : hover ? theme.fill_hover : WithAlpha(theme.text,0.0f));
-            painter_.StrokeRoundedRect(r,13*s,on ? WithAlpha(theme.accent,0.55f) : theme.stroke_card,1);
+            if (glass) {
+                if (!on) {
+                    glass_style_.Widget(GlassWidget::Chip, r, {.enabled = i < 3, .hovered = hover},
+                                        {}, 0, 0, l10n::Get(kPresetName[i]));
+                    continue;
+                }
+                glass_style_.Draw(GlassPart::Selected, r);
+            } else {
+                painter_.FillRoundedRect(r,13*s,on ? WithAlpha(theme.accent,0.16f) : hover ? theme.fill_hover : WithAlpha(theme.text,0.0f));
+                painter_.StrokeRoundedRect(r,13*s,on ? WithAlpha(theme.accent,0.55f) : theme.stroke_card,1);
+            }
             painter_.DrawText(l10n::Get(kPresetName[i]),r,compositor_->SmallFormat(),
                               on ? theme.text : i==3 ? theme.text_disabled : theme.text_secondary,fluent::HorizontalAlignment::Center);
         }
@@ -265,12 +282,17 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
     if(l.pulse_side.right>l.pulse_side.left) {
         card(l.pulse_side);
         const auto& t=l.pulse_side_tab;
-        painter_.FillRoundedRect(t,6*s,theme.fill_selected);
-        painter_.DrawText(sysctx_text::TabPreview(),t,compositor_->TextFormat(),theme.text,fluent::HorizontalAlignment::Center);
-        hline(l.pulse_side.left,l.pulse_side.right,t.bottom+8*s,theme.stroke_divider);
+        if (glass) glass_style_.Widget(GlassWidget::Divider, t, {}, {}, 0, 0, sysctx_text::TabPreview());
+        else {
+            painter_.FillRoundedRect(t,6*s,theme.fill_selected);
+            painter_.DrawText(sysctx_text::TabPreview(),t,compositor_->TextFormat(),theme.text,fluent::HorizontalAlignment::Center);
+            hline(l.pulse_side.left,l.pulse_side.right,t.bottom+8*s,theme.stroke_divider);
+        }
         if(const auto& n=l.pulse_side_note;n.bottom>n.top) {
-            painter_.FillRoundedRect(n,8*s,subtle);
-            painter_.StrokeRoundedRect(n,8*s,theme.stroke_card,1);
+            if (!glass) {
+                painter_.FillRoundedRect(n,8*s,subtle);
+                painter_.StrokeRoundedRect(n,8*s,theme.stroke_card,1);
+            }
             DrawIconText(n.left+12*s,n.top+12*s,16*s,16*s,L"\xE946",L"",theme.text_secondary,0.8f);
             painter_.DrawWrappedCaption(PulseMenuSideNote(),D2D1::Point2F(n.left+36*s,n.top+12*s),n.right-n.left-48*s,theme.text_secondary);
         }
@@ -291,9 +313,12 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
                           compositor_->SmallFormat(),theme.accent);
     }
     const auto box=PulsePreviewBox(pv,s);
-    fill(D2D1::RectF(box.left+1*s,box.top+2*s,box.right+1*s,box.bottom+3*s),8*s,D2D1::ColorF(0,0,0,0.06f));
-    fill(box,8*s,theme.surface_flyout);
-    stroke(box,8*s,theme.stroke_card,1);
+    if (glass) glass_style_.Widget(GlassWidget::Menu, box, {});
+    else {
+        fill(D2D1::RectF(box.left+1*s,box.top+2*s,box.right+1*s,box.bottom+3*s),8*s,D2D1::ColorF(0,0,0,0.06f));
+        fill(box,8*s,theme.surface_flyout);
+        stroke(box,8*s,theme.stroke_card,1);
+    }
     painter_.DrawText(l10n::Get(vm.settings_context_tab==2 ? I::ContextOrderHintRow : I::ContextOrderHint),
                       D2D1::RectF(box.left+2*s,box.bottom+6*s,box.right,pv.bottom),compositor_->SmallFormat(),theme.text_secondary);
     const auto pl=LayoutPulsePreview(vm,box,s);

@@ -112,15 +112,21 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
         painter_.DrawText(value, r, is_small ? compositor_->SmallFormat() : compositor_->TextFormat(),
                           is_small ? theme.text_secondary : theme.text);
     };
+    const bool glass = painter_.GlassWorkspace();
     auto card = [&](D2D1_RECT_F r) {
+        if (glass && glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
         if (r.bottom <= r.top) return;
         MakeBrush(dc, WithAlpha(theme.surface_card, card_alpha_), brFillInput_);
         MakeBrush(dc, theme.stroke_card, brStrokeCard_);
         dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8*s, 8*s), brFillInput_.get());
         dc->DrawRoundedRectangle(D2D1::RoundedRect(r, 8*s, 8*s), brStrokeCard_.get(), 1);
     };
+    const bool paired = glass && o.model_row.right > o.model_row.left && o.model_row.right < o.think_row.left;
     auto divider_below = [&](D2D1_RECT_F r) {
+        if (paired && r.top >= o.head.top && r.bottom <= o.model_card.bottom) return;
         if (r.bottom <= r.top) return;
+        if (glass && glass_style_.Widget(GlassWidget::Divider,
+            D2D1::RectF(r.left + 16*s,r.bottom-s,r.right-16*s,r.bottom+s), {})) return;
         MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
         FillRect(dc, brStrokeDivider_.get(), r.left + 16*s, r.bottom, r.right - r.left - 32*s, 1);
     };
@@ -144,6 +150,11 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     auto head = [&](D2D1_RECT_F c, const wchar_t* icon, std::wstring_view title, std::wstring_view caption,
                     float controls_left, const D2D1_COLOR_F* caption_color = nullptr) {
         if (c.bottom <= c.top) return;
+        if (paired && c.top == o.model_row.top) controls_left = c.right;
+        if (glass && icon) {
+            const float mid = caption.empty() ? (c.top+c.bottom)*0.5f : c.top+26*s;
+            glass_style_.Widget(GlassWidget::Button,D2D1::RectF(c.left+12*s,mid-16*s,c.left+44*s,mid+16*s), {});
+        }
         if (caption.empty()) {
             // A title alone sits in the middle of its row, level with the control.
             const float mid = (c.top + c.bottom) * 0.5f;
@@ -192,8 +203,17 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
         painter_.DrawSwitch(o.enabled_toggle, L"", state);
     }
     // 模型服务.
-    painter_.DrawText(asst_text::T(I::AsstModelSection), o.model_section, compositor_->TextFormat(), theme.text);
-    card(o.model_card);
+    if (glass) glass_style_.Widget(GlassWidget::Divider, o.model_section, {}, {}, 0, 0, asst_text::T(I::AsstModelSection));
+    else painter_.DrawText(asst_text::T(I::AsstModelSection), o.model_section, compositor_->TextFormat(), theme.text);
+    if (paired) {
+        card(o.head);
+        card(o.fresh_row);
+        card(o.model_row);
+        card(o.think_row);
+        card(o.key_row);
+        card(o.url_row);
+        card(o.others_row);
+    } else card(o.model_card);
     {
         const D2D1_RECT_F& h = o.head;
         if (v.stage == AsstStage::Pick) {
@@ -423,7 +443,8 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                        const D2D1_COLOR_F* caption_color = nullptr) {
         head(r, nullptr, title, caption, controls_left, caption_color);
     };
-    painter_.DrawText(asst_text::T(I::AsstVoiceSection), o.voice_section, compositor_->TextFormat(), theme.text);
+    if (glass) glass_style_.Widget(GlassWidget::Divider, o.voice_section, {}, {}, 0, 0, asst_text::T(I::AsstVoiceSection));
+    else painter_.DrawText(asst_text::T(I::AsstVoiceSection), o.voice_section, compositor_->TextFormat(), theme.text);
     card(o.voice_card);
     head(o.voice_head, L"\xE720", asst_text::T(I::AsstVoiceTitle), asst_text::T(I::AsstVoiceDesc), o.voice_badge.left);
     badge(o.voice_badge, asst_text::VoiceBadge(v), asst_text::VoiceBadgeKind(v));
@@ -489,7 +510,8 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                                     o.voice_foot.right - o.voice_foot.left, theme.text_secondary);
 
     // 55 P3 历史对话.
-    painter_.DrawText(asst_text::T(I::AiHist), o.hist_section, compositor_->TextFormat(), theme.text);
+    if (glass) glass_style_.Widget(GlassWidget::Divider, o.hist_section, {}, {}, 0, 0, asst_text::T(I::AiHist));
+    else painter_.DrawText(asst_text::T(I::AiHist), o.hist_section, compositor_->TextFormat(), theme.text);
     card(o.hist_card);
     head(o.hist_row, L"\xE81C", asst_text::T(I::AiHistSaveRow), asst_text::T(I::AiHistSaveDesc), o.hist_toggle.left);
     {
@@ -519,7 +541,8 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     }
 
     // 让其他 AI 应用使用 Pulse.
-    painter_.DrawText(asst_text::T(I::AsstMcpSection), o.mcp_section, compositor_->TextFormat(), theme.text);
+    if (glass) glass_style_.Widget(GlassWidget::Divider, o.mcp_section, {}, {}, 0, 0, asst_text::T(I::AsstMcpSection));
+    else painter_.DrawText(asst_text::T(I::AsstMcpSection), o.mcp_section, compositor_->TextFormat(), theme.text);
     card(o.mcp_card);
     head(o.mcp_card, L"\xE99A", asst_text::T(I::AiPackTitle), asst_text::T(I::AsstMcpDesc), o.mcp_button.left);
     badge(o.mcp_badge, asst_text::McpBadge(v), v.mcp_installed ? fluent::BadgeKind::Success : fluent::BadgeKind::Neutral);

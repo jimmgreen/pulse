@@ -182,8 +182,25 @@ inline float LayoutSettingsShortcuts(SettingsLayout& l, const WindowViewModel& v
     const float pad = 20.0f * s;
     const float left = l.content.left + pad;
     const float right = l.content.right - pad;
-    // Tools on the title row, right-aligned: search, 按键查找, 按键测试, ⋯.
-    {
+    const bool glass = painter && painter->GlassWorkspace();
+    if (glass) {
+        // One command bar, with enough room for a recorded chord in the search lens.
+        const float find_w = painter->MeasureButtonWidth(shortcuts_text::Find(), L"\xE7C8");
+        const float test_w = painter->MeasureButtonWidth(shortcuts_text::Tester(), L"\xE765");
+        const float tools = find_w + test_w + 58 * s;
+        const bool stack = right - left < tools + 240 * s;
+        const float lead_h = SysCtxWrappedHeight(painter, shortcuts_text::Lead(), right - left, s);
+        o.lead = D2D1::RectF(left, y - 4 * s, right, y - 4 * s + lead_h);
+        y = o.lead.bottom + 13 * s;
+        o.search = D2D1::RectF(left, y, stack ? right : right - tools - 12 * s, y + 40 * s);
+        if (v && (!v->query.empty() || !v->find_caps.empty() || v->finding))
+            o.search_clear = D2D1::RectF(o.search.right - 34 * s, y + 6 * s, o.search.right - 6 * s, y + 34 * s);
+        if (stack) y += 48 * s;
+        o.more = D2D1::RectF(right - 40 * s, y, right, y + 40 * s);
+        o.tester = D2D1::RectF(o.more.left - 9 * s - test_w, y, o.more.left - 9 * s, y + 40 * s);
+        o.find = D2D1::RectF(o.tester.left - 9 * s - find_w, y, o.tester.left - 9 * s, y + 40 * s);
+        y += 51 * s;
+    } else {
         const float top = l.content_origin + pad + 2.0f * s;
         float x = right;
         o.more = D2D1::RectF(x - 34.0f * s, top, x, top + 32.0f * s);
@@ -207,14 +224,24 @@ inline float LayoutSettingsShortcuts(SettingsLayout& l, const WindowViewModel& v
                 o.search_clear = D2D1::RectF(right - 30.0f * s, y + 4.0f * s, right - 4.0f * s, y + 28.0f * s);
             y += 40.0f * s;
         }
+        const float lead_h = SysCtxWrappedHeight(painter, shortcuts_text::Lead(), right - left, s);
+        o.lead = D2D1::RectF(left, y - 4.0f * s, right, y - 4.0f * s + lead_h);
+        y = o.lead.bottom + 12.0f * s;
     }
-    const float lead_h = SysCtxWrappedHeight(painter, shortcuts_text::Lead(), right - left, s);
-    o.lead = D2D1::RectF(left, y - 4.0f * s, right, y - 4.0f * s + lead_h);
-    y = o.lead.bottom + 12.0f * s;
     if (!v) return y + 40.0f * s;
 
+    float cell = 94 * s;
+    if (glass) {
+        for (int i = 0; i < 3; ++i)
+            cell = (std::max)(cell, SysCtxTextWidth(painter, shortcuts_text::FilterChip(*v, i), s) + 14 * s);
+        cell = (std::min)(cell, (right - left - 6 * s) / 3);
+    }
+    const float filter_end = left + 3 * cell + 6 * s;
+    const bool inline_status = glass && right - filter_end > 550 * s;
+    const float filters_y = y;
     // Conflict strip: count, chips, 重新检测.
     {
+        const float start = inline_status ? filter_end + 14 * s : left;
         const float top = y;
         const float recheck_w = SysCtxHeaderButtonWidth(painter, shortcuts_text::Recheck(), s);
         o.recheck = D2D1::RectF(right - 10.0f * s - recheck_w, 0, right - 10.0f * s, 0);
@@ -222,25 +249,34 @@ inline float LayoutSettingsShortcuts(SettingsLayout& l, const WindowViewModel& v
         const std::wstring title = issues ? shortcuts_text::StripTitle(issues)
                                           : std::wstring(v->probing ? shortcuts_text::Probing() : shortcuts_text::AllGood());
         const float title_w = SysCtxTextWidth(painter, title, s) + 8.0f * s;
-        o.strip_text = D2D1::RectF(left + 36.0f * s, top, left + 36.0f * s + title_w, top + 44.0f * s);
+        o.strip_text = D2D1::RectF(start + 36.0f * s, top, start + 36.0f * s + title_w, top + 44.0f * s);
         float cx = o.strip_text.right + 6.0f * s;
         float cy = top + 9.0f * s;
         const float limit = o.recheck.left - 8.0f * s;
         for (const auto& chip : v->chips) {
-            const float w = SysCtxTextWidth(painter, chip.text, s) + 14.0f * s;
-            if (cx + w > limit && cx > o.strip_text.right + 6.0f * s) { cx = left + 36.0f * s; cy += 32.0f * s; }
+            const float w = SysCtxTextWidth(painter, chip.text, s) + (glass ? 30.0f : 14.0f) * s;
+            if (cx + w > limit && cx > start + 36.0f * s) { cx = start + 36.0f * s; cy += 32.0f * s; }
             o.chips.push_back(D2D1::RectF(cx, cy, (std::min)(cx + w, limit), cy + 26.0f * s));
             cx += w + 6.0f * s;
         }
         const float bottom = (std::max)(top + 44.0f * s, cy + 26.0f * s + 9.0f * s);
-        o.strip = D2D1::RectF(left, top, right, bottom);
+        o.strip = D2D1::RectF(start, top, right, bottom);
         const float mid = (top + (std::min)(bottom, top + 44.0f * s)) * 0.5f;
         o.recheck.top = mid - kSysCtxHeaderButtonDip * s * 0.5f;
         o.recheck.bottom = o.recheck.top + kSysCtxHeaderButtonDip * s;
         y = bottom + 12.0f * s;
     }
-    // Filter bar: 全部 / 有问题 / 已修改, then 全部恢复默认 on the right.
-    {
+    if (glass) {
+        const float top = inline_status ? filters_y + 7 * s : y + 3 * s;
+        for (int i = 0; i < 3; ++i) {
+            const float x = left + 3 * s + static_cast<float>(i) * cell;
+            o.seg[i] = D2D1::RectF(x, top, x + cell, top + 30 * s);
+        }
+        const float reset_w = painter->MeasureButtonWidth(shortcuts_text::ResetAll(), L"\xE777");
+        const float reset_y = l.content_origin + pad;
+        o.reset_all = D2D1::RectF(right - reset_w, reset_y, right, reset_y + 32 * s);
+        if (!inline_status) y += 46 * s;
+    } else {
         float cx = left;
         for (int i = 0; i < 3; ++i) {
             const float w = SysCtxTextWidth(painter, shortcuts_text::FilterChip(*v, i), s) + 16.0f * s;
@@ -251,10 +287,10 @@ inline float LayoutSettingsShortcuts(SettingsLayout& l, const WindowViewModel& v
         o.reset_all = D2D1::RectF(right - reset_w, y - 1.0f * s, right, y + 31.0f * s);
         y += 30.0f * s + 14.0f * s;
     }
-    // Cards: up to three masonry columns, each card into the shortest one.
+    // Each glass section reads across the page in keyboard navigation order.
     const float gap = kScGapDip * s;
     const float avail = right - left;
-    const int columns = (std::max)(1, (std::min)(3, static_cast<int>((avail + gap) / (kScCardMinDip * s + gap))));
+    const int columns = glass ? 1 : (std::max)(1, (std::min)(3, static_cast<int>((avail + gap) / (kScCardMinDip * s + gap))));
     const float col_w = (avail - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns);
     float col_y[3] = {y, y, y};
     if (v->groups.empty()) {
@@ -270,6 +306,9 @@ inline float LayoutSettingsShortcuts(SettingsLayout& l, const WindowViewModel& v
         ShortcutsCardLayout card;
         card.group = static_cast<int>(g);
         float cy = col_y[col];
+        const int lanes = glass ? (std::max)(1, (std::min)({3, static_cast<int>(group.rows.size()),
+            static_cast<int>((col_w + gap) / (420 * s + gap))})) : 1;
+        const float lane_w = (col_w + gap) / static_cast<float>(lanes) - gap;
         card.head = D2D1::RectF(cl, cy, cr, cy + kScHeadDip * s);
         cy += kScHeadDip * s;
         for (size_t r = 0; r < group.rows.size(); ++r) {
@@ -278,7 +317,9 @@ inline float LayoutSettingsShortcuts(SettingsLayout& l, const WindowViewModel& v
             rl.action = row.action;
             rl.group = static_cast<int>(g);
             rl.row = static_cast<int>(r);
-            rl.rect = D2D1::RectF(cl + 6.0f * s, cy, cr - 6.0f * s, cy + kScRowDip * s);
+            const float lane_x = cl + static_cast<float>(r % lanes) * (lane_w + gap);
+            rl.rect = glass ? D2D1::RectF(lane_x, cy, lane_x + lane_w, cy + kScRowDip * s)
+                            : D2D1::RectF(cl + 6.0f * s, cy, cr - 6.0f * s, cy + kScRowDip * s);
             const float kt = cy + (kScRowDip - kScCapDip) * 0.5f * s - 3.0f * s;
             const float kb = kt + kScCapDip * s + 6.0f * s;
             float kx = rl.rect.right - 8.0f * s;
@@ -305,9 +346,10 @@ inline float LayoutSettingsShortcuts(SettingsLayout& l, const WindowViewModel& v
             if (row.fixed) kx -= 20.0f * s;  // the lock
             rl.name_right = kx - 8.0f * s;
             card.rows.push_back(std::move(rl));
-            cy += kScRowDip * s;
+            if ((r + 1) % lanes == 0 || r + 1 == group.rows.size())
+                cy += (kScRowDip + (glass ? 6.0f : 0.0f)) * s;
         }
-        cy += 6.0f * s;
+        if (!glass) cy += 6.0f * s;
         card.rect = D2D1::RectF(cl, card.head.top, cr, cy);
         col_y[col] = cy + gap;
         o.cards.push_back(std::move(card));

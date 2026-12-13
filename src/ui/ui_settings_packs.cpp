@@ -122,8 +122,18 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         text(title, D2D1::RectF(r.left + 54*s, r.top + 10*s, right, r.top + 34*s));
         painter_.DrawWrappedCaption(desc, D2D1::Point2F(r.left + 54*s, r.top + 35*s),
                                     right - r.left - 54*s, theme.text_secondary);
-        painter_.DrawSegmentedTrack(D2D1::RectF(choices[0].left, choices[0].top,
-                                                choices[count - 1].right, choices[count - 1].bottom));
+        const auto track = D2D1::RectF(choices[0].left, choices[0].top,
+                                       choices[count - 1].right, choices[count - 1].bottom);
+        if (count <= 4 && glass_style_.Widget(GlassWidget::Segmented, track, {}, {}, static_cast<float>(checked), count)) {
+            for (int i=0; i<count; ++i) {
+                if (i != checked && hovered(static_cast<PackAction>(static_cast<int>(first)+i)))
+                    glass_style_.Draw(GlassPart::Hover, choices[i]);
+                painter_.DrawText(label(i), choices[i], compositor_->TextFormat(),
+                    i == checked ? theme.text : theme.text_secondary, fluent::HorizontalAlignment::Center);
+            }
+            return;
+        }
+        painter_.DrawSegmentedTrack(track);
         if (checked >= 0 && checked < count) DrawSettingsSegmentPlate(110000 + static_cast<int>(first), checked, choices[checked]);
         for (int i = 0; i < count; ++i) {
             fluent::SegmentedItemSpec item{};
@@ -146,10 +156,15 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         settings_store_fields_[5] = lay.ext_detail.more;
         settings_store_clip_ = lay.content;
         if (lay.ext_detail.on) { DrawExtensionDetail(vm, rect, theme); return; }
-        // Pivot: labels on a hairline, the current one in full text with an accent bar under it.
+        // The glass control and pointer actions share all three cell bounds.
         {
             const int selected=vm.settings_store_browse ? 0 : vm.settings_store_installed ? 1 : 2;
-            const bool glass_tabs = controls.Tabs(SettingsGlassControls::Rail::Store, lay.store_tabs, 3, selected);
+            const auto& first=lay.store_tabs[0];
+            const auto& last=lay.store_tabs[2];
+            const bool rail=last.top==first.top && first.right==lay.store_tabs[1].left &&
+                glass_style_.Widget(GlassWidget::Segmented, D2D1::RectF(first.left,first.top,last.right,first.bottom),
+                                    {}, {}, static_cast<float>(selected), 3);
+            const bool glass_tabs = rail || controls.Tabs(SettingsGlassControls::Rail::Store, lay.store_tabs, 3, selected);
             const float line_left=lay.store_tabs[0].left;
             MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
             for (int i=0;!glass_tabs && i<3;++i) if (i==0 || lay.store_tabs[i].top>lay.store_tabs[i-1].top)
@@ -174,7 +189,8 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                         [](const auto& item) { return item.settings_package >= 0 && item.action_enabled; });
                     const auto count_color = updates ? theme.accent : theme.text_secondary;
                     const auto badge_rect = D2D1::RectF(r.right-32*s, r.top+8*s, r.right-8*s, r.bottom-10*s);
-                    painter_.FillRoundedRect(badge_rect, 9*s, WithAlpha(count_color, .10f));
+                    if (!glass_style_.Widget(GlassWidget::Badge,badge_rect,{},WithAlpha(count_color,.14f)))
+                        painter_.FillRoundedRect(badge_rect, 9*s, WithAlpha(count_color, .10f));
                     painter_.DrawText(std::to_wstring(vm.settings_store_view.installed.size()), badge_rect,
                         compositor_->SmallFormat(), count_color, fluent::HorizontalAlignment::Center);
                 }

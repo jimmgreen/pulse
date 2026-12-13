@@ -506,6 +506,41 @@ float LayoutPanel::Measure(std::wstring_view text, IDWriteTextFormat* format) co
     return m.widthIncludingTrailingWhitespace;
 }
 
+// The preview and the editor have the same segment hit geometry. Keep the
+// measured variant when localized labels would overflow equal-width cells.
+static void FitGlassSegments(float left, float right, float scale, int count,
+                             std::array<D2D1_RECT_F, kLayoutPanelMaxOptions>& items) {
+    const float w = (right - left) / static_cast<float>(count);
+    float needed = 0.0f;
+    bool even = true;
+    for (int i = 0; i < count; ++i) {
+        const float width = items[i].right - items[i].left;
+        needed += width;
+        even = even && width <= w + 8 * scale;
+    }
+    const float offset = (right - left - needed) / static_cast<float>(count);
+    float x = left;
+    for (int i = 0; i < count; ++i) {
+        const float width = even ? w : items[i].right - items[i].left + offset;
+        items[i].left = x;
+        x += width;
+        items[i].right = x;
+    }
+}
+
+static bool DrawGlassSegments(fluent::Painter& painter,
+                              const std::array<D2D1_RECT_F, kLayoutPanelMaxOptions>& items,
+                              int count, int selected) {
+    if (!painter.GlassWorkspace()) return false;
+    const auto& first = items.front();
+    for (int i = 1; i < count; ++i) {
+        if (std::abs((items[i].right - items[i].left) - (first.right - first.left)) > 0.5f) return false;
+    }
+    return painter.Glass().Widget(GlassWidget::Segmented,
+        D2D1::RectF(first.left, first.top, items[count-1].right, first.bottom), {}, {},
+        static_cast<float>(selected), count);
+}
+
 void LayoutPanel::Layout() {
     if (sheet_) {
         LayoutSheet();
@@ -527,19 +562,27 @@ void LayoutPanel::Layout() {
     const float restore_w = Measure(l10n::Get(Sid::LayoutPanelRestore), lead_bold_.get()) + 12.0f * s;
     restore_rc_ = D2D1::RectF(right - restore_w, y, right, y + 20.0f * s);
     y += 20.0f * s + 10.0f * s;
+    // If no layouts have been saved, the save action shares its caption row.
+    const bool preview = painter_.GlassWorkspace() && state_.chips.empty();
+    const float preset_h = kPresetCardDip + (preview ? kChipDip : 0.0f);
     // .presets: three cards, 8 apart.
     const float card_w = (w - 2 * pad - 2 * kPresetGapDip * s) / 3;
     for (int i = 0; i < 3; ++i) {
         const float x = left + i * (card_w + kPresetGapDip * s);
-        preset_rc_[static_cast<size_t>(i)] = D2D1::RectF(x, y, x + card_w, y + kPresetCardDip * s);
+        preset_rc_[static_cast<size_t>(i)] = D2D1::RectF(x, y, x + card_w, y + preset_h * s);
     }
-    y += kPresetCardDip * s;
+    y += preset_h * s;
     toggle_rc_ = {};  // the 显示 switches live in the 编辑布局 sheet now
     // 来自主题包的布局 · 新, then the chips and 存当前.
     chips_head_y_ = y;
     y += kHeadDip * s;
     chip_rc_.clear();
-    y += FlowChips(left, right, y, &chip_rc_, &save_rc_);
+    const float chip_height = FlowChips(left, right, y, &chip_rc_, &save_rc_);
+    if (preview) {
+        const float save_w = save_rc_.right - save_rc_.left;
+        save_rc_ = D2D1::RectF(right-save_w, chips_head_y_+6*s, right, chips_head_y_+34*s);
+    }
+    y += chip_height - (preview ? kChipDip*s : 0.0f);
     // 位置: options right-aligned in a 26 DIP track, centred in each 36 DIP row.
     position_head_y_ = y;
     y += kHeadDip * s;
@@ -560,6 +603,8 @@ void LayoutPanel::Layout() {
             segment_rc_[static_cast<size_t>(r)][static_cast<size_t>(k)] = D2D1::RectF(x, top, x + widths[k], bottom);
             x += widths[k];
         }
+        if (painter_.GlassWorkspace())
+            FitGlassSegments(left + 78*s, right - 6*s, s, kSegmentOptions[r], segment_rc_[static_cast<size_t>(r)]);
         y += kSegRowDip * s;
     }
     // 隐藏的区块: only while a part the rows cannot reach is off.
@@ -627,11 +672,15 @@ void LayoutPanel::LayoutSheet() {
     sheet_section_y_[0] = y;
     y += kSectionDip * s - 10.0f * s;
     const auto measure = [this](std::wstring_view t) { return Measure(t, seg_bold_.get()); };
+    const bool glass = painter_.GlassWorkspace();
+    if (glass) y += 12*s;
     for (const LayoutPanelSegment row : kSheetRows) {
-        const float top = y + 8.0f * s;
+        const float top = y + (glass ? 22.0f : 8.0f) * s;
         segment_y_[static_cast<size_t>(row)] = top;
-        LayoutSegmentRow(row, top, right, s, measure, segment_rc_[static_cast<size_t>(row)]);
-        y += (kRowDip - 2.0f) * s;
+        auto& cells = segment_rc_[static_cast<size_t>(row)];
+        LayoutSegmentRow(row, top, right, s, measure, cells);
+        if (glass) FitGlassSegments(left, right, s, kSegmentOptions[static_cast<int>(row)], cells);
+        y += (glass ? 60.0f : kRowDip - 2.0f) * s;
     }
     // 尺寸: label and value on one line, the track under them.
     sheet_section_y_[1] = y;
@@ -948,7 +997,6 @@ void LayoutPanel::Render() {
     RECT client{};
     GetClientRect(hwnd_, &client);
     compositor_.Resize((std::max)(1L, client.right), (std::max)(1L, client.bottom));
-    Layout();
 
     auto* dc = compositor_.Dc();
     const bool hc = HighContrastOn();
@@ -1043,8 +1091,16 @@ void LayoutPanel::Render() {
     painter_.SetScale(s);
     painter_.BeginFrame(theme, hc);
     painter_.SetGlassMode(optical, 0.0f);
+    Layout();
+    const bool glass = painter_.GlassWorkspace();
     brush_->SetColor(card_fill);
-    if (!optical) dc->FillRoundedRectangle(D2D1::RoundedRect(card_rc, card_radius, card_radius), brush_.get());
+    if (!optical) {
+        if (glass) {
+            brush_->SetColor(ink_dark ? LpHex(0x142337) : LpHex(0xE7F0F9));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(card_rc, 21*s, 21*s), brush_.get());
+            painter_.Glass().Widget(GlassWidget::Sheet, card_rc, {});
+        } else dc->FillRoundedRectangle(D2D1::RoundedRect(card_rc, card_radius, card_radius), brush_.get());
+    }
 
     auto text_at = [&](std::wstring_view txt, const D2D1_RECT_F& rc, IDWriteTextFormat* fmt, const D2D1_COLOR_F& col,
                        DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
@@ -1079,7 +1135,7 @@ void LayoutPanel::Render() {
     const std::wstring mode_name = l10n::Get(kModeNames[mode]);
     if (theme_) {
         RenderTheme(dc, theme, text_at);
-        painter_.StrokeRoundedRect(card_rc, card_radius, card_border);
+        if (!glass) painter_.StrokeRoundedRect(card_rc, card_radius, card_border);
         const HRESULT theme_hr = dc->EndDraw();
         if (theme_hr == D2DERR_RECREATE_TARGET || theme_hr == DXGI_ERROR_DEVICE_REMOVED || theme_hr == DXGI_ERROR_DEVICE_RESET)
             compositor_.NotifyDeviceLost(theme_hr);
@@ -1089,7 +1145,7 @@ void LayoutPanel::Render() {
     }
     if (sheet_) {
         RenderSheet(dc, theme, text_at);
-        painter_.StrokeRoundedRect(card_rc, card_radius, card_border);
+        if (!glass) painter_.StrokeRoundedRect(card_rc, card_radius, card_border);
         const HRESULT sheet_hr = dc->EndDraw();
         if (sheet_hr == D2DERR_RECREATE_TARGET || sheet_hr == DXGI_ERROR_DEVICE_REMOVED || sheet_hr == DXGI_ERROR_DEVICE_RESET)
             compositor_.NotifyDeviceLost(sheet_hr);
@@ -1138,6 +1194,19 @@ void LayoutPanel::Render() {
         const bool on = state_.base_preset && i == mode && state_.changed == 0;
         const float lin = hover_t_[static_cast<size_t>(i)];
         const float ht = hc ? (lin > 0.5f ? 1.0f : 0.0f) : 1.0f - (1.0f - lin) * (1.0f - lin) * (1.0f - lin);
+        if (glass) {
+            painter_.Glass().Widget(GlassWidget::Sheet, rc, {});
+            if (on || ht > 0.0f) fill(rc, on ? sel : LpAlpha(theme.accent, 0.09f*ht), 19*s);
+            if (on) inset_ring(rc, theme.accent, 19*s, 1.5f*s);
+            const float mid = (rc.left + rc.right) * 0.5f;
+            if (state_.chips.empty()) {
+                DrawMiniPreview(dc, D2D1::RectF(mid-27*s,rc.top+6*s,mid+27*s,rc.top+40*s), i, theme);
+            }
+            const float t = state_.chips.empty() ? rc.bottom-23*s : rc.top;
+            text_at(l10n::Get(kModeNames[i]), D2D1::RectF(rc.left,t,rc.right,rc.bottom),
+                    body_bold_.get(), on ? accent_fg : theme.text, DWRITE_TEXT_ALIGNMENT_CENTER);
+            continue;
+        }
         const float radius = 10.0f * s;
         const D2D1_COLOR_F card_bg = hc ? theme.bg
             : (optical ? (ink_dark ? LpHex(0xFFFFFF, 0.09f) : LpHex(0xFFFFFF, 0.42f)) : theme.surface_card);
@@ -1179,8 +1248,11 @@ void LayoutPanel::Render() {
         const D2D1_RECT_F rc = chip_rc_[i];
         const bool hot = hover_.kind == HitKind::Chip && hover_.index == static_cast<int>(i);
         const float radius = (rc.bottom - rc.top) * 0.5f;
-        if (chip.selected || hot) fill(rc, chip.selected ? sel : theme.fill_hover, radius);
-        inset_ring(rc, chip.selected ? LpAlpha(theme.accent, .38f) : track_edge, radius, line_w);
+        if (glass) painter_.Glass().Widget(GlassWidget::Button, rc, {.hovered = hot, .selected = chip.selected});
+        else {
+            if (chip.selected || hot) fill(rc, chip.selected ? sel : theme.fill_hover, radius);
+            inset_ring(rc, chip.selected ? LpAlpha(theme.accent, .38f) : track_edge, radius, line_w);
+        }
         const float cy = (rc.top + rc.bottom) * 0.5f;
         const D2D1_COLOR_F fg = chip.selected ? accent_fg : hot ? theme.text : theme.text_secondary;
         float x = rc.left + 8.0f * s;
@@ -1201,8 +1273,11 @@ void LayoutPanel::Render() {
         const D2D1_RECT_F rc = save_rc_;
         const bool hot = hover_.kind == HitKind::SaveLayout;
         const float radius = (rc.bottom - rc.top) * 0.5f;
-        if (hot) fill(rc, theme.fill_hover, radius);
-        inset_ring(rc, track_edge, radius, line_w);
+        if (glass) painter_.Glass().Widget(GlassWidget::Button, rc, {.hovered = hot});
+        else {
+            if (hot) fill(rc, theme.fill_hover, radius);
+            inset_ring(rc, track_edge, radius, line_w);
+        }
         const float cy = (rc.top + rc.bottom) * 0.5f;
         painter_.DrawGlyph(L"\xE710", D2D1::RectF(rc.left + 8.0f * s, cy - 7.0f * s, rc.left + 22.0f * s, cy + 7.0f * s), accent_fg);
         text_at(l10n::Get(Sid::LayoutPanelSaveCurrent), D2D1::RectF(rc.left + 28.0f * s, rc.top, rc.right - 8.0f * s, rc.bottom),
@@ -1210,7 +1285,10 @@ void LayoutPanel::Render() {
     }
 
     // 位置 rows: 13px label, the options in a 12px track.
-    head(position_head_y_, Sid::Location, false);
+    if (glass) {
+        painter_.Glass().Widget(GlassWidget::Divider,
+            D2D1::RectF(cl+pad,position_head_y_+s,w-pad,position_head_y_+33*s), {}, {}, 0, 0, l10n::Get(Sid::Location));
+    } else head(position_head_y_, Sid::Location, false);
     for (const LayoutPanelSegment seg_row : kRowOrder) {
         const int r = static_cast<int>(seg_row);
         const float top = segment_y_[static_cast<size_t>(r)];
@@ -1218,7 +1296,8 @@ void LayoutPanel::Render() {
         text_at(l10n::Get(kSegmentLabels[r]), D2D1::RectF(cl + pad, top, rcs[0].left - 8.0f * s, top + kSegHeightDip * s),
                 body_.get(), theme.text);
         const int n = kSegmentOptions[r];
-        painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(n - 1)].right, top + kSegHeightDip * s));
+        const bool unified = DrawGlassSegments(painter_, rcs, n, state_.segments[static_cast<size_t>(r)]);
+        if (!unified) painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(n - 1)].right, top + kSegHeightDip * s));
         for (int k = 0; k < n; ++k) {
             fluent::SegmentedItemSpec item{};
             item.bounds = rcs[static_cast<size_t>(k)];
@@ -1235,7 +1314,13 @@ void LayoutPanel::Render() {
             item.state.checked = item.state.selected;
             item.state.hovered = item.state.enabled && hover_.kind == HitKind::Segment && hover_.index == r && hover_.value == k;
             item.state.pressed = item.state.hovered && pressed_ == hover_;
-            painter_.DrawTrackSegment(item);
+            if (unified) {
+                if (item.state.hovered && !item.state.selected)
+                    painter_.Glass().Draw(GlassPart::Hover, item.bounds, item.state.pressed);
+                painter_.DrawText(text, item.bounds, item.state.selected ? seg_bold_.get() : seg_.get(),
+                    !item.state.enabled ? theme.text_disabled : item.state.selected ? theme.text : theme.text_secondary,
+                    fluent::HorizontalAlignment::Center);
+            } else painter_.DrawTrackSegment(item);
         }
     }
 
@@ -1287,7 +1372,7 @@ void LayoutPanel::Render() {
         painter_.DrawButton(edit);
     }
     // Re-stroke the card border over the footer strip (DrawMenuSurface's stroke).
-    painter_.StrokeRoundedRect(card_rc, card_radius, card_border);
+    if (!glass) painter_.StrokeRoundedRect(card_rc, card_radius, card_border);
     const HRESULT hr = dc->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
         compositor_.NotifyDeviceLost(hr);
@@ -1664,10 +1749,16 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         const int r = static_cast<int>(row);
         const float top = segment_y_[static_cast<size_t>(r)];
         const auto& rcs = segment_rc_[static_cast<size_t>(r)];
-        text_at(l10n::Get(kSegmentLabels[r]), D2D1::RectF(left, top, rcs[0].left - 8.0f * s, top + 26.0f * s), body_.get(),
-                theme.text, lead);
+        if (painter_.GlassWorkspace()) {
+            text_at(l10n::Get(kSegmentLabels[r]), D2D1::RectF(left+4*s, top-22*s, right, top-2*s), seg_bold_.get(),
+                    theme.text, lead);
+        } else {
+            text_at(l10n::Get(kSegmentLabels[r]), D2D1::RectF(left, top, rcs[0].left - 8.0f * s, top + 26.0f * s), body_.get(),
+                    theme.text, lead);
+        }
         const int n = kSegmentOptions[r];
-        painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(n - 1)].right, top + 26.0f * s));
+        const bool unified = DrawGlassSegments(painter_, rcs, n, state_.segments[static_cast<size_t>(r)]);
+        if (!unified) painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(n - 1)].right, top + 26.0f * s));
         for (int k = 0; k < n; ++k) {
             fluent::SegmentedItemSpec item{};
             item.bounds = rcs[static_cast<size_t>(k)];
@@ -1684,7 +1775,13 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
             item.state.checked = item.state.selected;
             item.state.hovered = item.state.enabled && hover_.kind == HitKind::Segment && hover_.index == r && hover_.value == k;
             item.state.pressed = item.state.hovered && pressed_ == hover_;
-            painter_.DrawTrackSegment(item);
+            if (unified) {
+                if (item.state.hovered && !item.state.selected)
+                    painter_.Glass().Draw(GlassPart::Hover, item.bounds, item.state.pressed);
+                painter_.DrawText(text, item.bounds, item.state.selected ? seg_bold_.get() : seg_.get(),
+                    !item.state.enabled ? theme.text_disabled : item.state.selected ? theme.text : theme.text_secondary,
+                    fluent::HorizontalAlignment::Center);
+            } else painter_.DrawTrackSegment(item);
         }
     }
     // 尺寸 sliders: accent fill up to the thumb, the value (or 自动) at the right.
@@ -1703,6 +1800,10 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
                 DWRITE_TEXT_ALIGNMENT_TRAILING);
         const int lo = kUiMetricMin[k], hi = kUiMetricMax[k];
         const float t = std::clamp(static_cast<float>((automatic ? lo : value) - lo) / static_cast<float>((std::max)(1, hi - lo)), 0.0f, 1.0f);
+        if (painter_.GlassWorkspace() && painter_.Glass().Widget(GlassWidget::Slider,
+            D2D1::RectF(g.left - 10.56f*s, g.top, g.right + 10.56f*s, g.bottom),
+            {.hovered = hover_.kind == HitKind::Size && hover_.index == k, .pressed = drag_size_ == k},
+            theme.accent, t)) continue;
         const float cy = (g.top + g.bottom) * 0.5f, th = 4.0f * s;
         const float x = g.left + (g.right - g.left) * t;
         fill(D2D1::RectF(g.left, cy - th / 2, g.right, cy + th / 2), LpAlpha(theme.text, hc ? 0.6f : 0.16f), th / 2);
@@ -1722,8 +1823,13 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         const bool on = state_.toggles[static_cast<size_t>(i)];
         const bool hot = hover_.kind == HitKind::Toggle && hover_.index == i;
         const float radius = 9.0f * s;
-        fill(rc, on ? sel : hot ? theme.fill_hover : track, radius);
-        inset_ring(rc, on ? LpAlpha(theme.accent, .35f) : track_edge, radius, line_w);
+        if (painter_.GlassWorkspace()) {
+            painter_.Glass().Widget(GlassWidget::Sheet, rc, {});
+            if (on || hot) fill(rc, on ? sel : theme.fill_hover, 21*s);
+        } else {
+            fill(rc, on ? sel : hot ? theme.fill_hover : track, radius);
+            inset_ring(rc, on ? LpAlpha(theme.accent, .35f) : track_edge, radius, line_w);
+        }
         const D2D1_COLOR_F fg = on ? accent_fg : hot ? theme.text : theme.text_secondary;
         const float cx = (rc.left + rc.right) / 2;
         const float gy = rc.top + 12.0f * s;

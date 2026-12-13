@@ -175,6 +175,22 @@ int RunShortcutPageTest(AppState& s, const wchar_t* output) {
     check(!v->pop.can_save && v->pop.level == 3, "Alt+F4 is blocked");
     press(VK_ESCAPE, false, false, false);
 
+    // Alt+1..9 belongs to favorite tags. First verify that the editor refuses
+    // to steal it, then free it through the same editor for the save/undo case.
+    click(ui::kScRowBase + static_cast<int>(app::KeyAction::TabNumber));
+    click(ui::kScPopModBase + 1);
+    click(ui::kScPopModBase);
+    v = view();
+    check(v->pop.level == 3 && !v->pop.can_save, "Alt+digits is already assigned to favorite tags");
+    shot(L"sc-number-conflict.png");
+    click(ui::kScPopClose);
+    click(ui::kScRowBase + static_cast<int>(app::KeyAction::ToggleTag));
+    click(ui::kScPopModBase);
+    click(ui::kScPopModBase + 2);
+    click(ui::kScPopSave);
+    check(app::ActiveKeymap().RangeMods(app::KeyAction::ToggleTag) ==
+          (app::kKeyCtrl | app::kKeyAlt | app::kKeyShift), "move tag shortcuts before assigning Alt+digits");
+
     // Numbered group: 切换第 N 个标签 to Alt.
     click(ui::kScRowBase + static_cast<int>(app::KeyAction::TabNumber));
     v = view();
@@ -195,6 +211,12 @@ int RunShortcutPageTest(AppState& s, const wchar_t* output) {
     v = view();
     check(!v->pop.can_save && v->pop.level == 3, "a range without Ctrl/Alt is blocked");
     click(ui::kScPopClose);
+
+    click(ui::kScRowBase + static_cast<int>(app::KeyAction::ToggleTag));
+    click(ui::kScPopModBase);
+    click(ui::kScPopModBase + 2);
+    click(ui::kScPopSave);
+    check(app::ActiveKeymap().IsDefault(app::KeyAction::ToggleTag), "restore favorite tag shortcuts");
 
     // Problems: the first chip opens its explanation.
     v = view();
@@ -312,6 +334,39 @@ int RunLayoutShortcutTest(AppState& s, const wchar_t* output) {
         failures += !ok;
     };
     s.appPrefs.persist = false;
+    if (GetEnvironmentVariableW(L"PULSE_TEST_INLINE_COMMANDS", nullptr, 0)) {
+        // Floating geometry is assigned on the first complete frame.
+        Render(s);
+        const auto vm = BuildVm(s, false);
+        const float w = static_cast<float>(s.compositor.Width());
+        const auto bounds = D2D1::RectF(0, 0, w, static_cast<float>(s.compositor.Height()));
+        const auto create = s.renderer.NewCommandRect(w);
+        const auto row = s.renderer.ToolbarLayoutAt(w, create.right-create.left);
+        const auto hit = [&](D2D1_RECT_F r) {
+            return s.renderer.HitTest(vm, bounds, (r.left+r.right)*0.5f, (r.top+r.bottom)*0.5f).region;
+        };
+        using H = ui::HitTestResult;
+        std::fprintf(log, "inline=%d w=%.0f scale=%.2f address=%.0f..%.0f search=%.0f..%.0f new=%.0f..%.0f sort=%.0f..%.0f details=%.0f\n",
+            s.renderer.InlineCommands(), w, s.scale, row.address.left, row.address.right, row.search.left, row.search.right,
+            row.create.left, row.create.right, row.sort.left, row.sort.right, row.commands[6].left);
+        if (bounds.bottom < 620.0f * s.scale) {
+            check(s.renderer.InlineCommands() && row.address.right < row.create.left &&
+                  row.create.right < row.sort.left && row.sort.right < row.search.left &&
+                  row.search.right < row.commands[6].left, "short window keeps the compact command row without overlap");
+        } else {
+            check(s.renderer.InlineCommands() && row.address.right < row.search.left &&
+                  row.search.right < row.create.left && row.create.right < row.sort.left &&
+                  row.sort.right < row.commands[6].left, "wide glass toolbar groups location and actions without overlap");
+        }
+        check(hit(row.search) == H::AddressSearch, "repositioned search opens from its visible center");
+        const auto arrow = s.renderer.NewArrowRect(w);
+        const float mid = (create.left + create.right)*0.5f;
+        check(arrow.left == create.left && arrow.right == create.right &&
+              hit({create.left, create.top, mid, create.bottom}) == H::NewButtonArrow &&
+              hit({mid, create.top, create.right, create.bottom}) == H::NewButtonArrow,
+              "inline New opens the same menu from its label and chevron");
+        check(hit(row.sort) == H::ToolbarSort, "floating sort action retains its popup anchor");
+    }
     const auto saved_map = app::ActiveKeymap();
     BYTE saved_keys[256]{};
     GetKeyboardState(saved_keys);

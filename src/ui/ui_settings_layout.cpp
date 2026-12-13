@@ -42,7 +42,7 @@ SettingsFrame LayoutSettingsFrame(const WindowViewModel& vm, const D2D1_RECT_F& 
         l.content_radius = 24 * scale;
     }
 #ifdef PULSE_WINDOW_GLASS
-    if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
+    if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast() && !(painter && painter->GlassWorkspace())) {
         const float dx = std::round(6.0f * scale), dy = std::round(5.0f * scale);
         const auto panel = D2D1::RectF(l.content.left + dx, l.content.top + dy,
                                        l.content.right - dx, l.content.bottom - dy);
@@ -206,29 +206,51 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         y += 24*scale;
         l.section[0] = D2D1::RectF(card_left, y, card_right, y + 28*scale);
         y += 30*scale;
-        l.global_search_row = D2D1::RectF(card_left, y, card_right, y + 88*scale);
-        y += 88*scale;
-        l.global_search_hotkey_row = D2D1::RectF(card_left, y, card_right, y + 108*scale);
-        l.global_search_hotkey_button = D2D1::RectF(card_left + 54*scale, y + 62*scale, card_right - 16*scale, y + 98*scale);
-        y += 108*scale;
-        l.global_search_double_ctrl_row = D2D1::RectF(card_left, y, card_right, y + 68*scale);
-        y += 68*scale;
-        {
-            // Same shape as the other three-choice rows: beside the label, or
-            // below it when the card is narrow.
-            const bool narrow = card_right - card_left < 560*scale;
-            const float h = narrow ? 98.0f : 64.0f;
-            l.global_search_gap_card = D2D1::RectF(card_left, y, card_right, y + h*scale);
-            const float cl = narrow ? card_left + 16*scale : card_right - (282 + 16)*scale;
-            const float cr = card_right - 16*scale, w = (cr - cl) / 3;
-            for (int i = 0; i < 3; ++i)
-                l.global_search_gap[i] = D2D1::RectF(cl + i*w, y + (h - 44)*scale, cl + (i + 1)*w, y + (h - 12)*scale);
-            y += h*scale;
+        const bool grid = painter && painter->GlassWorkspace() && card_right - card_left >= 820*scale;
+        if (grid) {
+            const float mid = (card_right + card_left)*0.5f;
+            auto pair = [&](D2D1_RECT_F& first, D2D1_RECT_F& second, float h) {
+                first = D2D1::RectF(card_left, y, mid-6*scale, y+h*scale);
+                second = D2D1::RectF(mid+6*scale, y, card_right, y+h*scale);
+                l.glass_tiles.push_back(first);
+                l.glass_tiles.push_back(second);
+                y += (h+12)*scale;
+            };
+            pair(l.global_search_row, l.global_search_hotkey_row, 124);
+            const auto& hotkey = l.global_search_hotkey_row;
+            l.global_search_hotkey_button = D2D1::RectF(hotkey.left+16*scale, hotkey.bottom-48*scale,
+                                                        hotkey.right-16*scale, hotkey.bottom-12*scale);
+            pair(l.global_search_double_ctrl_row, l.global_search_gap_card, 120);
+            const auto& interval = l.global_search_gap_card;
+            const float x = interval.left+16*scale, w = (interval.right-16*scale-x)/3;
+            for (int i=0; i<3; ++i)
+                l.global_search_gap[i] = D2D1::RectF(x+i*w,interval.bottom-44*scale,x+(i+1)*w,interval.bottom-12*scale);
+            pair(l.global_search_apps_row, l.global_search_apps_first_row, 84);
+        } else {
+            l.global_search_row = D2D1::RectF(card_left, y, card_right, y + 88*scale);
+            y += 88*scale;
+            l.global_search_hotkey_row = D2D1::RectF(card_left, y, card_right, y + 108*scale);
+            l.global_search_hotkey_button = D2D1::RectF(card_left + 54*scale, y + 62*scale, card_right - 16*scale, y + 98*scale);
+            y += 108*scale;
+            l.global_search_double_ctrl_row = D2D1::RectF(card_left, y, card_right, y + 68*scale);
+            y += 68*scale;
+            {
+                // Same shape as the other three-choice rows: beside the label, or
+                // below it when the card is narrow.
+                const bool narrow = card_right - card_left < 560*scale;
+                const float h = narrow ? 98.0f : 64.0f;
+                l.global_search_gap_card = D2D1::RectF(card_left, y, card_right, y + h*scale);
+                const float cl = narrow ? card_left + 16*scale : card_right - (282 + 16)*scale;
+                const float cr = card_right - 16*scale, w = (cr - cl) / 3;
+                for (int i = 0; i < 3; ++i)
+                    l.global_search_gap[i] = D2D1::RectF(cl + i*w, y + (h - 44)*scale, cl + (i + 1)*w, y + (h - 12)*scale);
+                y += h*scale;
+            }
+            l.global_search_apps_row = D2D1::RectF(card_left, y, card_right, y + 68*scale);
+            y += 68*scale;
+            l.global_search_apps_first_row = D2D1::RectF(card_left, y, card_right, y + 68*scale);
+            y += 68*scale;
         }
-        l.global_search_apps_row = D2D1::RectF(card_left, y, card_right, y + 68*scale);
-        y += 68*scale;
-        l.global_search_apps_first_row = D2D1::RectF(card_left, y, card_right, y + 68*scale);
-        y += 68*scale;
         l.search_pinyin_row = D2D1::RectF(card_left, y, card_right, y + 68*scale);
         y += 68*scale;
         l.jump_history_row = D2D1::RectF(card_left, y, card_right, y + 68*scale);
@@ -244,7 +266,7 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         y += 72*scale;
         l.disclosure[1] = D2D1::RectF(card_left, y, card_right, y + 64*scale);
         y += 64*scale;
-        l.group[0] = D2D1::RectF(card_left, l.global_search_row.top, card_right, y);
+        l.group[0] = D2D1::RectF(card_left, grid ? l.search_pinyin_row.top : l.global_search_row.top, card_right, y);
         y += 10*scale;
         if (vm.settings_expanded & 2u) {
         l.index_info = D2D1::RectF(card_left, y, card_right, y + 58.0f * scale);
@@ -375,18 +397,18 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             const float intro_h=painter ? (std::max)(18*scale,painter->MeasureWrappedCaptionHeight(intro,cr-cl)) : 18*scale;
             l.ctx_intro=D2D1::RectF(cl,y,cr,y+intro_h);
             y+=(std::max)(intro_h,32*scale)+14*scale;
-            const float gap=12*scale,card_w=(cr-cl-gap)*0.5f;
-            l.ctx_layer[0]=D2D1::RectF(cl,y,cl+card_w,y+kCtxLayerCardDip*scale);
-            l.ctx_layer[1]=D2D1::RectF(cl+card_w+gap,y,cr,y+kCtxLayerCardDip*scale);
-            y+=kCtxLayerCardDip*scale+12*scale;
+            y = LayoutCtxLayers(l, l.ctx_layer[0], l.ctx_layer[1], cl, cr, y, scale, painter);
         }
         l.context_rows.resize(vm.settings_items.size());
         {
             // Columns as LayoutSettingsSysCtx places them: the menus on the
             // left, the switch list, the live preview on wide pages.
             const float left=l.content.left+pad,right=l.content.right-pad,top=y;
-            const bool wide=right-left>=960*scale;
-            const float nav_w=(wide ? 200 : 176)*scale,side_w=310*scale,gap=12*scale;
+            const bool glass = painter && painter->GlassWorkspace();
+            const bool wide = right - left >= (glass ? 894 : 960) * scale;
+            const float nav_w = (wide && !glass ? 200 : 176) * scale;
+            const float side_w = (glass && right - left < 1000 * scale ? 266 : 310) * scale;
+            const float gap = 12 * scale;
             const float list_left=left+nav_w+gap,list_right=wide ? right-side_w-gap : right;
             // Left card: Pulse 菜单 (the three surfaces), then Windows 和其他软件.
             float ny=top+8*scale;
@@ -414,10 +436,10 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             float ly=l.pulse_head.bottom+8*scale;
             static constexpr l10n::StringId kPresetName[]={l10n::StringId::ContextPresetSlim,l10n::StringId::ContextPresetStandard,
                 l10n::StringId::ContextPresetFull,l10n::StringId::ContextPresetCustom};
-            const float chip_h=26*scale;
+            const float chip_h=(glass ? 29 : 26)*scale;
             float cx=list_left+12*scale+SysCtxTextWidth(painter,l10n::Get(l10n::StringId::Preset).c_str(),scale);
             for(int i=0;i<4;++i) {
-                const float w=SysCtxTextWidth(painter,l10n::Get(kPresetName[i]),scale)+10*scale;
+                const float w=SysCtxTextWidth(painter,l10n::Get(kPresetName[i]),scale)+(glass ? 25 : 10)*scale;
                 if(cx+w>list_right-12*scale && i>0) {cx=list_left+12*scale;ly+=chip_h+6*scale;}
                 l.pulse_preset[i]=D2D1::RectF(cx,ly,cx+w,ly+chip_h);
                 cx+=w+6*scale;
@@ -454,7 +476,7 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
                 const float note_h=SysCtxWrappedHeight(painter,PulseMenuSideNote(),note_w-48*scale,scale)+24*scale;
                 l.pulse_side_note=D2D1::RectF(l.pulse_preview.left,l.pulse_preview.bottom+10*scale,l.pulse_preview.right,
                                               l.pulse_preview.bottom+10*scale+note_h);
-                l.pulse_side=D2D1::RectF(side_left,top,right,std::max(l.pulse_side_note.bottom+16*scale,ly));
+                l.pulse_side=D2D1::RectF(side_left,top,right,glass ? l.pulse_side_note.bottom+16*scale : std::max(l.pulse_side_note.bottom+16*scale,ly));
                 bottom=std::max(bottom,l.pulse_side.bottom);
             }
             y=bottom;
@@ -465,26 +487,41 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         const float card_right = l.content.right - pad;
         {
             const float lines = static_cast<float>(AboutRowLines(vm, card_right - card_left, scale));
-            const float actions_y = y + 66.0f * scale + lines * kAboutRowDip * scale + 10.0f * scale;
+            const bool hero = painter && painter->GlassWorkspace() && card_right - card_left >= 710*scale;
+            const float actions_y = hero ? y + 18*scale :
+                y + 66.0f * scale + lines * kAboutRowDip * scale + 10.0f * scale;
             static constexpr pulse::l10n::StringId kAboutLabels[] = {
                 pulse::l10n::StringId::AboutCopyInfo,
                 pulse::l10n::StringId::AboutHomepage,
             };
-            float ax = card_left + 16.0f * scale;
+            float ax = hero ? card_right - 24*scale - label_btn_w(l10n::Get(kAboutLabels[0]))
+                            - label_btn_w(l10n::Get(kAboutLabels[1])) : card_left + 16.0f * scale;
             for (int i = 0; i < 2; ++i) {
                 const float w = label_btn_w(pulse::l10n::Get(kAboutLabels[i]));
                 l.about_action[i] = D2D1::RectF(ax, actions_y, ax + w, actions_y + 32.0f * scale);
                 ax += w + 8.0f * scale;
             }
-            l.about_card = D2D1::RectF(card_left, y, card_right, actions_y + 48.0f * scale);
+            const float bottom = hero ? y + 88*scale + lines*kAboutRowDip*scale : actions_y+48*scale;
+            l.about_card = D2D1::RectF(card_left, y, card_right, bottom);
             y = l.about_card.bottom + 12.0f * scale;
         }
         {
-            // Recommended apps: title + subtitle, then one full-width link row per app.
             float ry = y + 64.0f * scale;
-            for (auto& row : l.apps_row) {
-                row = D2D1::RectF(card_left + 8.0f * scale, ry, card_right - 8.0f * scale, ry + 52.0f * scale);
-                ry += 52.0f * scale;
+            if (painter && painter->GlassWorkspace() && card_right - card_left >= 750*scale) {
+                const float mid = (card_left + card_right)*0.5f;
+                float h = 66*scale;
+                for (auto id : {l10n::StringId::AboutLumenPdfDesc, l10n::StringId::AboutLumaShotDesc}) {
+                    const float width = mid - card_left - 99*scale;
+                    h = (std::max)(h, painter->MeasureWrappedCaptionHeight(l10n::Get(id), width) + 44*scale);
+                }
+                l.apps_row[0] = D2D1::RectF(card_left,ry,mid-7*scale,ry+h);
+                l.apps_row[1] = D2D1::RectF(mid+7*scale,ry,card_right,ry+h);
+                ry += h;
+            } else {
+                for (auto& row : l.apps_row) {
+                    row = D2D1::RectF(card_left + 8.0f * scale, ry, card_right - 8.0f * scale, ry + 52.0f * scale);
+                    ry += 52.0f * scale;
+                }
             }
             l.apps_card = D2D1::RectF(card_left, y, card_right, ry + 8.0f * scale);
             y = l.apps_card.bottom + 12.0f * scale;
@@ -702,10 +739,18 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         }
         // "‹ 扩展商店": this page is the store's settings view, so a way back leads it.
         const float crumb_w = (painter ? painter->MeasureButtonWidth(l10n::Get(l10n::StringId::StoreTitle)) : 96.0f*scale) + 8.0f*scale;
-        l.native_store_crumb = D2D1::RectF(left - 6.0f*scale, l.content.top + 58.0f*scale,
-                                           (std::min)(right, left + crumb_w), l.content.top + 84.0f*scale);
-        // One package's page has no intro line: its content starts under the crumb.
-        const float top = (std::min)(bottom, l.content.top + 88.0f*scale +
+        const bool inline_store = painter && painter->GlassWorkspace() && vm.native_settings_title.empty() &&
+                                  right-left >= crumb_w+320*scale;
+        if (inline_store) {
+            l.native_store_crumb = D2D1::RectF(right-crumb_w-12*scale, l.page_heading.top,
+                                                right, l.page_heading.bottom);
+            l.page_heading.right = l.native_store_crumb.left-16*scale;
+        } else {
+            l.native_store_crumb = D2D1::RectF(left - 6.0f*scale, l.content.top + 58.0f*scale,
+                                               (std::min)(right, left + crumb_w), l.content.top + 84.0f*scale);
+        }
+        // Keep the hosted plugin's layout and scroll area below the header.
+        const float top = (std::min)(bottom, l.content.top + (inline_store ? 60 : 88)*scale +
             (vm.native_settings_title.empty() ? intro + 18.0f*scale : 12.0f*scale));
         l.native_settings_content = D2D1::RectF(left, top, right, bottom);
         l.content_h = l.content.bottom - l.content.top;
@@ -720,18 +765,21 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         const float gap = 8.0f * scale;
         const float inner = 16.0f * scale;
         const float btn_h = 32.0f * scale;
-        y += 40.0f * scale;
-        const float options_top=y-12*scale;
-        const float scope_w = (card_right - card_left - inner * 2 - gap * 2) / 3.0f;
+        const bool split_options = painter && painter->GlassWorkspace() && card_right - card_left >= 740*scale;
+        y += (split_options ? 56.0f : 40.0f) * scale;
+        const float options_top = y - (split_options ? 18 : 12)*scale;
+        const float source_end = split_options ? card_left + (card_right-card_left)*0.54f - 7*scale : card_right;
+        const float scope_gap = split_options ? 0.0f : gap;
+        const float scope_w = (source_end - card_left - inner * 2 - scope_gap * 2) / 3.0f;
         for (int i = 0; i < 3; ++i) {
-            const float left = card_left + inner + i * (scope_w + gap);
+            const float left = card_left + inner + i * (scope_w + scope_gap);
             l.dup_scope[i] = D2D1::RectF(left, y, left + scope_w, y + 36.0f * scale);
         }
         y += 48.0f * scale;
         if (vm.dup_scope == 0) {
             const float browse_w = label_btn_w(pulse::l10n::Get(pulse::l10n::StringId::DupBrowse));
-            l.dup_browse = D2D1::RectF(card_right - inner - browse_w, y,
-                                       card_right - inner, y + btn_h);
+            l.dup_browse = D2D1::RectF(source_end - inner - browse_w, y,
+                                       source_end - inner, y + btn_h);
             y += 44.0f * scale;
         } else if (vm.dup_scope == 1) {
             float cx = card_left + inner;
@@ -739,7 +787,7 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             l.dup_drives.reserve(vm.dup_drives.size());
             for (const auto& drive : vm.dup_drives) {
                 const float chip_w = (std::max)(48.0f * scale, label_btn_w(drive.label));
-                if (cx > card_left + inner && cx + chip_w > card_right - inner) {
+                if (cx > card_left + inner && cx + chip_w > source_end - inner) {
                     cx = card_left + inner;
                     cy += 36.0f * scale;
                 }
@@ -748,17 +796,30 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             }
             y = cy + 40.0f * scale;
         }
-        y += 8.0f * scale;
-        y += 40.0f * scale;
-        const float min_w = (card_right - card_left - inner * 2 - gap * 2) / 3.0f;
-        for (int i = 0; i < 3; ++i) {
-            const float left = card_left + inner + i * (min_w + gap);
-            l.dup_min_size[i] = D2D1::RectF(left, y, left + min_w, y + 32.0f * scale);
+        if (split_options) {
+            const float min_x = source_end + 14*scale + inner;
+            const float min_w = (card_right-inner-min_x) / 3.0f;
+            const float label_h = painter->MeasureWrappedCaptionHeight(
+                l10n::Get(l10n::StringId::DupMinSizeDesc), 3*min_w);
+            const float top = options_top + 53*scale + label_h;
+            for (int i = 0; i < 3; ++i) {
+                l.dup_min_size[i] = D2D1::RectF(min_x+i*min_w,top,min_x+(i+1)*min_w,top+36*scale);
+            }
+            y = (std::max)(top + 36*scale, y) + 30*scale;
+        } else {
+            y += 8.0f * scale;
+            y += 40.0f * scale;
+            const float min_w = (card_right - card_left - inner * 2 - gap * 2) / 3.0f;
+            for (int i = 0; i < 3; ++i) {
+                const float left = card_left + inner + i * (min_w + gap);
+                l.dup_min_size[i] = D2D1::RectF(left, y, left + min_w, y + 32.0f * scale);
+            }
+            y += 44.0f * scale;
         }
-        y += 44.0f * scale;
         const float scan_w = label_btn_w(pulse::l10n::Get(pulse::l10n::StringId::DupScan));
         const float cancel_w = label_btn_w(pulse::l10n::Get(pulse::l10n::StringId::Cancel));
-        l.dup_scan = D2D1::RectF(card_left + inner, y, card_left + inner + scan_w, y + btn_h);
+        const float bx = split_options ? card_right - cancel_w - gap - scan_w : card_left + inner;
+        l.dup_scan = D2D1::RectF(bx, y, bx + scan_w, y + btn_h);
         l.dup_cancel = D2D1::RectF(l.dup_scan.right + gap, y,
                                    l.dup_scan.right + gap + cancel_w, y + btn_h);
         y += 48.0f * scale;

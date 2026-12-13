@@ -152,7 +152,7 @@ struct PulseGlassStyle::State {
     float scale = 1.0f;
     bool dark = false;
     bool configured = false;
-    bool workspace = false;
+    bool host_backdrop = false;
     bool painted = false;
     bool refracting = false;
     bool existing_glass = false;
@@ -168,10 +168,11 @@ void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, T
     auto& s = *state_;
     s.accent = {theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a};
     s.existing_glass = vm.window_effect == WindowEffect::LiquidGlass;
-    // Keep existing wallpaper and live desktop sources in charge of their frames.
-    s.workspace = vm.background_image.empty() &&
+    // A custom wallpaper or live window owns the pixels under our controls.
+    // The choice of backdrop must never select a different layout.
+    s.host_backdrop = vm.background_image.empty() &&
         (vm.window_effect == WindowEffect::MicaAlt || vm.window_effect == WindowEffect::None);
-    if (s.workspace) StyleTheme(theme, vm.dark);
+    if (s.host_backdrop) StyleTheme(theme, vm.dark);
 }
 
 void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool high_contrast) {
@@ -194,9 +195,8 @@ void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float sca
     s.refracting = false;
     s.controls_ready = false;
     s.existing_glass = false;
-    // Standalone windows opt into the workspace by explicitly calling DrawBackdrop.
-    // Begin() overrides this for the main window's wallpaper and live material.
-    s.workspace = true;
+    // Standalone control hosts can draw their own backdrop.
+    s.host_backdrop = true;
     if (!s.configured || s.dark != dark) {
         s.configured = true;
         s.dark = dark;
@@ -213,7 +213,7 @@ void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float sca
 }
 
 bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::ControlState& state,
-                             D2D1_COLOR_F color, float position, int stops) {
+                             D2D1_COLOR_F color, float position, int stops, std::wstring_view label) {
     if (!state_ || rect.right <= rect.left || rect.bottom <= rect.top) return false;
     auto& s = *state_;
     if (!s.controls) s.controls = std::make_unique<PulseGlassControls>(s.owner);
@@ -224,6 +224,10 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     if (kind == GlassWidget::Check || kind == GlassWidget::Radio) scale = h / 18.0f;
     if (kind == GlassWidget::Tag) scale = h / 36.0f;
     if (kind == GlassWidget::Field) scale = h / 32.0f;
+    if (kind == GlassWidget::Search) scale = h / 48.0f;
+    if (kind == GlassWidget::Chip) scale = h / 24.0f;
+    if (kind == GlassWidget::Count) scale = h / 22.0f;
+    if (kind == GlassWidget::Segmented) scale = h / 36.0f;
     if (kind == GlassWidget::Segment) scale = h / 26.0f;
     if (kind == GlassWidget::Switch) scale = (rect.right - rect.left) / (137.0f * 22.0f / 60.0f);
     if (kind == GlassWidget::Slider) scale = std::min(scale, h / 25.0f);
@@ -246,11 +250,11 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     }
     if (kind == GlassWidget::Menu || kind == GlassWidget::Tooltip) position /= scale;
     return s.controls->Paint(s.painter, s.theme, s.material, kind, ToDip(rect, scale), state,
-                             {color.r, color.g, color.b, color.a}, position, stops);
+                             {color.r, color.g, color.b, color.a}, position, stops, label);
 }
 
 bool PulseGlassStyle::DrawBackdrop(D2D1_RECT_F bounds) {
-    if (!state_ || !state_->workspace || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return false;
+    if (!state_ || !state_->host_backdrop || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return false;
     auto& s = *state_;
     PaintScope scope(s.painter, s.dc.Get(), s.scale);
     s.host.Paint(s.painter, ToDip(bounds, s.scale), s.theme);
@@ -258,7 +262,7 @@ bool PulseGlassStyle::DrawBackdrop(D2D1_RECT_F bounds) {
     return true;
 }
 
-bool PulseGlassStyle::Workspace() const noexcept { return state_ && state_->workspace; }
+bool PulseGlassStyle::Workspace() const noexcept { return Active(); }
 
 bool PulseGlassStyle::Refracting() const noexcept {
     return state_ && state_->refracting;

@@ -3142,6 +3142,7 @@ struct SettingsLayout {
     D2D1_RECT_F section_tile[8]{}, section_name[8]{}, section_desc[8]{};
     D2D1_RECT_F section_hint[8]{};   // 界面布局: kbd keys / per-mode defaults under the description
     float section_rule[8]{};
+    std::vector<D2D1_RECT_F> glass_tiles;
     int section_rows[8]{};
     std::vector<D2D1_RECT_F> child_bands;
     std::vector<D2D1_RECT_F> dividers;      // left, top (= y), right; bottom unused

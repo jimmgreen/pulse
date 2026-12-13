@@ -80,8 +80,9 @@ inline float LayoutSettingsAi(SettingsLayout& l, const WindowViewModel& vm, floa
         return D2D1::RectF(right_edge - width, cy - 16.0f * s, right_edge, cy + 16.0f * s);
     };
     auto section = [&]() {
-        y += 24.0f * s;
-        const auto r = D2D1::RectF(left, y, right, y + 28.0f * s);
+        const bool styled = painter && painter->GlassWorkspace();
+        y += (styled ? 9.0f : 24.0f) * s;
+        const auto r = D2D1::RectF(left, y, right, y + (styled ? 43.0f : 28.0f) * s);
         y = r.bottom;
         return r;
     };
@@ -96,12 +97,24 @@ inline float LayoutSettingsAi(SettingsLayout& l, const WindowViewModel& vm, floa
     y += caption_h(ai_text::Intro(), right - left) + 18.0f * s;
     if (!v) return y;
 
+    const bool glass = painter && painter->GlassWorkspace();
+    const bool split = glass && right - left >= 810*s;
+    const float gutter = 14*s;
     // 允许 AI 应用连接 / 连接 Claude.
     const float card_top = y;
-    o.enable_row = text_row(v->status, inner_right - 42.0f * s);
-    o.toggle = centered(o.enable_row, inner_right, 42.0f * s);
     const float copy_w = button_w(ai_text::CopyConfig());
-    o.setup_row = text_row(ai_text::SetupDesc(), inner_right - copy_w);
+    if (split && !v->broken) {
+        const float mid = (left + right - gutter) * 0.5f;
+        const float h1 = caption_h(v->status, mid - text_left - 72*s);
+        const float h2 = caption_h(ai_text::SetupDesc(), right - mid - gutter - 84*s - copy_w);
+        y += (std::max)(h1,h2) + 52*s;
+        o.enable_row = D2D1::RectF(left,card_top,mid,y);
+        o.setup_row = D2D1::RectF(mid+gutter,card_top,right,y);
+    } else {
+        o.enable_row = text_row(v->status, inner_right - 42.0f * s);
+        o.setup_row = text_row(ai_text::SetupDesc(), inner_right - copy_w);
+    }
+    o.toggle = centered(o.enable_row, o.enable_row.right - 16*s, 42.0f*s);
     o.copy = centered(o.setup_row, inner_right, copy_w);
     if (v->broken) {
         const float h = caption_h(ai_text::Broken(), inner_right - text_left - 12.0f * s);
@@ -114,10 +127,32 @@ inline float LayoutSettingsAi(SettingsLayout& l, const WindowViewModel& vm, floa
     if (!v->groups.empty()) {
         o.groups_section = section();
         const float groups_top = y;
-        for (const AiGroupRowView& g : v->groups) {
-            const auto r = text_row(g.desc, g.locked ? inner_right : inner_right - 42.0f * s);
-            o.groups.push_back(r);
-            o.group_toggles.push_back(g.locked ? D2D1_RECT_F{} : centered(r, inner_right, 42.0f * s));
+        if (glass) {
+            const size_t cols = split ? 2 : 1;
+            const float w = (right - left + gutter) / static_cast<float>(cols) - gutter;
+            for (size_t i = 0; i < v->groups.size(); i += cols) {
+                const size_t end = (std::min)(i + cols, v->groups.size());
+                float h = 72*s;
+                for (size_t j = i; j < end; ++j) {
+                    const auto& g = v->groups[j];
+                    h = (std::max)(h, 53*s + caption_h(g.desc, w - (g.locked ? 84 : 126)*s));
+                }
+                if (i != 0) y += 12*s;
+                for (size_t j = i; j < end; ++j) {
+                    const float x = left + static_cast<float>(j-i) * (w + gutter);
+                    const auto r = D2D1::RectF(x,y,x+w,y+h);
+                    o.groups.push_back(r);
+                    o.group_toggles.push_back(v->groups[j].locked ? D2D1_RECT_F{} :
+                        D2D1::RectF(r.right-58*s, y+10*s, r.right-16*s, y+42*s));
+                }
+                y += h;
+            }
+        } else {
+            for (const AiGroupRowView& g : v->groups) {
+                const auto r = text_row(g.desc, g.locked ? inner_right : inner_right - 42.0f * s);
+                o.groups.push_back(r);
+                o.group_toggles.push_back(g.locked ? D2D1_RECT_F{} : centered(r, inner_right, 42.0f * s));
+            }
         }
         o.groups_card = D2D1::RectF(left, groups_top, right, y);
         const float h = caption_h(ai_text::GroupsFoot(), right - left - 4.0f * s);

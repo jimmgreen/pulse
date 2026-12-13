@@ -111,11 +111,11 @@ void LayoutPanel::LayoutTheme() {
     const float m = Margin();
     const float left = m + kPadDip * s, right = m + (kThemeWidthDip - kPadDip) * s;
     float y = m + kTopPadDip * s;
-    // .tf-head: the tabs at the left.
+    const bool glass = painter_.GlassWorkspace();
     float x = left;
     for (int i = 0; i < kTabCount; ++i) {
-        const float w = std::ceil(Measure(l10n::Get(kTabs[i]), seg_bold_.get())) + kSegPadDip * s;
-        theme_tab_rc_[static_cast<size_t>(i)] = D2D1::RectF(x, y, x + w, y + kTabDip * s);
+        const float w = glass ? 74*s : std::ceil(Measure(l10n::Get(kTabs[i]), seg_bold_.get())) + kSegPadDip * s;
+        theme_tab_rc_[static_cast<size_t>(i)] = D2D1::RectF(x, y, x + w, y + (glass ? 30 : kTabDip) * s);
         x += w;
     }
     y += (kTabDip + kHeadGapDip) * s;
@@ -124,7 +124,8 @@ void LayoutPanel::LayoutTheme() {
     stroke_rc_ = stroke_label_rc_ = {};
     for (auto& rcs : mix_rc_) rcs.clear();
     if (theme_state_.tab == 0) {
-        const float card_w = (right - left - 2.0f * kCardGapDip * s) / 3.0f;
+        const float card_w = glass && theme_state_.cards.size() == 1 ? right - left :
+            (right - left - 2.0f * kCardGapDip * s) / 3.0f;
         for (size_t i = 0; i < theme_state_.cards.size(); ++i) {
             const float cx = left + static_cast<float>(i % 3) * (card_w + kCardGapDip * s);
             const float cy = y + static_cast<float>(i / 3) * (kCardDip + kCardGapDip) * s;
@@ -133,7 +134,28 @@ void LayoutPanel::LayoutTheme() {
         const int rows = (std::max)(1, CardRows(theme_state_.cards.size()));
         y += (static_cast<float>(rows) * kCardDip + static_cast<float>(rows - 1) * kCardGapDip) * s;
     } else if (theme_state_.tab == 1) {
+        const float start = y;
         for (int r = 0; r < kThemeTuneRows; ++r) {
+            if (glass) {
+                const bool span = r == kTuneIcons;
+                const float width = span ? right - left : (right - left - 10*s) * 0.5f;
+                const float tile_x = left + (span || r % 2 == 0 ? 0 : width + 10*s);
+                const float t = start + (span ? 190.0f : 25.0f + (r / 2) * 60.0f) * s;
+                tune_y_[static_cast<size_t>(r)] = t;
+                y = start + kThemeTuneRows * kRowDip * s;
+                if (r == kTuneMode && !theme_state_.mode_note.empty()) continue;
+                if (span) {
+                    stroke_rc_ = D2D1::RectF(right - 128*s, t, right - 12*s, t + kSegDip*s);
+                    stroke_label_rc_ = D2D1::RectF(right - 202*s, t, right - 140*s, t + kSegDip*s);
+                }
+                const float x1 = span ? left + 84*s : tile_x + 6*s;
+                const float end = span ? left + 212*s : tile_x + width - 6*s;
+                const float cell = (end - x1) / static_cast<float>(TuneOptions(r));
+                for (int k = 0; k < TuneOptions(r); ++k) {
+                    tune_rc_[r][k] = D2D1::RectF(x1+k*cell, t, x1+(k+1)*cell, t+kSegDip*s);
+                }
+                continue;
+            }
             const float top = y + (kRowDip - kSegDip) * 0.5f * s;
             tune_y_[static_cast<size_t>(r)] = top;
             if (r == 0 && !theme_state_.mode_note.empty()) { y += kRowDip * s; continue; }
@@ -163,11 +185,22 @@ void LayoutPanel::LayoutTheme() {
         mix_head_y_ = y;
         y += kAccentHeadDip * s;
         const float chips_left = left + (kMixLabelDip + 8.0f) * s;
+        const float tile_w = (right-left-10*s)*0.5f;
+        const bool grid = glass && std::all_of(theme_state_.mix.begin(), theme_state_.mix.end(), [&](const auto& chips) {
+            float used = 0.0f;
+            for (const auto& chip : chips) used += MixChipWidth(chip) + kMixChipGapDip*s;
+            return used <= tile_w - 14*s;
+        });
         for (int r = 0; r < kThemeMixRows; ++r) {
             const auto& chips = theme_state_.mix[static_cast<size_t>(r)];
             const float row_h = (kMixRowDip + static_cast<float>(MixLines(r) - 1) * (kMixChipDip + kMixChipGapDip)) * s;
             mix_y_[static_cast<size_t>(r)] = y;
             float cx = chips_left, cy = y + (kMixRowDip - kMixChipDip) * 0.5f * s;
+            if (grid) {
+                cx = left + 8*s + (r % 2) * (tile_w + 10*s);
+                mix_y_[r] = mix_head_y_ + (kAccentHeadDip + (r/2)*68)*s;
+                cy = mix_y_[r] + 30*s;
+            }
             for (const auto& chip : chips) {
                 const float w = MixChipWidth(chip);
                 if (cx > chips_left && cx + w > right) { cx = chips_left; cy += (kMixChipDip + kMixChipGapDip) * s; }
@@ -194,6 +227,7 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                               const std::function<void(std::wstring_view, const D2D1_RECT_F&, IDWriteTextFormat*,
                                                        const D2D1_COLOR_F&, DWRITE_TEXT_ALIGNMENT)>& text_at) {
     const bool hc = HighContrastOn();
+    const bool glass = painter_.GlassWorkspace();
     const float s = scale_;
     const D2D1_RECT_F card_rc = CardRect();
     const float left = card_rc.left + kPadDip * s, right = card_rc.right - kPadDip * s;
@@ -216,7 +250,10 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
     // .tf-head: tabs, and the format note at the right (11px, tertiary).
     {
         const auto& tabs = theme_tab_rc_;
-        painter_.DrawSegmentedTrack(D2D1::RectF(tabs[0].left, tabs[0].top, tabs[kTabCount - 1].right, tabs[0].bottom));
+        const auto bar = D2D1::RectF(tabs[0].left, tabs[0].top, tabs.back().right, tabs[0].bottom);
+        const bool whole = glass && painter_.Glass().Widget(GlassWidget::Segmented, bar, {}, {},
+                                                            static_cast<float>(theme_state_.tab), 3);
+        if (!whole) painter_.DrawSegmentedTrack(bar);
         for (int i = 0; i < kTabCount; ++i) {
             fluent::SegmentedItemSpec item{};
             item.bounds = tabs[static_cast<size_t>(i)];
@@ -231,7 +268,12 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
             item.state.selected = item.state.checked = theme_state_.tab == i;
             item.state.hovered = hover_.kind == HitKind::ThemeTab && hover_.index == i;
             item.state.pressed = item.state.hovered && pressed_ == hover_;
-            painter_.DrawTrackSegment(item);
+            if (whole) {
+                if (item.state.hovered && !item.state.selected)
+                    painter_.Glass().Draw(GlassPart::Hover, item.bounds, item.state.pressed);
+                text_at(text, item.bounds, item.state.selected ? seg_bold_.get() : seg_.get(),
+                        item.state.selected ? theme.text : theme.text_secondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            } else painter_.DrawTrackSegment(item);
         }
         text_at(l10n::Get(Sid::ThemeFlyHint), D2D1::RectF(tabs[kTabCount - 1].right + 8.0f * s, tabs[0].top, right, tabs[0].bottom),
                 kbd_.get(), theme.text_disabled, DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -251,12 +293,15 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
             const ThemePanelCard& c = theme_state_.cards[i];
             const D2D1_RECT_F rc = theme_card_rc_[i];
             const bool hot = hover_.kind == HitKind::ThemeCard && hover_.index == static_cast<int>(i);
-            const float radius = 12.0f * s;
+            const bool featured = glass && theme_state_.cards.size() == 1;
+            const float radius = (glass ? 21.0f : 12.0f) * s;
+            if (glass) painter_.Glass().Widget(GlassWidget::Sheet, rc, {});
             if (hot || c.selected) fill(rc, c.selected ? sel : theme.fill_hover, radius);
-            ring(rc, c.selected ? theme.accent : stroke, radius, c.selected ? 2.0f * s : line_w);
+            if (!glass || c.selected) ring(rc, c.selected ? theme.accent : stroke, radius, glass ? line_w : c.selected ? 2.0f*s : line_w);
 
-            const D2D1_RECT_F pv = D2D1::RectF(rc.left + 6.0f * s, rc.top + 6.0f * s, rc.right - 6.0f * s,
-                                               rc.top + (6.0f + kPreviewDip) * s);
+            const auto pv = featured
+                ? D2D1::RectF(rc.left+17*s,rc.top+33*s,rc.left+190*s,rc.top+(33+kPreviewDip)*s)
+                : D2D1::RectF(rc.left+6*s,rc.top+6*s,rc.right-6*s,rc.top+(6+kPreviewDip)*s);
             const float pr = 8.0f * s;
             const float pw = pv.right - pv.left;
             fill(pv, c.sheet, pr);
@@ -310,6 +355,22 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 bar(pane.right - 18.0f * s, ly + 0.25f * s, pane.right - 7.0f * s, 3.0f, Alpha(c.secondary, selected_row ? .55f : .35f));
             }
             ring(pv, ink_dark ? D2D1::ColorF(1, 1, 1, .08f) : D2D1::ColorF(0, 0, 0, .08f), pr, line_w);
+            if (featured) {
+                const float x = pv.right + 21*s;
+                const float end = rc.right - 14*s;
+                text_at(fit(c.name,end-x-30*s,body_bold_.get()), D2D1::RectF(x,rc.top+24*s,end-30*s,rc.top+48*s),
+                        body_bold_.get(),theme.text,lead);
+                if (c.selected) painter_.Glass().Widget(GlassWidget::Check,
+                    D2D1::RectF(end-21*s,rc.top+26*s,end-s,rc.top+46*s), {.checked = true}, theme.accent);
+                text_at(fit(c.by,end-x,seg_.get()),D2D1::RectF(x,rc.top+49*s,end,rc.top+67*s),seg_.get(),theme.text_secondary,lead);
+                text_at(fit(c.note,end-x,kbd_.get()),D2D1::RectF(x,rc.top+67*s,end,rc.top+86*s),kbd_.get(),theme.text_secondary,lead);
+                float sx = x;
+                for (auto color : {c.accent, c.folder, c.title, c.sheet, c.text}) {
+                    painter_.Glass().Widget(GlassWidget::Tag, D2D1::RectF(sx,rc.top+94*s,sx+22*s,rc.top+116*s), {}, color);
+                    sx += 29*s;
+                }
+                continue;
+            }
 
             // Name, what the theme is, the layout it brings; text that does not fit ends in "…".
             float ty = pv.bottom + 7.0f * s;
@@ -333,15 +394,26 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
         // 深浅 / 材质 / 对比度 / 选中样式 / 标签页 / 字号 / 图标.
         for (int r = 0; r < kThemeTuneRows; ++r) {
             const float top = tune_y_[static_cast<size_t>(r)];
-            text_at(l10n::Get(kTuneLabels[r]), D2D1::RectF(left, top, right, top + kSegDip * s), body_.get(), theme.text, lead);
+            const bool span = r == kTuneIcons;
+            const float tile_w = span ? right - left : (right - left - 10*s) * 0.5f;
+            const float tile_x = left + (span || r % 2 == 0 ? 0 : tile_w + 10*s);
+            if (glass) {
+                const auto tile = D2D1::RectF(tile_x, top-(span ? 7 : 22)*s, tile_x+tile_w, top+(span ? 33 : 32)*s);
+                painter_.Glass().Widget(GlassWidget::Sheet, tile, {});
+                text_at(l10n::Get(kTuneLabels[r]), D2D1::RectF(tile_x+12*s, span ? top : top-21*s, tile_x+tile_w-10*s,
+                        span ? top + kSegDip*s : top-s), seg_bold_.get(), theme.text, lead);
+            } else text_at(l10n::Get(kTuneLabels[r]), D2D1::RectF(left, top, right, top + kSegDip * s), body_.get(), theme.text, lead);
             if (r == 0 && !theme_state_.mode_note.empty()) {
-                text_at(theme_state_.mode_note, D2D1::RectF(left, top, right, top + kSegDip * s), seg_.get(), theme.text_disabled,
+                text_at(theme_state_.mode_note, D2D1::RectF(glass ? tile_x+6*s : left, top, glass ? tile_x+tile_w-6*s : right, top + kSegDip * s), seg_.get(), theme.text_disabled,
                         DWRITE_TEXT_ALIGNMENT_TRAILING);
                 continue;
             }
             const auto& rcs = tune_rc_[static_cast<size_t>(r)];
             const int options = TuneOptions(r);
-            painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(options - 1)].right, top + kSegDip * s));
+            const auto track = D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(options-1)].right, top + kSegDip*s);
+            const bool whole = glass && painter_.Glass().Widget(GlassWidget::Segmented, track, {}, {},
+                static_cast<float>(theme_state_.tune[r]), options);
+            if (!whole) painter_.DrawSegmentedTrack(track);
             for (int k = 0; k < options; ++k) {
                 fluent::SegmentedItemSpec item{};
                 item.bounds = rcs[static_cast<size_t>(k)];
@@ -357,7 +429,13 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 item.state.enabled = (theme_state_.tune_disabled[static_cast<size_t>(r)] & (1u << k)) == 0;
                 item.state.hovered = item.state.enabled && hover_.kind == HitKind::Tune && hover_.index == r && hover_.value == k;
                 item.state.pressed = item.state.hovered && pressed_ == hover_;
-                painter_.DrawTrackSegment(item);
+                if (whole) {
+                    if (item.state.hovered && !item.state.selected)
+                        painter_.Glass().Draw(GlassPart::Hover, item.bounds, item.state.pressed);
+                    text_at(text, item.bounds, item.state.selected ? seg_bold_.get() : seg_.get(),
+                        !item.state.enabled ? theme.text_disabled : item.state.selected ? theme.text : theme.text_secondary,
+                        DWRITE_TEXT_ALIGNMENT_CENTER);
+                } else painter_.DrawTrackSegment(item);
             }
             if (r == kTuneIcons) {
                 // 线宽 1.25–2.25: its caption, a track filled up to the value and a thumb.
@@ -365,6 +443,10 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                         DWRITE_TEXT_ALIGNMENT_TRAILING);
                 const D2D1_RECT_F g = stroke_rc_;
                 const float t = std::clamp(static_cast<float>(theme_state_.icon_stroke - 125) / 100.0f, 0.0f, 1.0f);
+                if (glass && painter_.Glass().Widget(GlassWidget::Slider,
+                        D2D1::RectF(g.left-3.56f*s, g.top+5*s, g.right+3.56f*s, g.bottom-5*s),
+                        {.hovered = hover_.kind == HitKind::Size, .pressed = pressed_.kind == HitKind::Size},
+                        theme.accent, t, 5)) continue;
                 const float cy = (g.top + g.bottom) * 0.5f, th = 4.0f * s, knob = 7.0f * s;
                 const float x0 = g.left + knob, x1 = g.right - knob;
                 const float x = x0 + (x1 - x0) * t;
@@ -391,8 +473,17 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
         }
         for (int r = 0; r < kThemeMixRows; ++r) {
             const float top = mix_y_[static_cast<size_t>(r)];
-            text_at(l10n::Get(kMixLabels[r]), D2D1::RectF(left, top, left + kMixLabelDip * s, top + kMixRowDip * s), seg_.get(),
-                    theme.text_secondary, lead);
+            const bool grid = glass && mix_y_[0] == mix_y_[1];
+            if (grid) {
+                const float tile_w = (right-left-10*s)*0.5f;
+                const float x = left + (r % 2) * (tile_w + 10*s);
+                painter_.Glass().Widget(GlassWidget::Sheet, D2D1::RectF(x, top, x+tile_w, top+62*s), {});
+                text_at(l10n::Get(kMixLabels[r]), D2D1::RectF(x+13*s, top+5*s, x+tile_w-8*s, top+27*s),
+                        seg_bold_.get(), theme.text, lead);
+            } else {
+                text_at(l10n::Get(kMixLabels[r]), D2D1::RectF(left, top, left + kMixLabelDip * s, top + kMixRowDip * s), seg_.get(),
+                        theme.text_secondary, lead);
+            }
             const auto& chips = theme_state_.mix[static_cast<size_t>(r)];
             const auto& rcs = mix_rc_[static_cast<size_t>(r)];
             for (size_t i = 0; i < chips.size() && i < rcs.size(); ++i) {
@@ -400,7 +491,10 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 const D2D1_RECT_F rc = rcs[i];
                 const float radius = (rc.bottom - rc.top) * 0.5f;
                 const bool hot = hover_.kind == HitKind::Mix && hover_.index == r && hover_.value == static_cast<int>(i);
-                if (chip.selected) {
+                if (glass) {
+                    if (chip.selected) painter_.Glass().Draw(GlassPart::Selected, rc, hot);
+                    else painter_.Glass().Widget(GlassWidget::Button, rc, {.hovered = hot});
+                } else if (chip.selected) {
                     const D2D1_COLOR_F chip_fill = frame_optical_
                         ? (ink_dark ? Alpha(D2D1::ColorF(1, 1, 1, 1), 0.14f) : Alpha(D2D1::ColorF(1, 1, 1, 1), 0.55f))
                         : theme.surface_card;

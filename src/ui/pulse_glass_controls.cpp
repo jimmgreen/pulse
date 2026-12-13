@@ -2,7 +2,11 @@
 
 #ifdef PULSE_NATIVE_GLASS_UI
 #include "fluent_components.h"
+#include <lg/Badge.h>
 #include <lg/Button.h>
+#include <lg/Chip.h>
+#include <lg/Divider.h>
+#include <lg/Search.h>
 #include <lg/Card.h>
 #include <lg/Checkbox.h>
 #include <lg/ColorPicker.h>
@@ -49,7 +53,11 @@ public:
             rect.h = extent.h;
         }
         T::Arrange(rect);
-        if constexpr (!std::is_same_v<T, lg::Input>) {
+        if constexpr (std::is_same_v<T, lg::Divider> || std::is_same_v<T, lg::Chip>) {
+            T::Measure({rect.w, rect.h}, theme);
+        }
+        if constexpr (!std::is_same_v<T, lg::Input> && !std::is_same_v<T, lg::Search>
+                      && !std::is_same_v<T, lg::Divider> && !std::is_same_v<T, lg::Badge>) {
             this->hovered_ = state.enabled && state.hovered;
             this->pressed_ = state.enabled && state.pressed;
             this->pointer_ = {rect.w * 0.5f, rect.h * 0.5f};
@@ -148,6 +156,13 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
     Hosted<lg::Progress>& progress = root.Add<Hosted<lg::Progress>>();
     Hosted<lg::Progress>& activity = root.Add<Hosted<lg::Progress>>();
     Hosted<lg::Spinner>& spinner = root.Add<Hosted<lg::Spinner>>();
+    Hosted<lg::Chip>& chip = root.Add<Hosted<lg::Chip>>();
+    Hosted<lg::Divider>& divider = root.Add<Hosted<lg::Divider>>();
+    Hosted<lg::Badge>& count = root.Add<Hosted<lg::Badge>>();
+    Hosted<lg::Search>& search = root.Add<Hosted<lg::Search>>();
+    Hosted<lg::Segmented>& pair = root.Add<Hosted<lg::Segmented>>();
+    Hosted<lg::Segmented>& quad = root.Add<Hosted<lg::Segmented>>();
+    Hosted<lg::Segmented>& triple = root.Add<Hosted<lg::Segmented>>();
     Hosted<lg::Segmented>& segment = root.Add<Hosted<lg::Segmented>>();
 
     explicit Impl(lg::StackPanel& owner) : root(owner) {
@@ -159,6 +174,12 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
         progress.ShowValue(false);
         activity.ShowValue(false).Indeterminate(true);
         spinner.SizeClass(lg::SpinnerSize::Large);
+        chip.SizeClass(lg::GlassSize::Small).Selectable(false);
+        count.Speed(0.0f);
+        search.Placeholder(L"");
+        pair.Item(L"").Item(L"").SizeClass(lg::GlassSize::Medium).FillWidth(true);
+        quad.Item(L"").Item(L"").Item(L"").Item(L"").SizeClass(lg::GlassSize::Medium).FillWidth(true);
+        triple.Item(L"").Item(L"").Item(L"").SizeClass(lg::GlassSize::Medium).FillWidth(true);
         segment.Item(L"").SizeClass(lg::GlassSize::Small).FillWidth(true);
         lg::Control::BindHostRecursive(&root, this);
     }
@@ -180,7 +201,7 @@ PulseGlassControls::~PulseGlassControls() = default;
 
 bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, const lg::Material& material,
                                GlassWidget kind, lg::Rect rect, const fluent::ControlState& state,
-                               lg::Color color, float position, int stops) {
+                               lg::Color color, float position, int stops, std::wstring_view label) {
     if (rect.w < 1.0f || rect.h < 1.0f) return false;
     auto& c = *impl_;
     c.theme = theme;
@@ -257,6 +278,33 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         c.swatch.Value(color);
         c.swatch.Render(painter, theme, rect, state);
         return true;
+    case GlassWidget::Search:
+        c.search.Render(painter, theme, rect, state);
+        if (active) painter.StrokeRoundedRect(rect, radius, Opacity(accent, state.focused ? 0.85f : 0.35f),
+                                              state.focused ? 1.8f : 1.0f);
+        return true;
+    case GlassWidget::Count:
+        c.count.Paint(accent).Ink(white).Text(label);
+        c.count.Render(painter, theme, rect, state);
+        return true;
+    case GlassWidget::Chip:
+        c.chip.Material(material);
+        c.chip.Text(label);
+        c.chip.Render(painter, theme, rect, state);
+        return true;
+    case GlassWidget::Divider:
+        c.divider.Text(label);
+        c.divider.Render(painter, theme, rect, state);
+        return true;
+    case GlassWidget::Segmented: {
+        if (stops < 2 || stops > 4 || position < 0.0f || position >= static_cast<float>(stops)) return false;
+        auto& control = stops == 2 ? c.pair : stops == 3 ? c.triple : c.quad;
+        control.Material(material);
+        // The kit reserves 4 DIP around its track. Pulse hit tests use the track itself.
+        control.Select(static_cast<int>(position));
+        control.Render(painter, theme, {rect.x - 4.0f, rect.y - 4.0f, rect.w + 8.0f, rect.h + 8.0f}, state);
+        return true;
+    }
     case GlassWidget::Field:
         if (rect.w < 32.0f) return false;
         c.input.Material(material);
@@ -265,9 +313,12 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         if (active && !state.keyboard_focus) painter.StrokeRoundedRect(rect, radius,
             Opacity(accent, state.focused ? 0.89f : 0.42f), state.focused ? 1.6f : 1.0f);
         return true;
-    case GlassWidget::Sheet:
-        c.sheet.Render(painter, theme, material, rect, std::min(21.0f, radius), dark ? 0.58f : 0.68f);
+    case GlassWidget::Sheet: {
+        auto finish = material;
+        finish.shadow *= 0.36f;
+        c.sheet.Render(painter, theme, finish, rect, std::min(21.0f, radius), dark ? 0.58f : 0.68f);
         return true;
+    }
     case GlassWidget::Track:
         painter.FillRoundedRect(rect, radius, Opacity(ink, dark ? 0.12f : 0.08f));
         painter.StrokeRoundedRect(rect, radius, Opacity(white, dark ? 0.17f : 0.45f), 0.85f);

@@ -86,6 +86,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     // In Liquid Glass mode, the Settings left nav sits directly on the unified
     // ultra-clear L0 shell (using 12 vertical bands for split-backdrop legibility),
     // while the settings content pane uses preset-adaptive L2 crystal glass.
+    const bool kit_content = glass_mode && glass_style_.Workspace();
     constexpr int kNavBands = 12;
     struct NavBand {
         Theme theme{};
@@ -118,14 +119,22 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 bd.dark = bm.light_ink;
             }
         }
-        const auto content_m = glass_luma_grid_.SampleZonePx(
-            lay.content, rect, vm.dark, GlassZoneId::SettingsPage);
-        content_theme = MakeGlassZoneTheme(base_theme, content_m, true, GlassZoneRole::SettingsPage);
-        // Quantize continuous EMA luma/veil drift for embedded plugin child HWNDs so live video
-        // wallpaper does not thrash SetEmbeddedSurface / SetThemeOverride at 60 Hz.
-        stable_embedded_theme = MakeGlassZoneTheme(
-            base_theme, StabilizeEmbeddedGlassMetrics(content_m), true, GlassZoneRole::SettingsPage);
-        content_veil = content_m.recommended_veil_alpha;
+        if (kit_content) {
+            // The sheet and its controls share the kit's light/dark surface.
+            // Only exposed navigation ink follows the wallpaper behind it.
+            content_theme = MakeTheme(vm.dark, base_theme.accent);
+            stable_embedded_theme = content_theme;
+            glass_style_.Draw(GlassPart::Flyout, lay.content, false, 0.74f);
+        } else {
+            const auto content_m = glass_luma_grid_.SampleZonePx(
+                lay.content, rect, vm.dark, GlassZoneId::SettingsPage);
+            content_theme = MakeGlassZoneTheme(base_theme, content_m, true, GlassZoneRole::SettingsPage);
+            // Quantize continuous EMA luma/veil drift for embedded plugin child HWNDs so live video
+            // wallpaper does not thrash SetEmbeddedSurface / SetThemeOverride at 60 Hz.
+            stable_embedded_theme = MakeGlassZoneTheme(
+                base_theme, StabilizeEmbeddedGlassMetrics(content_m), true, GlassZoneRole::SettingsPage);
+            content_veil = content_m.recommended_veil_alpha;
+        }
         ApplyZoneSurface(nav_theme, true, nav_veil);
     }
     // A plugin's page docked in the content pane uses the pane's glass theme, as this page's own
@@ -144,7 +153,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     const bool dark_ui = ThemeIsDark(content_theme);
     if (glass_style_.Active() && !glass_mode) {
         glass_style_.Draw(GlassPart::Sidebar, lay.nav);
-        glass_style_.Draw(GlassPart::Pane, lay.content);
+        glass_style_.Draw(GlassPart::Pane, lay.content, false, glass_style_.Workspace() ? 0.48f : 1.0f);
     } else if (!glass_mode) {
         D2D1_COLOR_F nav_bg = nav_theme.tab_bg;
         if (vm.backdrop_enabled) {
@@ -195,14 +204,18 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         search.state.hovered = IsHovered(vm, HitTestResult::SettingsFind);
         if (lay.search_clear.right > lay.search_clear.left) search.trailing_width = 30.0f;
         else if (!compact_nav && !vm.settings_search_edit_visible) search.trailing_keycap = L"Ctrl+F";
+        const auto& field_theme = kit_content ? content_theme : theme;
+        const float saved_veil = painter_.GlassVeilAlpha();
+        if (kit_content) painter_.SetGlassRowTheme(field_theme, content_veil);
         if (floating_search)
-            painter_.FillRoundedRect(search.bounds, 18*scale_, WithAlpha(theme.surface_sheet, 1.0f));
+            painter_.FillRoundedRect(search.bounds, 18*scale_, WithAlpha(field_theme.surface_sheet, 1.0f));
         painter_.DrawTextField(search);
         if (lay.search_clear.right > lay.search_clear.left) {
-            DrawButton(lay.search_clear, theme,
-                IsHovered(vm, HitTestResult::SettingsSearchClear) ? theme.fill_hover : kTransparent,
-                L"\xE711", L"", theme.text_secondary, true, true, 0.65f);
+            DrawButton(lay.search_clear, field_theme,
+                IsHovered(vm, HitTestResult::SettingsSearchClear) ? field_theme.fill_hover : kTransparent,
+                L"\xE711", L"", field_theme.text_secondary, true, true, 0.65f);
         }
+        if (kit_content) painter_.SetGlassRowTheme(theme, saved_veil);
     };
     if (!floating_search) draw_search();
     apply_nav_band(lay.nav_row[3]);
@@ -524,19 +537,25 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                     : vm.settings_page == kSettingsPageAssistant ? asst_text::Intro().c_str()
                                     : vm.settings_page == kSettingsPageAi ? ai_text::Intro()
                                     : vm.settings_page == 8 ? (vm.settings_store_browse ? l10n::Get(l10n::StringId::StoreIntro).c_str() : vm.settings_store_installed ? l10n::Get(l10n::StringId::StoreInstalledIntro).c_str() : pack_text::PacksIntro()) : pack_text::Intro(),
-            D2D1::Point2F(lay.content.left+pad, origin+(vm.settings_page == kSettingsPageNativeExtensions ? 88 : 60)*scale_),
+            D2D1::Point2F(lay.content.left+pad, origin+(vm.settings_page == kSettingsPageNativeExtensions &&
+                lay.native_store_crumb.top > lay.page_heading.top ? 88 : 60)*scale_),
             lay.content.right-lay.content.left-2*pad, theme.text_secondary);
     if (vm.settings_page == kSettingsPageNativeExtensions && lay.native_head.on) DrawNativeSettingsHeader(vm, rect, theme);
     else if (vm.settings_page == kSettingsPageNativeExtensions && lay.native_store_crumb.right > lay.native_store_crumb.left) {
         // Back to the store: a chevron and the store's name, in the accent, with a hover plate.
         const auto crumb = lay.native_store_crumb;
-        if (IsHovered(vm, HitTestResult::SettingsPackAction, static_cast<int>(PackAction::StoreBrowse))) {
+        const bool hot = IsHovered(vm, HitTestResult::SettingsPackAction, static_cast<int>(PackAction::StoreBrowse));
+        if (crumb.top == lay.page_heading.top) {
+            glass_style_.Widget(GlassWidget::Button, crumb, {.hovered=hot, .pressed=hot && vm.button_pressed});
+        } else if (hot) {
             MakeBrush(dc, theme.fill_hover, brFillHover_);
             FillRoundedRect(dc, brFillHover_.get(), crumb.left, crumb.top, crumb.right - crumb.left, crumb.bottom - crumb.top, 5*scale_);
         }
         const D2D1_COLOR_F link = dark_ui ? GlassAccentInk(theme.accent, true) : theme.accent;
-        DrawStoreIcon(dc, StoreIcon::ChevronLeft, D2D1::RectF(crumb.left + 4*scale_, crumb.top + 6*scale_, crumb.left + 18*scale_, crumb.bottom - 6*scale_), link);
-        painter_.DrawText(l10n::Get(l10n::StringId::StoreTitle), D2D1::RectF(crumb.left + 22*scale_, crumb.top, crumb.right, crumb.bottom),
+        const float x = crumb.left + (crumb.top == lay.page_heading.top ? 12 : 4)*scale_;
+        const float cy = (crumb.top+crumb.bottom)*0.5f;
+        DrawStoreIcon(dc, StoreIcon::ChevronLeft, D2D1::RectF(x, cy-7*scale_, x+14*scale_, cy+7*scale_), link);
+        painter_.DrawText(l10n::Get(l10n::StringId::StoreTitle), D2D1::RectF(x + 18*scale_, crumb.top, crumb.right, crumb.bottom),
                           compositor_->TextFormat(), link);
     }
     if ((IsGeneralSettingsPage(vm.settings_page) && vm.settings_page != 11) || vm.settings_page == 1)
@@ -552,7 +571,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
 
     auto draw_card = [&](const D2D1_RECT_F& card) {
         if (!VisibleInContent(card, lay.content) || card.right <= card.left || card.bottom <= card.top) return;
-        if (glass_style_.Widget(GlassWidget::Card, card, {})) return;
+        if (glass_style_.Widget(painter_.GlassWorkspace() ? GlassWidget::Sheet : GlassWidget::Card, card, {})) return;
         painter_.FillRoundedRect(card, 8*scale_, theme.fill_input);
         painter_.StrokeRoundedRect(card, 8*scale_, theme.stroke_card);
     };
@@ -928,14 +947,28 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const D2D1_RECT_F& card = lay.about_card;
             const float x0 = card.left + 16.0f * scale_;
             const float inner_w = card.right - card.left - 32.0f * scale_;
+            const bool hero = lay.about_action[0].top < card.top + 40*scale_;
+            float tx = x0;
+            if (hero) {
+                if (auto* logo = LogoBitmap()) {
+                    const auto lens = D2D1::RectF(x0,card.top+12*scale_,x0+44*scale_,card.top+56*scale_);
+                    glass_style_.Widget(GlassWidget::Button,lens,{});
+                    dc->DrawBitmap(logo,D2D1::RectF(lens.left+9*scale_,lens.top+9*scale_,lens.right-9*scale_,lens.bottom-9*scale_),
+                                   1.0f,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
+                    tx += 56*scale_;
+                }
+                glass_style_.Widget(GlassWidget::Divider,
+                    D2D1::RectF(x0,card.top+65*scale_,x0+inner_w,card.top+67*scale_),{});
+            }
+            const float tw = hero ? lay.about_action[0].left-tx-12*scale_ : inner_w;
             MakeBrush(dc, theme.text, brText_);
             DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::AboutPulse),
-                         x0, card.top + 12.0f * scale_, inner_w, 24.0f * scale_);
+                         tx, card.top + 12.0f * scale_, tw, 24.0f * scale_);
             MakeBrush(dc, theme.text_secondary, brTextSecondary_);
             DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::AboutTagline),
-                         x0, card.top + 38.0f * scale_, inner_w, 20.0f * scale_);
+                         tx, card.top + 38.0f * scale_, tw, 20.0f * scale_);
             const auto& rows = vm.settings_about_rows;
             const bool two_columns = AboutTwoColumns(card.right - card.left, scale_);
             const size_t lines = AboutRowLines(vm, card.right - card.left, scale_);
@@ -951,7 +984,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 const float col = two_columns ? static_cast<float>(i / lines) : 0.0f;
                 const float row = static_cast<float>(two_columns ? i % lines : i);
                 const float rx = x0 + col * col_w;
-                const float ry = card.top + 66.0f * scale_ + row * kAboutRowDip * scale_;
+                const float ry = card.top + (hero ? 76.0f : 66.0f) * scale_ + row * kAboutRowDip * scale_;
                 DrawTextRect(dc, small_fmt, brTextSecondary_.get(), rows[i].first,
                              rx, ry, label_w, 22.0f * scale_);
                 DrawTextRect(dc, small_fmt, brText_.get(), FitEndEllipsis(rows[i].second, value_w, measure),
@@ -976,7 +1009,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             }
         }
 
-        draw_card(lay.apps_card);
+        const bool paired_apps = lay.apps_row[1].left > lay.apps_row[0].right;
+        if (!paired_apps) draw_card(lay.apps_card);
         {
             const D2D1_RECT_F& card = lay.apps_card;
             const float x0 = card.left + 16.0f * scale_;
@@ -1005,7 +1039,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             for (int i = 0; i < 2; ++i) {
                 const D2D1_RECT_F& row = lay.apps_row[i];
                 if (!VisibleInContent(row, lay.content)) continue;
-                if (IsHovered(vm, HitTestResult::SettingsAboutAction, 3 + i)) {
+                if (paired_apps) {
+                    draw_card(row);
+                    if (IsHovered(vm,HitTestResult::SettingsAboutAction,3+i))
+                        painter_.FillRoundedRect(row,21*scale_,WithAlpha(theme.accent,0.1f));
+                } else if (IsHovered(vm, HitTestResult::SettingsAboutAction, 3 + i)) {
                     MakeBrush(dc, theme.fill_hover, brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), row.left, row.top,
                                     row.right - row.left, row.bottom - row.top, 4.0f * scale_);
@@ -1018,9 +1056,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 const float tw = (std::max)(0.0f, row.right - 44.0f * scale_ - tx);
                 DrawTextRect(dc, compositor_->TextFormat(), brText_.get(), kApps[i].name,
                              tx, row.top + 6.0f * scale_, tw, 22.0f * scale_);
-                DrawTextRect(dc, small_fmt, brTextSecondary_.get(),
-                             FitEndEllipsis(pulse::l10n::Get(kApps[i].description), tw, measure),
-                             tx, row.top + 28.0f * scale_, tw, 20.0f * scale_);
+                if (paired_apps)
+                    painter_.DrawWrappedCaption(l10n::Get(kApps[i].description),{tx,row.top+30*scale_},tw,theme.text_secondary);
+                else {
+                    DrawTextRect(dc, small_fmt, brTextSecondary_.get(),
+                                 FitEndEllipsis(pulse::l10n::Get(kApps[i].description), tw, measure),
+                                 tx, row.top + 28.0f * scale_, tw, 20.0f * scale_);
+                }
                 painter_.DrawGlyph(L"\uE8A7",
                                    D2D1::RectF(row.right - 36.0f * scale_, row.top,
                                                row.right - 12.0f * scale_, row.bottom),
@@ -1410,7 +1452,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     } else if (vm.settings_page == kSettingsPageAssistant) {
         DrawSettingsAssistant(vm, rect, theme);
     } else if (vm.settings_page == 4) {
-        draw_card(lay.duplicate_options);
+        const bool split_options = lay.dup_min_size[0].left > lay.dup_scope[2].right;
+        if (split_options) {
+            const float bottom = lay.dup_scan.top - 14*scale_;
+            const auto& opts = lay.duplicate_options;
+            draw_card(D2D1::RectF(opts.left, opts.top, lay.dup_scope[2].right+16*scale_, bottom));
+            draw_card(D2D1::RectF(lay.dup_min_size[0].left-16*scale_, opts.top, opts.right, bottom));
+        } else draw_card(lay.duplicate_options);
         MakeBrush(dc, theme.text_secondary, brTextSecondary_);
         DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(), vm.dup_hint,
                      lay.content.left + pad, origin + pad + 44.0f * scale_,
@@ -1420,22 +1468,36 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             pulse::l10n::StringId::DupScopeDrive,
             pulse::l10n::StringId::DupScopeAll,
         };
-        painter_.DrawSegmentedTrack(D2D1::RectF(lay.dup_scope[0].left, lay.dup_scope[0].top, lay.dup_scope[2].right, lay.dup_scope[2].bottom));
-        if (vm.dup_scope >= 0 && vm.dup_scope < 3) DrawSettingsSegmentPlate(120001, vm.dup_scope, lay.dup_scope[vm.dup_scope], !vm.dup_scanning);
-        for (int i = 0; i < 3; ++i) {
-            fluent::SegmentedItemSpec segment;
-            segment.bounds = lay.dup_scope[i];
-            segment.shared_track = true;
-            segment.text = pulse::l10n::Get(kScope[i]);
-            segment.position = i == 0 ? fluent::SegmentPosition::First
-                             : i == 2 ? fluent::SegmentPosition::Last
-                                      : fluent::SegmentPosition::Middle;
-            segment.state.selected = vm.dup_scope == i;
-            segment.suppress_plate = segment.state.selected;
-            segment.state.enabled = !vm.dup_scanning;
-            segment.state.hovered = segment.state.enabled &&
-                IsHovered(vm, HitTestResult::SettingsDupScope, i);
-            painter_.DrawSegmentedItem(segment);
+        if (split_options) {
+            const auto& cells = lay.dup_scope;
+            glass_style_.Widget(GlassWidget::Segmented,
+                {cells[0].left,cells[0].top,cells[2].right,cells[2].bottom},
+                {.enabled = !vm.dup_scanning}, {}, static_cast<float>(vm.dup_scope), 3);
+            for (int i = 0; i < 3; ++i) {
+                if (!vm.dup_scanning && i != vm.dup_scope && IsHovered(vm,HitTestResult::SettingsDupScope,i))
+                    glass_style_.Draw(GlassPart::Hover,cells[i]);
+                painter_.DrawText(l10n::Get(kScope[i]),cells[i],compositor_->TextFormat(),
+                    vm.dup_scanning ? theme.text_disabled : i == vm.dup_scope ? theme.text : theme.text_secondary,
+                    fluent::HorizontalAlignment::Center);
+            }
+        } else {
+            painter_.DrawSegmentedTrack(D2D1::RectF(lay.dup_scope[0].left, lay.dup_scope[0].top, lay.dup_scope[2].right, lay.dup_scope[2].bottom));
+            if (vm.dup_scope >= 0 && vm.dup_scope < 3) DrawSettingsSegmentPlate(120001, vm.dup_scope, lay.dup_scope[vm.dup_scope], !vm.dup_scanning);
+            for (int i = 0; i < 3; ++i) {
+                fluent::SegmentedItemSpec segment;
+                segment.bounds = lay.dup_scope[i];
+                segment.shared_track = true;
+                segment.text = pulse::l10n::Get(kScope[i]);
+                segment.position = i == 0 ? fluent::SegmentPosition::First
+                                 : i == 2 ? fluent::SegmentPosition::Last
+                                          : fluent::SegmentPosition::Middle;
+                segment.state.selected = vm.dup_scope == i;
+                segment.suppress_plate = segment.state.selected;
+                segment.state.enabled = !vm.dup_scanning;
+                segment.state.hovered = segment.state.enabled &&
+                    IsHovered(vm, HitTestResult::SettingsDupScope, i);
+                painter_.DrawSegmentedItem(segment);
+            }
         }
         if (vm.dup_scope == 0) {
             MakeBrush(dc, theme.text, brText_);
@@ -1469,7 +1531,14 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             pulse::l10n::StringId::DupMinSize1MB,
             pulse::l10n::StringId::DupMinSize10MB,
         };
-        {
+        if (split_options) {
+            const auto& r = lay.dup_min_size[0];
+            const float top = lay.duplicate_options.top + 13*scale_;
+            painter_.DrawText(l10n::Get(l10n::StringId::DupMinSize),
+                D2D1::RectF(r.left,top,lay.dup_min_size[2].right,top+21*scale_),compositor_->TextFormat(),theme.text);
+            painter_.DrawWrappedCaption(l10n::Get(l10n::StringId::DupMinSizeDesc),
+                {r.left,top+23*scale_},lay.dup_min_size[2].right-r.left,theme.text_secondary);
+        } else {
             const float label_top = lay.dup_min_size[0].top - 40.0f * scale_;
             MakeBrush(dc, theme.text, brText_);
             DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
@@ -1482,22 +1551,36 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                          lay.content.left + pad + 16*scale_, label_top + 20.0f * scale_,
                          lay.content.right - lay.content.left - pad * 2, 18.0f * scale_);
         }
-        painter_.DrawSegmentedTrack(D2D1::RectF(lay.dup_min_size[0].left, lay.dup_min_size[0].top, lay.dup_min_size[2].right, lay.dup_min_size[2].bottom));
-        if (vm.dup_min_size >= 0 && vm.dup_min_size < 3) DrawSettingsSegmentPlate(120002, vm.dup_min_size, lay.dup_min_size[vm.dup_min_size], !vm.dup_scanning);
-        for (int i = 0; i < 3; ++i) {
-            fluent::SegmentedItemSpec segment;
-            segment.bounds = lay.dup_min_size[i];
-            segment.shared_track = true;
-            segment.text = pulse::l10n::Get(kMin[i]);
-            segment.position = i == 0 ? fluent::SegmentPosition::First
-                             : i == 2 ? fluent::SegmentPosition::Last
-                                      : fluent::SegmentPosition::Middle;
-            segment.state.selected = vm.dup_min_size == i;
-            segment.suppress_plate = segment.state.selected;
-            segment.state.enabled = !vm.dup_scanning;
-            segment.state.hovered = segment.state.enabled &&
-                IsHovered(vm, HitTestResult::SettingsDupMinSize, i);
-            painter_.DrawSegmentedItem(segment);
+        if (split_options) {
+            const auto& cells = lay.dup_min_size;
+            glass_style_.Widget(GlassWidget::Segmented,
+                {cells[0].left,cells[0].top,cells[2].right,cells[2].bottom},
+                {.enabled = !vm.dup_scanning}, {}, static_cast<float>(vm.dup_min_size), 3);
+            for (int i = 0; i < 3; ++i) {
+                if (!vm.dup_scanning && i != vm.dup_min_size && IsHovered(vm,HitTestResult::SettingsDupMinSize,i))
+                    glass_style_.Draw(GlassPart::Hover,cells[i]);
+                painter_.DrawText(l10n::Get(kMin[i]),cells[i],compositor_->TextFormat(),
+                    vm.dup_scanning ? theme.text_disabled : i == vm.dup_min_size ? theme.text : theme.text_secondary,
+                    fluent::HorizontalAlignment::Center);
+            }
+        } else {
+            painter_.DrawSegmentedTrack(D2D1::RectF(lay.dup_min_size[0].left, lay.dup_min_size[0].top, lay.dup_min_size[2].right, lay.dup_min_size[2].bottom));
+            if (vm.dup_min_size >= 0 && vm.dup_min_size < 3) DrawSettingsSegmentPlate(120002, vm.dup_min_size, lay.dup_min_size[vm.dup_min_size], !vm.dup_scanning);
+            for (int i = 0; i < 3; ++i) {
+                fluent::SegmentedItemSpec segment;
+                segment.bounds = lay.dup_min_size[i];
+                segment.shared_track = true;
+                segment.text = pulse::l10n::Get(kMin[i]);
+                segment.position = i == 0 ? fluent::SegmentPosition::First
+                                 : i == 2 ? fluent::SegmentPosition::Last
+                                          : fluent::SegmentPosition::Middle;
+                segment.state.selected = vm.dup_min_size == i;
+                segment.suppress_plate = segment.state.selected;
+                segment.state.enabled = !vm.dup_scanning;
+                segment.state.hovered = segment.state.enabled &&
+                    IsHovered(vm, HitTestResult::SettingsDupMinSize, i);
+                painter_.DrawSegmentedItem(segment);
+            }
         }
         fluent::ControlState scan{};
         scan.enabled = vm.dup_can_scan && !vm.dup_scanning;

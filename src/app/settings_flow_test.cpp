@@ -452,12 +452,14 @@ int RunNativeSettingsHeaderTest(AppState& s, const wchar_t* output) {
             store.items.emplace_back();
             auto& item = store.items.back();
             item.name=header.name;item.summary=header.summary;item.version=header.version;
+            item.installed=header.installed;
             item.icon=header.icon;item.icon_color=header.icon_color;item.enabled=header.enabled;item.official=header.official;
         }
         const auto window = D2D1::RectF(0, 0, static_cast<float>(width), 900);
         ui::fluent::Painter painter(&s.compositor);
         painter.SetScale(scale);
-        painter.BeginFrame(ui::MakeTheme(vm.dark, s.accentColor));
+        const auto theme = ui::MakeTheme(vm.dark, s.accentColor);
+        painter.BeginFrame(theme);
         const auto layout = ui::MakeSettingsLayout(vm, window, scale,
             s.renderer.TitleBarHeight(), 28 * scale, &painter);
         const ui::SettingsLayout::DetailHeader& h = package == 1 ? static_cast<const ui::SettingsLayout::DetailHeader&>(layout.ext_detail) : layout.native_head;
@@ -490,6 +492,30 @@ int RunNativeSettingsHeaderTest(AppState& s, const wchar_t* output) {
         check(SUCCEEDED(dc->EndDraw()), "real application renderer draws focused detail");
         check(s.compositor.SaveSnapshot((base / (L"native-header-" + std::to_wstring(scenario) + L".png")).c_str()),
             "real compositor snapshot saved");
+        if (package == 1) {
+            auto& store = vm.settings_store_view;
+            store.items[0].installed = false;
+            const auto available = ui::MakeSettingsLayout(vm, window, scale,
+                s.renderer.TitleBarHeight(), 28*scale, &painter);
+            check(available.ext_detail.on && available.ext_detail.enable.right == available.ext_detail.enable.left &&
+                  available.ext_detail.more.right == available.ext_detail.more.left,
+                  "uninstalled catalog entries do not expose management controls");
+            store.detail = false;
+            store.detail_item = -1;
+            const auto home = ui::MakeSettingsLayout(vm, window, scale,
+                s.renderer.TitleBarHeight(), 28*scale, &painter);
+            bool fits = true;
+            for (int i=0; i<3; ++i) {
+                const auto r = home.store_tabs[i];
+                const auto& field = home.store_search;
+                fits &= r.left >= home.content.left && r.right <= home.content.right && r.right > r.left &&
+                        (r.left >= field.right || r.right <= field.left || r.top >= field.bottom || r.bottom <= field.top);
+                const auto expected = i == 0 ? ui::PackAction::StoreBrowse :
+                                      i == 1 ? ui::PackAction::StoreInstalled : ui::PackAction::StoreManage;
+                fits &= hit_action(r) == static_cast<int>(expected);
+            }
+            check(fits, "store view switch avoids search field and hits each destination");
+        }
         if (scenario == 0)
             check(extensions::native::ProbeSettingsPagesFocusRetention(s, vm),
                 "real settings host retains focused mode after leave and reentry");
@@ -1027,10 +1053,17 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
             if (!found) log << "Missing integration search destination: id=" << static_cast<int>(id) << '\n';
             search &= found;
         }
+        const auto theme = ui::MakeTheme(s.darkMode, s.accentColor);
         for (float scale : {1.0f, 1.5f, 2.0f}) {
             s.compositor.RecreateTextFormats(scale);
             s.renderer.SetScale(scale);
             painter.SetScale(scale);
+            // Prime both painters so layout and hit testing use the active workspace.
+            auto* dc = s.compositor.Dc();
+            dc->BeginDraw();
+            s.renderer.Render(fixture(1), D2D1::RectF(0, 0, static_cast<float>(original_width),
+                static_cast<float>(original_height)), theme);
+            check(SUCCEEDED(dc->EndDraw()) && painter.BeginFrame(theme), "integration frame prepared");
             for (float width : {620.0f, 760.0f, 1280.0f}) {
                 const auto window = D2D1::RectF(0, 0, width*scale, 1000*scale);
                 for (int state = 0; state < 6; ++state) {
@@ -1046,7 +1079,11 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
                     };
                     const auto l = ui::MakeSettingsLayout(vm, window, scale, s.renderer.TitleBarHeight(), 28*scale, &painter);
                     const auto card = l.integration_card;
-                    separate &= l.integration_section.bottom <= card.top && card.bottom <= l.dialog_management_section.top &&
+                    const auto heading = l.integration_section;
+                    const bool title_clear = l.section_side
+                        ? heading.right <= card.left && heading.top == card.top
+                        : heading.bottom <= card.top;
+                    separate &= nonempty(heading) && title_clear && card.bottom <= l.dialog_management_section.top &&
                         l.group[2].top == l.startup_row[0].top && l.default_manager_row.top == card.top;
                     // Master row: the pill never collides with the switch and the description fits.
                     const auto m = l.default_manager_row;
@@ -1072,11 +1109,13 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
                             const auto segment=l.integration_segments[i][cell];
                             tiles &= nonempty(segment) && inside(segment,track);
                             if(cell>0) tiles &= !overlap(segment,l.integration_segments[i][cell-1]);
+                            const auto choice_hit=hit(segment);
+                            choices_hit &= vm.settings_integration_enabled
+                                ? choice_hit.region==H::SettingsIntegration && choice_hit.index==20+i*3+cell
+                                : choice_hit.region!=H::SettingsIntegration;
                         }
-                        const auto choice_hit=hit(choice);
-                        choices_hit &= vm.settings_integration_enabled
-                            ? choice_hit.region==H::SettingsIntegration && choice_hit.index==20+i*3
-                            : choice_hit.region!=H::SettingsIntegration;
+                        if (painter.GlassWorkspace() && width == 1280 && i == 1)
+                            tiles &= t.top == l.integration_cover[0].top && t.left > l.integration_cover[0].right;
                     }
                     // The extras (recycle bin, takeover, 兼容打开方式): their descriptions fit,
                     // they never overlap, and they are only editable while the switch is on.
@@ -1143,6 +1182,8 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
             vm.background_image.clear();
             vm.backdrop_enabled = false; vm.wallpaper_look = 0; vm.wallpaper_blur = 0;
             const auto window = D2D1::RectF(0, 0, static_cast<float>(width), static_cast<float>(height));
+            const auto theme = ui::MakeTheme(vm.dark, s.accentColor);
+            painter.BeginFrame(theme);
             const auto l = ui::MakeSettingsLayout(vm, window, 1, s.renderer.TitleBarHeight(), 28, &painter);
             vm.settings_scroll = l.integration_section.top-l.content.top-12;
             auto* dc = s.compositor.Dc();

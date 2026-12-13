@@ -492,10 +492,16 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     auto layout = ToolbarLayoutAt(rect.right,NewButtonWidthPx(compact),vm.pane.filter_expand);
     if (floating_chrome_ && !TitleAddress()) {
         const auto strip = ToolbarRect(rect.right);
-        const float pad = 3.0f * scale_;
-        glass_style_.Draw(GlassPart::Toolbar, {ToolbarLeft(rect.right) + pad, strip.top,
-                                              ToolbarRight(rect.right) - pad,
-                                              strip.top + NavigationHeightDip() * scale_});
+        if (InlineCommands() && layout.search.right > layout.search.left && layout.search.right < layout.create.left) {
+            glass_style_.Draw(GlassPart::Toolbar, {layout.create.left - 7.0f * scale_, strip.top + 4.0f * scale_,
+                                                  layout.commands[6].right + 6.0f * scale_,
+                                                  strip.top + (NavigationHeightDip() - 4.0f) * scale_});
+        } else {
+            const float pad = 3.0f * scale_;
+            glass_style_.Draw(GlassPart::Toolbar, {ToolbarLeft(rect.right) + pad, strip.top,
+                                                  ToolbarRight(rect.right) - pad,
+                                                  strip.top + NavigationHeightDip() * scale_});
+        }
     }
 
     const bool tb_glass = painter_.GlassMode() && !IsHighContrast() &&
@@ -1207,6 +1213,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // This PC, Pulse views: nothing can be created there.
     create.state.enabled=primary_enabled;
     create.skip_glyph=true;   // drawn below at the toolbar's icon size
+    const bool kit_create = tb_glass && glass_style_.Workspace();
+    if (kit_create) set_tb_zone(MakeTheme(vm.dark, theme.accent), 0.0f);
     painter_.DrawButton(create);
     const bool newMainHot=primary_enabled && IsHovered(vm,HitTestResult::NewButton);
     const bool newArrowHot=IsHovered(vm,HitTestResult::NewButtonArrow);
@@ -1221,7 +1229,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     {
         // The painter's accent-subtle ink in its glyph slot; on glass the
         // primary button is coloured glass with its own contrasting ink.
-        const bool glass_cta = painter_.GlassMode();
+        const bool glass_cta = painter_.GlassMode() && !kit_create;
         const D2D1_COLOR_F primary_fill = glass_cta
             ? GlassPrimaryCtaFill(theme.accent, newMainHot, false, primary_enabled, dark_ui)
             : theme.accent;
@@ -1234,7 +1242,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     if (newArrow.right > newArrow.left && newArrow.left > layout.create.left) {
         // .newbtn .arr::before: the ink at 30%.
         auto divider=IsHighContrast() ? theme.text
-            : painter_.GlassMode() && primary_enabled
+            : painter_.GlassMode() && !kit_create && primary_enabled
                 ? AutoAccentText(GlassPrimaryCtaFill(theme.accent, newMainHot, false, true, dark_ui))
                 : fluent::AccentSubtleInk(theme.accent,vm.dark);
         divider.a*=0.3f;
@@ -1243,6 +1251,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         if (divider_brush.get()) FillRect(dc,divider_brush.get(),newArrow.left-0.5f*scale_,newArrow.top+7*scale_,
             scale_,newArrow.bottom-newArrow.top-14*scale_);
     }
+    if (kit_create) set_tb_zone(cmd_left_theme, cmd_left_m.recommended_veil_alpha);
     // The split tool's pin shows the current layout (1 / 2 side by side /
     // 2 stacked / 3 / 4). A pane count that does not match the preset (a
     // custom split) is described from the pane rectangles instead.

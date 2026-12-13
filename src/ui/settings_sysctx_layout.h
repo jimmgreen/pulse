@@ -449,8 +449,18 @@ inline float LayoutSysCtxOverview(SysCtxOverviewLayout& ov, const SysCtxView& v,
     auto button_w = [&](std::wstring_view text) { return painter ? painter->MeasureButtonWidth(text, {}) : 72 * s; };
     float y = top;
 
-    // Stats: four tiles in one wide card.
-    {
+    // Let the four counters wrap before their captions collide.
+    if (painter && painter->GlassWorkspace()) {
+        const int cols = right - left >= 680 * s ? 4 : right - left >= 340 * s ? 2 : 1;
+        const float tile_w = (right - left + gap) / static_cast<float>(cols) - gap;
+        for (size_t i = 0; i < ov.stats.size(); ++i) {
+            const float x = left + static_cast<float>(i % cols) * (tile_w + gap);
+            const float t = y + static_cast<float>(i / cols) * (70 * s + gap);
+            ov.stats[i] = D2D1::RectF(x, t, x + tile_w, t + 70 * s);
+        }
+        ov.stats_card = D2D1::RectF(left, y, right, ov.stats[3].bottom);
+        y = ov.stats_card.bottom + gap;
+    } else {
         const float tile_h = 62 * s, tile_gap = 10 * s;
         const float tile_w = (right - left - 2 * pad - 3 * tile_gap) / 4;
         for (size_t i = 0; i < ov.stats.size(); ++i) {
@@ -525,6 +535,25 @@ inline float LayoutSysCtxOverview(SysCtxOverviewLayout& ov, const SysCtxView& v,
     return (std::max)(ov.marks_card.bottom, ov.recent_card.bottom);
 }
 
+inline float LayoutCtxLayers(SettingsLayout& l, D2D1_RECT_F& local, D2D1_RECT_F& system,
+                             float left, float right, float y, float s, const fluent::Painter* painter) {
+    if (painter && painter->GlassWorkspace()) {
+        const float w = (std::min)(right - left, 414 * s);
+        const bool title_row = right - left - w > 250 * s;
+        const float x = title_row ? right - w : left;
+        const float top = title_row ? l.content_origin + 20 * s : y;
+        const float half = w * 0.5f;
+        if (title_row) l.page_heading.right = x - 12 * s;
+        local = D2D1::RectF(x, top, x + half, top + 38 * s);
+        system = D2D1::RectF(x + half, top, x + w, top + 38 * s);
+        return title_row ? y : system.bottom + 14 * s;
+    }
+    const float gap = 12 * s, half = (right - left - gap) * 0.5f;
+    local = D2D1::RectF(left, y, left + half, y + kCtxLayerCardDip * s);
+    system = D2D1::RectF(left + half + gap, y, right, y + kCtxLayerCardDip * s);
+    return local.bottom + 12 * s;
+}
+
 inline float LayoutSettingsSysCtx(SettingsLayout& l, const WindowViewModel& vm, float s, float y,
                                   const fluent::Painter* painter) {
     SysCtxLayout& o = l.sysctx;
@@ -553,11 +582,8 @@ inline float LayoutSettingsSysCtx(SettingsLayout& l, const WindowViewModel& vm, 
     o.intro = D2D1::RectF(left, y, left + intro_w, y + intro_h);
     y += (std::max)(intro_h, bh) + 14 * s;
 
-    // Layer cards.
-    const float gap = 12 * s, card_w = (right - left - gap) * 0.5f;
-    o.local_card = D2D1::RectF(left, y, left + card_w, y + kCtxLayerCardDip * s);
-    o.system_card = D2D1::RectF(left + card_w + gap, y, right, y + kCtxLayerCardDip * s);
-    y += kCtxLayerCardDip * s + 12 * s;
+    const bool glass = painter && painter->GlassWorkspace();
+    y = LayoutCtxLayers(l, o.local_card, o.system_card, left, right, y, s, painter);
     const auto tree_text = l10n::Get(l10n::StringId::ContextTreeTitle);
     const float tree_w = button_w(tree_text, L"\xE8A5");
     o.tree_button = D2D1::RectF(left, y, left + tree_w, y + bh);
@@ -565,11 +591,15 @@ inline float LayoutSettingsSysCtx(SettingsLayout& l, const WindowViewModel& vm, 
     float extension_left = o.tree_button.right + 12 * s;
     if (extension_left + extension_w > right) { extension_left = left; y += bh + 6 * s; }
     o.extension_button = D2D1::RectF(extension_left, y, extension_left + extension_w, y + bh);
-    y += bh + 6 * s;
     const auto tree_note = l10n::Get(l10n::StringId::ContextTreeScope);
-    const float note_h = SysCtxWrappedHeight(painter, tree_note, right - left, s);
-    o.tree_note = D2D1::RectF(left, y, right, y + note_h);
-    y += note_h + 12 * s;
+    const float note_x = o.extension_button.right + 14 * s;
+    const bool beside = glass && right - note_x >= 280 * s;
+    if (!beside) y += bh + 6 * s;
+    const float note_left = beside ? note_x : left;
+    const float note_h = SysCtxWrappedHeight(painter, tree_note, right - note_left, s);
+    const float note_top = y + (beside ? (std::max)(0.0f, (bh - note_h) * 0.5f) : 0.0f);
+    o.tree_note = D2D1::RectF(note_left, note_top, right, note_top + note_h);
+    y += (beside ? (std::max)(bh, note_h) : note_h) + 14 * s;
     if (!v) return y;
 
     if (v->pending == 0 && !v->message.empty() && v->state == SysCtxView::State::Ready) {
