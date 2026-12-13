@@ -7,6 +7,7 @@
 // optional thumbnail strip on the left and a page indicator pill. Only pages
 // near the viewport are requested; the thumbnail cache keeps them resident.
 #include "quick_preview_window.h"
+#include "quick_preview_pdf_session.h"
 #include "../ipc/preview_protocol.h"
 #include "../common/localization.h"
 #include "../common/pdf_find_geometry.h"
@@ -73,6 +74,7 @@ std::wstring UnescapePdfField(std::wstring_view text) {
 }  // namespace
 
 void QuickPreviewWindow::ResetPages() {
+    if (auto* session = PdfPreviewSession::Get(hwnd_, false)) session->Clear();
     pages_count_ = 0;
     page_aspect_.clear();
     pdf_outline_.clear();
@@ -100,7 +102,8 @@ void QuickPreviewWindow::ResetPages() {
 
 void QuickPreviewWindow::EnsurePdfTextIndex() {
     if (pdf_text_loaded_ || pdf_text_failed_ || !pages_count_ || item_.path.empty()) return;
-    const auto chunk = thumbnails_.FetchStreamChunk(
+    auto& search = PdfPreviewSession::Text(hwnd_, pages_count_, item_.path, thumbnails_);
+    const auto chunk = search.FetchStreamChunk(
         item_.path, item_.attrs, generation_, item_.modified, item_.size, kPdfTextIndexToken);
     if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
         pdf_text_failed_ = true;
@@ -172,7 +175,8 @@ bool QuickPreviewWindow::CanContinuePdfFind() const {
 void QuickPreviewWindow::AdvancePdfFindScan() {
     if (!pdf_find_scan_active_ || !CanContinuePdfFind()) return;
     const uint32_t start = pdf_find_scan_end_;
-    const auto chunk = thumbnails_.FetchStreamChunk(item_.path, item_.attrs, generation_,
+    auto& search = PdfPreviewSession::Text(hwnd_, pages_count_, item_.path, thumbnails_);
+    const auto chunk = search.FetchStreamChunk(item_.path, item_.attrs, generation_,
         item_.modified, item_.size, kPdfTextContinueToken | start, true);
     if (chunk.status == ThumbnailCache::StreamChunkStatus::Pending) return;
     const auto fail = [&] {
@@ -527,7 +531,8 @@ bool QuickPreviewWindow::DrawPdfFindHighlights(ID2D1DeviceContext* dc, const D2D
     if (match.offset >= kPdfGeometryMaxChars ||
         find_query_.size() > kPdfGeometryMaxChars - match.offset) return false;
     if (pdf_geometry_page_ != page) {
-        const auto chunk = thumbnails_.FetchStreamChunk(
+        auto& search = PdfPreviewSession::Text(hwnd_, pages_count_, item_.path, thumbnails_);
+        const auto chunk = search.FetchStreamChunk(
             item_.path, item_.attrs, generation_, item_.modified, item_.size, kPdfGeometryToken | page);
         if (chunk.status == ThumbnailCache::StreamChunkStatus::Pending) return false;
         pdf_geometry_page_ = page;
@@ -628,11 +633,23 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x0F0F0F) : D2D1::ColorF(0xE6E6E6), &fill);
     if (!paper.get() || !shadow.get() || !accent.get() || !fill.get()) return;
 
+    auto* session = PdfPreviewSession::Supports(item_.path) ? PdfPreviewSession::Get(hwnd_) : nullptr;
+    if (session) session->Begin(dc);
     std::vector<ThumbnailCache::PageRaster> wanted;
+    // On a single sheet the primary host also owns the text requests.
+    // Do not prune them with stale offscreen pages.
+    if (pages_count_ == 1 || !session) {
+        if (!pdf_text_loaded_ && !pdf_text_failed_) wanted.emplace_back(kPdfTextIndexToken, 1024u);
+        if (pdf_find_scan_active_) wanted.emplace_back(kPdfTextContinueToken | pdf_find_scan_end_, 1024u);
+        if (pdf_find_index_ < pdf_find_matches_.size())
+            wanted.emplace_back(kPdfGeometryToken | pdf_find_matches_[pdf_find_index_].page, 1024u);
+    }
     auto draw_page = [&](uint32_t page, const D2D1_RECT_F& rect, uint32_t pixels, bool current_body) {
-        wanted.emplace_back(page, pixels);
+        const bool neighbor = session && (page & 1u);
+        auto& cache = neighbor ? session->Neighbor(dc, page, pixels) : thumbnails_;
+        if (!neighbor) wanted.emplace_back(page, pixels);
         uint32_t w, h, source_w, source_h;
-        const auto result = thumbnails_.DrawDocumentPage(dc, rect, item_.path, item_.attrs, pixels,
+        const auto result = cache.DrawDocumentPage(dc, rect, item_.path, item_.attrs, pixels,
             generation_, item_.modified, item_.size, page, current_body, w, h, source_w, source_h);
         if (result == PreviewDrawResult::Bitmap) {
             if (source_w && source_h)
@@ -683,9 +700,30 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
         // Render visible detail up to the native transport limit. Keep the
         // smaller prefetch budget for pages still outside the viewport.
         const bool visible = rect.bottom > layout.view.top && rect.top < layout.view.bottom;
-        const uint32_t pixels = (std::min)(visible ? ipc::kPreviewMaxPixelSize : kMaxPrefetchPixels,
+        uint32_t pixels = (std::min)(visible ? ipc::kPreviewMaxPixelSize : kMaxPrefetchPixels,
             ipc::BucketPreviewPixelSize(static_cast<uint32_t>((std::max)(1.0f, edge))));
-        if (draw_page(slot.page, rect, pixels, slot.page == current) != PreviewDrawResult::Bitmap && text_format) {
+        // Refine a settled single sheet in the existing preview timer. Keep
+        // the opening image visible and reuse the parsed page while it is hot.
+        // Explicit zoom never waits for this opportunistic upgrade.
+        if (session && !embedded_ && pages_count_ == 1 && visible) {
+            if (pages_zoom_ == 1.0f && edge >= 1024.0f && item_.size <= (4ull << 20) &&
+                pixels < ipc::kPreviewMaxPixelSize) {
+                const auto now = GetTickCount64();
+                if (!refine_due_ && issued_pixels_ < ipc::kPreviewMaxPixelSize) refine_due_ = now + 160;
+                if (issued_pixels_ >= ipc::kPreviewMaxPixelSize || now >= refine_due_) {
+                    pixels = issued_pixels_ = ipc::kPreviewMaxPixelSize;
+                    refine_due_ = 0;
+                }
+            } else {
+                refine_due_ = 0;
+            }
+        }
+        const auto result = draw_page(slot.page, rect, pixels, slot.page == current);
+        if (result == PreviewDrawResult::Bitmap && session && visible && edge > ipc::kPreviewMaxPixelSize) {
+            session->DrawDetail(dc, rect, layout.view, item_.path, item_.attrs, generation_, item_.modified,
+                                item_.size, slot.page, pages_count_ == 1);
+        }
+        if (result != PreviewDrawResult::Bitmap && text_format) {
             wchar_t label[16];
             swprintf_s(label, L"%u", slot.page + 1);
             text_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -900,6 +938,7 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
         }
     }
     thumbnails_.RetainDocumentPageRequests(wanted);
+    if (session) session->End();
 }
 
 }  // namespace pulse::ui

@@ -1,6 +1,7 @@
 // pdf_raster.cpp — see pdf_raster.h.
 #include "pdf_raster.h"
 #include "preview_file_stamp.h"
+#include "pdf_page_writer.h"
 #include "request_cancel.h"
 #include "../../third_party/pdfium/include/fpdfview.h"
 #include "../../third_party/pdfium/include/fpdf_annot.h"
@@ -10,6 +11,7 @@
 #include "../../third_party/pdfium/include/fpdf_text.h"
 #include "../../third_party/pdfium/include/fpdf_searchex.h"
 #include "../common/pdf_find_geometry.h"
+#include "../common/pdf_tile.h"
 #include "../../third_party/pdfium/include/fpdf_doc.h"
 #include <algorithm>
 #include <array>
@@ -21,6 +23,9 @@
 #include <psapi.h>
 #include <cstdio>
 #include <utility>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 
 namespace pulse::preview {
 namespace {
@@ -274,15 +279,30 @@ struct Reader {
     }
 };
 
-struct CachedPdfPage {
-    int index;
-    UINT edge, width, height, source_width, source_height;
-    std::vector<unsigned char> pixels;
+struct CachedPdfPage : pdf_store::Image {
+    UINT index;
+    UINT edge;
 };
 
 void MakeOpaque(std::vector<unsigned char>& pixels) {
-    // Use unaligned-safe word loads and stores. Windows BGRA is little endian.
     size_t i = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+    // Most paper is already opaque. Test the alpha byte of every pixel
+    // together and avoid dirtying cache lines that need no changes.
+    const auto alpha = _mm_set1_epi32(static_cast<int>(0xff000000u));
+    const auto full = _mm_set1_epi8(-1);
+    for (; i + 64 <= pixels.size(); i += 64) {
+        auto* p = reinterpret_cast<__m128i*>(pixels.data() + i);
+        const auto a = _mm_loadu_si128(p), b = _mm_loadu_si128(p + 1);
+        const auto c = _mm_loadu_si128(p + 2), d = _mm_loadu_si128(p + 3);
+        const auto bits = _mm_and_si128(_mm_and_si128(a, b), _mm_and_si128(c, d));
+        if ((_mm_movemask_epi8(_mm_cmpeq_epi8(bits, full)) & 0x8888) == 0x8888) continue;
+        _mm_storeu_si128(p, _mm_or_si128(a, alpha));
+        _mm_storeu_si128(p + 1, _mm_or_si128(b, alpha));
+        _mm_storeu_si128(p + 2, _mm_or_si128(c, alpha));
+        _mm_storeu_si128(p + 3, _mm_or_si128(d, alpha));
+    }
+#endif
     for (; i + 8 <= pixels.size(); i += 8) {
         uint64_t pair;
         std::memcpy(&pair, pixels.data() + i, sizeof(pair));
@@ -295,6 +315,8 @@ void MakeOpaque(std::vector<unsigned char>& pixels) {
 struct CachedPdfDoc {
     std::wstring path;
     PreviewFileStamp stamp;
+    uint64_t change_time = 0;
+    bool local = false;
     uint64_t last_used = 0;
     std::vector<unsigned char> mem_bytes;
     std::unique_ptr<Reader> reader;
@@ -302,7 +324,7 @@ struct CachedPdfDoc {
     int page_count = 0;
     PdfApi* api = nullptr;
     std::vector<std::shared_ptr<const CachedPdfPage>> rasters;
-    std::array<std::pair<int, UINT>, 64> seen{};
+    std::array<std::pair<UINT, UINT>, 64> seen{};
     size_t next_seen = 0;
 
     // Only memory-backed documents can retain a parsed page. A custom
@@ -332,10 +354,11 @@ struct PdfDocCache {
     std::vector<std::shared_ptr<CachedPdfDoc>> entries;
     uint64_t use_seq = 0;
     PdfCacheStats stats{};
+    pdf_store::Writer writer;
 
     // Each lookup follows a fresh file identity check. Only the exact
     // render size can satisfy a raster request.
-    std::shared_ptr<const CachedPdfPage> Page(CachedPdfDoc& doc, int index, UINT edge) {
+    std::shared_ptr<const CachedPdfPage> Page(CachedPdfDoc& doc, UINT index, UINT edge) {
         std::lock_guard lock(mutex);
         auto& pages = doc.rasters;
         for (auto it = pages.begin(); it != pages.end(); ++it) {
@@ -347,9 +370,9 @@ struct PdfDocCache {
         return {};
     }
 
-    void Remember(CachedPdfDoc& doc, int index, UINT edge, UINT width, UINT height,
+    void Remember(CachedPdfDoc& doc, UINT index, UINT edge, UINT width, UINT height,
                   UINT source_width, UINT source_height, const std::vector<unsigned char>& pixels,
-                  bool costly) {
+                  bool costly, const pdf_store::Key* save = nullptr) {
         if (!doc.stamp.valid || pixels.size() > kPageBytesPerDoc ||
             (doc.reader && doc.reader->failed) || IsCurrentRequestCancelled()) return;
         // Cheap, sequential pages stay in the view only. Keep expensive
@@ -385,6 +408,7 @@ struct PdfDocCache {
             }
             pages.insert(pages.begin(), std::move(page));
             ++stats.page_stores;
+            if (save) writer.Queue(*save, pages.front());
         } catch (const std::bad_alloc&) {
             // A completed render remains usable even without a cache slot.
         }
@@ -428,10 +452,10 @@ struct PdfDocCache {
     }
 
     std::shared_ptr<CachedPdfDoc> Find(const std::wstring& path, const PreviewFileStamp& stamp,
-                                       bool mem_only) {
+                                       uint64_t change_time, bool mem_only) {
         std::lock_guard lock(mutex);
         for (const auto& entry : entries) {
-            if (entry->path == path && entry->stamp == stamp) {
+            if (entry->path == path && entry->stamp == stamp && entry->change_time == change_time) {
                 if (entry->reader && entry->reader->failed) continue;
                 if (mem_only && entry->mem_bytes.empty()) continue;
                 entry->last_used = ++use_seq;
@@ -479,6 +503,7 @@ struct PdfDocCache {
     }
 
     void Clear() {
+        writer.Stop();
         std::vector<std::shared_ptr<CachedPdfDoc>> dropped;
         {
             std::lock_guard lock(mutex);
@@ -553,6 +578,20 @@ struct LoadedPdfSession {
     int pages = 0;
 };
 
+// A handle to an existing local file is required even for a disk hit.
+// Never persist a remote, encrypted, temporary or recall-on-access document.
+bool CanPersist(const std::wstring& path, const FILE_BASIC_INFO& basic) {
+    if (!basic.ChangeTime.QuadPart ||
+        (basic.FileAttributes & (FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_TEMPORARY |
+                                 FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
+                                 FILE_ATTRIBUTE_RECALL_ON_OPEN))) return false;
+    const auto offset = path.starts_with(L"\\\\?\\") ? 4u : 0u;
+    if (path.size() < offset + 3 || path[offset + 1] != L':' ||
+        (path[offset + 2] != L'\\' && path[offset + 2] != L'/')) return false;
+    const wchar_t drive[] = {path[offset], L':', L'\\', 0};
+    return GetDriveTypeW(drive) == DRIVE_FIXED;
+}
+
 template <typename CancelPred>
 bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
                        ThumbnailBudget& budget, PdfTrace& trace, CancelPred&& cancelled_or_budget,
@@ -564,7 +603,11 @@ bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
     if (file == INVALID_HANDLE_VALUE) { SetError(error, L"pdf-open-failed"); return false; }
     sess.borrowed_file.owned_handle = file;
     const auto stamp = ReadPreviewFileStamp(file);
-    if (stamp.valid) sess.cached_doc = DocCache().Find(path, stamp, thumbnail);
+    FILE_BASIC_INFO basic{};
+    if (stamp.valid && GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)) == FALSE)
+        basic = {};
+    const auto change_time = static_cast<uint64_t>(basic.ChangeTime.QuadPart);
+    if (stamp.valid) sess.cached_doc = DocCache().Find(path, stamp, change_time, thumbnail);
     if (sess.cached_doc) {
         sess.doc = sess.cached_doc->doc;
         sess.pages = sess.cached_doc->page_count;
@@ -598,6 +641,8 @@ bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
         entry->api = &api;
         entry->path = path;
         entry->stamp = stamp;
+        entry->change_time = change_time;
+        entry->local = stamp.valid && CanPersist(path, basic);
         entry->mem_bytes.resize(static_cast<size_t>(bytes.QuadPart));
         memcpy(entry->mem_bytes.data(), head, got);
         size_t total_read = got;
@@ -639,6 +684,8 @@ bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
         entry->api = &api;
         entry->path = path;
         entry->stamp = stamp;
+        entry->change_time = change_time;
+        entry->local = stamp.valid && CanPersist(path, basic);
         // The file guard also touches this reader on early load errors.
         sess.cached_doc = entry;
         entry->reader = std::make_unique<Reader>();
@@ -862,11 +909,23 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     FPDF_DOCUMENT doc = sess.doc;
     const int pages = sess.pages;
 
-    const int index = static_cast<int>((std::min)(page_index, static_cast<UINT>(pages - 1)));
-    const UINT edge = (std::clamp)(max_edge ? max_edge : 256u, 16u, kMaxRenderEdge);
+    const bool tiled = !thumbnail && pdf_tile::IsRequest(page_index, max_edge);
+    const auto tile = pdf_tile::Decode(page_index);
+    if (tiled && tile.page >= static_cast<UINT>(pages)) {
+        SetError(error, L"pdf-page-failed");
+        return false;
+    }
+    const int index = static_cast<int>(tiled ? tile.page : (std::min)(page_index, static_cast<UINT>(pages - 1)));
+    const UINT edge = tiled ? tile.Edge() : (std::clamp)(max_edge ? max_edge : 256u, 16u, kMaxRenderEdge);
     const bool reusable = !thumbnail && edge >= 640 && sess.cached_doc && sess.cached_doc->stamp.valid;
+    const bool persistent = reusable && !tiled && sess.cached_doc->local;
+    const pdf_store::Key key{persistent ? sess.cached_doc->stamp : PreviewFileStamp{},
+                             static_cast<UINT>(index), edge, persistent ? sess.cached_doc->change_time : 0};
+    // Tile tokens include the page, scale and grid coordinates. Reopening
+    // a view can reuse them only after the regular file identity check.
+    const UINT raster_id = tiled ? page_index : static_cast<UINT>(index);
     if (reusable) {
-        if (const auto cached = DocCache().Page(*sess.cached_doc, index, edge)) {
+        if (const auto cached = DocCache().Page(*sess.cached_doc, raster_id, edge)) {
             if (cancelled_or_budget()) return false;
             pixels = cached->pixels;
             if (cancelled_or_budget()) return false;
@@ -879,6 +938,23 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
             trace.Log("page_cache_hit");
             return true;
         }
+        pdf_store::Image saved;
+        if (persistent && pdf_store::Load(key, saved)) {
+            if (cancelled_or_budget()) return false;
+            DocCache().Remember(*sess.cached_doc, raster_id, edge, saved.width, saved.height,
+                                saved.source_width, saved.source_height, saved.pixels, true);
+            if (cancelled_or_budget()) return false;
+            pixels.swap(saved.pixels);
+            width = saved.width;
+            height = saved.height;
+            stride = width * 4;
+            source_width = saved.source_width;
+            source_height = saved.source_height;
+            if (page_count) *page_count = static_cast<UINT>(pages);
+            trace.Log("page_disk_hit");
+            return true;
+        }
+        if (cancelled_or_budget()) return false;
     }
     trace.Log("page_load_begin");
     const auto started = std::chrono::steady_clock::now();
@@ -910,8 +986,25 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
     source_height = static_cast<UINT>(std::lround(page_h * 96.0f / 72.0f));
 
     const float scale = static_cast<float>(edge) / (std::max)(page_w, page_h);
-    const int bw = (std::max)(1, static_cast<int>(std::lround(page_w * scale)));
-    const int bh = (std::max)(1, static_cast<int>(std::lround(page_h * scale)));
+    const int full_w = (std::max)(1, static_cast<int>(std::lround(page_w * scale)));
+    const int full_h = (std::max)(1, static_cast<int>(std::lround(page_h * scale)));
+    // Shift the whole page into a small bitmap. PDFium clips vector paths,
+    // image data, annotations and form widgets to the same device rectangle.
+    const int dx = tiled ? -tile.Left() : 0;
+    const int dy = tiled ? -tile.Top() : 0;
+    const int bw = tiled ? static_cast<int>(pdf_tile::kBitmap) : full_w;
+    const int bh = tiled ? static_cast<int>(pdf_tile::kBitmap) : full_h;
+    if (tiled) {
+        if (tile.x * pdf_tile::kStep >= static_cast<UINT>(full_w) ||
+            tile.y * pdf_tile::kStep >= static_cast<UINT>(full_h)) {
+            source_width = source_height = 0;
+            SetError(error, L"pdf-page-failed");
+            return false;
+        }
+        source_width = static_cast<UINT>(full_w);
+        source_height = static_cast<UINT>(full_h);
+        trace.Log("tile_render");
+    }
 
     trace.Log("bitmap_create_begin");
     // Give PDFium the final BGRA storage, already filled with white paper.
@@ -938,7 +1031,7 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
             ~RenderOwner() { api.FPDF_RenderPage_Close_fn(page); trace.Log("render_released"); }
         } render_owner{api, page, trace};
         const int render_flags = thumbnail ? (FPDF_ANNOT | FPDF_RENDER_LIMITEDIMAGECACHE) : FPDF_ANNOT;
-        int status = api.FPDF_RenderPageBitmap_Start_fn(bitmap, page, 0, 0, bw, bh, 0, render_flags, &pause);
+        int status = api.FPDF_RenderPageBitmap_Start_fn(bitmap, page, dx, dy, full_w, full_h, 0, render_flags, &pause);
         while (status == FPDF_RENDER_TOBECONTINUED) {
             if (cancelled_or_budget()) return false;
             status = api.FPDF_RenderPage_Continue_fn(page, &pause);
@@ -960,7 +1053,7 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
         if (forms.handle) {
             // Use the same transform as the completed progressive page, before
             // opacity normalization, cache publication and bitmap handoff.
-            api.FPDF_FFLDraw_fn(forms.handle, bitmap, page, 0, 0, bw, bh, 0,
+            api.FPDF_FFLDraw_fn(forms.handle, bitmap, page, dx, dy, full_w, full_h, 0,
                                 thumbnail ? FPDF_RENDER_LIMITEDIMAGECACHE : 0);
             trace.Log("widgets_drawn");
         }
@@ -981,10 +1074,10 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
         const bool slow = sess.cached_doc->stamp.size >= 16u * 1024u &&
                           std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(48);
         const bool costly = dense || widgets || slow;
-        DocCache().Remember(*sess.cached_doc, index, edge, width, height, source_width, source_height,
-                            rendered, costly);
+        DocCache().Remember(*sess.cached_doc, raster_id, edge, width, height, source_width, source_height,
+                            rendered, tiled || costly, persistent && costly ? &key : nullptr);
         if (cancelled_or_budget()) return false;
-        if (retained || dense || widgets || loaded - started >= std::chrono::milliseconds(8)) {
+        if (tiled || retained || dense || widgets || loaded - started >= std::chrono::milliseconds(8)) {
             DocCache().KeepParsed(*sess.cached_doc, index, page_owner.p);
         }
         if (cancelled_or_budget()) return false;

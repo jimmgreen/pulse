@@ -1,6 +1,8 @@
 #include "../preview_host/pdf_raster.h"
 #include "../preview_host/request_cancel.h"
 #include "../common/pdf_find_geometry.h"
+#include "../common/pdf_tile.h"
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -35,7 +37,10 @@ std::string MakePdf(const std::vector<std::string>& objects) {
 }
 }
 
+#include "pdf_page_store_cases.h"
+
 int wmain(int argc, wchar_t** argv) {
+    SetEnvironmentVariableW(L"PULSE_TEST_PDF_CACHE", L"off");
     const auto directory = std::filesystem::path(L"bench_data") /
         (L"pdf-budget-" + std::to_wstring(GetCurrentProcessId()));
     std::filesystem::create_directories(directory);
@@ -247,6 +252,61 @@ int wmain(int argc, wchar_t** argv) {
           GetPdfCacheStats().page_hits == zoom_hits + 3,
           "multiple signed zoom levels retain separate full-resolution pixels");
 
+    {
+        namespace tile = pulse::pdf_tile;
+        Raster full, part;
+        Check(render_file(sealed, 4096, 0, full) && full.width == 4096 && full.height == 2048,
+              "reference full signed sheet at 4096");
+        const auto before_tiles = GetPdfCacheStats();
+        bool equal = true;
+        for (UINT y = 0; y < 2; ++y) {
+            for (UINT x = 0; x < 3; ++x) {
+                const auto token = tile::Tile{0, 0, x, y}.Token();
+                const bool valid = render_file(sealed, tile::kRequestEdge, token, part) &&
+                    part.width == tile::kBitmap && part.height == tile::kBitmap &&
+                    part.source_width == full.width && part.source_height == full.height && part.pages == 2;
+                equal &= valid;
+                if (!valid) continue;
+                const UINT left = x * tile::kStep, top = y * tile::kStep;
+                const UINT width = (std::min)(tile::kStep, full.width - left);
+                const UINT height = (std::min)(tile::kStep, full.height - top);
+                for (UINT row = 0; row < height; ++row) {
+                    const auto a = full.pixels.data() + (top + row) * full.stride + left * 4;
+                    const auto b = part.pixels.data() + (tile::kBleed + row) * part.stride + tile::kBleed * 4;
+                    equal &= std::memcmp(a, b, width * 4) == 0;
+                }
+            }
+        }
+        Check(equal && GetPdfCacheStats().page_hits == before_tiles.page_hits,
+              "tile interiors match the original page across seams, visible and hidden signatures and stamp");
+        const auto final_tile = part.pixels;
+        Check(render_file(sealed, tile::kRequestEdge, tile::Tile{0, 0, 2, 1}.Token(), part) &&
+              part.pixels == final_tile && GetPdfCacheStats().page_hits == before_tiles.page_hits + 1,
+              "reopened view reuses only the same tile coordinates, scale and page");
+        const auto detail = tile::Tile{0, 3, 1, 1};
+        Check(render_file(sealed, tile::kRequestEdge, detail.Token(), part) &&
+              part.source_width == 8192 && part.source_height == 4096 &&
+              part.width == tile::kBitmap && part.height == tile::kBitmap &&
+              part.pixels[(2048 - detail.Top()) * part.stride + (2949 - detail.Left()) * 4 + 1] == 255 &&
+              part.pixels[(2048 - detail.Top()) * part.stride + (2949 - detail.Left()) * 4 + 2] == 0,
+              "8192 zoom draws the visible widget in a bounded tile with the correct offset");
+        Check(render_file(sealed, tile::kRequestEdge, tile::Tile{1, 3, 1, 1}.Token(), part) &&
+              part.pixels[512 * part.stride + 512 * 4] == 255 &&
+              part.pixels[512 * part.stride + 512 * 4 + 2] == 0,
+              "tile request carries the page index independently of its position");
+        Check(!render_file(sealed, tile::kRequestEdge, tile::Tile{0, 0, 15, 15}.Token(), part) &&
+              !part.width && !part.height && !part.pages && part.pixels.empty() &&
+              !render_file(sealed, tile::kRequestEdge, tile::Tile{2, 0, 0, 0}.Token(), part),
+              "out of page and invalid page tiles are never clamped to another image");
+        Check(render_file(sealed, 4096, 0, part) && part.pixels == full.pixels,
+              "tiles do not replace the cached whole page");
+        std::atomic<uint32_t> cancel{74};
+        RequestCancelScope stop(&cancel, 74);
+        Check(!render_file(sealed, tile::kRequestEdge, detail.Token(), part) && part.error == L"cancelled" &&
+              part.pixels.empty() && !part.width && !part.height && !part.pages,
+              "cancelled tile never returns the previous raster");
+    }
+
     const auto large = directory / L"large.pdf";
     // Pad between objects and the cross-reference table, leaving object offsets unchanged.
     const std::string padding = "%" + std::string(5 * 1024 * 1024, ' ') + "\n";
@@ -276,6 +336,7 @@ int wmain(int argc, wchar_t** argv) {
           "same-size atomic replacement with preserved timestamp invalidates the cached document");
     ClearPdfDocumentCache();
     std::filesystem::remove(replacement);
+    TestPdfPageStore(directory);
     std::filesystem::remove(sealed);
     std::filesystem::remove(large);
     std::filesystem::remove(path);
