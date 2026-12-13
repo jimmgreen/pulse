@@ -1142,7 +1142,7 @@ void CancelUnsharedDirectoryRequest(AppState& s, app::Tab& tab) {
         app::ParsePulsePath(tab.current_path, &kind, nullptr);
         // Search and other virtual providers own separate generation spaces.
         // Only these views dispatch independent WorkerPool::LoadPaths jobs.
-        if (app::IsTagViewKind(kind) || kind == L"starred" || kind == L"recent")
+        if (app::IsTagViewKind(kind) || kind == L"starred" || kind == L"recent" || fs::IsDevicePath(tab.current_path))
             s.worker.CancelGeneration(generation);
         return;
     }
@@ -1275,18 +1275,23 @@ void RefreshDeviceViews(AppState& s) {
     // After the phone list changed: views of a phone that came, went or was
     // unlocked load again (a waiting banner turns into the folder, an open
     // folder into 手机未连接); a device root shows the current storages.
-    const auto devices = app::DeviceRegistry::Instance().Devices();
+    UpdateDeviceFolderWatch(s); // drop a registration whose connection invalidated its Shell IDs
+    auto& registry = app::DeviceRegistry::Instance();
+    const auto devices = registry.Devices();
     std::vector<std::wstring> paths;
     ForEachPane(s, [&](app::Pane& pane) {
         app::Tab* tab = pane.ActiveTab();
-        if (!tab || tab->loading || !fs::IsDevicePath(tab->current_path)) return;
+        if (!IsDeviceTab(tab)) return;
         const auto where = fs::ParseDevicePath(tab->current_path);
         if (!where) return;
         const bool present = std::any_of(devices.begin(), devices.end(), [&](const fs::DeviceInfo& d) {
             return d.key == where->device && !d.locked;
         });
         const bool waiting = IsDeviceBannerTitle(tab->banner_title);
-        if (!where->IsDeviceRoot() && !waiting && present) return;  // an open folder: keep it
+        // A topology change can invalidate the Shell ID without changing the
+        // readable path. Relist it to obtain a fresh ID, including pending tabs.
+        if (!where->IsDeviceRoot() && !waiting && present &&
+            !registry.FolderShellId(tab->current_path).empty()) return;
         if (std::find(paths.begin(), paths.end(), tab->current_path) == paths.end())
             paths.push_back(tab->current_path);
     });
@@ -2425,6 +2430,12 @@ static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason
 
 void RevalidateVisibleFolders(AppState& s) {
     std::vector<std::wstring> paths = VisibleFolderPaths(s);
+    // A hidden phone tab might have missed both a Shell notification and the
+    // result of a listing started before the tab switch. Recheck on activation.
+    ForEachPane(s, [&](app::Pane& pane) {
+        if (const app::Tab* tab = pane.ActiveTab(); IsDeviceTab(tab))
+            paths.push_back(tab->current_path);
+    });
     std::sort(paths.begin(), paths.end());
     paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
     for (const std::wstring& path : paths) {

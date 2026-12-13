@@ -103,8 +103,11 @@ uint64_t WorkerPool::Refresh(const std::wstring& path, ui::SortColumn col,
     const bool network_job = fs::NeedsBoundedEnumeration(path);
     std::lock_guard<std::mutex> lock(mutex_);
     uint64_t gen = ++global_gen_;
+    // Two phone tabs can request the same listing independently. The DeviceRegistry
+    // already serializes their Shell work; one tab must not cancel the other by key.
     const std::wstring key = WorkKey(path, col, dir, group_by, folders) +
-        (authorized_listing ? L"|authorized:" + std::to_wstring(gen) : L"");
+        (authorized_listing ? L"|authorized:" + std::to_wstring(gen)
+         : fs::IsDevicePath(path) ? L"|device:" + std::to_wstring(gen) : L"");
     const bool superseding = current_gen_.contains(key);
     current_gen_[key] = gen;
     // Only supersede the same path+sort request. Separate panes may show the

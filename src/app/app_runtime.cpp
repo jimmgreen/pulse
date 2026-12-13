@@ -23,6 +23,8 @@
 #include "app_wall_hint.h"
 #include "app_internal.h"
 #include "../ops/portable_transfer_policy.h"
+#include "device_watch_binding.h"
+#include "selection_caps.h"
 #include "button_press_hover.h"
 #include "staging_shelf_controller.h"
 #include "workspace_sidebar.h"
@@ -289,6 +291,7 @@ std::vector<std::wstring> VisibleFolderPaths(const AppState& s) {
 }
 
 void SyncVisibleWatches(AppState& s) {
+    UpdateDeviceFolderWatch(s); // cached tab and pane switches do not always relist
     // The watches are shared: they cover what every window shows (M6e), and
     // report to the shared queue, not to a window that may close first.
     std::vector<std::wstring> paths;
@@ -4581,19 +4584,7 @@ bool IsDeviceTab(const app::Tab* tab) {
 
 std::vector<std::wstring> SelectedShellIds(const app::Tab& tab) {
     std::vector<std::wstring> out;
-    if (!tab.snapshot) return out;
-    const auto indices = tab.SelectedIndices();
-    for (int index : indices) {
-        if (index >= 0 && static_cast<size_t>(index) < tab.EntryCount() &&
-            !tab.EntryAt(static_cast<size_t>(index)).recycle_path.empty()) return out;
-    }
-    out.reserve(indices.size());
-    for (int index : indices) {
-        if (index < 0 || index >= static_cast<int>(tab.EntryCount())) continue;
-        const std::wstring& id = tab.EntryAt(static_cast<size_t>(index)).shell_id;
-        if (id.empty()) return {};
-        out.push_back(id);
-    }
+    app::ReadDeviceSelection(tab, &out);
     return out;
 }
 
@@ -4753,9 +4744,8 @@ void SyncSavedSearchSidebar(AppState& s) {
 // ---------------------------------------------------------------------------
 namespace {
 struct DeviceFolderWatch {
-    std::wstring path;   // the pulse:device: folder watched (or being parsed)
-    ULONG id = 0;        // SHChangeNotifyRegister registration, 0 = none yet
-    uint64_t ticket = 0; // matches the worker's answer to this path
+    app::DeviceWatchBinding binding;
+    ULONG id = 0;        // SHChangeNotifyRegister registration, 0 = pending
 };
 std::unordered_map<HWND, DeviceFolderWatch> g_device_folder_watches;
 uint64_t g_device_folder_ticket = 0;
@@ -4769,37 +4759,48 @@ void UpdateDeviceFolderWatch(AppState& s) {
     if (!s.hwnd) return;
     const app::Tab* tab = ActiveTab(s);
     const std::wstring wanted = IsDeviceTab(tab) ? tab->current_path : std::wstring();
+    const std::wstring folder_id = wanted.empty() ? std::wstring()
+        : app::DeviceRegistry::Instance().FolderShellId(wanted);
     const auto found = g_device_folder_watches.find(s.hwnd);
-    if (found != g_device_folder_watches.end() && _wcsicmp(found->second.path.c_str(), wanted.c_str()) == 0) return;
+    if (found != g_device_folder_watches.end() && found->second.binding.Matches(wanted, folder_id)) return;
     ReleaseDeviceFolderWatch(s.hwnd);
-    if (wanted.empty()) return;
-    const std::wstring folder_id = app::DeviceRegistry::Instance().FolderShellId(wanted);
     if (folder_id.empty()) return;
-    DeviceFolderWatch& watch = g_device_folder_watches[s.hwnd];
-    watch.path = wanted;
-    watch.ticket = ++g_device_folder_ticket;
+    const uint64_t ticket = ++g_device_folder_ticket;
+    g_device_folder_watches[s.hwnd].binding = {wanted, folder_id, ticket};
     const HWND hwnd = s.hwnd;
-    const uint64_t ticket = watch.ticket;
-    std::thread([hwnd, ticket, folder_id] {
-        const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        PIDLIST_ABSOLUTE pidl = nullptr;
-        if (SUCCEEDED(shell_id::ParseId(folder_id, &pidl)) && pidl &&
-            !PostMessageW(hwnd, WM_DEVICE_WATCH_READY, static_cast<WPARAM>(ticket), reinterpret_cast<LPARAM>(pidl)))
-            CoTaskMemFree(pidl);
-        if (SUCCEEDED(co)) CoUninitialize();
-    }).detach();
+    try {
+        std::thread([hwnd, ticket, folder_id] {
+            const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            PIDLIST_ABSOLUTE pidl = nullptr;
+            if (SUCCEEDED(co)) {
+                if (FAILED(shell_id::ParseId(folder_id, &pidl))) {
+                    CoTaskMemFree(pidl);
+                    pidl = nullptr;
+                }
+                CoUninitialize();
+            }
+            // A null answer retires the failed attempt; the next view refresh can retry.
+            if (!PostMessageW(hwnd, WM_DEVICE_WATCH_READY, static_cast<WPARAM>(ticket), reinterpret_cast<LPARAM>(pidl)))
+                CoTaskMemFree(pidl);
+        }).detach();
+    } catch (const std::system_error&) {
+        ReleaseDeviceFolderWatch(hwnd);
+    }
 }
 
 void OnDeviceWatchReady(AppState& s, WPARAM ticket, LPARAM pidl_param) {
     auto pidl = reinterpret_cast<PIDLIST_ABSOLUTE>(pidl_param);
     const auto found = g_device_folder_watches.find(s.hwnd);
-    if (found != g_device_folder_watches.end() && found->second.ticket == static_cast<uint64_t>(ticket) &&
-        !found->second.id && pidl) {
-        SHChangeNotifyEntry entry{pidl, FALSE};
-        found->second.id = SHChangeNotifyRegister(s.hwnd, SHCNRF_ShellLevel | SHCNRF_NewDelivery,
-            SHCNE_CREATE | SHCNE_DELETE | SHCNE_MKDIR | SHCNE_RMDIR | SHCNE_RENAMEITEM | SHCNE_RENAMEFOLDER |
-                SHCNE_UPDATEDIR | SHCNE_UPDATEITEM,
-            WM_DEVICE_FOLDER_CHANGED, 1, &entry);
+    if (found != g_device_folder_watches.end() && found->second.binding.Accepts(static_cast<uint64_t>(ticket)) &&
+        !found->second.id) {
+        if (pidl) {
+            SHChangeNotifyEntry entry{pidl, FALSE};
+            found->second.id = SHChangeNotifyRegister(s.hwnd, SHCNRF_ShellLevel | SHCNRF_NewDelivery,
+                SHCNE_CREATE | SHCNE_DELETE | SHCNE_MKDIR | SHCNE_RMDIR | SHCNE_RENAMEITEM | SHCNE_RENAMEFOLDER |
+                    SHCNE_UPDATEDIR | SHCNE_UPDATEITEM,
+                WM_DEVICE_FOLDER_CHANGED, 1, &entry);
+        }
+        if (!found->second.id) ReleaseDeviceFolderWatch(s.hwnd);
     }
     if (pidl) CoTaskMemFree(pidl);  // the registration keeps its own copy
 }
@@ -4807,20 +4808,23 @@ void OnDeviceWatchReady(AppState& s, WPARAM ticket, LPARAM pidl_param) {
 void OnDeviceFolderChanged(AppState& s, WPARAM wparam, LPARAM lparam) {
     PIDLIST_ABSOLUTE* pidls = nullptr;
     LONG event = 0;
-    if (HANDLE lock = SHChangeNotification_Lock(reinterpret_cast<HANDLE>(wparam), static_cast<DWORD>(lparam),
-                                                &pidls, &event))
-        SHChangeNotification_Unlock(lock);
-    if (g_device_folder_watches.contains(s.hwnd)) SetTimer(s.hwnd, kTimerDeviceWatch, kDeviceWatchSettleMs, nullptr);
+    HANDLE lock = SHChangeNotification_Lock(reinterpret_cast<HANDLE>(wparam), static_cast<DWORD>(lparam),
+                                            &pidls, &event);
+    if (!lock) return;
+    SHChangeNotification_Unlock(lock);
+    const auto found = g_device_folder_watches.find(s.hwnd);
+    if (found != g_device_folder_watches.end() && found->second.id)
+        SetTimer(s.hwnd, kTimerDeviceWatch, kDeviceWatchSettleMs, nullptr);
 }
 
 void FireDeviceFolderWatch(AppState& s) {
     KillTimer(s.hwnd, kTimerDeviceWatch);
     const auto found = g_device_folder_watches.find(s.hwnd);
-    if (found == g_device_folder_watches.end() || found->second.path.empty()) return;
-    s.store.MarkDirty(found->second.path);
+    if (found == g_device_folder_watches.end() || !found->second.id) return;
     const app::Tab* tab = ActiveTab(s);
-    if (tab && _wcsicmp(tab->current_path.c_str(), found->second.path.c_str()) == 0)
-        RefreshActiveTab(s, RefreshReason::ShellNotification);
+    if (!tab || tab->current_path != found->second.binding.path) return;
+    s.store.MarkDirty(found->second.binding.path);
+    RefreshActiveTab(s, RefreshReason::ShellNotification);
 }
 
 void ReleaseDeviceFolderWatch(HWND hwnd) {

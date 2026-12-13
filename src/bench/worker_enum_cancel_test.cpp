@@ -4,9 +4,11 @@
 static HANDLE blocked, release_io, delivered;
 static std::atomic<int> block_count{0}, callbacks{0};
 namespace pulse::fs {
-// This fixture exercises filesystem scheduling only, without phone/Shell services.
+// Providers are fixtures; no real phone, Shell or network data is touched.
 bool IsDevicePath(const std::wstring& path) { return path.starts_with(L"pulse:device:"); }
 std::wstring FormatDevicePath(const DevicePath&) { throw std::runtime_error("unexpected device fixture"); }
+DeviceWorker::DeviceWorker(uint32_t) {}
+DeviceWorker::~DeviceWorker() = default;
 uint64_t WatchClock() noexcept { return GetTickCount64(); }
 void WaitForStartingWatch(const std::wstring&, DWORD, DWORD) {}
 bool IsVirtualPath(const std::wstring& p) { return p.starts_with(L"pulse:"); }
@@ -32,10 +34,16 @@ bool SaveNetSnapshot(const NetSnapshotWrite&, const SnapshotPtr&) { return true;
 namespace pulse::app {
 void RefreshDriveEjectable(const std::wstring&, uint8_t) {}
 std::vector<ThisPcLauncher> CurrentThisPcLaunchers() { return {}; }
-DeviceRegistry& DeviceRegistry::Instance() { throw std::runtime_error("unexpected device fixture"); }
+DeviceRegistry::DeviceRegistry() = default;
+DeviceRegistry& DeviceRegistry::Instance() { static DeviceRegistry fixture; return fixture; }
 std::vector<fs::DeviceInfo> DeviceRegistry::Devices() const { return {}; }
 fs::DeviceError DeviceRegistry::ListFolder(const std::wstring&, std::vector<fs::DirEntry>&,
-                                          const std::function<bool()>&) { return fs::DeviceError::Failed; }
+                                          const std::function<bool()>& cancelled) {
+    ++block_count;
+    SetEvent(blocked);
+    WaitForSingleObject(release_io, 4000);
+    return cancelled() ? fs::DeviceError::Cancelled : fs::DeviceError::None;
+}
 FolderSortMode DefaultFolderSortMode() noexcept { return FolderSortMode::FoldersFirst; }
 ScopedFolderSortMode::ScopedFolderSortMode(FolderSortMode) noexcept : previous_(0) {}
 ScopedFolderSortMode::~ScopedFolderSortMode() = default;
@@ -69,6 +77,38 @@ int main(int argc, char** argv) {
     blocked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     release_io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     delivered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (argc == 2 && std::string_view(argv[1]) == "--portable") {
+        for (bool cancel_first : {false, true}) {
+            ResetEvent(blocked); ResetEvent(release_io); ResetEvent(delivered);
+            block_count = 0;
+            std::mutex completed_mu;
+            std::vector<uint64_t> completed;
+            app::WorkerPool worker;
+            worker.Start([&](app::WorkResult result) {
+                { std::lock_guard lk(completed_mu); completed.push_back(result.generation); }
+                SetEvent(delivered);
+            });
+            constexpr auto path = L"pulse:device:fixture\\Storage\\DCIM";
+            const auto first = worker.Refresh(path, ui::SortColumn::Name, ui::SortDirection::Asc);
+            Check(WaitForSingleObject(blocked, 2000) == WAIT_OBJECT_0, "first device tab waits at provider");
+            const auto second = worker.Refresh(path, ui::SortColumn::Name, ui::SortDirection::Asc);
+            if (cancel_first) worker.CancelGeneration(first);
+            SetEvent(release_io);
+            const auto deadline = GetTickCount64() + 2000;
+            while (GetTickCount64() < deadline) {
+                { std::lock_guard lk(completed_mu); if (completed.size() >= (cancel_first ? 1u : 2u)) break; }
+                Sleep(1);
+            }
+            worker.Stop();
+            std::sort(completed.begin(), completed.end());
+            Check(cancel_first ? completed == std::vector<uint64_t>{second}
+                               : completed == std::vector<uint64_t>{first, second},
+                  cancel_first ? "closing one device tab does not cancel the other"
+                               : "matching device tabs both receive their own results");
+        }
+        CloseHandle(blocked); CloseHandle(release_io); CloseHandle(delivered);
+        return failures ? 1 : 0;
+    }
     {
         app::WorkerPool worker;
         worker.Start([](app::WorkResult) { ++callbacks; });
