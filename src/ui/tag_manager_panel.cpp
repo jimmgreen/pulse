@@ -199,12 +199,14 @@ void Layout(State& s) {
     float y = kPadTop;
     const float title_top = m + Px(s, y);
     const float title_bottom = m + Px(s, y + kTitleH);
-    float right = s.r_card.right - Px(s, kPadX - 8.0f);
+    float right = s.r_card.right - Px(s, kPadX);   // 轨道和正文同一条右边线
+    // LG Segmented：四段等宽、首尾相接，共用一条玻璃轨道，选中珠在轨道里滑动。
+    float segment_w = 0.0f;
+    for (int i = 0; i < 4; ++i) segment_w = (std::max)(segment_w, s.painter.MeasureButtonWidth(FilterLabel(s, i)));
     for (int i = 3; i >= 0; --i) {
-        const float w = s.painter.MeasureButtonWidth(FilterLabel(s, i));
-        s.r_filter[i] = D2D1::RectF(right - w, title_top + Px(s, 2.0f), right,
+        s.r_filter[i] = D2D1::RectF(right - segment_w, title_top + Px(s, 2.0f), right,
                                     title_bottom - Px(s, 2.0f));
-        right -= w + Px(s, 2.0f);
+        right -= segment_w;
     }
     s.r_title = D2D1::RectF(s.r_card.left + Px(s, kPadX), title_top, right - Px(s, 8.0f),
                             title_bottom);
@@ -292,10 +294,13 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
     const D2D1_RECT_F pill = D2D1::RectF(row.left, row.top + Px(s, 1.5f), row.right,
                                          row.bottom - Px(s, 1.5f));
     auto& glass = s.painter.Glass();
-    const float radius = Px(s, glass.Active() ? 10.0f : 5.0f);
-    if ((item.selected || hovered) &&
-        !glass.Widget(GlassWidget::MenuItem, pill, {.hovered = hovered, .selected = item.selected},
-                      item.selected ? s.theme.accent : D2D1_COLOR_F{})) {
+    const float radius = Px(s, glass.Active() ? 12.0f : 5.0f);
+    // LG List：选中是静止的玻璃胶囊（不描强调色边，勾选框已经说明选中），
+    // 悬停是同圆角的浅底。
+    const bool lg_row = glass.Active() &&
+        ((item.selected && glass.Draw(GlassPart::File, pill, hovered)) ||
+         (!item.selected && hovered && glass.Draw(GlassPart::Hover, pill, false)));
+    if ((item.selected || hovered) && !lg_row) {
         if (item.selected) {
             D2D1_COLOR_F tint = s.theme.accent;
             tint.a = hovered ? 0.20f : 0.14f;
@@ -396,7 +401,9 @@ bool Render(State& s) {
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
 
     const D2D1_RECT_F card = s.r_card;
-    const float radius = Px(s, s.theme.radius_flyout);
+    // 按 LG Popup 用 24 DIP 大圆角，和文件对话框窗口一致；高对比度保持系统值。
+    const float card_radius_dip = IsHighContrast() ? s.theme.radius_flyout : 24.0f;
+    const float radius = Px(s, card_radius_dip);
     ComPtr<ID2D1CommandList> card_list;
     if (SUCCEEDED(dc->CreateCommandList(&card_list))) {
         dc->SetTarget(card_list.get());
@@ -420,21 +427,38 @@ bool Render(State& s) {
         *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
     struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
     if (optical) s.theme = MakeTheme(light, s.theme.accent);
+    s.theme.radius_flyout = card_radius_dip;
     if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
         return false;
     }
-    s.painter.DrawMenuSurface(card, optical);
+    // DrawMenuSurface 的 Menu 玻璃默认 14 圆角；这里把卡片的 24 DIP 传给 lg::Popup 面。
+    if (optical || !s.painter.Glass().Widget(GlassWidget::Menu, card, {}, {}, radius))
+        s.painter.DrawMenuSurface(card, optical);
 
     const D2D1_COLOR_F background = s.theme.surface_flyout;
     s.painter.DrawText(s.text->title, s.r_title, s.compositor->TextFormat(), s.theme.text,
                        fluent::HorizontalAlignment::Left, background);
-    for (int i = 0; i < 4; ++i) {
-        DrawPanelButton(s, s.r_filter[i], FilterLabel(s, i), {},
-                        fluent::ButtonKind::TransparentToggle, Part::Filter, false, i,
-                        static_cast<int>(s.view->filter) == i);
+    {
+        const int active = static_cast<int>(s.view->filter);
+        const D2D1_RECT_F bar = D2D1::RectF(s.r_filter[0].left, s.r_filter[0].top, s.r_filter[3].right, s.r_filter[0].bottom);
+        const bool whole = s.painter.Glass().Active() &&
+            s.painter.Glass().Widget(GlassWidget::Segmented, bar, {}, {}, static_cast<float>(active), 4);
+        for (int i = 0; i < 4; ++i) {
+            if (!whole) {
+                DrawPanelButton(s, s.r_filter[i], FilterLabel(s, i), {},
+                                fluent::ButtonKind::TransparentToggle, Part::Filter, false, i, active == i);
+                continue;
+            }
+            const bool hot = s.hot.part == Part::Filter && s.hot.index == i;
+            if (hot && active != i)
+                s.painter.Glass().Draw(GlassPart::Hover, s.r_filter[i], s.press.part == Part::Filter && s.press.index == i);
+            s.painter.DrawText(FilterLabel(s, i), s.r_filter[i], s.compositor->TextFormat(),
+                               active == i ? s.theme.text : s.theme.text_secondary,
+                               fluent::HorizontalAlignment::Center, background);
+        }
     }
     s.painter.DrawText(s.text->hint, s.r_hint, s.compositor->SmallFormat(),
                        s.theme.text_secondary, fluent::HorizontalAlignment::Left, background);
@@ -468,7 +492,8 @@ bool Render(State& s) {
             s.painter.FillRoundedRect(handle, Px(s, 1.0f), color);
     }
 
-    s.painter.FillRoundedRect(s.r_divider, 0.0f, s.theme.stroke_divider);
+    if (!s.painter.Glass().Active())   // 玻璃下不画直线分隔，和文件对话框一致
+        s.painter.FillRoundedRect(s.r_divider, 0.0f, s.theme.stroke_divider);
     DrawPanelButton(s, s.r_merge, s.text->merge, L"\xE8B8", fluent::ButtonKind::Standard,
                     Part::Merge, true);
     DrawPanelButton(s, s.r_group, s.text->group, L"\xE8B7", fluent::ButtonKind::Standard,
