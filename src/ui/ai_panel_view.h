@@ -27,6 +27,7 @@
 namespace pulse::ui {
 
 class Compositor;
+enum class GlassWidget;   // pulse_glass_style.h
 struct AiRichDoc;     // ai_panel_rich.h
 struct AiRichPiece;
 // A point in the conversation's text: a block, a piece of it, a layout offset.
@@ -820,6 +821,14 @@ public:
     // draws as the same translucent card; the composer rests translucent and
     // turns solid while its EDIT has focus.
     void SetFlyoutPainter(FlyoutPlatePainter paint) { flyout_paint_ = std::move(paint); }
+    // 玻璃模式下的 LiquidGlassUI 面板（Pane）和控件，由渲染器提供；返回 false 时走原来的平面画法。
+    using GlassPanePainter = std::function<bool(const D2D1_RECT_F&)>;
+    using GlassWidgetPainter = std::function<bool(GlassWidget, const D2D1_RECT_F&, const fluent::ControlState&,
+                                                  D2D1_COLOR_F, float)>;
+    void SetGlassPainters(GlassPanePainter pane, GlassWidgetPainter widget) {
+        glass_pane_paint_ = std::move(pane);
+        glass_widget_paint_ = std::move(widget);
+    }
     void SetGlass(bool on, float card_alpha, D2D1_COLOR_F frame) noexcept {
         glass_ = on;
         glass_alpha_ = card_alpha;
@@ -1006,6 +1015,12 @@ private:
     bool input_placed_ = false;
     bool glass_ = false;
     FlyoutPlatePainter flyout_paint_;
+    GlassPanePainter glass_pane_paint_;
+    GlassWidgetPainter glass_widget_paint_;
+    bool GlassControl(GlassWidget kind, const D2D1_RECT_F& r, const fluent::ControlState& state,
+                      D2D1_COLOR_F color = {}, float position = 0.0f) const {
+        return glass_widget_paint_ && glass_widget_paint_(kind, r, state, color, position);
+    }
     Theme flyout_theme_{};
     bool PaintFlyout(const D2D1_RECT_F& bounds, float radius, Palette& palette);
     bool glass_drawn_ = false;

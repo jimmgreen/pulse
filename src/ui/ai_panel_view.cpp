@@ -5,6 +5,7 @@
 #include "ai_panel_view.h"
 #include "ai_panel_draw.h"
 #include "ai_panel_rich.h"
+#include "pulse_glass_style.h"
 
 #include "typography.h"
 #include "ui_compositor.h"
@@ -299,6 +300,14 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
         // its full width and clipped while the column grows.
         D2D1_RECT_F full = column;
         full.right = column.left + column_content_width;
+        // LiquidGlassUI：和文件列表同一种面板玻璃（Pane，圆角 28）。在方形裁剪之外画，
+        // 阴影才不会在边上被切成直角。
+        bool pane = false;
+        if (glass_ && glass_pane_paint_) {
+            const D2D1_RECT_F card = D2D1::RectF(std::round(column.left + 6.0f * s), std::round(column.top + 6.0f * s),
+                                                 std::round(column.right - 2.0f * s), std::round(column.bottom - 4.0f * s));
+            pane = card.right - card.left > 56.0f * s && card.bottom - card.top > 56.0f * s && glass_pane_paint_(card);
+        }
         dc->PushAxisAlignedClip(column, D2D1_ANTIALIAS_MODE_ALIASED);
         if (glass_) {
             // Over a wallpaper: a card on the sheet like the pane, inset 6 from
@@ -308,11 +317,11 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
             ApplyGlass(gp, theme, vm.dark, glass_alpha_, glass_frame_);
             const D2D1_RECT_F card = D2D1::RectF(std::round(column.left + 6.0f * s), std::round(column.top + 6.0f * s),
                                                  std::round(column.right - 2.0f * s), std::round(column.bottom - 4.0f * s));
-            const float radius = theme.radius_control * s;
+            const float radius = pane ? 28.0f * s : theme.radius_control * s;
             if (card.right - card.left > 2.0f * radius && card.bottom > card.top) {
                 D2D1_RECT_F inner = card;
                 inner.right = card.left + column_content_width - 8.0f * s;
-                c.Fill(card, radius, gp.glass_panel);
+                if (!pane) c.Fill(card, radius, gp.glass_panel);
                 ID2D1RoundedRectangleGeometry* clip = nullptr;
                 ID2D1Factory* factory = nullptr;
                 dc->GetFactory(&factory);
@@ -329,7 +338,7 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
                     dc->PopLayer();
                     clip->Release();
                 }
-                c.Stroke(card, radius, gp.glass_panel_line);
+                if (!pane) c.Stroke(card, radius, gp.glass_panel_line);
             }
             glass_drawn_ = true;
         } else {
@@ -520,14 +529,24 @@ void AiPanelView::DrawHeader(Compositor* compositor, const AiPanelViewModel& vm,
         const bool hot = vm.hover.part == b.part;
         const bool down = hot && vm.pressed.part == b.part;
         const bool on = b.part == AiPanelPart::History && vm.history.open;   // .hb.on
-        const D2D1_COLOR_F hover = pal.glass ? pal.glass_hover : pal.hover;
-        if (hot || on) c.Fill(*b.r, 8.0f * s, down ? Mix(hover, pal.text, 0.06f) : hover);
+        fluent::ControlState st;
+        st.hovered = hot;
+        st.pressed = down;
+        st.checked = on;
+        // 玻璃模式：LiquidGlassUI 的安静按钮，悬停、按下或打开时才显出玻璃。
+        if (!(pal.glass && GlassControl(GlassWidget::Quiet, *b.r, st))) {
+            const D2D1_COLOR_F hover = pal.glass ? pal.glass_hover : pal.hover;
+            if (hot || on) c.Fill(*b.r, 8.0f * s, down ? Mix(hover, pal.text, 0.06f) : hover);
+        }
         const float is = 17.0f * s;
         c.Icon(b.icon, (b.r->left + b.r->right - is) * 0.5f, (b.r->top + b.r->bottom - is) * 0.5f, is,
                hot || on ? pal.text : pal.text2);
     }
-    c.Fill(D2D1::RectF(panel.left, head_rect_.bottom - 1.0f, panel.right, head_rect_.bottom), 0.0f,
-           pal.glass ? pal.glass_line : pal.line2);
+    const float rule_y = head_rect_.bottom - 0.5f;
+    if (!(pal.glass && GlassControl(GlassWidget::Divider, D2D1::RectF(panel.left + 16.0f * s, rule_y - s,
+                                                                       panel.right - 16.0f * s, rule_y + s), {})))
+        c.Fill(D2D1::RectF(panel.left, head_rect_.bottom - 1.0f, panel.right, head_rect_.bottom), 0.0f,
+               pal.glass ? pal.glass_line : pal.line2);
 }
 
 void AiPanelView::DrawEmptyState(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
@@ -598,7 +617,11 @@ void AiPanelView::DrawEmptyState(Compositor* compositor, const AiPanelViewModel&
         shown.bottom = (std::min)(shown.bottom, area.bottom);
         go_settings_ = shown.bottom > shown.top ? shown : D2D1_RECT_F{};
         const bool hot = vm.hover.part == AiPanelPart::GoSettings;
-        c.Fill(go, 8.0f * s, hot ? Mix(pal.accent, pal.text, 0.12f) : pal.accent);
+        fluent::ControlState go_state;
+        go_state.hovered = hot;
+        go_state.pressed = hot && vm.pressed.part == AiPanelPart::GoSettings;
+        if (!(pal.glass && GlassControl(GlassWidget::Accent, go, go_state, pal.accent)))
+            c.Fill(go, 8.0f * s, hot ? Mix(pal.accent, pal.text, 0.12f) : pal.accent);
         TextOptions o;
         o.align = DWRITE_TEXT_ALIGNMENT_CENTER;
         c.Text(vm.setup_go, formats_.body13b, go, pal.on_accent, o);
@@ -631,7 +654,10 @@ void AiPanelView::DrawEmptyState(Compositor* compositor, const AiPanelViewModel&
             const D2D1_POINT_2F mid = D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f);
             c.dc->SetTransform(D2D1::Matrix3x2F::Scale(0.98f, 0.98f, mid) * saved);
         }
-        if (pal.glass) {
+        if (pal.glass && GlassControl(GlassWidget::Sheet, r, {})) {
+            // LiquidGlassUI 卡片；悬停是列表的悬停底色（同心圆角），不再换成强调色描边。
+            if (hot) c.Fill(Inflate(r, -3.0f * s), 18.0f * s, pal.glass_hover);
+        } else if (pal.glass) {
             c.Fill(r, 11.0f * s, pal.glass_card);
             if (hot) c.Fill(r, 11.0f * s, Alpha(pal.accent, vm.dark ? 0.12f : 0.08f));
             c.Stroke(r, 11.0f * s, hot ? pal.accent : pal.glass_card_line);
@@ -693,18 +719,37 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
     Palette pal = base;
     if (clear) pal.hover = base.glass_hover;
     composer_rect_ = box;
-    const float radius = 16.0f * s;
     const bool ring = vm.composer_focused || vm.voice.listening || vm.drop_hot;
-    if (ring) {
+    // 玻璃面板里白玻璃叠白玻璃会看不见边：补 Pane 同款的细线（亮 8% 黑 / 暗 14% 白）。
+    const D2D1_COLOR_F hair = vm.dark ? Hex(0xffffff, 0.14f) : Hex(0x000000, 0.08f);
+    if (base.glass) {
+        // LiquidGlassUI：静止时是玻璃卡片（Sheet，圆角 21）。EDIT 有焦点时画不透明底，卡片随之
+        // 变成实色；焦点只描一圈细的强调光（同 lg::Input），不再用 3 px 的光环。
+        const float gr = 21.0f * s;
+        if (clear) {
+            if (!GlassControl(GlassWidget::Sheet, box, {})) c.Fill(box, gr, pal.glass_input);
+        } else {
+            c.Shadow(box, gr, 8.0f * s, 2.0f * s, Hex(0x000000, vm.dark ? 0.20f : 0.05f));
+            c.Fill(box, gr, pal.card);
+        }
+        if (vm.drop_hot) c.Fill(box, gr, Alpha(pal.accent, vm.dark ? 0.12f : 0.07f));
+        if (ring) c.Stroke(box, gr, Alpha(pal.accent, 0.85f), 1.6f * s);
+        else c.Stroke(box, gr, clear ? hair : pal.line);
+    }
+    const float radius = 16.0f * s;
+    if (base.glass) {
+    } else if (ring) {
         // Focus / drop target: accent border and a 3 px ring at 16%.
         if (clear) c.Stroke(Inflate(box, 3.0f * s), radius + 3.0f * s, Alpha(pal.accent, 0.16f), 3.0f * s);
         else c.Fill(Inflate(box, 3.0f * s), radius + 3.0f * s, Alpha(pal.accent, 0.16f));
     } else if (!clear) {
         c.Shadow(box, radius, 8.0f * s, 2.0f * s, Hex(0x000000, vm.dark ? 0.20f : 0.05f));
     }
-    c.Fill(box, radius, clear ? pal.glass_input : pal.card);
-    if (vm.drop_hot) c.Fill(box, radius, Alpha(pal.accent, vm.dark ? 0.12f : 0.07f));
-    c.Stroke(box, radius, ring ? pal.accent : clear ? pal.glass_input_line : pal.line);
+    if (!base.glass) {
+        c.Fill(box, radius, clear ? pal.glass_input : pal.card);
+        if (vm.drop_hot) c.Fill(box, radius, Alpha(pal.accent, vm.dark ? 0.12f : 0.07f));
+        c.Stroke(box, radius, ring ? pal.accent : clear ? pal.glass_input_line : pal.line);
+    }
     const float left = box.left + 1.0f * s + 12.0f * s;
     const float right = box.right - 1.0f * s - 10.0f * s;
     float y = box.top + 1.0f * s + 10.0f * s;
@@ -715,8 +760,12 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         const float tw = c.Measure(vm.context_text, formats_.caption);
         const float w = (7.0f + 13.0f + 6.0f) * s + tw + (6.0f + 11.0f + 9.0f) * s;
         context_chip_ = D2D1::RectF(left, y, left + w, y + 24.0f * s);
-        c.Fill(context_chip_, 12.0f * s, clear ? pal.glass_card : pal.card);
-        c.Stroke(context_chip_, 12.0f * s, clear ? pal.glass_card_line : pal.line);
+        if (base.glass && GlassControl(GlassWidget::Chip, context_chip_, {})) {
+            c.Stroke(context_chip_, 12.0f * s, hair);
+        } else {
+            c.Fill(context_chip_, 12.0f * s, clear ? pal.glass_card : pal.card);
+            c.Stroke(context_chip_, 12.0f * s, clear ? pal.glass_card_line : pal.line);
+        }
         c.Icon(AiIcon::FolderFilled, left + 7.0f * s, y + 5.5f * s, 13.0f * s, pal.folder_icon);
         c.Text(vm.context_text, formats_.caption, D2D1::RectF(left + 26.0f * s, y, left + 26.0f * s + tw + 1.0f, y + 24.0f * s),
                pal.text2);
@@ -745,9 +794,13 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
             }
             const D2D1_COLOR_F img_ink = vm.dark ? Mix(pal.accent, pal.text, 0.48f) : pal.accent;
             const D2D1_RECT_F chip = D2D1::RectF(cx, y, cx + cw, y + chip_h);
-            c.Fill(chip, 12.0f * s, att.is_image ? pal.accent_soft : (clear ? pal.glass_card : pal.card));
-            c.Stroke(chip, 12.0f * s,
-                     att.is_image ? Alpha(img_ink, vm.dark ? 0.42f : 0.30f) : (clear ? pal.glass_card_line : pal.line));
+            if (!att.is_image && base.glass && GlassControl(GlassWidget::Chip, chip, {})) {
+                c.Stroke(chip, 12.0f * s, hair);
+            } else {
+                c.Fill(chip, 12.0f * s, att.is_image ? pal.accent_soft : (clear ? pal.glass_card : pal.card));
+                c.Stroke(chip, 12.0f * s,
+                         att.is_image ? Alpha(img_ink, vm.dark ? 0.42f : 0.30f) : (clear ? pal.glass_card_line : pal.line));
+            }
             const AiIcon ic = att.is_image ? AiIcon::Image : att.is_dir ? AiIcon::Folder : AiIcon::Document;
             c.Icon(ic, chip.left + 7.0f * s, y + 5.5f * s, 13.0f * s, att.is_image ? img_ink : pal.text2);
             const float xx = chip.right - 9.0f * s - 11.0f * s;
@@ -816,7 +869,11 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         model_fit = std::clamp(model_r - (web_search_.right + 6.0f * s) - model_pad - model_ew, 30.0f * s, model_lw);
 
         const bool add_hot = vm.hover.part == AiPanelPart::AddFiles;
-        if (add_hot) c.Fill(add_files_, 8.0f * s, pal.hover);
+        fluent::ControlState add_state;
+        add_state.hovered = add_hot;
+        add_state.pressed = add_hot && vm.pressed.part == AiPanelPart::AddFiles;
+        if (!(base.glass && GlassControl(GlassWidget::Quiet, add_files_, add_state)) && add_hot)
+            c.Fill(add_files_, 8.0f * s, pal.hover);
         c.Icon(AiIcon::At, add_files_.left + 8.0f * s, row_mid - 7.0f * s, 14.0f * s, pal.text2);
         if (!add_compact)
             c.Text(vm.add_files, formats_.caption, D2D1::RectF(add_files_.left + 27.0f * s, add_files_.top,
@@ -825,7 +882,13 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         const bool web_hot = vm.hover.part == AiPanelPart::WebSearch;
         const bool web_on = vm.web_search;
         const D2D1_COLOR_F web_accent = vm.dark ? Mix(pal.accent, pal.text, 0.48f) : pal.accent;
-        if (web_on) {
+        fluent::ControlState web_state;
+        web_state.hovered = web_hot;
+        web_state.pressed = web_hot && vm.pressed.part == AiPanelPart::WebSearch;
+        web_state.checked = web_on;
+        // 玻璃模式：开着的「联网」是一颗玻璃按钮，文字和图标用强调色。
+        if (base.glass && GlassControl(GlassWidget::Quiet, web_search_, web_state)) {
+        } else if (web_on) {
             c.Fill(web_search_, 8.0f * s, web_hot ? Mix(pal.accent_soft, pal.accent, 0.14f) : pal.accent_soft);
             c.Stroke(web_search_, 8.0f * s, Alpha(web_accent, vm.dark ? 0.42f : 0.28f));
         } else if (web_hot) {
@@ -851,7 +914,15 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         if (vm.send == AiSendState::Dim) { fill = pal.line; ink = pal.text3; }
         else if (vm.send == AiSendState::Busy) { fill = pal.text; ink = pal.card; }
         else if (hot) fill = Mix(pal.accent, pal.text, 0.12f);
-        c.dc->FillEllipse(D2D1::Ellipse(mid, 16.0f * s, 16.0f * s), c.B(fill));
+        // 玻璃模式：发送是 LiquidGlassUI 的强调色玻璃圆钮，不能发送时是置灰的玻璃钮。
+        fluent::ControlState send_state;
+        send_state.hovered = hot;
+        send_state.enabled = vm.send != AiSendState::Dim;
+        bool glass_send = false;
+        if (base.glass && vm.send != AiSendState::Busy)
+            glass_send = vm.send == AiSendState::Dim ? GlassControl(GlassWidget::Button, send_button_, send_state)
+                                                     : GlassControl(GlassWidget::Accent, send_button_, send_state, pal.accent);
+        if (!glass_send) c.dc->FillEllipse(D2D1::Ellipse(mid, 16.0f * s, 16.0f * s), c.B(fill));
         if (vm.send == AiSendState::Busy) {
             c.Icon(AiIcon::Stop, mid.x - 8.0f * s, mid.y - 8.0f * s, 16.0f * s, ink);
             // Rotating accent arc 4 px outside (1 s per turn).
@@ -901,7 +972,11 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         const float r = model_right;
         model_button_ = D2D1::RectF(r - w, row_mid - 14.0f * s, r, row_mid + 14.0f * s);
         const bool hot = vm.hover.part == AiPanelPart::ModelButton;
-        if (hot || vm.menu_open) c.Fill(model_button_, 8.0f * s, pal.hover);
+        fluent::ControlState model_state;
+        model_state.hovered = hot;
+        model_state.checked = vm.menu_open;
+        if (!(base.glass && GlassControl(GlassWidget::Quiet, model_button_, model_state)) && (hot || vm.menu_open))
+            c.Fill(model_button_, 8.0f * s, pal.hover);
         float x = model_button_.left + 8.0f * s;
         c.Text(vm.model_label, formats_.model, D2D1::RectF(x, model_button_.top, x + lw + 1.0f, model_button_.bottom), pal.text);
         x += lw;

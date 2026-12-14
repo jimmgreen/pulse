@@ -467,6 +467,11 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     ai_panel_.SetFlyoutPainter([this](const D2D1_RECT_F& r, float radius, Theme& ink, float opacity) {
         return DrawInFrameFlyout(r, radius, ink, opacity);
     });
+    // AI 面板在玻璃模式下用的 LiquidGlassUI 面板和控件。
+    ai_panel_.SetGlassPainters(
+        [this](const D2D1_RECT_F& r) { return glass_style_.Draw(GlassPart::Pane, r); },
+        [this](GlassWidget kind, const D2D1_RECT_F& r, const fluent::ControlState& state, D2D1_COLOR_F color,
+               float position) { return glass_style_.Widget(kind, r, state, color, position); });
     brGlassTextShadow_.reset();
     paneHeaderStroke_.reset();
     link_arrow_geometry_.reset();
