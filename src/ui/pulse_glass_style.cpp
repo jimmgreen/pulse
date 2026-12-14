@@ -11,6 +11,8 @@
 #include <lg/GlassPaint.h>
 #include <lg/Draw.h>
 #include <lg/Shader.h>
+#include <lg/Kit.h>
+#include <lg/Material.h>
 #include <algorithm>
 #include <vector>
 #include <cmath>
@@ -80,67 +82,46 @@ lg::Rect ToDip(D2D1_RECT_F rect, float scale) {
             (rect.right - rect.left) / scale, (rect.bottom - rect.top) / scale};
 }
 
-struct Surface {
-    float radius;
-    float light;
-    float dark;
-    bool lens;
-};
-
-Surface SurfaceFor(GlassPart part) {
-    switch (part) {
-    case GlassPart::Pane:       return {30, 0.66f, 0.72f, true};
-    case GlassPart::Inspector:  return {28, 0.63f, 0.67f, true};
-    case GlassPart::Tab:        return {99, 0.62f, 0.60f, true};
-    case GlassPart::Navigation: return {24, 0.28f, 0.36f, true};
-    case GlassPart::Field:      return {99, 0.43f, 0.46f, true};
-    case GlassPart::Selected:   return {99, 0.62f, 0.50f, true};
-    case GlassPart::Command:    return {99, 0.49f, 0.47f, true};
-    case GlassPart::Shelf:      return {20, 0.43f, 0.50f, true};
-    case GlassPart::Status:     return {22, 0.39f, 0.51f, true};
-    case GlassPart::Flyout:     return {22, 0.90f, 0.94f, true};
-    case GlassPart::Sidebar:    return {26, 0.43f, 0.57f, true};
-    case GlassPart::Toolbar:    return {28, 0.38f, 0.51f, true};
-    case GlassPart::File:       return {17, 0.46f, 0.36f, false};
-    case GlassPart::Hover:      return {17, 0.29f, 0.14f, false};
-    }
-    return {};
-}
-
+// 文字、分隔线和平面填充取 LiquidGlassUI 的页面色（kLightPage / kDarkPage）：中性灰阶，
+// 不带蓝调。玻璃上的次级文字用正文色降透明度（List：暗 0.62、亮 0.58），而不是另一种灰。
 void StyleTheme(Theme& theme, bool dark) {
     const auto rgb = [dark](UINT32 light, UINT32 night, float a = 1.0f) {
         return D2D1::ColorF(dark ? night : light, a);
     };
-    theme.bg = rgb(0xe1eeff, 0x142238);
-    theme.surface_sheet = rgb(0xe9f2ff, 0x192942);
-    theme.surface_card = rgb(0xf7fbff, 0x1b2b43);
-    theme.surface_title = rgb(0xd6e8fa, 0x14233c);
-    theme.surface_flyout = rgb(0xf3f8ff, 0x1a2a41);
-    theme.text = rgb(0x12243d, 0xf2f7ff);
-    theme.text_secondary = rgb(0x405470, 0xd3e0f5);
-    theme.text_disabled = rgb(0x60728c, 0x99adc8);
-    theme.fill_hover = rgb(0xffffff, 0xa3caff, dark ? 0.13f : 0.57f);
-    theme.fill_pressed = rgb(0x5397ed, 0x5fa9ff, 0.23f);
-    theme.fill_selected = theme.accent;
-    theme.fill_selected.a = dark ? 0.33f : 0.20f;
+    const auto ink = [dark](float light_a, float dark_a) {
+        return dark ? D2D1::ColorF(0xf4f4f5, dark_a) : D2D1::ColorF(0x0b0b0c, light_a);
+    };
+    const auto veil = [dark](float light_a, float dark_a) {   // 亮页压黑、暗页提白
+        return dark ? D2D1::ColorF(0xffffff, dark_a) : D2D1::ColorF(0x000000, light_a);
+    };
+    theme.bg = rgb(0xececee, 0x121315);
+    theme.surface_sheet = rgb(0xf6f6f7, 0x161719);
+    theme.surface_card = rgb(0xffffff, 0x232325);
+    theme.surface_title = rgb(0xececee, 0x121315);
+    theme.surface_flyout = rgb(0xfbfbfc, 0x1c1c1e);
+    theme.text = ink(1.0f, 1.0f);
+    theme.text_secondary = ink(0.58f, 0.62f);
+    theme.text_disabled = ink(0.42f, 0.44f);
+    theme.fill_hover = veil(0.045f, 0.06f);
+    theme.fill_pressed = veil(0.08f, 0.10f);
+    // 选中：List 静止胶囊的实色（亮白 / 暗 #3c3c3e），不是强调色的一片蓝。
+    theme.fill_selected = rgb(0xffffff, 0x3c3c3e);
     theme.list_selected_start = theme.fill_selected;
     theme.list_selected_end = theme.fill_selected;
-    theme.list_selected_end.a *= 0.79f;
-    theme.list_selected_outline = theme.accent;
-    theme.list_selected_outline.a = 0.62f;
-    theme.stroke_card = rgb(0x587ead, 0xd9edff, dark ? 0.22f : 0.20f);
-    theme.stroke_divider = rgb(0x315580, 0xc9ddfa, 0.14f);
-    theme.header_bg = rgb(0xeef6ff, 0x233550, 0.46f);
+    theme.list_selected_outline = veil(0.05f, 0.10f);
+    theme.stroke_card = veil(0.14f, 0.14f);
+    theme.stroke_divider = veil(0.08f, 0.075f);
+    theme.header_bg = veil(0.0f, 0.0f);
     theme.header_sep = theme.stroke_divider;
     theme.tab_bg = theme.surface_sheet;
     theme.tab_active_bg = theme.surface_card;
     theme.hover_bg = theme.fill_hover;
     theme.selection_bg = theme.fill_selected;
-    theme.fill_input = rgb(0xffffff, 0x102039, 0.53f);
-    theme.fill_input_hover = rgb(0xffffff, 0x172b48, 0.72f);
+    theme.fill_input = veil(0.045f, 0.06f);
+    theme.fill_input_hover = veil(0.07f, 0.09f);
     theme.address_bg = theme.fill_input;
-    theme.radius_control = 13.0f;
-    theme.radius_flyout = 21.0f;
+    theme.radius_control = 12.0f;
+    theme.radius_flyout = 22.0f;
 }
 } // namespace
 
@@ -190,8 +171,9 @@ void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, T
     s.existing_glass = vm.window_effect == WindowEffect::LiquidGlass;
     // A custom wallpaper or live window owns the pixels under our controls.
     // The choice of backdrop must never select a different layout.
-    s.host_backdrop = vm.background_image.empty() &&
-        (vm.window_effect == WindowEffect::MicaAlt || vm.window_effect == WindowEffect::None);
+    // 系统材质（Mica / 亚克力）不给像素，玻璃折射不到东西：玻璃分支里统一换成 LiquidGlassUI
+    // 的工作台背景。只有壁纸和实时桌面玻璃保留 Pulse 自己的底。
+    s.host_backdrop = vm.background_image.empty() && vm.window_effect != WindowEffect::LiquidGlass;
     if (s.host_backdrop) StyleTheme(theme, vm.dark);
     // 液态玻璃是大圆角：板里那些走平面样式的按钮、输入框和菜单也跟着放大圆角。
     theme.radius_control = std::max(theme.radius_control, 12.0f);
@@ -347,99 +329,179 @@ bool PulseGlassStyle::Refracting() const noexcept {
     return state_ && state_->refracting;
 }
 
+// 每一种面都照搬 LiquidGlassUI 控件的参数，不另调一套：
+//   Pane / Inspector → lg::Card（径向弯折、白 85% / #282828 62% 着色、两层 8% 投影）
+//   Flyout           → 库内 pane 玻璃（Dialog / Toast / 弹出面：60% 色、厚磨砂、0.3px 细线）
+//   Tab / Field / Command / Shelf / 板外 Selected → DocTabs 的选中玻璃（宿主材质，暗页白 8%）
+//   File / 板内 Selected → List 静止选中胶囊（细投影 + 实色 + 0.5px 边）
+//   Hover            → List / DocTabs 的悬停（亮页黑 4.5%、暗页白 6%）
+// 工具条、导航组、侧栏、状态栏不是面：控件直接落在背景上（单层玻璃）。
 bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alpha) {
     if (!state_ || alpha <= 0.0f) return false;
     auto& s = *state_;
-    // 单层玻璃：工具条、导航组、侧栏和状态栏不再是玻璃底板，控件直接落在背景上，
-    // 玻璃只留给内容板、标签、地址栏和选中/悬停的那一滴。
     if (part == GlassPart::Toolbar || part == GlassPart::Navigation ||
         part == GlassPart::Sidebar || part == GlassPart::Status) return true;
     const lg::Rect box = ToDip(rect, s.scale);
     if (!(box.w >= 4.0f && box.h >= 4.0f)) return false;
-    Surface style = SurfaceFor(part);
-    const float r = std::min(style.radius, 0.5f * std::min(box.w, box.h));
+    using C = lg::Color;
+    const bool dark = s.dark;
+    const float amount = std::clamp(alpha, 0.0f, 1.0f);
+    const lg::PageColors& page = dark ? lg::kDarkPage : lg::kLightPage;
     const bool panel = part == GlassPart::Pane || part == GlassPart::Inspector;
     if (part == GlassPart::Flyout) s.slabs.clear();
     const bool nested = !panel && part != GlassPart::Flyout && InsideSlab(s.slabs, box);
-    if (nested) style.lens = false;   // 板里只用平面着色
-    const bool selected = part == GlassPart::Selected || part == GlassPart::File;
-    const bool dark = s.dark;
-    const bool trim = s.existing_glass && panel;
-    const float amount = std::clamp(alpha, 0.0f, 1.0f);
-    const float weight = s.material.tint / 0.82f;
-    const float color_alpha = amount * std::clamp((dark ? style.dark : style.light) * weight +
-                                                   (hot ? 0.10f : 0.0f), 0.0f, 0.98f);
-    using C = lg::Color;
     PaintScope scope(s.painter, s.dc.Get(), s.scale);
-    if (!trim && panel) {
-        // 画廊卡片同款的模糊投影（CSS box-shadow 的做法）：一层宽而淡，一层贴边的接触影。
-        // 用真正的高斯模糊，没有分层的等高线，也没有方形阴影带。
-        const auto shade = C::Hex(dark ? 0x000814 : 0x1d3c6e, amount * (dark ? 0.30f : 0.075f));
-        lg::DrawBoxShadow(s.painter, box, r, 12.0f, 34.0f, shade);
-        lg::DrawBoxShadow(s.painter, box, r, 1.5f, 5.0f, C::Hex(dark ? 0x000814 : 0x1d3c6e, amount * (dark ? 0.22f : 0.045f)));
+
+    if (part == GlassPart::Hover) {
+        const float r = box.w <= box.h * 1.6f ? box.h * 0.5f : std::min(12.0f, box.h * 0.5f);
+        const float a = amount * (hot ? 1.0f : 0.8f);
+        s.painter.FillRoundedRect(box, r, dark ? C{1, 1, 1, 0.06f * a} : C{0, 0, 0, 0.045f * a});
+        return true;
     }
-    if (!trim && !nested && !panel && part != GlassPart::File && part != GlassPart::Hover) {
-        const lg::Rect shadow{box.x, box.y + 1.5f, box.w, box.h};
-        s.painter.FillRoundedRect(shadow, r, C::Hex(0x102b51, amount * (dark ? 0.15f : 0.07f)));
+
+    if (part == GlassPart::File || (part == GlassPart::Selected && nested)) {
+        // List 静止选中胶囊。
+        const float r = std::min(12.0f, box.h * 0.5f);
+        lg::DrawBoxShadow(s.painter, box, r, 2.0f, 8.0f, C{0, 0, 0, amount * (dark ? 0.35f : 0.10f)});
+        const C fill = dark ? C{0.235f, 0.235f, 0.243f, amount} : C{1, 1, 1, amount};
+        s.painter.FillRoundedRect(box, r, fill);
+        s.painter.StrokeRoundedRect(box, r, dark ? C{1, 1, 1, 0.10f * amount} : C{0, 0, 0, 0.05f * amount}, 0.5f);
+        return true;
     }
-    if (s.painted && style.lens) {
-        lg::GlassPaint glass;
-        glass.shape = {box, r};
-        glass.dark = dark;
-        glass.alpha = amount;
-        glass.material = s.material;
-        if (panel) {
-            // Use the rounded lens contour for the full panel and its rim.
-            glass.material.tint *= 0.58f;
-            glass.material.shadow = 0.28f;
-            glass.rest_height = std::min(box.h, 56.0f);
-        } else {
-            glass.material.tint *= 0.41f;
-            glass.material.shadow = 0.36f;
-            glass.rest_height = std::min(box.h, 40.0f);
+
+    if (panel) {
+        const float r = std::min(28.0f, 0.5f * std::min(box.w, box.h));
+        if (s.existing_glass) {
+            // 实时桌面玻璃由 Pulse 的底层通道折射，这里只补 Card 的内描边。
+            s.painter.StrokeRoundedRect(box, r, dark ? C{1, 1, 1, 0.45f * 0.3f * amount} : C{0, 0, 0, 0.08f * amount}, 0.5f);
+            s.slabs.push_back(box);
+            return true;
         }
-        if (lg::PaintGlass(s.painter, s.owner, glass)) s.refracting = true;
-    }
-    if (!trim) {
-        auto top = C::Hex(dark ? 0x243244u : 0xffffffu);
-        auto bottom = C::Hex(dark ? 0x101926u : 0xf4f9ffu);
-        const float a = s.painted && style.lens ? color_alpha * 0.83f : color_alpha;
-        if (part == GlassPart::Hover && dark) {
-            top = C::Hex(0xadcfff);
-            bottom = C::Hex(0x639bde);
-        }
-        if (selected) {
-            const float highlight = dark ? 0.30f : 0.84f;
-            top = {std::lerp(s.accent.r, 1.0f, highlight), std::lerp(s.accent.g, 1.0f, highlight),
-                   std::lerp(s.accent.b, 1.0f, highlight), 1.0f};
-            bottom = s.accent;
-            if (nested && !dark) {   // 面板里的选中行：通透的浅色，不压成一块深蓝
-                bottom = {std::lerp(s.accent.r, 1.0f, 0.62f), std::lerp(s.accent.g, 1.0f, 0.62f),
-                          std::lerp(s.accent.b, 1.0f, 0.62f), 1.0f};
+        // glass-card.tsx SHADOW：两层 8% 黑。
+        lg::DrawBoxShadow(s.painter, box, r, 16.5f, 36.0f, C{0, 0, 0, 0.08f * amount});
+        lg::DrawBoxShadow(s.painter, box, r, 26.4f, 55.9f, C{0, 0, 0, 0.08f * amount});
+        const float coverage = dark ? 0.62f : 0.85f;
+        bool glass = false;
+        if (s.painted) {
+            lg::Material m = s.material;
+            m.optics = lg::GlassOptics::Kit;
+            m.tinted = false;
+            m.tint = coverage;
+            m.color = {0, 0, 0, 0};
+            if (dark) {
+                m.line = {1.0f, 1.0f, 1.0f, 0.45f};
+                m.outline = 0.17f;
             }
+            lg::GlassPaint g;
+            g.shape = {box, r};
+            g.dark = dark;
+            g.surface = page.stage;
+            g.alpha = amount;
+            g.mode = lg::KitMode::Radial;
+            g.radial = 0.065f * std::max(0.0f, m.refraction);
+            lg::kit::LayerLook look;
+            look.tint = m.tint;
+            look.refraction = m.refraction;
+            look.dispersion = 0.0f;
+            look.magnify = 0.0f;
+            look.light = 0.0f;
+            look.shadow = 0.0f;
+            look.swell = false;
+            g.has_lens = true;
+            g.lens = lg::kit::LayerLens(box.h, 0.0f, look);
+            g.lens.frost = m.tint;
+            g.material = m;
+            glass = lg::PaintGlass(s.painter, s.owner, g);
+            if (glass) s.refracting = true;
         }
-        if (selected && dark) {   // 夜间也是一枚提亮的中性玻璃胶囊，而不是深蓝渐变
-            top = {std::lerp(0.62f, s.accent.r, 0.18f), std::lerp(0.68f, s.accent.g, 0.18f),
-                   std::lerp(0.78f, s.accent.b, 0.18f), 1.0f};
-            bottom = {std::lerp(0.46f, s.accent.r, 0.16f), std::lerp(0.52f, s.accent.g, 0.16f),
-                      std::lerp(0.62f, s.accent.b, 0.16f), 1.0f};
+        if (!glass) {
+            // 没有可取样的背景（壁纸由 Pulse 自己画）：Card 的着色直接盖上去。
+            s.painter.FillRoundedRect(box, r, dark ? C{0.157f, 0.157f, 0.157f, coverage * amount} : C{1, 1, 1, coverage * amount});
+            s.painter.StrokeRoundedRect(box, r, dark ? C{1, 1, 1, 0.14f * amount} : C{0, 0, 0, 0.06f * amount}, 0.5f);
         }
-        // 夜间选中胶囊要能一眼看出来：至少 34% 的提亮玻璃。
-        const float face_a = (selected && dark && !nested) ? std::max(a, amount * 0.34f) : a;
-        top.a = face_a;
-        bottom.a = face_a * (panel ? 0.96f : 0.81f);
-        s.painter.FillRoundedRectLinear(box, r, top, bottom);
+        s.slabs.push_back(box);
+        return true;
     }
-    const float line = 1.0f / s.scale;
-    const lg::Rect inset{box.x + line * 0.5f, box.y + line * 0.5f, box.w - line, box.h - line};
-    const float rim = part == GlassPart::Hover ? amount * 0.42f : amount;
-    s.painter.StrokeRoundedRect(inset, std::max(0.0f, r - line * 0.5f),
-        C::Hex(0xffffff, rim * (dark ? 0.20f : 0.70f)), line);
-    if (panel || (style.lens && !nested)) s.slabs.push_back(box);
-    if (part != GlassPart::Hover && !nested) {
-        s.painter.DrawInnerLight(box, r, C::Hex(0xffffff, amount * (dark ? 0.21f : 0.74f)),
-                                 C::Hex(0x284f8e, amount * (panel ? (dark ? 0.10f : 0.04f) : (dark ? 0.19f : 0.12f))));
+
+    if (part == GlassPart::Flyout) {
+        const float r = std::min(22.0f, 0.5f * std::min(box.w, box.h));
+        bool glass = false;
+        if (s.painted) {
+            // pane 玻璃（lg 库内 pane_glass.h 同一组值）。
+            lg::Material m = s.material;
+            m.optics = lg::GlassOptics::Kit;
+            m.tint = 0.6f;
+            m.tinted = false;
+            m.color = {dark ? 0.0f : 1.0f, dark ? 0.0f : 1.0f, dark ? 0.0f : 1.0f, 0.0f};
+            m.saturation = 1.5f;
+            m.dispersion = 0.0f;
+            m.cursor_light = false;
+            m.line = dark ? C{1, 1, 1, 0.79f * 0.3f} : C{0, 0, 0, 0.08f * 0.3f};
+            lg::GlassPaint g;
+            g.shape = {box, r};
+            g.material = m;
+            g.dark = dark;
+            g.surface = page.stage;
+            g.alpha = amount;
+            g.has_lens = true;
+            lg::kit::LayerLook look;
+            look.tint = 0.6f;
+            look.refraction = m.refraction;
+            look.dispersion = 0.0f;
+            look.light = 0.0f;
+            look.shadow = 0.0f;
+            g.lens = lg::kit::LayerLens(48.0f, 0.0f, look);
+            g.lens.blur_center = 0.89f * m.frost_lod;
+            g.lens.blur_edge = std::min(1.0f, 0.89f * 1.15f) * m.frost_lod;
+            g.lens.bend_curve = 12.0f;
+            g.lens.bend_depth = 0.7f;
+            g.lens.shadow_opacity = 0.0f;
+            lg::DrawBoxShadow(s.painter, box, r, 12.0f, 32.0f, C{0, 0, 0, amount * (dark ? 0.30f : 0.12f)});
+            glass = lg::PaintGlass(s.painter, s.owner, g);
+            if (glass) s.refracting = true;
+        }
+        if (!glass) {
+            // 独立弹出窗口没有背景可取样：用不透明的弹出面色，字始终清楚。
+            lg::DrawBoxShadow(s.painter, box, r, 8.0f, 24.0f, C{0, 0, 0, amount * (dark ? 0.32f : 0.12f)});
+            s.painter.FillRoundedRect(box, r, dark ? C{0.110f, 0.110f, 0.118f, 0.97f * amount} : C{0.984f, 0.984f, 0.988f, 0.97f * amount});
+            s.painter.StrokeRoundedRect(box, r, dark ? C{1, 1, 1, 0.14f * amount} : C{0, 0, 0, 0.08f * amount}, 0.5f);
+        }
+        s.slabs.push_back(box);
+        return true;
     }
+
+    // Tab / Field / Command / Shelf / 板外 Selected：DocTabs 选中玻璃。
+    const float r = part == GlassPart::Shelf ? std::min(20.0f, 0.5f * std::min(box.w, box.h))
+                                             : 0.5f * std::min(box.w, box.h);
+    if (nested) {
+        // 板里不再叠玻璃：同色的平面胶囊。
+        s.painter.FillRoundedRect(box, r, dark ? C{1, 1, 1, (hot ? 0.10f : 0.07f) * amount}
+                                               : C{1, 1, 1, (hot ? 0.80f : 0.66f) * amount});
+        s.painter.StrokeRoundedRect(box, r, dark ? C{1, 1, 1, 0.10f * amount} : C{0, 0, 0, 0.05f * amount}, 0.5f);
+        return true;
+    }
+    bool glass = false;
+    if (s.painted) {
+        lg::Material m = s.material;
+        if (dark) {
+            m.tinted = true;
+            m.color = {1.0f, 1.0f, 1.0f, 0.08f};
+        }
+        lg::GlassPaint g;
+        g.shape = {box, r};
+        g.material = m;
+        g.rest_height = std::min(box.h, 36.0f);
+        g.dark = dark;
+        g.surface = page.stage;
+        g.alpha = amount;
+        glass = lg::PaintGlass(s.painter, s.owner, g);
+        if (glass) s.refracting = true;
+    }
+    if (!glass) {
+        s.painter.FillRoundedRect(box, r, dark ? C{1, 1, 1, 0.10f * amount} : C{1, 1, 1, 0.70f * amount});
+        s.painter.StrokeRoundedRect(box, r, dark ? C{1, 1, 1, 0.12f * amount} : C{0, 0, 0, 0.06f * amount}, 0.5f);
+    }
+    s.slabs.push_back(box);
     return true;
 }
 
