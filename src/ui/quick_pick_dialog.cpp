@@ -8,6 +8,7 @@
 #include "typography.h"
 #include "ui_compositor.h"
 #include "window_helpers.h"
+#include "surface_capture.h"
 #include "../common/localization.h"
 #include "../common/picker_owner_guard.h"
 #include "../common/windows_compat.h"
@@ -237,6 +238,39 @@ public:
             outcome.status = QuickPickDialogStatus::Cancelled;
         }
         return outcome;
+    }
+
+    // 离屏验证（--quickpickshot）：隐藏窗口里按真实控件画一帧存 PNG，不显示、不抢焦点。
+    bool Capture(const std::wstring& path, const QuickPickDialogSpec& spec, bool dark, D2D1_COLOR_F accent) {
+        if (spec.items.empty()) return false;
+        spec_ = &spec;
+        dark_ = dark;
+        accent_ = accent;
+        scale_ = static_cast<float>(pulse::compat::WindowDpi(GetDesktopWindow())) / 96.0f;
+        has_details_ = std::any_of(spec.items.begin(), spec.items.end(),
+                                   [](const QuickPickDialogItem& item) { return !item.detail.empty(); });
+        row_h_ = has_details_ ? 46.0f : 34.0f;
+        list_h_ = static_cast<float>(std::clamp(static_cast<int>(spec.items.size()), 3, kMaxVisibleRows)) * row_h_;
+        dlg_h_ = kListTop + list_h_ + kBottomPad;
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpfnWndProc = WndProc;
+        wc.lpszClassName = kClass;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        if (!GetClassInfoExW(wc.hInstance, kClass, &wc)) RegisterClassExW(&wc);
+        hwnd_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, kClass, spec.title.c_str(), WS_POPUP,
+                                -32000, -32000, static_cast<int>(std::lround(kDlgW * scale_)),
+                                static_cast<int>(std::lround(dlg_h_ * scale_)), nullptr, nullptr, wc.hInstance, this);
+        if (!hwnd_) return false;
+        RebuildFilter(spec.initial_query, true);
+        LayoutEdit();
+        hover_ = filtered_.size() > 2 ? kHitRowBase + 2 : 0;
+        const bool saved = CaptureDialogSurface(path, [this] { Render(); });
+        done_ = true;
+        DestroyEdit();
+        if (IsWindow(hwnd_)) DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+        return saved;
     }
 
 private:
@@ -476,7 +510,9 @@ private:
         close_state.hovered = hover_ == kHitClose;
         close_state.pressed = pressed_ == kHitClose;
         painter_.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
-        painter_.FillRoundedRect(DipRect(scale_, 0.0f, kTitleH, kDlgW, 1.0f), 0.0f, theme.stroke_divider);
+        // 玻璃下标题栏不画通栏直线（和文件对话框、标签管理一致）。
+        if (!painter_.Glass().Active())
+            painter_.FillRoundedRect(DipRect(scale_, 0.0f, kTitleH, kDlgW, 1.0f), 0.0f, theme.stroke_divider);
 
         fluent::CommandSearchBoxSpec search_spec{};
         search_spec.bounds = FieldRect();
@@ -515,10 +551,14 @@ private:
                 if (is_sel || is_hov) {
                     const D2D1_RECT_F plate{row_bounds.left, row_bounds.top + 1.0f * scale_,
                                             row_bounds.right, row_bounds.bottom - 1.0f * scale_};
-                    if (!painter_.Glass().Widget(GlassWidget::MenuItem, plate, {.hovered = is_hov, .selected = is_sel},
-                                                 is_sel ? theme.accent : D2D1_COLOR_F{}))
+                    // LG List：选中是静止的选中胶囊，悬停是同圆角的浅底；不加 Fluent 的强调竖条。
+                    auto& glass = painter_.Glass();
+                    const bool lg_row = glass.Active() &&
+                        ((is_sel && glass.Draw(GlassPart::File, plate, is_hov)) ||
+                         (!is_sel && glass.Draw(GlassPart::Hover, plate, false)));
+                    if (!lg_row)
                         painter_.FillRoundedRect(plate, 6.0f * scale_, is_sel ? theme.fill_input_hover : theme.fill_hover);
-                    if (is_sel) {
+                    if (is_sel && !lg_row) {
                         const float pill_h = 16.0f * scale_;
                         const float cy = (plate.top + plate.bottom) * 0.5f;
                         painter_.FillRoundedRect(
@@ -784,6 +824,30 @@ private:
 };
 
 } // namespace
+
+bool SaveQuickPickSnapshot(const wchar_t* png_path, bool dark, D2D1_COLOR_F accent) {
+    if (!png_path) return false;
+    // 示例数据：带说明、图标和快捷键的几行，第一行选中、第三行悬停。
+    QuickPickDialogSpec spec;
+    spec.title = l10n::Get(l10n::StringId::GlobalSearchSelect);
+    const auto item = [](const char* id, const wchar_t* title, const wchar_t* detail, const wchar_t* glyph,
+                         const wchar_t* shortcut) {
+        QuickPickDialogItem row;
+        row.id = id;
+        row.title = title;
+        row.detail = detail;
+        row.glyph = glyph;
+        row.shortcut = shortcut;
+        return row;
+    };
+    spec.items = {item("docs", L"Documents", L"C:\\Users\\Public\\Documents", L"\xE8B7", L"Ctrl+1"),
+                  item("pics", L"Pictures", L"C:\\Users\\Public\\Pictures", L"\xEB9F", L"Ctrl+2"),
+                  item("music", L"Music", L"C:\\Users\\Public\\Music", L"\xEC4F", L"Ctrl+3"),
+                  item("video", L"Videos", L"C:\\Users\\Public\\Videos", L"\xE714", L"")};
+    spec.items.front().selected = true;
+    QuickPickWindow window;
+    return window.Capture(png_path, spec, dark, accent);
+}
 
 QuickPickDialogOutcome ShowQuickPickDialog(HWND owner, const QuickPickDialogSpec& spec,
                                            bool dark, D2D1_COLOR_F accent) {

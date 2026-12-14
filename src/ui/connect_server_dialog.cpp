@@ -9,6 +9,7 @@
 #include "typography.h"
 #include "ui_compositor.h"
 #include "window_helpers.h"
+#include "surface_capture.h"
 #include "../common/localization.h"
 
 #include <commctrl.h>
@@ -23,7 +24,7 @@ namespace {
 constexpr wchar_t kClass[] = L"PulseConnectServerWindow";
 constexpr float kDlgW = 520.0f;
 constexpr float kTitleH = kDialogTitleBarHeight;
-constexpr float kConnectH = 376.0f;
+constexpr float kConnectH = 400.0f;  // 盘符行与按钮行留足间距，底边距与左右一致
 constexpr float kRenameH = 216.0f;
 constexpr int kMaxSuggestions = 4;
 constexpr int kMaxLetters = 5;
@@ -97,6 +98,39 @@ public:
         return result_;
     }
 
+    // 离屏验证（--connectservershot）：隐藏窗口里按真实控件画一帧存 PNG，
+    // 不显示、不抢焦点、不碰网络；首条建议选中、第二条悬停，映射盘符打开。
+    bool Capture(const std::wstring& path, const ConnectServerDialogSpec& spec, bool dark, D2D1_COLOR_F accent) {
+        spec_ = spec;
+        dark_ = dark;
+        accent_ = accent;
+        pin_ = spec.pin;
+        map_ = true;
+        if (spec_.free_letters.size() > static_cast<size_t>(kMaxLetters)) spec_.free_letters.resize(kMaxLetters);
+        letter_ = spec_.free_letters.empty() ? 0 : spec_.free_letters.front();
+        height_ = spec_.rename ? kRenameH : kConnectH;
+        scale_ = static_cast<float>(pulse::compat::WindowDpi(GetDesktopWindow())) / 96.0f;
+        WNDCLASSEXW wc{ sizeof(wc) };
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpfnWndProc = WndProc;
+        wc.lpszClassName = kClass;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        if (!GetClassInfoExW(wc.hInstance, kClass, &wc)) RegisterClassExW(&wc);
+        hwnd_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, kClass, spec_.title.c_str(), WS_POPUP,
+            -32000, -32000, static_cast<int>(kDlgW * scale_), static_cast<int>(height_ * scale_),
+            nullptr, nullptr, wc.hInstance, this);
+        if (!hwnd_) return false;
+        LayoutEdit();
+        selected_ = suggestions_.empty() ? -1 : 0;
+        hover_ = suggestions_.size() > 1 ? kHitSuggestion + 1 : 0;
+        const bool saved = CaptureDialogSurface(path, [this] { Render(); });
+        done_ = true;
+        DestroyEdit();
+        if (IsWindow(hwnd_)) DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+        return saved;
+    }
+
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
         auto* self = reinterpret_cast<ConnectServerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -118,8 +152,8 @@ private:
     D2D1_RECT_F PinRect() const { return Rect(scale_, 20, 268, 320, 24); }
     D2D1_RECT_F MapRect() const { return Rect(scale_, 20, 300, 200, 24); }
     D2D1_RECT_F LetterRect(int i) const { return Rect(scale_, 230 + 50.0f * static_cast<float>(i), 299, 44, 26); }
-    D2D1_RECT_F CancelRect() const { return Rect(scale_, kDlgW - 196, height_ - 48, 80, 32); }
-    D2D1_RECT_F ConfirmRect() const { return Rect(scale_, kDlgW - 108, height_ - 48, 88, 32); }
+    D2D1_RECT_F CancelRect() const { return Rect(scale_, kDlgW - 196, height_ - 52, 80, 32); }
+    D2D1_RECT_F ConfirmRect() const { return Rect(scale_, kDlgW - 108, height_ - 52, 88, 32); }
 
     bool PinEnabled() const { return preview_.can_pin; }
     bool MapEnabled() const { return preview_.can_map && !spec_.free_letters.empty(); }
@@ -271,7 +305,8 @@ private:
         close_state.hovered = hover_ == kHitClose;
         close_state.pressed = pressed_ == kHitClose;
         painter_.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
-        painter_.FillRoundedRect(Rect(scale_, 0, kTitleH, kDlgW, 1), 0, theme.stroke_divider);
+        // 玻璃下标题栏不画通栏直线（和文件对话框、标签管理一致）。
+        if (!painter_.Glass().Active()) painter_.FillRoundedRect(Rect(scale_, 0, kTitleH, kDlgW, 1), 0, theme.stroke_divider);
 
         painter_.DrawText(spec_.label, LabelRect(), compositor_.SmallFormat(), theme.text_secondary);
         fluent::ControlState field{};
@@ -294,8 +329,12 @@ private:
                 const auto& item = suggestions_[static_cast<size_t>(i)];
                 const fluent::ControlState state{.hovered = hover_ == kHitSuggestion + i,
                     .pressed = pressed_ == kHitSuggestion + i, .selected = selected_ == i};
-                if ((state.selected || state.hovered) && !painter_.Glass().Widget(
-                        GlassWidget::MenuItem, row, state, state.selected ? theme.accent : D2D1_COLOR_F{}))
+                // LG List：选中是静止的选中胶囊，悬停是同圆角的浅底。
+                auto& glass = painter_.Glass();
+                const bool lg_row = glass.Active() &&
+                    ((state.selected && glass.Draw(GlassPart::File, row, state.hovered)) ||
+                     (!state.selected && state.hovered && glass.Draw(GlassPart::Hover, row, state.pressed)));
+                if ((state.selected || state.hovered) && !lg_row)
                     painter_.FillRoundedRect(row, 4.0f * scale_, state.selected ? theme.fill_input_hover : theme.fill_hover);
                 painter_.DrawText(item.path, D2D1::RectF(row.left + 8 * scale_, row.top, row.right - 150 * scale_, row.bottom),
                                   compositor_.SmallFormat(), theme.text);
@@ -339,7 +378,7 @@ private:
         fluent::ControlState cancel{};
         cancel.hovered = hover_ == kHitCancel;
         cancel.pressed = pressed_ == kHitCancel;
-        painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, fluent::ButtonKind::Transparent, cancel });
+        painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, fluent::ButtonKind::Standard, cancel });  // LG 中性胶囊
         fluent::ButtonSpec confirm{ConfirmRect(), spec_.confirm_text, {}, fluent::ButtonKind::Primary,
             {CanConfirm(), hover_ == kHitConfirm, pressed_ == kHitConfirm}};
         confirm.text_format = compositor_.SmallFormat();
@@ -495,6 +534,30 @@ private:
 };
 
 } // namespace
+
+bool SaveConnectServerSnapshot(const wchar_t* png_path, bool dark, D2D1_COLOR_F accent) {
+    if (!png_path) return false;
+    // 示例数据（地址只是演示，不解析、不连接）。
+    ConnectServerDialogSpec spec;
+    spec.title = l10n::Get(l10n::StringId::ConnectServer);
+    spec.label = l10n::Get(l10n::StringId::ConnectServerAddressLabel);
+    spec.confirm_text = l10n::Get(l10n::StringId::ConnectButton);
+    spec.initial_text = L"\\\\nas\\photos";
+    spec.free_letters = {L'Z', L'Y', L'X', L'W'};
+    spec.preview = [](const std::wstring& text) {
+        ConnectServerPreview preview;
+        preview.ok = preview.can_pin = preview.can_map = true;
+        preview.text = text;
+        return preview;
+    };
+    spec.suggestions = [](const std::wstring&) {
+        return std::vector<ConnectServerSuggestion>{
+            {L"\\\\nas\\photos", L"nas"}, {L"\\\\nas\\backup", L"nas"},
+            {L"\\\\192.168.1.20\\share", L"192.168.1.20"}};
+    };
+    ConnectServerWindow window;
+    return window.Capture(png_path, spec, dark, accent);
+}
 
 ConnectServerDialogResult ShowConnectServerDialog(HWND owner, const ConnectServerDialogSpec& spec,
                                                   bool dark, D2D1_COLOR_F accent) {

@@ -48,4 +48,7 @@ struct ConnectServerDialogResult {
 ConnectServerDialogResult ShowConnectServerDialog(HWND owner, const ConnectServerDialogSpec& spec,
                                                   bool dark, D2D1_COLOR_F accent);
 
+// GUI 验证（--connectservershot）：用示例数据在隐藏窗口里画一帧，存成 PNG。
+bool SaveConnectServerSnapshot(const wchar_t* png_path, bool dark, D2D1_COLOR_F accent);
+
 } // namespace pulse::ui

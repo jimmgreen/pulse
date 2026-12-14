@@ -73,6 +73,8 @@ namespace pulse { void RegisterDialogGlassOwner(AppState&); }
 #include "../ui/FluentTokens.h"
 #include "quick_access.h"
 #include "tag_manager.h"
+#include "../ui/connect_server_dialog.h"
+#include "../ui/quick_pick_dialog.h"
 #include "app_hover_preview.h"
 #include "app_details_tree.h"
 #include "update_stage.h"
@@ -394,6 +396,8 @@ static bool g_shot_toolbar_apps = false;
 static int g_shot_favorites_hover = -1;
 // --shot-ai N: made-up AI clients and calls (StageAiShot): 0 busy, 1 waiting, 2 done.
 static int g_shot_ai = -1;
+// --connectservershot / --quickpickshot <png> [light]: 1 连接服务器, 2 快速选择（离屏渲染）。
+static int g_dialog_shot = 0;
 // --shot-favorites-drop N: files are dragged over favorite N.
 static int g_shot_favorites_drop = -1;
 // --shot-favorites-focus N: F6 onto the 收藏栏, then → N times (the focus ring).
@@ -6169,6 +6173,8 @@ bool SkipSingletonFromArgv() {
             wcscmp(__wargv[i], L"--test-instance") == 0 ||
             wcscmp(__wargv[i], L"--colorpickshot") == 0 ||
             wcscmp(__wargv[i], L"--tagmanagershot") == 0 ||
+            wcscmp(__wargv[i], L"--connectservershot") == 0 ||
+            wcscmp(__wargv[i], L"--quickpickshot") == 0 ||
             wcscmp(__wargv[i], L"--colorpickdialog") == 0)
             return true;
     }
@@ -6659,9 +6665,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         } else if (wcscmp(__wargv[i], L"--menushot-search") == 0) {
             state.menushot_search = true;
         } else if ((wcscmp(__wargv[i], L"--colorpickshot") == 0 ||
-                    wcscmp(__wargv[i], L"--tagmanagershot") == 0) && i + 1 < __argc) {
+                    wcscmp(__wargv[i], L"--tagmanagershot") == 0 ||
+                    wcscmp(__wargv[i], L"--connectservershot") == 0 ||
+                    wcscmp(__wargv[i], L"--quickpickshot") == 0) && i + 1 < __argc) {
             state.colorpickshot = true;
             state.colorpickshot_tags = wcscmp(__wargv[i], L"--tagmanagershot") == 0;
+            g_dialog_shot = wcscmp(__wargv[i], L"--connectservershot") == 0 ? 1
+                          : wcscmp(__wargv[i], L"--quickpickshot") == 0 ? 2 : 0;
             state.colorpickshot_out = __wargv[++i];
             if (i + 1 < __argc && wcscmp(__wargv[i + 1], L"light") == 0) {
                 state.colorpickshot_dark = false;
@@ -7329,7 +7339,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
 #endif
     if (state.colorpickshot) {
         // Render the color picker popup (or the tag manager) to a PNG (GUI verification).
-        const bool ok = state.colorpickshot_tags
+        const bool ok = g_dialog_shot == 1
+            ? ui::SaveConnectServerSnapshot(state.colorpickshot_out.c_str(), state.colorpickshot_dark, state.accentColor)
+            : g_dialog_shot == 2
+            ? ui::SaveQuickPickSnapshot(state.colorpickshot_out.c_str(), state.colorpickshot_dark, state.accentColor)
+            : state.colorpickshot_tags
             ? SaveTagManagerSnapshot(state, state.colorpickshot_out.c_str(), state.colorpickshot_dark)
             : ui::ColorPickerPopup::SaveDebugSnapshot(
                   &state.compositor, state.colorpickshot_out.c_str(),
