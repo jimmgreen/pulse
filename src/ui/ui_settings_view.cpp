@@ -234,7 +234,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             lay.nav.right-lay.nav.left-32*scale_, 1);
     }
     // A low window lists 关于 with the other rows; the version line gives way.
-    if (!compact_nav && lay.nav_row[3].bottom + 4*scale_ <= lay.nav.bottom-40*scale_) {
+    // A very low window drops the about row (empty rect); the version line goes with it.
+    if (!compact_nav && lay.nav_row[3].bottom > lay.nav_row[3].top && lay.nav_row[3].bottom + 4*scale_ <= lay.nav.bottom-40*scale_) {
         const D2D1_RECT_F ver_rc = D2D1::RectF(lay.nav.left+20*scale_,lay.nav.bottom-40*scale_,lay.nav.right-12*scale_,lay.nav.bottom-16*scale_);
         apply_nav_band(ver_rc);
         painter_.DrawText(L"Pulse " + vm.settings_version, ver_rc,

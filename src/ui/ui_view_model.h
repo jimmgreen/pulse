@@ -1603,6 +1603,8 @@ struct WindowViewModel {
     // a little past either end while the elastic width settles.
     bool settings_nav_collapsed = false;
     float settings_nav_collapse_t = 0.0f;
+    // Narrow window: 0 the icon rail, 1 the nav opened by its hamburger.
+    float settings_nav_open_t = 0.0f;
     int settings_search_selected = 0;
     int settings_search_target = 0;
     float settings_search_target_alpha = 0.0f;

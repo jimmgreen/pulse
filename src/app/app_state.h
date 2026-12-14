@@ -487,6 +487,9 @@ struct AppState : AppCoreOwner {
     // Settings NavigationView: the hamburger folds the nav to its icon rail
     // (appPrefs.settings_nav_collapsed); the width springs there from here.
     ULONGLONG settingsNavToggleAt = 0;
+    // Below 760 DIP the nav is a rail; its hamburger opens it for this session.
+    bool settingsNavNarrowOpen = false;
+    ULONGLONG settingsNavNarrowToggleAt = 0;
     HWND hwndSettingsSearchEdit = nullptr;
     bool settingsScrollbarHot = false;
     app::ScrollbarFade settingsScrollbarFade;

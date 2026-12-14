@@ -3136,6 +3136,7 @@ struct SettingsLayout {
             content.right - rim, content.bottom - rim), r, r);
     }
     D2D1_RECT_F search_box{}, nav_toggle{};
+    int nav_toggle_mode = 0;  // 0 wide window (persisted fold), 1 narrow (session open)
     D2D1_RECT_F search_clear{}, search_empty_clear{};
     std::vector<D2D1_RECT_F> search_results;
     // Rows of vm.settings_items; only Pulse's own commands (group 5) are laid

@@ -13,6 +13,7 @@ struct SettingsFrame {
     D2D1_RECT_F body{}, nav{}, content{}, search_box{}, nav_toggle{};
     float content_radius = 0;
     float rows_shift = 0;  // DIP the nav rows move down under a folded nav's toggle
+    int nav_toggle_mode = 0;
 };
 
 // The hosted EDIT is repositioned after every frame. Compute only the shell here,
@@ -32,9 +33,10 @@ SettingsFrame LayoutSettingsFrame(const WindowViewModel& vm, const D2D1_RECT_F& 
     // NavigationView: from 760 DIP up a hamburger folds the nav to the 64 DIP
     // icon rail; collapse_t carries the elastic spring between the two widths.
     const bool nav_toggle = rect.right - rect.left >= 760 * scale;
+    // Narrower windows keep the rail; the same hamburger opens it to 200 DIP.
     const float nav_width = (nav_toggle
         ? (std::max)(52.0f, auto_nav + (64.0f - auto_nav) * vm.settings_nav_collapse_t)
-        : auto_nav) * scale;
+        : (std::max)(52.0f, auto_nav + (200.0f - auto_nav) * vm.settings_nav_open_t)) * scale;
     l.nav = D2D1::RectF(l.body.left, l.body.top, l.body.left + nav_width, l.body.bottom);
     l.content = D2D1::RectF(l.nav.right, l.body.top, l.body.right, l.body.bottom);
     if (painter && painter->GlassWorkspace()) {
@@ -61,7 +63,8 @@ SettingsFrame LayoutSettingsFrame(const WindowViewModel& vm, const D2D1_RECT_F& 
     }
 #endif
     l.search_box = D2D1::RectF(l.nav.left + 8*scale, l.nav.top + 10*scale, l.nav.right - 8*scale, l.nav.top + 46*scale);
-    if (nav_toggle) {
+    l.nav_toggle_mode = nav_toggle ? 0 : 1;
+    {
         if (nav_width >= 100*scale) {
             // Open: the toggle leads the search row.
             l.nav_toggle = D2D1::RectF(l.nav.left + 8*scale, l.search_box.top, l.nav.left + 44*scale, l.search_box.bottom);
@@ -122,6 +125,7 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
     l.content_radius = frame.content_radius;
     l.search_box = frame.search_box;
     l.nav_toggle = frame.nav_toggle;
+    l.nav_toggle_mode = frame.nav_toggle_mode;
     const float nav_width = l.nav.right - l.nav.left;
     if (!vm.settings_search_query.empty())
         l.search_clear = D2D1::RectF(l.search_box.right-30*scale, l.search_box.top+4*scale,
