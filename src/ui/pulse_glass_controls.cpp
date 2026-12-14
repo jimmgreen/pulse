@@ -11,6 +11,7 @@
 #include <lg/Checkbox.h>
 #include <lg/ColorPicker.h>
 #include <lg/Input.h>
+#include <lg/Draw.h>
 #include <lg/FrostedOverlay.h>
 #include <lg/Progress.h>
 #include <lg/RadioGroup.h>
@@ -280,8 +281,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     const float cy = rect.y + rect.h * 0.5f;
     const float radius = std::min(rect.w, rect.h) * 0.5f;
     const auto white = lg::Color::Hex(0xffffff);
-    const auto ink = dark ? white : lg::Color::Hex(0x1a3658);
-    const auto neutral = dark ? lg::Color::Hex(0x273f5f) : white;
+    // LiquidGlassUI 页面色：中性墨色与 List 选中胶囊的实色，不带蓝调。
+    const auto ink = dark ? white : lg::Color::Hex(0x0b0b0c);
+    const auto neutral = dark ? lg::Color::Hex(0x3c3c3e) : white;
     const auto accent = color.a > 0.0f ? color : lg::Color::Hex(0x237ff4);
     switch (kind) {
     case GlassWidget::Check:
@@ -348,9 +350,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         c.swatch.Render(painter, theme, rect, state);
         return true;
     case GlassWidget::Search:
+        // lg::Search 自己画悬停和按压；只在编辑时补一圈焦点光。
         c.search.Render(painter, theme, rect, state);
-        if (active) painter.StrokeRoundedRect(rect, radius, Opacity(accent, state.focused ? 0.85f : 0.35f),
-                                              state.focused ? 1.8f : 1.0f);
+        if (state.focused) painter.StrokeRoundedRect(rect, radius, Opacity(accent, 0.85f), 1.6f);
         return true;
     case GlassWidget::Count:
         c.count.Paint(accent).Ink(white).Text(label);
@@ -377,10 +379,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     case GlassWidget::Field:
         if (rect.w < 32.0f) return false;
         c.input.Material(material);
+        // 原样的 lg::Input 玻璃，不再盖一层底色；编辑时补焦点光。
         c.input.Render(painter, theme, rect, state);
-        painter.FillRoundedRect(rect, radius, Opacity(neutral, dark ? 0.50f : 0.23f));
-        if (active && !state.keyboard_focus) painter.StrokeRoundedRect(rect, radius,
-            Opacity(accent, state.focused ? 0.89f : 0.42f), state.focused ? 1.6f : 1.0f);
+        if (state.focused && !state.keyboard_focus) painter.StrokeRoundedRect(rect, radius, Opacity(accent, 0.85f), 1.6f);
         return true;
     case GlassWidget::Sheet: {
         auto finish = material;
@@ -428,6 +429,18 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
                 composited && color.a > 0 ? color : lg::DefaultFrostedTint(dark));
             return true;
         }
+        if (item && !(color.a > 0)) {
+            // List 的行：悬停是很淡的一层，选中 / 勾选是静止的实色胶囊（细投影 + 0.5px 边）。
+            if (state.selected || state.checked) {
+                lg::DrawBoxShadow(painter, rect, r, 2.0f, 8.0f, {0.0f, 0.0f, 0.0f, dark ? 0.35f : 0.10f});
+                painter.FillRoundedRect(rect, r, neutral);
+                painter.StrokeRoundedRect(rect, r, dark ? lg::Color{1, 1, 1, 0.10f} : lg::Color{0, 0, 0, 0.05f}, 0.5f);
+            }
+            if (active && !state.selected && !state.checked)
+                painter.FillRoundedRect(rect, r, dark ? lg::Color{1, 1, 1, state.pressed ? 0.10f : 0.06f}
+                                                      : lg::Color{0, 0, 0, state.pressed ? 0.08f : 0.045f});
+            return true;
+        }
         const float strength = toned ? 0.87f : item
             ? (state.pressed ? 0.60f : state.hovered ? 0.41f : 0.24f) : 0.32f;
         painter.FillRoundedRectLinear(rect, r, Opacity(tint, strength), Opacity(tint, strength * 0.88f));
@@ -468,7 +481,7 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             rest.hovered = rest.pressed = rest.focused = false;
             c.button.Material(lens);
             c.button.Render(painter, zone, bead, rest);
-            painter.FillRoundedRect(bead, d * 0.5f, Opacity(zone_dark ? lg::Color::Hex(0x273f5f) : white, 0.28f));
+            painter.FillRoundedRect(bead, d * 0.5f, Opacity(zone_dark ? lg::Color::Hex(0x3c3c3e) : white, 0.28f));
             return true;
         }
         // The panel takes the zone's ink polarity (position 1 = dark), like the
@@ -528,10 +541,8 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         lens.shadow *= 0.35f;
     }
     c.button.Material(lens);
+    // 原样的 lg::Button 玻璃：不再叠一层底色。
     c.button.Render(painter, theme, rect, state);
-    if (!colored && state.enabled) {
-        painter.FillRoundedRect(rect, radius, Opacity(neutral, active ? 0.46f : 0.28f));
-    }
     return true;
 }
 } // namespace pulse::ui
