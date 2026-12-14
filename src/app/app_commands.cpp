@@ -1,5 +1,6 @@
 #ifdef PULSE_WINDOW_GLASS
 #include "../ui/popup_glass_bridge.h"
+#include "../ui/window_helpers.h"
 #endif
 #include "../ui/settings_page_ids.h"
 #include "folder_look.h"
@@ -7055,9 +7056,11 @@ void ApplyAppWindowChrome(AppState& s) {
     if (eff.effect == ui::WindowEffect::LiquidGlass && !s.safeMode) {
         // The live WUC tree owns both the backdrop and the client frame.
         ui::ApplyWindowEffect(s.hwnd, eff.effect, s.darkMode);
+        ui::UseOwnWindowCorners(s.hwnd, s.darkMode);   // 液态玻璃主窗口：24 DIP 自绘大圆角
         s.backdropActive = true;
         return;
     }
+    ui::ClearOwnWindowCorners(s.hwnd);   // 系统材质（Mica / Acrylic）的底是方的，交还 DWM 圆角
     const bool sample_image = !eff.background_image.empty();
     if (sample_image) {
         ui::ApplyWindowEffect(s.hwnd, ui::WindowEffect::None, s.darkMode);

@@ -675,6 +675,35 @@ void Compositor::ApplyVisualClip() noexcept {
     } else {
         compositionVisual_->SetClip(static_cast<IDCompositionClip*>(nullptr));
     }
+    ApplyCornerClip();
+    dcomp_dirty_ = true;
+}
+
+void Compositor::SetCornerClip(float radius_px) {
+    radius_px = (std::max)(0.0f, radius_px);
+    if (radius_px == corner_clip_px_) return;
+    corner_clip_px_ = radius_px;
+    ApplyCornerClip();
+}
+
+// 圆角裁剪挂在根视觉上：背板（玻璃线程的交换链）和内容层一起裁，角外透出桌面。
+void Compositor::ApplyCornerClip() noexcept {
+    if (!rootVisual_.get() || !compositionDevice_.get()) return;
+    if (corner_clip_px_ <= 0.0f || width_ <= 0 || height_ <= 0) {
+        rootVisual_->SetClip(static_cast<IDCompositionClip*>(nullptr));
+        dcomp_dirty_ = true;
+        return;
+    }
+    ComPtr<IDCompositionRectangleClip> clip;
+    if (FAILED(compositionDevice_->CreateRectangleClip(&clip)) || !clip.get()) return;
+    const float w = static_cast<float>(width_), h = static_cast<float>(height_);
+    const float r = (std::min)(corner_clip_px_, 0.5f * (std::min)(w, h));
+    clip->SetLeft(0.0f); clip->SetTop(0.0f); clip->SetRight(w); clip->SetBottom(h);
+    clip->SetTopLeftRadiusX(r); clip->SetTopLeftRadiusY(r);
+    clip->SetTopRightRadiusX(r); clip->SetTopRightRadiusY(r);
+    clip->SetBottomLeftRadiusX(r); clip->SetBottomLeftRadiusY(r);
+    clip->SetBottomRightRadiusX(r); clip->SetBottomRightRadiusY(r);
+    rootVisual_->SetClip(clip.get());
     dcomp_dirty_ = true;
 }
 

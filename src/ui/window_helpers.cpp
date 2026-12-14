@@ -413,6 +413,48 @@ bool OwnCornersFor(HWND hwnd) {
 }
 } // namespace
 
+void UseOwnWindowCorners(HWND hwnd, bool dark) {
+    if (!hwnd) return;
+    SetPropW(hwnd, kOwnCornersProp, reinterpret_cast<HANDLE>(1));
+    const COLORREF no_border = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border, sizeof(no_border));
+    const DWORD corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    // DWM 的阴影是方的，会在圆角外露出方角：交给 Pulse 的阴影窗口。
+    const DWMNCRENDERINGPOLICY policy = DWMNCRP_DISABLED;
+    DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
+    AttachWindowShadow(hwnd, dark);
+    if (WindowShadow* shadow = FindShadow(hwnd); shadow && shadow->suppressed) {
+        shadow->suppressed = false;
+        SyncShadow(hwnd, *shadow);
+    }
+}
+
+void ClearOwnWindowCorners(HWND hwnd) {
+    if (!hwnd || !GetPropW(hwnd, kOwnCornersProp)) return;
+    RemovePropW(hwnd, kOwnCornersProp);
+    const COLORREF border = DWMWA_COLOR_DEFAULT;
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
+    const DWMNCRENDERINGPOLICY policy = DWMNCRP_USEWINDOWSTYLE;
+    DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
+    const DWORD corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    if (WindowShadow* shadow = FindShadow(hwnd)) {
+        shadow->suppressed = true;
+        SyncShadow(hwnd, *shadow);
+    }
+}
+
+bool HasOwnWindowCorners(HWND hwnd) {
+    return hwnd && GetPropW(hwnd, kOwnCornersProp) != nullptr;
+}
+
+float WindowCornerRadiusDip(HWND hwnd) {
+    if (!hwnd || IsZoomed(hwnd)) return 0.0f;
+    if (HasOwnWindowCorners(hwnd)) return kCornerRadiusDip;
+    return pulse::os::TrueWindowsBuild() >= 22000u ? 8.0f : 0.0f;
+}
+
 void SuppressWindowShadow(HWND hwnd) {
     if (WindowShadow* shadow = FindShadow(hwnd)) {
         shadow->suppressed = true;

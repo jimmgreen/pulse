@@ -6770,6 +6770,7 @@ private:
             backdrop_enabled_ = ApplyBackdrop(hwnd_, dark_, WindowEffect::None);
         } else if (spec_.window_effect == WindowEffect::LiquidGlass) {
             ApplyWindowEffect(hwnd_, WindowEffect::LiquidGlass, dark_);
+            UseOwnWindowCorners(hwnd_, dark_);   // 液态玻璃也走 24 DIP 自绘圆角和 Pulse 阴影
             backdrop_enabled_ = false;
         } else backdrop_enabled_ = ApplyBackdrop(hwnd_, dark_, spec_.window_effect);
     }
@@ -6878,6 +6879,8 @@ private:
             painter_.SetScale(scale_);
         }
         if (!compositor_.Dc()) return;
+        // 窗口大圆角：自绘圆角时整棵合成树裁成 24 DIP 圆角（最大化时为 0）。
+        compositor_.SetCornerClip(HasOwnWindowCorners(hwnd_) ? WindowCornerRadiusDip(hwnd_) * scale_ : 0.0f);
         // The frame pump already waits on the desktop compositor (WM_CREATE sets
         // SyncInterval 0 for it). A vsync Present on top let hover and motion
         // frames fill the flip queue and then block the pointer thread, which

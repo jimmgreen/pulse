@@ -109,6 +109,9 @@ public:
     // upcoming Present() commits backdropVisual_ + compositionVisual_ atomically.
     bool SetBackdropSwapChain(IDXGISwapChain1* sc, bool defer_commit = false);
     void SetBackdropClip(int w, int h, bool defer_commit = false);
+    // 窗口大圆角：根视觉挂抗锯齿圆角裁剪，内容和背板一起裁（0 = 关闭）。
+    // 只在透明合成（DComp）下生效，尺寸变化时跟着窗口走。
+    void SetCornerClip(float radius_px);
     bool HasBackdropSwapChain() const noexcept { return backdropVisual_.get() != nullptr; }
     uint64_t DCompCommitCount() const noexcept { return dcomp_commit_count_; }
     bool DCompDirty() const noexcept { return dcomp_dirty_; }
@@ -275,6 +278,7 @@ private:
     bool ResizeSwapChainTo(int width, int height);
     void ApplyVisualClip() noexcept;
     void ApplyBackdropClip() noexcept;
+    void ApplyCornerClip() noexcept;
     HRESULT CommitCompositionHr() noexcept;
     void CloseLatencyWaitable() noexcept;
     static bool IsDeviceLost(HRESULT hr);
@@ -289,6 +293,7 @@ private:
     int backing_width_ = 0;
     int backing_height_ = 0;
     int backdrop_clip_w_ = 0;
+    float corner_clip_px_ = 0.0f;
     int backdrop_clip_h_ = 0;
 
     ComPtr<ID3D11Device> d3dDevice_;

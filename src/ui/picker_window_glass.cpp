@@ -446,7 +446,7 @@ PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlass
     const auto now = GetTickCount64();
     if (!p.policy_at || now - p.policy_at >= 1000) { p.system_allowed = DialogTransparencyEnabled(); p.policy_at = now; }
     if (!p.system_allowed) { p.ReleaseOther(c, Mode::Solid); return p.mode = Mode::Solid; }
-    const float shell_radius_dip = WindowShellCornerRadiusDip(c.Hwnd());
+    const float shell_radius_dip = WindowCornerRadiusDip(c.Hwnd());   // 自绘大圆角时为 24
     const WindowGlassSettings popup_s = FrostedPopupGlassSettings(s);
     RECT client_screen{};
     if (c.Hwnd() && GetClientRect(c.Hwnd(), &client_screen)) {

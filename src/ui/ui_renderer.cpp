@@ -2,6 +2,7 @@
 #ifdef PULSE_WINDOW_GLASS
 #include "window_glass_surface.h"
 #include "window_glass_thread.h"
+#include "window_helpers.h"
 #include "in_frame_flyout_glass.h"
 #include "in_frame_probe_sink.h"
 #include "main_live_glass.h"
@@ -373,8 +374,7 @@ void MainRenderer::BuildWindowGlassScene(const WindowViewModel& vm, const D2D1_R
     out.height = (std::max)(1, static_cast<int>(std::lround(rect.bottom - rect.top)));
     out.scale = scale_;
     const HWND hwnd = compositor_ ? compositor_->Hwnd() : nullptr;
-    const bool win11 = os::TrueWindowsBuild() >= 22000u;
-    out.shell_radius_dip = ((hwnd && IsZoomed(hwnd)) || !win11) ? 0.0f : 8.0f;
+    out.shell_radius_dip = hwnd ? WindowCornerRadiusDip(hwnd) : (os::TrueWindowsBuild() >= 22000u ? 8.0f : 0.0f);
     out.dark = vm.dark;
     out.is_settings = vm.settings_open;
     out.battery_static = MainLiveGlass::IsBatteryStatic(vm.window_glass.battery);
@@ -2784,7 +2784,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         compositor_->TrackingFlyoutFrames();
     const std::span<const GlassPanelSpec> glass_panels(glass_panels_buf.data(), glass_panel_count);
     const bool win11 = os::TrueWindowsBuild() >= 22000u;
-    const float shell_radius_dip = (IsZoomed(compositor_->Hwnd()) || !win11) ? 0.0f : 8.0f;
+    const float shell_radius_dip = WindowCornerRadiusDip(compositor_->Hwnd());   // 自绘大圆角时为 24
     const float shell_radius_px = shell_radius_dip * scale_;
     const auto draw_static_plate = [&](bool force_battery_frost, bool log_trace,
                                        bool invalidate_on_failure = true) -> bool {

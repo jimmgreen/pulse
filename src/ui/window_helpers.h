@@ -40,6 +40,13 @@ void ApplyGlass(Theme& theme, bool dark);
 // Windows 10 (or PULSE_TEST_OWN_CORNERS=1): BeginSurface clips the card to
 // 8 px corners and ApplyBackdrop gives the window a shadow window of its own.
 bool DrawsOwnCorners();
+// 窗口大圆角（液态玻璃主窗口、文件对话框）：关掉 DWM 的 8 px 圆角、边线和阴影，
+// 换成 Pulse 自己的 24 DIP 阴影窗口；内容由合成器的圆角裁剪裁出。Clear 交还 DWM。
+void UseOwnWindowCorners(HWND hwnd, bool dark);
+void ClearOwnWindowCorners(HWND hwnd);
+bool HasOwnWindowCorners(HWND hwnd);
+// 窗口外形圆角（DIP）：最大化 0；自绘圆角 24；否则 Win11 的 8、Win10 的 0。
+float WindowCornerRadiusDip(HWND hwnd);
 // Hides that shadow until the window is next hidden: for exit animations
 // that shrink the card.
 void SuppressWindowShadow(HWND hwnd);

@@ -839,7 +839,7 @@ static void PrewarmExternalGlassForRestore(AppState& s, int w, int h, bool assum
         pre_scene.width = w;
         pre_scene.height = h;
         pre_scene.scale = s.scale;
-        pre_scene.shell_radius_dip = (IsZoomed(s.hwnd) || os::TrueWindowsBuild() < 22000u) ? 0.0f : 8.0f;
+        pre_scene.shell_radius_dip = ui::WindowCornerRadiusDip(s.hwnd);
         pre_scene.dark = s.darkMode;
         pre_scene.settings = EffectiveWindowGlass(s.appPrefs);
         pre_scene.settings.Normalize();
@@ -974,6 +974,8 @@ void Render(AppState& s) {
     const bool suppress_frame_copy = !s.shot.active && !s.menushot && !s.safeMode &&
         !hc && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass && !ui::DrawsOwnCorners();
     s.compositor.SetFrameCopySuppressed(suppress_frame_copy);
+    // 主窗口大圆角：液态玻璃下自绘 24 DIP 圆角，整棵合成树按它裁（最大化时为 0）。
+    s.compositor.SetCornerClip(ui::HasOwnWindowCorners(s.hwnd) ? ui::WindowCornerRadiusDip(s.hwnd) * s.scale : 0.0f);
     s.renderer.SetWindowDragging(dragging_window);
     // 帧泵画的帧本就按显示时钟节拍，按垂直同步呈现（interval 1）。曾经也走 interval 0 +
     // DXGI_PRESENT_DO_NOT_WAIT：悬停镜片连续滑动时，实机逐帧录屏偶尔拍到一帧主层缺失
