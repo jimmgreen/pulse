@@ -257,7 +257,8 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
         return true;
     }
     switch (kind) {
-    case GlassWidget::Menu: case GlassWidget::Tooltip: case GlassWidget::Sheet:
+    // InfoBar: its own frosted panel, so controls on it (chips) are glass again.
+    case GlassWidget::Menu: case GlassWidget::Tooltip: case GlassWidget::Sheet: case GlassWidget::InfoBar:
         s.slabs.clear();   // 浮层盖在板上，浮层里的东西归浮层自己管
         if (kind == GlassWidget::Menu && state.selected) s.panels.push_back(ToDip(rect, s.scale));
         break;
@@ -293,6 +294,7 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     if (kind == GlassWidget::Progress || kind == GlassWidget::Activity) scale = std::min(scale, h / 6.0f);
     if (kind == GlassWidget::Spinner) scale = h / 34.0f;
     if (kind == GlassWidget::Split) scale = h / 36.0f;
+    if (kind == GlassWidget::Key) scale = h / 20.0f;
     // Pulse strips are 32 DIP; taller two-line bars keep a 34 DIP bead row.
     if (kind == GlassWidget::InfoBar) scale = std::min(h, 34.0f * s.scale) / 44.0f;
     if (scale <= 0.0f) return false;

@@ -143,6 +143,32 @@ lg::Color Opacity(lg::Color c, float a) {
     return c;
 }
 
+lg::Color Fade(lg::Color c, float a) {
+    c.a *= a;
+    return c;
+}
+
+// Lower half of a rounded rectangle (left middle -> bottom -> right middle),
+// shifted down by dy: the keycap skirt outline, as LiquidGlassUI's Kbd draws it.
+int KeyLowerOutline(const lg::Rect& r, float radius, float dy, lg::Point* out, bool reverse) {
+    constexpr int kArc = 7;
+    lg::Point pts[2 * kArc + 4];
+    int n = 0;
+    const float cy = r.y + r.h * 0.5f + dy, by = r.y + r.h - radius + dy;
+    pts[n++] = {r.x, cy};
+    for (int i = 0; i <= kArc; ++i) {
+        const float a = 3.14159265f * (1.0f - 0.5f * i / kArc);
+        pts[n++] = {r.x + radius + radius * std::cos(a), by + radius * std::sin(a)};
+    }
+    for (int i = 0; i <= kArc; ++i) {
+        const float a = 3.14159265f * (0.5f - 0.5f * i / kArc);
+        pts[n++] = {r.x + r.w - radius + radius * std::cos(a), by + radius * std::sin(a)};
+    }
+    pts[n++] = {r.x + r.w, cy};
+    for (int i = 0; i < n; ++i) out[i] = pts[reverse ? n - 1 - i : i];
+    return n;
+}
+
 // During a Pulse-driven toggle the row supplies an eased fraction. The
 // retained switch owns both endpoints. Use the kit's travelling lens between
 // them so a second row cannot inherit the previous row's velocity.
@@ -455,6 +481,38 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             c.info.Render(painter, theme, rect, stops);
         }
         return true;
+    case GlassWidget::Key: {
+        // Kbd (Small) recipe: the skirt crescent shows below the face and is
+        // covered when the cap sinks; a faint accent glow while hovered.
+        const float r = std::min(6.0f, rect.h * 0.3f), skirt = 2.5f;
+        const float alpha = state.enabled ? 1.0f : 0.4f;
+        const float p = state.enabled && state.pressed ? 1.0f : 0.0f;
+        const lg::Rect cap{rect.x, rect.y + 2.1f * p, rect.w, rect.h};
+        const lg::Color skirt_top = dark ? lg::Color{1, 1, 1, 0.13f} : lg::Color{0.10f, 0.14f, 0.24f, 0.22f};
+        const lg::Color skirt_low = dark ? lg::Color{1, 1, 1, 0.04f} : lg::Color{0.10f, 0.14f, 0.24f, 0.08f};
+        const lg::Color face = dark ? lg::Color{1, 1, 1, 0.03f} : lg::Color{1, 1, 1, 0.30f};
+        const lg::Color hair = dark ? lg::Color{1, 1, 1, 0.10f} : lg::Color{0.10f, 0.14f, 0.24f, 0.10f};
+        const float show = rect.y + skirt - cap.y;
+        if (show > 0.15f) {
+            lg::Point pts[64];
+            int n = KeyLowerOutline(cap, r, show, pts, false);
+            n += KeyLowerOutline(cap, r, 0.0f, pts + n, true);
+            painter.FillPolygonLinear(pts, n, Fade(skirt_top, alpha), Fade(skirt_low, alpha),
+                                      cap.y + cap.h - 1.0f, cap.y + cap.h + show);
+        }
+        if (state.enabled && state.hovered) painter.DrawGlow(cap, r, Fade(accent, 0.22f), 0.7f);
+        painter.FillRoundedRect(cap, r, Fade(face, alpha));
+        lg::GlassPaint g;
+        g.shape = {cap, r};
+        g.material = material;
+        g.rest_height = 20.0f;
+        g.press = p;
+        g.dark = dark;
+        g.alpha = alpha;
+        lg::PaintGlass(painter, c.root, g);
+        painter.StrokeRoundedRect(cap, r, Fade(hair, alpha), 1.0f);
+        return true;
+    }
     case GlassWidget::Badge:
     case GlassWidget::Button:
     case GlassWidget::Quiet:

@@ -75,10 +75,12 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         const D2D1_COLOR_F ink = muted ? theme.text_secondary : level >= 2 ? level_color(level) : theme.text;
         for (size_t i = 0; i < caps.size(); ++i) {
             const float w = ShortcutCapWidth(&painter_, caps[i], s);
-            const auto r = D2D1::RectF(x, mid - h * 0.5f, x + w, mid + h * 0.5f);
+            // Glass caps stand 1 DIP higher: their skirt shows 2.5 DIP below.
+            const float lift = glass ? 1.0f * s : 0.0f;
+            const auto r = D2D1::RectF(x, mid - h * 0.5f - lift, x + w, mid + h * 0.5f - lift);
             if (glass) {
-                glass_style_.Widget(GlassWidget::Button, r, {.enabled = !muted});
-                if (level >= 2) painter_.StrokeRoundedRect(r, h * 0.5f, edge, 1);
+                glass_style_.Widget(GlassWidget::Key, r, {.enabled = !muted});
+                if (level >= 2) painter_.StrokeRoundedRect(r, 0.3f * h, edge, 1);
             } else {
                 painter_.FillRoundedRect(r, 4 * s, face);
                 painter_.StrokeRoundedRect(r, 4 * s, edge, 1);
@@ -156,7 +158,14 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
     {
         const int issues = v->red + v->amber;
         const D2D1_COLOR_F tone = issues ? (v->red ? red : amber) : v->probing ? theme.text_secondary : green;
-        if (glass) {
+        // Liquid glass: one-row strips are the library's InfoBar (frosted panel,
+        // a wash of the type colour, the solid type bead where the icon sat):
+        // error / warning for conflicts, success when clean, info while probing.
+        const int severity = v->red ? 3 : v->amber ? 2 : v->probing ? 0 : 1;
+        const bool kit_bar = glass && o.strip.bottom - o.strip.top <= 52 * s &&
+            glass_style_.Widget(GlassWidget::InfoBar, o.strip, {}, tone, dark ? 1.0f : 0.0f, severity);
+        if (kit_bar) {
+        } else if (glass) {
             glass_style_.Widget(GlassWidget::Sheet, o.strip, {});
             painter_.FillRoundedRect(o.strip, 21 * s, WithAlpha(tone, 0.065f));
         } else {
@@ -164,8 +173,9 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             painter_.StrokeRoundedRect(o.strip, 8 * s, WithAlpha(tone, 0.30f), 1);
         }
         const float head_mid = o.strip.top + 22 * s;
-        DrawIconText(o.strip.left + 10 * s, head_mid - 10 * s, 20 * s, 20 * s,
-                     issues ? L"\xE7BA" : v->probing ? L"\xE895" : L"\xE73E", L"!", tone, 0.72f);
+        if (!kit_bar)
+            DrawIconText(o.strip.left + 10 * s, head_mid - 10 * s, 20 * s, 20 * s,
+                         issues ? L"\xE7BA" : v->probing ? L"\xE895" : L"\xE73E", L"!", tone, 0.72f);
         const std::wstring title = issues ? shortcuts_text::StripTitle(issues)
                                           : std::wstring(v->probing ? shortcuts_text::Probing() : shortcuts_text::AllGood());
         painter_.DrawText(title, D2D1::RectF(o.strip_text.left, o.strip.top, o.strip_text.right + 40 * s, o.strip.top + 44 * s),
