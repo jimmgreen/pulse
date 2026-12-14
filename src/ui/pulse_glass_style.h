@@ -20,7 +20,10 @@ enum class GlassWidget {
     Split, InfoBar,
     // LiquidGlassUI Kbd keycap (Small, 20 DIP): glass face on a skirt crescent;
     // Pulse draws the legend. state.pressed sinks the cap.
-    Key
+    Key,
+    // LiquidGlassUI Carousel 的透镜珠：浮在图片 / 视频上的玻璃（沉浸式预览的标题栏）。
+    // 不取样页面背景；color.a > 0 时是强调色珠。
+    Lens
 };
 
 enum class GlassPart {

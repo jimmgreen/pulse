@@ -286,6 +286,30 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     const auto neutral = dark ? lg::Color::Hex(0x3c3c3e) : white;
     const auto accent = color.a > 0.0f ? color : lg::Color::Hex(0x237ff4);
     switch (kind) {
+    case GlassWidget::Lens: {
+        // LiquidGlassUI Carousel::PaintLens 的同一组值。珠子底下本来就是画面，不取样页面背景
+        // （那会把珠子染成页面的黑）：软影 → 霜（上亮下透）→ 底缘聚光 → 内凹高光 + 细亮边。
+        lg::Rect r = rect;
+        if (state.enabled && state.pressed) r = {r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f};
+        const float rad = std::min(r.w, r.h) * 0.5f;
+        // position > 0：整颗珠子的透明度（画廊的翻页珠随指针淡入淡出）。
+        const float a = (state.enabled ? 1.0f : 0.45f) * (position > 0.0f ? std::min(position, 1.0f) : 1.0f);
+        const float lift = state.enabled && state.hovered ? 0.08f : 0.0f;
+        const auto shade = lg::Color{0.0f, 0.02f, 0.06f, 1.0f};
+        painter.FillRoundedRect({r.x - 0.5f, r.y + 1.5f, r.w + 1.0f, r.h + 1.0f}, rad + 0.5f, Opacity(shade, 0.16f * a));
+        painter.PushOpacity(a);
+        painter.PushRoundedClip(r, rad);
+        if (color.a > 0.0f) painter.FillRoundedRect(r, rad, Opacity(color, 0.86f));
+        painter.FillRoundedRectLinear(r, rad, Opacity(white, 0.30f + lift), Opacity(white, 0.10f + lift * 0.5f));
+        // 底缘聚光：中心压在下沿外，只留一弯柔光（小珠上 Carousel 的 0.2 内停会缩成一个亮点）。
+        painter.FillRoundedRectRadial(r, rad, {r.x + r.w * 0.5f, r.y + r.h + rad * 0.25f}, rad * 1.2f,
+                                      Opacity(white, 0.16f), Opacity(white, 0.0f), 0.55f);
+        painter.PopRoundedClip();
+        painter.DrawInnerLight(r, rad, Opacity(white, 0.75f), Opacity(shade, 0.22f));
+        painter.StrokeRoundedRect(r, rad, Opacity(white, 0.30f), 1.0f);
+        painter.PopOpacity();
+        return true;
+    }
     case GlassWidget::Check:
         c.check.Checked(state.checked).AccentColor(accent);
         c.check.Render(painter, theme, rect, state);

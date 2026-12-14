@@ -442,6 +442,12 @@ D2D1_RECT_F QuickPreviewWindow::BeginImmersivePicture(ID2D1DeviceContext* dc, co
         // A soft drop shadow as rings around the picture (the picture covers
         // the inside, so nothing is filled under it): seven 2.5 px steps whose
         // alpha falls the way seven stacked 6 % fills would.
+        // 调用方压着 content 的裁剪。整张图都在 content 里（适应窗口）时，影子画在裁剪外：
+        // 横图贴满 content 宽，两侧的影子会被裁掉，只剩上下两条齐头的暗带。放大后图片本身就被裁，影子留在裁剪里。
+        const D2D1_RECT_F content = ContentRect();
+        const bool lift = shown.left >= content.left - 0.5f && shown.right <= content.right + 0.5f &&
+                          shown.top >= content.top - 0.5f && shown.bottom <= content.bottom + 0.5f;
+        if (lift) dc->PopAxisAlignedClip();
         ComPtr<ID2D1SolidColorBrush> shadow;
         dc->CreateSolidColorBrush(Black(0.0f), &shadow);
         if (shadow.get()) {
@@ -459,6 +465,7 @@ D2D1_RECT_F QuickPreviewWindow::BeginImmersivePicture(ID2D1DeviceContext* dc, co
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(shown.left, shown.bottom - radius - drop,
                                      shown.right, shown.bottom + drop), radius, radius), shadow.get());
         }
+        if (lift) dc->PushAxisAlignedClip(content, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
     ComPtr<ID2D1Factory> factory;
     dc->GetFactory(&factory);
@@ -609,11 +616,11 @@ void QuickPreviewWindow::DrawImmersiveChrome(ID2D1DeviceContext* dc) {
             const D2D1_RECT_F rect = D2D1::RectF(std::round(left), cy - d * 0.5f, std::round(left) + d, cy + d * 0.5f);
             const bool hot = gallery_hover_ == (side ? kHitNext : kHitPrev);
             const D2D1_ELLIPSE circle = D2D1::Ellipse(D2D1::Point2F((rect.left + rect.right) * 0.5f, cy), d * 0.5f, d * 0.5f);
-            brush->SetColor(Black((hot ? 0.52f : 0.34f) * alpha));
-            dc->FillEllipse(circle, brush.get());
-            // Keep the existing media fade and dark veil, including over white
-            // frames. Full screen never initializes the header's glass host.
-            if (fullscreen_ || !find_painter_.Glass().Draw(GlassPart::Command, rect, hot, alpha)) {
+            // 浮在图片上的翻页珠：LiquidGlassUI Carousel 的透镜珠（与标题栏按钮同一种），随画廊淡入淡出。
+            // 全屏不画标题栏、玻璃样式本帧没开始，仍用暗珠加细边。
+            if (fullscreen_ || !find_painter_.Glass().Widget(GlassWidget::Lens, rect, {.hovered = hot}, {}, alpha)) {
+                brush->SetColor(Black((hot ? 0.52f : 0.34f) * alpha));
+                dc->FillEllipse(circle, brush.get());
                 brush->SetColor(White((hot ? 0.22f : 0.13f) * alpha));
                 dc->DrawEllipse(D2D1::Ellipse(circle.point, circle.radiusX - 0.5f, circle.radiusY - 0.5f), brush.get(), 1.0f);
             }

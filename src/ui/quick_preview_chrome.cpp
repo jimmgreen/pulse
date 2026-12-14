@@ -622,13 +622,17 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
                                  bool enabled) {
         const bool hot = enabled && chrome_hover_ == which;
         const bool selected = which == ChromeButton::Info && enabled && info_open_;
-        const auto style = selected ? GlassWidget::MenuItem : GlassWidget::Button;
-        if (!glass.Widget(style, rect, {.enabled = enabled, .hovered = hot, .selected = selected}, p.accent)
+        // 沉浸式：按钮浮在图片上，是 LiquidGlassUI 的透镜珠（选中 = 强调色珠），不是取样页面背景的黑珠。
+        const auto style = immersive ? GlassWidget::Lens : selected ? GlassWidget::MenuItem : GlassWidget::Button;
+        const D2D1_COLOR_F tint = immersive && !selected ? D2D1_COLOR_F{} : p.accent;
+        if (!glass.Widget(style, rect, {.enabled = enabled, .hovered = hot, .selected = selected}, tint)
             && hot && hover.get())
             dc->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f * s, 7.0f * s), hover.get());
         ComPtr<ID2D1SolidColorBrush> brush;
-        const auto color = hot && p.high_contrast ? p.on_hover : !enabled ? p.ink3
-            : glass.Active() && (hot || selected) ? p.ink : p.ink2;
+        // 透镜珠上的图标是白色（Carousel 的箭头 96% 白），浅色霜上灰字读不出。
+        const auto color = hot && p.high_contrast ? p.on_hover
+            : immersive && glass.Active() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, !enabled ? 0.42f : hot || selected ? 1.0f : 0.94f)
+            : !enabled ? p.ink3 : glass.Active() && (hot || selected) ? p.ink : p.ink2;
         CreateUiBrush(dc, color, &brush);
         if (!brush.get()) return;
         if (!command_icons::DrawGlyph(dc, brush.get(), glyph, rect, glyph_size))
@@ -642,7 +646,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
             ComPtr<ID2D1SolidColorBrush> pill;
             CreateUiBrush(dc, HexColor(0xFFFFFF, 0.08f), &pill);
             const float pr = (header_.counter.bottom - header_.counter.top) * 0.5f;
-            if (!glass.Widget(GlassWidget::Button, header_.counter, {}) && pill.get()) {
+            if (!glass.Widget(GlassWidget::Lens, header_.counter, {}) && pill.get()) {
                 dc->FillRoundedRectangle(D2D1::RoundedRect(header_.counter, pr, pr), pill.get());
                 pill->SetColor(HexColor(0xFFFFFF, 0.12f));
                 const D2D1_RECT_F edge = D2D1::RectF(header_.counter.left + 0.5f, header_.counter.top + 0.5f,
@@ -651,7 +655,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
             }
         }
         if (header_.counter_visible)
-            DrawUiText(dc, header_.counter_text, compositor_.SmallFormat(), header_.counter, p.ink2,
+            DrawUiText(dc, header_.counter_text, compositor_.SmallFormat(), header_.counter,
+                       immersive && glass.Active() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.94f) : p.ink2,
                        DWRITE_TEXT_ALIGNMENT_CENTER);
         if (header_.next.right > header_.next.left) icon_button(ChromeButton::Next, header_.next, kNextGlyph, !last);
     }
@@ -668,7 +673,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         ComPtr<ID2D1SolidColorBrush> brush;
         CreateUiBrush(dc, fill, &brush);
         const D2D1_ROUNDED_RECT shape{header_.open, 6.0f * s, 6.0f * s};
-        if (!glass.Widget(GlassWidget::Accent, header_.open, {.hovered = hot}, fill) && brush.get())
+        if (!glass.Widget(immersive ? GlassWidget::Lens : GlassWidget::Accent, header_.open, {.hovered = hot}, fill)
+            && brush.get())
             dc->FillRoundedRectangle(shape, brush.get());
         if (p.high_contrast && hot) {
             ComPtr<ID2D1SolidColorBrush> ring;
@@ -706,7 +712,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         const D2D1_COLOR_F active_bg = p.high_contrast ? p.accent : hot ? theme.fill_hover : theme.fill_selected;
         ComPtr<ID2D1SolidColorBrush> fill;
         CreateUiBrush(dc, active_bg, &fill);
-        if (!glass.Widget(GlassWidget::MenuItem, header_.pin, {.hovered = hot, .selected = true}, theme.accent)
+        if (!glass.Widget(immersive ? GlassWidget::Lens : GlassWidget::MenuItem, header_.pin,
+                          {.hovered = hot, .selected = true}, theme.accent)
             && fill.get()) dc->FillRoundedRectangle(shape, fill.get());
         ComPtr<ID2D1SolidColorBrush> brush;
         CreateUiBrush(dc, active_ink, &brush);
@@ -743,7 +750,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
                 CreateUiBrush(dc, color, &red);
                 if (red.get()) dc->FillRectangle(header_.close, red.get());
             }
-        } else if (!glass.Widget(close_hover_ ? GlassWidget::Accent : GlassWidget::Quiet, close_bead, {.hovered = true},
+        } else if (!glass.Widget(immersive ? GlassWidget::Lens : close_hover_ ? GlassWidget::Accent : GlassWidget::Quiet,
+                                 close_bead, {.hovered = close_hover_ || !immersive},
                                  close_hover_ ? color : D2D1_COLOR_F{})) {
             CreateUiBrush(dc, close_hover_ ? color : dark_ ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.055f), &red);
             if (red.get()) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(close_cx, close_cy), close_r, close_r), red.get());
