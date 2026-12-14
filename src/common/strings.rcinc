@@ -7390,6 +7390,8 @@ BEGIN
     IDS_EJECT_OWNERS "以下进程阻止了弹出。请先保存工作并关闭相关文件，然后重试。"
     IDS_EJECT_END_UNAVAILABLE "无法安全结束此进程。请手动关闭相关文件或窗口。"
     IDS_EJECT_SHOW_OWNERS "查看全部进程"
+    IDS_SHORTCUT_PREVIOUS_TAB "上一个标签页"
+    IDS_SHORTCUT_NEXT_TAB "下一个标签页"
 END
 
 LANGUAGE 0x09, 0x01
@@ -14779,6 +14781,8 @@ BEGIN
     IDS_EJECT_OWNERS "These processes blocked ejection. Save your work and close the affected files, then retry."
     IDS_EJECT_END_UNAVAILABLE "Pulse cannot safely end this process. Close the related files or windows manually."
     IDS_EJECT_SHOW_OWNERS "View all processes"
+    IDS_SHORTCUT_PREVIOUS_TAB "Previous Tab"
+    IDS_SHORTCUT_NEXT_TAB "Next Tab"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

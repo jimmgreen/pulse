@@ -7388,4 +7388,6 @@ BEGIN
     IDS_EJECT_OWNERS "以下處理程序阻止了彈出。請先儲存工作並關閉相關檔案，然後重試。"
     IDS_EJECT_END_UNAVAILABLE "無法安全結束此處理程序。請手動關閉相關檔案或視窗。"
     IDS_EJECT_SHOW_OWNERS "檢視全部處理程序"
+    IDS_SHORTCUT_PREVIOUS_TAB "上一個分頁"
+    IDS_SHORTCUT_NEXT_TAB "下一個分頁"
 END

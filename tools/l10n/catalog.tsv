@@ -7417,3 +7417,5 @@ EjectEndExplorer	IDS_EJECT_END_EXPLORER	8890	如果此资源管理器进程仍�
 EjectOwners	IDS_EJECT_OWNERS	8891	以下进程阻止了弹出。请先保存工作并关闭相关文件，然后重试。	These processes blocked ejection. Save your work and close the affected files, then retry.	以下處理程序阻止了彈出。請先儲存工作並關閉相關檔案，然後重試。
 EjectEndUnavailable	IDS_EJECT_END_UNAVAILABLE	8892	无法安全结束此进程。请手动关闭相关文件或窗口。	Pulse cannot safely end this process. Close the related files or windows manually.	無法安全結束此處理程序。請手動關閉相關檔案或視窗。
 EjectShowOwners	IDS_EJECT_SHOW_OWNERS	8893	查看全部进程	View all processes	檢視全部處理程序
+ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8894	上一个标签页	Previous Tab	上一個分頁
+ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8895	下一个标签页	Next Tab	下一個分頁
