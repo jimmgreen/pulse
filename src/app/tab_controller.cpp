@@ -271,11 +271,11 @@ void TabController::TogglePin(WindowTabs& tabs, int index) {
     Changed();
 }
 
-void TabController::ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt,
-                                ui::FluentMenu& menu) {
-    if (tab_index < 0 || tab_index >= static_cast<int>(tabs.items.size())) return;
-    LayoutTab& tab = *tabs.items[static_cast<size_t>(tab_index)];
+std::vector<ui::FluentMenuItem> TabController::BuildTabMenu(WindowTabs& tabs, int tab_index,
+                                                            bool* closes_window_out) {
     std::vector<ui::FluentMenuItem> items;
+    if (tab_index < 0 || tab_index >= static_cast<int>(tabs.items.size())) return items;
+    LayoutTab& tab = *tabs.items[static_cast<size_t>(tab_index)];
     items.push_back(MenuItem(CmdTabNewRight, TabText(Text::TabNewRight), L"\xE710"));
     items.push_back(MenuItem(CmdTabDuplicate, TabText(Text::TabDuplicate), L"\xE8C8"));
     items.push_back(MenuItem(CmdTabRename,
@@ -324,7 +324,16 @@ void TabController::ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt
     items.push_back(MenuItem(CmdTabCloseOthers, TabText(Text::TabCloseOthers)));
     items.back().shortcut = ShownShortcut(L"Ctrl+Alt+W");
     items.push_back(MenuItem(CmdTabCloseRight, TabText(Text::TabCloseRight)));
+    if (closes_window_out) *closes_window_out = closes_window;
+    return items;
+}
 
+void TabController::ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt,
+                                ui::FluentMenu& menu) {
+    if (tab_index < 0 || tab_index >= static_cast<int>(tabs.items.size())) return;
+    LayoutTab& tab = *tabs.items[static_cast<size_t>(tab_index)];
+    bool closes_window = false;
+    auto items = BuildTabMenu(tabs, tab_index, &closes_window);
     const int command = menu.TrackPopup(screen_pt, std::move(items));
     if (command == CmdTabNewRight) {
         const Tab* current = tabs.Active() ? tabs.Active()->ActiveFolder() : nullptr;

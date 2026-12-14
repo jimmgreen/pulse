@@ -31,6 +31,9 @@ public:
     void ToggleGroupCollapse(WindowTabs& tabs, int group_id);
     void ShowGroupMenu(WindowTabs& tabs, int group_id, POINT screen_pt, ui::FluentMenu& menu);
     void ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt, ui::FluentMenu& menu);
+    // The rows ShowTabMenu opens with (also the PULSE_SHOT_TAB_MENU shot).
+    // closes_window: 关闭 closes the window rather than the tab.
+    std::vector<ui::FluentMenuItem> BuildTabMenu(WindowTabs& tabs, int tab_index, bool* closes_window = nullptr);
 
     // A tab menu command on tab `tab_index` without the menu (the action
     // table: the command palette and the assistant). CmdTabNameSave and

@@ -346,6 +346,7 @@ bool RunRotationArrivalProbe(AppState&, const wchar_t*);
 bool RunColumnStripReturnProbe(AppState&);
 int RunVolumeRemovalLiveTest(AppState&, const wchar_t*);
 void DispatchMenuCommand(AppState& s, int cmd); // app_commands.cpp (--menushot PULSE_TEST_MENU_RUN)
+bool EnsureMenu(AppState& s);                    // app_commands.cpp (PULSE_SHOT_TAB_MENU)
 constexpr UINT_PTR kTimerDeviceHelpTest = 0xD2B1;  // PULSE_TEST_DEVICE_HELP_MS (test instances)
 }
 
@@ -5700,6 +5701,56 @@ static void SaveShotLayoutSheet(AppState& state) {
     if (state.layoutSheet) state.layoutSheet->Hide();
 }
 
+// Verification hook: PULSE_SHOT_TAB_MENU=<png> writes the active tab's menu
+// (PULSE_MENUSHOT_HOVER=<row> hovers a row); PULSE_SHOT_TAB_MENU_COLORS=<png>
+// writes its 颜色 submenu.
+static void SaveShotTabMenu(AppState& state) {
+    wchar_t path[MAX_PATH]{}, colors[MAX_PATH]{};
+    const bool main = GetEnvironmentVariableW(L"PULSE_SHOT_TAB_MENU", path, ARRAYSIZE(path)) > 0;
+    const bool sub = GetEnvironmentVariableW(L"PULSE_SHOT_TAB_MENU_COLORS", colors, ARRAYSIZE(colors)) > 0;
+    if ((!main && !sub) || !EnsureMenu(state)) return;
+    const int index = static_cast<int>(state.window_tabs.active);
+    if (main && !state.menu->SaveDebugSnapshot(path, state.tabs.BuildTabMenu(state.window_tabs, index)))
+        DeleteFileW(path);
+    if (sub) {
+        auto items = state.tabs.BuildTabMenu(state.window_tabs, index);
+        bool saved = false;
+        for (auto& item : items)
+            if (!item.children.empty()) {
+                saved = state.menu->SaveDebugSnapshot(colors, std::move(item.children));
+                break;
+            }
+        if (!saved) DeleteFileW(colors);
+    }
+}
+
+// Verification hook: with --shot-hover-preview on an archive,
+// PULSE_SHOT_ARCHIVE_CARD=<png> writes the embedded listing (a child window the
+// main frame does not contain) and <png>.rect.txt its client rect, so the two
+// can be laid together.
+static void SaveShotArchiveCard(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_ARCHIVE_CARD", path, ARRAYSIZE(path))) return;
+    MSG msg{};
+    for (int i = 0; i < 25 && state.hoverPreview.visible; ++i) {  // the listing reads off-thread
+        Render(state);
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(60);
+    }
+    const RECT r = state.renderer.HoverEmbeddedArchiveRect();
+    const bool saved = state.hoverArchivePreview && state.hoverPreview.archive_open &&
+                       state.hoverArchivePreview->SaveSnapshot(path);
+    if (!saved) { DeleteFileW(path); return; }
+    std::wstring rect_path = std::wstring(path) + L".rect.txt";
+    if (FILE* f = _wfopen(rect_path.c_str(), L"w")) {
+        fprintf(f, "%ld %ld %ld %ld\n", r.left, r.top, r.right, r.bottom);
+        fclose(f);
+    }
+}
+
 // No C++ objects with destructors here: SEH (__try/__except) forbids unwinding.
 // Verification hook for --shot-tray: PULSE_SHOT_TRAY_ACTION=<action>:<ms>.
 static void ApplyShotTrayAction(AppState& state) {
@@ -5936,6 +5987,8 @@ int ShotModeMain(AppState& state, HWND hwnd) {
         if (ok) SaveShotThemePanel(state);
         if (ok) SaveShotThemeApply(state);
         if (ok) SaveShotLayoutSheet(state);
+        if (ok) SaveShotTabMenu(state);
+        if (ok) SaveShotArchiveCard(state);
     } __except (pulse::crash::ReportFatal(GetExceptionInformation(), "shot")) {
         return 2;
     }

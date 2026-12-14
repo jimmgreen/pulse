@@ -129,6 +129,8 @@ public:
                              UINT new_command_message = 0);
     void SetMessageReceiver(HWND receiver, UINT open_message = 0, UINT command_message = 0);
     HWND hwnd() const noexcept { return hwnd_; }
+    // Verification: draws a frame and writes it (the embedded archive card shot).
+    bool SaveSnapshot(const wchar_t* path) { Render(); return compositor_.SaveSnapshot(path); }
     const QuickPreviewItem& item() const noexcept { return item_; }
     bool TakeCommand(UINT_PTR token, QuickPreviewCommand& command) { return commands_.Take(token, command); }
     // Path chosen inside a folder listing, handed over once with open_message_.
