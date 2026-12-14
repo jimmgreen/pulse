@@ -1622,6 +1622,7 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         text_bg{text_background_,text_background_};
     const bool glass_chip = !floating && painter_.GlassMode() && !IsHighContrast();
     const bool dark_chip = ThemeIsDark(theme);
+    bool bar_chip = false;   // 画成了 lg::Toolbar 面玻璃胶囊（亮、暗两套都走这里）
     if (floating) {
         const D2D1_RECT_F card=FloatingSelectionCard(sel.chip);
         const float radius = (std::min)(theme.radius_flyout * scale_, (card.bottom-card.top) * 0.5f);
@@ -1629,6 +1630,10 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         if (DrawInFrameFlyout(card, radius, surface)) pal = MakeSnackPalette(surface, false);
         else DrawSnackPlate(dc, card, radius, pal, scale_, IsHighContrast());
         text_background_=pal.plate;
+    } else if (glass_style_.Active() && !IsHighContrast() && glass_style_.Draw(GlassPart::Bar, sel.chip)) {
+        bar_chip = true;
+        // LiquidGlassUI：整条是 lg::Toolbar 的面玻璃胶囊（磨砂、细线、细投影），不是鼓起的按钮。
+        text_background_ = dark_chip ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 1.0f) : D2D1::ColorF(0.97f, 0.97f, 0.98f, 1.0f);
     } else if (glass_chip || !glass_style_.Draw(GlassPart::Command, sel.chip)) {
         FillRect(dc,brStrokeDivider_.get(),sel.chip.left-7*scale_,sel.chip.top+7*scale_,scale_,18*scale_);
         D2D1_COLOR_F fill=theme.accent;
@@ -1657,7 +1662,8 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         }
     }
     {
-        D2D1_COLOR_F hot=WithAlpha(theme.text, glass_chip ? 0.13f : 0.08f);
+        // 玻璃上的悬停与 List / DocTabs 一样很淡。
+        D2D1_COLOR_F hot=WithAlpha(theme.text, bar_chip ? (dark_chip ? 0.06f : 0.045f) : glass_chip ? 0.13f : 0.08f);
         if (floating) hot=pal.hover;
         const D2D1_COLOR_F chip_ink = floating ? pal.text : theme.text;
         const D2D1_COLOR_F chip_btn_ink = floating ? pal.text : theme.text;
@@ -1667,7 +1673,7 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
             if (IsHovered(vm,HitTestResult::ToolbarSelAction,kSelChipLabel)) {
                 const D2D1_RECT_F face{sel.label.left-6*scale_,sel.label.top+2*scale_,
                                       sel.label.right+4*scale_,sel.label.bottom-2*scale_};
-                if (glass_chip || !glass_style_.Draw(GlassPart::Hover, face, true))
+                if (bar_chip || glass_chip || !glass_style_.Draw(GlassPart::Hover, face, true))
                     painter_.FillRoundedRect(face,5*scale_,hot);
             }
             // 已选中 [3] 项 ⌄
@@ -1682,18 +1688,20 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
             if (!p.number.empty()) {
                 const float num_w=measure(p.number);
                 const float badge_w=std::max(20.0f*scale_,num_w+12.0f*scale_);
-                const float cy=(sel.label.top+sel.label.bottom)*0.5f;
+                const float cy=std::round((sel.label.top+sel.label.bottom)*0.5f);
                 const D2D1_RECT_F badge=D2D1::RectF(x,cy-10*scale_,x+badge_w,cy+10*scale_);
                 const D2D1_COLOR_F badge_fill=floating ? pal.accent : theme.accent;
-                if (!glass_style_.Widget(GlassWidget::Badge, badge, {}, badge_fill))
+                // LiquidGlassUI 的计数徽标（lg::Badge 计数）：数字由库按徽标的几何居中排版。
+                if (!glass_style_.Widget(GlassWidget::Count, badge, {}, badge_fill, 0.0f, 0, p.number)) {
                     painter_.FillRoundedRect(badge,10*scale_,badge_fill);
-                const float lum=0.2126f*badge_fill.r+0.7152f*badge_fill.g+0.0722f*badge_fill.b;
-                const D2D1_COLOR_F on_badge=lum > 0.55f ? D2D1::ColorF(0.0f,0.0f,0.0f,0.88f) : D2D1::ColorF(1.0f,1.0f,1.0f,1.0f);
-                const D2D1_COLOR_F saved=text_background_;
-                text_background_=badge_fill;
-                painter_.DrawText(p.number,D2D1::RectF(x+(badge_w-num_w)*0.5f,sel.label.top,badge.right+4*scale_,sel.label.bottom),
-                                  fmt,on_badge);
-                text_background_=saved;
+                    const float lum=0.2126f*badge_fill.r+0.7152f*badge_fill.g+0.0722f*badge_fill.b;
+                    const D2D1_COLOR_F on_badge=lum > 0.55f ? D2D1::ColorF(0.0f,0.0f,0.0f,0.88f) : D2D1::ColorF(1.0f,1.0f,1.0f,1.0f);
+                    const D2D1_COLOR_F saved=text_background_;
+                    text_background_=badge_fill;
+                    painter_.DrawText(p.number,D2D1::RectF(x+(badge_w-num_w)*0.5f,sel.label.top,badge.right+4*scale_,sel.label.bottom),
+                                      fmt,on_badge);
+                    text_background_=saved;
+                }
                 x+=badge_w;
             }
             if (!p.after.empty()) {
@@ -1708,9 +1716,22 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         bool any_action=false;
         for (int i=0;i<kSelChipPin;++i)
             any_action=any_action || sel.buttons[static_cast<size_t>(i)].right > sel.buttons[static_cast<size_t>(i)].left;
+        // lg::Toolbar 的刻痕：一道暗线贴一道亮线，上下各让出 11 DIP。
+        const auto notch=[&](float x, float top, float bottom) {
+            if (!bar_chip) {
+                FillRect(dc,brStrokeDivider_.get(),x,top,scale_,bottom-top);
+                return;
+            }
+            const float px=std::round(x), t=std::round(sel.chip.top+11*scale_), b=std::round(sel.chip.bottom-11*scale_);
+            const float w=(std::max)(1.0f,std::round(scale_));
+            painter_.FillRoundedRect(D2D1::RectF(px,t,px+w,b),0.0f,
+                dark_chip ? D2D1::ColorF(0.0f,0.0f,0.0f,0.5f) : D2D1::ColorF(0.0f,0.0f,0.0f,0.12f));
+            painter_.FillRoundedRect(D2D1::RectF(px+w,t,px+2*w,b),0.0f,
+                dark_chip ? D2D1::ColorF(1.0f,1.0f,1.0f,0.09f) : D2D1::ColorF(1.0f,1.0f,1.0f,0.9f));
+            (void)top; (void)bottom;
+        };
         if (sel.label.right > sel.label.left && any_action)   // count | actions
-            FillRect(dc,brStrokeDivider_.get(),sel.label.right+7.5f*scale_,sel.label.top+9*scale_,scale_,
-                     sel.label.bottom-sel.label.top-18*scale_);
+            notch(sel.label.right+7.5f*scale_,sel.label.top+9*scale_,sel.label.bottom-9*scale_);
         {
             // Situational actions share one accent island with a dot (was a 2 DIP underline).
             int first=-1,last=-1;
@@ -1822,7 +1843,7 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         if (last_action >= 0) {
             // Quick actions | more and clear.
             const D2D1_RECT_F b=sel.buttons[static_cast<size_t>(last_action)];
-            FillRect(dc,brStrokeDivider_.get(),b.right+4.5f*scale_,b.top+7*scale_,scale_,b.bottom-b.top-14*scale_);
+            notch(b.right+4.5f*scale_,b.top+7*scale_,b.bottom-7*scale_);
         }
     }
 }

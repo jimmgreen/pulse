@@ -247,6 +247,7 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     case GlassWidget::MenuItem: case GlassWidget::Card: case GlassWidget::Track:
     case GlassWidget::ScrollThumb: case GlassWidget::Progress: case GlassWidget::Activity:
     case GlassWidget::Spinner: case GlassWidget::Divider:
+    case GlassWidget::Count:   // 计数徽标是实色小珠，可以落在玻璃胶囊里
         break;             // 本来就是平面的着色
     default:
         if (InsideSlab(s.slabs, ToDip(rect, s.scale))) return false;
@@ -423,8 +424,10 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
         return true;
     }
 
-    if (part == GlassPart::Flyout) {
-        const float r = std::min(22.0f, 0.5f * std::min(box.w, box.h));
+    if (part == GlassPart::Flyout || part == GlassPart::Bar) {
+        // Bar：lg::Toolbar 的面玻璃胶囊（3 / 12 的细投影 + pane 玻璃）；Flyout：弹出面。
+        const bool bar = part == GlassPart::Bar;
+        const float r = bar ? 0.5f * std::min(box.w, box.h) : std::min(22.0f, 0.5f * std::min(box.w, box.h));
         bool glass = false;
         if (s.painted) {
             // pane 玻璃（lg 库内 pane_glass.h 同一组值）。
@@ -450,13 +453,14 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
             look.dispersion = 0.0f;
             look.light = 0.0f;
             look.shadow = 0.0f;
-            g.lens = lg::kit::LayerLens(48.0f, 0.0f, look);
+            g.lens = lg::kit::LayerLens(bar ? box.h : 48.0f, 0.0f, look);
             g.lens.blur_center = 0.89f * m.frost_lod;
             g.lens.blur_edge = std::min(1.0f, 0.89f * 1.15f) * m.frost_lod;
             g.lens.bend_curve = 12.0f;
             g.lens.bend_depth = 0.7f;
             g.lens.shadow_opacity = 0.0f;
-            lg::DrawBoxShadow(s.painter, box, r, 12.0f, 32.0f, C{0, 0, 0, amount * (dark ? 0.30f : 0.12f)});
+            if (bar) lg::DrawBoxShadow(s.painter, box, r, 3.0f, 12.0f, C{0, 0, 0, amount * (dark ? 0.34f : 0.10f)});
+            else lg::DrawBoxShadow(s.painter, box, r, 12.0f, 32.0f, C{0, 0, 0, amount * (dark ? 0.30f : 0.12f)});
             glass = lg::PaintGlass(s.painter, s.owner, g);
             if (glass) s.refracting = true;
         }

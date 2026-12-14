@@ -24,7 +24,9 @@ enum class GlassWidget {
 };
 
 enum class GlassPart {
-    Pane, Inspector, Tab, Navigation, Field, Selected, Command, Shelf, Status, Flyout, Sidebar, Toolbar, File, Hover
+    Pane, Inspector, Tab, Navigation, Field, Selected, Command, Shelf, Status, Flyout, Sidebar, Toolbar, File, Hover,
+    // LiquidGlassUI Toolbar 的面玻璃胶囊：一条操作栏（选中操作条）。
+    Bar
 };
 
 // Per MainRenderer. Coordinates stay in Pulse client pixels, including partially
