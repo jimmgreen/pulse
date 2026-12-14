@@ -390,6 +390,8 @@ std::wstring AppPrefs::ToJson() const {
     out += shelf_view_grid ? L"true" : L"false";
     out += L",\n  \"sidebar_collapsed\":";
     out += sidebar_collapsed ? L"true" : L"false";
+    out += L",\n  \"settings_nav_collapsed\":";
+    out += settings_nav_collapsed ? L"true" : L"false";
     out += L",\n  \"folder_sort_mode\":";
     out += std::to_wstring(folder_sort_mode >= 0 && folder_sort_mode <= 2 ? folder_sort_mode : 0);
     out += L",\n  \"details_columns\":";
@@ -868,6 +870,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     shelf_pinned = pulse::json::ExtractBool(json, L"shelf_pinned", false);
     shelf_view_grid = pulse::json::ExtractBool(json, L"shelf_view_grid", true);
     sidebar_collapsed = pulse::json::ExtractBool(json, L"sidebar_collapsed", false);
+    settings_nav_collapsed = pulse::json::ExtractBool(json, L"settings_nav_collapsed", false);
     folder_sort_mode = pulse::json::ExtractInt(json, L"folder_sort_mode", 0);
     if (folder_sort_mode < 0 || folder_sort_mode > 2) folder_sort_mode = 0;
     details_columns = ui::NormalizeDetailsColumns(static_cast<uint32_t>(pulse::json::ExtractInt(

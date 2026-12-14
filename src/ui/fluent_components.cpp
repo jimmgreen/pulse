@@ -2401,7 +2401,9 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
         if (scene_glass_ && !high_contrast_) {
             // 液态玻璃：侧栏徽标一律是右对齐的小字（画廊列表里的快捷键/计数那样），不再是胶囊；
             // 在选中玻璃上用绿色强调，其余为次要灰。
-            const D2D1_COLOR_F ink = spec.custom_badge_color && spec.badge_color.a > 0.0f ? spec.badge_color
+            // A tinted tag (e.g. the blue location tag) is lifted or deepened for the glass polarity,
+            // as accent text is: raw #1A6FD0 on dark glass over a night wallpaper reads poorly.
+            const D2D1_COLOR_F ink = spec.custom_badge_color && spec.badge_color.a > 0.0f ? GlassAccentInk(spec.badge_color, dark_)
                 : scene_glass_->OnGlass(badge_bounds) ? (dark_ ? HexColor(0x7CE9BE) : HexColor(0x0A6B47))
                 : theme_->text_secondary;
             DrawText(badge_label, badge_bounds, CaptionFormat(), ink, HorizontalAlignment::Right);

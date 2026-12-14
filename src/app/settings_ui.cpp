@@ -488,8 +488,8 @@ void FillSettingsSearchVm(AppState& s, ui::WindowViewModel& vm) {
         const double p = s.settingsNavToggleAt ? (std::min)(1.0, static_cast<double>(now - s.settingsNavToggleAt) / 340.0) : 1.0;
         const double c1 = 1.3, c3 = c1 + 1.0, q = p - 1.0;
         const double e = 1.0 + c3 * q * q * q + c1 * q * q;
-        vm.settings_nav_collapsed = s.settingsNavCollapsed;
-        vm.settings_nav_collapse_t = static_cast<float>(s.settingsNavCollapsed ? e : 1.0 - e);
+        vm.settings_nav_collapsed = s.appPrefs.settings_nav_collapsed;
+        vm.settings_nav_collapse_t = static_cast<float>(s.appPrefs.settings_nav_collapsed ? e : 1.0 - e);
         // Shot hook: PULSE_SHOT_NAV_COLLAPSED=<t> renders the nav at spring position t (1: folded rail).
         static const float shot_t = [] {
             wchar_t v[16]{};
@@ -614,7 +614,8 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
         StartSettingsSearch(s);
         InvalidateRect(s.hwnd,nullptr,FALSE); break;
     case H::SettingsNavToggle:
-        s.settingsNavCollapsed = !s.settingsNavCollapsed;
+        s.appPrefs.settings_nav_collapsed = !s.appPrefs.settings_nav_collapsed;
+        if (!s.isolatedTest) s.appPrefs.Save();
         s.settingsNavToggleAt = GetTickCount64();
         SetTimer(s.hwnd, 0x534E, 15, [](HWND hwnd, UINT, UINT_PTR id, DWORD) {
             InvalidateRect(hwnd, nullptr, FALSE);

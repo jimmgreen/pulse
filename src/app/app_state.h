@@ -484,9 +484,8 @@ struct AppState : AppCoreOwner {
     int settingsSearchSelected = 0;
     int settingsSearchTarget = 0;
     ULONGLONG settingsSearchTargetUntil = 0;
-    // Settings NavigationView: the hamburger folds the nav to its icon rail;
-    // the width springs there (elastic) from settingsNavToggleAt.
-    bool settingsNavCollapsed = false;
+    // Settings NavigationView: the hamburger folds the nav to its icon rail
+    // (appPrefs.settings_nav_collapsed); the width springs there from here.
     ULONGLONG settingsNavToggleAt = 0;
     HWND hwndSettingsSearchEdit = nullptr;
     bool settingsScrollbarHot = false;
