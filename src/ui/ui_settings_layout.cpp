@@ -562,12 +562,55 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             y = l.apps_card.bottom + 12.0f * scale;
         }
 
+        const bool glass_rows = painter && painter->GlassWorkspace() && card_right - card_left >= 750.0f * scale;
+        const float gap = 8.0f * scale;
+        if (glass_rows) {
+            // Glass cards share one header grammar: icon, title and caption on the
+            // left, the card's buttons right-aligned on the title line.
+            const float P = 20.0f * scale;
+            static constexpr pulse::l10n::StringId kDiagLabelsG[] = {
+                pulse::l10n::StringId::OpenDiagnostics,
+                pulse::l10n::StringId::ClearDiagnostics,
+                pulse::l10n::StringId::ExportDiagnostics,
+            };
+            float bx = card_right - P;
+            for (int i = 2; i >= 0; --i) {
+                const float w = label_btn_w(pulse::l10n::Get(kDiagLabelsG[i]));
+                l.diagnostics_action[i] = D2D1::RectF(bx - w, y + P + 2.0f * scale, bx, y + P + 34.0f * scale);
+                bx -= w + gap;
+            }
+            l.diagnostics_perf = D2D1::RectF(card_left, y + 84.0f * scale, card_right, y + 140.0f * scale);
+            l.diagnostics_card = D2D1::RectF(card_left, y, card_right, y + 150.0f * scale);
+            y = l.diagnostics_card.bottom + 12.0f * scale;
+            const int count = vm.settings_transfer_pending || vm.settings_transfer_backup ? 3 : 2;
+            const pulse::l10n::StringId labels[] = {
+                pulse::l10n::StringId::SettingsExportButton,
+                pulse::l10n::StringId::SettingsImportButton,
+                vm.settings_transfer_pending ? pulse::l10n::StringId::SettingsRestartNow
+                                             : pulse::l10n::StringId::SettingsRestoreBackup,
+            };
+            const bool status = vm.settings_transfer_busy || vm.settings_transfer_pending || vm.settings_transfer_backup;
+            bx = card_right - P;
+            for (int i = 2; i >= 0; --i) {
+                if (i >= count) { l.transfer_action[i] = {}; continue; }
+                const float w = label_btn_w(pulse::l10n::Get(labels[i]));
+                l.transfer_action[i] = D2D1::RectF(bx - w, y + P + 2.0f * scale, bx, y + P + 34.0f * scale);
+                bx -= w + gap;
+            }
+            // Caption measured at its real width (it sits left of the buttons), so the
+            // card hugs one or two lines instead of reserving a fixed block.
+            const float desc_w = (std::max)(40.0f * scale, bx + gap - 16.0f * scale - (card_left + 54.0f * scale));
+            const float desc_h = (std::max)(20.0f * scale, painter->MeasureWrappedCaptionHeight(
+                pulse::l10n::Get(pulse::l10n::StringId::SettingsTransferDesc), desc_w));
+            const float transfer_h = 44.0f * scale + desc_h + (status ? 26.0f * scale : 0.0f) + 22.0f * scale;
+            l.transfer_card = D2D1::RectF(card_left, y, card_right, y + transfer_h);
+            y += transfer_h + 12.0f * scale;
+        } else {
         const bool compact_diagnostics = card_right - card_left < 650.0f * scale;
         const float diagnostics_h = (compact_diagnostics ? 288.0f : 208.0f) * scale;
         l.diagnostics_card = D2D1::RectF(card_left, y, card_right, y + diagnostics_h);
         l.diagnostics_perf = D2D1::RectF(card_left + 8.0f * scale, y + 86.0f * scale,
                                          card_right - 8.0f * scale, y + 142.0f * scale);
-        const float gap = 8.0f * scale;
         const float action_left = card_left + 16.0f * scale;
         const float action_right = card_right - 16.0f * scale;
         static constexpr pulse::l10n::StringId kDiagLabels[] = {
@@ -627,6 +670,7 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             }
             y += transfer_h + 12.0f * scale;
         }
+        }
         {
             // 新手提示: the status-bar hints and the teaching bubbles.
             const float card_top = y;
@@ -664,7 +708,25 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         const float download_y = check_y + (stack_updates ? 40.0f * scale : 0.0f);
         l.update_action[1] = D2D1::RectF(download_x, download_y,
                                          download_x + download_w, download_y + 32.0f * scale);
-        y += update_h + 12.0f * scale;
+        float update_bottom = y + update_h;
+        if (glass_rows) {
+            // Same header grammar as the diagnostics card: buttons on the title line,
+            // the automatic-check switch under a divider.
+            const float P = 20.0f * scale;
+            float bx = card_right - P;
+            if (vm.settings_update_available) {
+                l.update_action[1] = D2D1::RectF(bx - download_w, y + P + 2.0f * scale, bx, y + P + 34.0f * scale);
+                bx -= download_w + gap;
+            } else {
+                l.update_action[1] = {};
+            }
+            l.update_action[0] = D2D1::RectF(bx - check_w, y + P + 2.0f * scale, bx, y + P + 34.0f * scale);
+            l.update_auto_row = vm.settings_update_enabled
+                ? D2D1::RectF(card_left, y + 92.0f * scale, card_right, y + 148.0f * scale) : D2D1_RECT_F{};
+            update_bottom = y + (vm.settings_update_enabled ? 156.0f : 100.0f) * scale;
+            l.update_card = D2D1::RectF(card_left, y, card_right, update_bottom);
+        }
+        y = update_bottom + 12.0f * scale;
         if (!vm.settings_index_error.empty()) y += 44.0f * scale; // error text under the update card
 
         // Release notes: a header row per embedded version; the expanded one gets a body.

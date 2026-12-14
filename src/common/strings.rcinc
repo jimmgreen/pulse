@@ -7163,6 +7163,9 @@ BEGIN
     IDS_DUP_WHERE_DESC "在一个文件夹、选定的磁盘或全部本地磁盘里查找。"
     IDS_DUP_EMPTY_DESC "三步都相同才算重复；扫描只读取，不会改动任何文件。"
     IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC "在扩展商店安装并启用增强包后，它们的设置会出现在这里。"
+    IDS_SETTINGS_NEEDS_GLOBAL_SEARCH "需先打开「全局搜索」"
+    IDS_SETTINGS_NEEDS_DOUBLE_CTRL "需先打开「连按两次 Ctrl 呼出」"
+    IDS_SETTINGS_NEEDS_APPS "需先打开「结果里显示应用」"
 END
 
 LANGUAGE 0x09, 0x01
@@ -14325,6 +14328,9 @@ BEGIN
     IDS_DUP_WHERE_DESC "Look in one folder, the drives you pick, or every local disk."
     IDS_DUP_EMPTY_DESC "Only files that pass all three checks count. Scanning only reads; nothing is changed."
     IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC "Install and enable extensions from the store, and their settings show up here."
+    IDS_SETTINGS_NEEDS_GLOBAL_SEARCH "Turn on Global search first"
+    IDS_SETTINGS_NEEDS_DOUBLE_CTRL "Turn on “Press Ctrl twice to open” first"
+    IDS_SETTINGS_NEEDS_APPS "Turn on “Show apps in results” first"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

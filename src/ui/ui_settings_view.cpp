@@ -1203,22 +1203,31 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
 
         draw_card(lay.diagnostics_card);
+        // Glass header (wide): icon, title and caption left, the buttons on the title line.
+        const bool diag_glass = lay.diagnostics_action[0].top < lay.diagnostics_perf.top;
+        const auto card_icon = [&](const D2D1_RECT_F& c, command_icons::Icon icon) {
+            DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(icon)),
+                D2D1::RectF(c.left + 19.0f * scale_, c.top + 22.0f * scale_, c.left + 37.0f * scale_, c.top + 40.0f * scale_),
+                theme.text_secondary, theme.text_secondary);
+        };
+        const float diag_x = lay.diagnostics_card.left + (diag_glass ? 54.0f : 16.0f) * scale_;
+        const float diag_r = diag_glass ? lay.diagnostics_action[0].left - 16.0f * scale_ : lay.diagnostics_card.right - 16.0f * scale_;
+        if (diag_glass) card_icon(lay.diagnostics_card, command_icons::Icon::Wrench);
         MakeBrush(dc, theme.text, brText_);
         DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
                      pulse::l10n::Get(pulse::l10n::StringId::Diagnostics),
-                     lay.diagnostics_card.left + 16.0f * scale_,
-                     lay.diagnostics_card.top + 12.0f * scale_,
-                     lay.diagnostics_card.right - lay.diagnostics_card.left - 32.0f * scale_,
-                     22.0f * scale_);
+                     diag_x, lay.diagnostics_card.top + (diag_glass ? 20.0f : 12.0f) * scale_,
+                     (std::max)(0.0f, diag_r - diag_x), 22.0f * scale_);
         MakeBrush(dc, theme.text_secondary, brTextSecondary_);
         const std::wstring diagnostics_status = vm.settings_diagnostics_exporting
             ? pulse::l10n::Get(pulse::l10n::StringId::DiagnosticsExporting)
             : pulse::l10n::Get(pulse::l10n::StringId::DiagnosticsDesc);
         DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(), diagnostics_status,
-                     lay.diagnostics_card.left + 16.0f * scale_,
-                     lay.diagnostics_card.top + 40.0f * scale_,
-                     lay.diagnostics_card.right - lay.diagnostics_card.left - 32.0f * scale_,
-                     42.0f * scale_);
+                     diag_x, lay.diagnostics_card.top + (diag_glass ? 44.0f : 40.0f) * scale_,
+                     (std::max)(0.0f, diag_r - diag_x), (diag_glass ? 20.0f : 42.0f) * scale_);
+        if (diag_glass)
+            FillRect(dc, brStrokeDivider_.get(), lay.diagnostics_card.left + 20.0f * scale_, lay.diagnostics_perf.top,
+                     lay.diagnostics_card.right - lay.diagnostics_card.left - 40.0f * scale_, 1);
         {
             const D2D1_RECT_F& row = lay.diagnostics_perf;
             if (IsHovered(vm, HitTestResult::SettingsToggle, 4)) {
@@ -1227,16 +1236,21 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                 row.right - row.left - 8.0f * scale_, row.bottom - row.top,
                                 4.0f * scale_);
             }
+            const float px = diag_glass ? 54.0f * scale_ : 16.0f * scale_;
+            if (diag_glass)
+                DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Timer)),
+                    D2D1::RectF(row.left + 19.0f * scale_, row.top + 19.0f * scale_, row.left + 37.0f * scale_, row.top + 37.0f * scale_),
+                    theme.text_secondary, theme.text_secondary);
             MakeBrush(dc, theme.text, brText_);
             DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsShowPerformance),
-                         row.left + 16.0f * scale_, row.top + 8.0f * scale_,
-                         row.right - row.left - 80.0f * scale_, 22.0f * scale_);
+                         row.left + px, row.top + 8.0f * scale_,
+                         row.right - row.left - px - 64.0f * scale_, 22.0f * scale_);
             MakeBrush(dc, theme.text_secondary, brTextSecondary_);
             DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsShowPerformanceDesc),
-                         row.left + 16.0f * scale_, row.top + 30.0f * scale_,
-                         row.right - row.left - 80.0f * scale_, 18.0f * scale_);
+                         row.left + px, row.top + 30.0f * scale_,
+                         row.right - row.left - px - 64.0f * scale_, 18.0f * scale_);
             fluent::ControlState st{};
             st.checked = vm.settings_show_performance;
             st.hovered = IsHovered(vm, HitTestResult::SettingsToggle, 4);
@@ -1265,16 +1279,26 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         if (lay.transfer_card.bottom > lay.transfer_card.top) {
             // 备份与迁移: export / import settings, restore the pre-import backup.
             const D2D1_RECT_F& card = lay.transfer_card;
-            const float text_w = card.right - card.left - 32.0f * scale_;
+            const bool tr_glass = lay.transfer_action[0].right > lay.transfer_action[0].left &&
+                                  lay.transfer_action[0].top < card.top + 60.0f * scale_;
+            const float tx = card.left + (tr_glass ? 54.0f : 16.0f) * scale_;
+            const float text_w = (std::max)(0.0f, (tr_glass ? lay.transfer_action[0].left - 16.0f * scale_
+                                                            : card.right - 16.0f * scale_) - tx);
+            const float ty = tr_glass ? 8.0f * scale_ : 0.0f;   // glass header sits 8 lower
+            const bool has_status = vm.settings_transfer_busy || vm.settings_transfer_pending || vm.settings_transfer_backup;
+            // Glass: the caption fills exactly the measured block the layout reserved.
+            const float desc_h = tr_glass ? (std::max)(20.0f * scale_, card.bottom - card.top - 44.0f * scale_ - 22.0f * scale_ -
+                                                       (has_status ? 26.0f * scale_ : 0.0f)) : 40.0f * scale_;
             draw_card(card);
+            if (tr_glass) card_icon(card, command_icons::Icon::Export);
             MakeBrush(dc, theme.text, brText_);
             DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsTransfer),
-                         card.left + 16.0f * scale_, card.top + 12.0f * scale_, text_w, 22.0f * scale_);
+                         tx, card.top + 12.0f * scale_ + ty, text_w, 22.0f * scale_);
             MakeBrush(dc, theme.text_secondary, brTextSecondary_);
             DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsTransferDesc),
-                         card.left + 16.0f * scale_, card.top + 40.0f * scale_, text_w, 40.0f * scale_);
+                         tx, card.top + 40.0f * scale_ + (tr_glass ? 4.0f * scale_ : 0.0f), text_w, desc_h);
             std::wstring status;
             if (vm.settings_transfer_busy) {
                 status = pulse::l10n::Get(pulse::l10n::StringId::SettingsTransferBusy);
@@ -1289,7 +1313,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 MakeBrush(dc, vm.settings_transfer_pending ? theme.text : theme.text_secondary,
                           brTextSecondary_);
                 DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(), status,
-                             card.left + 16.0f * scale_, card.top + 80.0f * scale_, text_w, 20.0f * scale_);
+                             tx, tr_glass ? card.top + 50.0f * scale_ + desc_h : card.top + 80.0f * scale_, text_w, 20.0f * scale_);
             }
             static constexpr pulse::l10n::StringId kTransferActions[] = {
                 pulse::l10n::StringId::SettingsExportButton,
@@ -1315,10 +1339,14 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             // 新手提示: the hint switch and, beneath it, 重新显示.
             draw_card(lay.tips_card);
             const D2D1_RECT_F& card = lay.tips_card;
+            if (diag_glass)
+                DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Help)),
+                    D2D1::RectF(card.left + 19.0f * scale_, card.top + 14.0f * scale_, card.left + 37.0f * scale_, card.top + 32.0f * scale_),
+                    theme.text_secondary, theme.text_secondary);
             MakeBrush(dc, theme.text, brText_);
             DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsSecTips),
-                         card.left + 16.0f * scale_, card.top + 12.0f * scale_,
+                         card.left + (diag_glass ? 54.0f : 16.0f) * scale_, card.top + 12.0f * scale_,
                          card.right - card.left - 32.0f * scale_, 22.0f * scale_);
             auto tip_row = [&](const D2D1_RECT_F& row, const wchar_t* icon, const std::wstring& title,
                                const std::wstring& desc, float text_right) {
@@ -1375,23 +1403,27 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
 
         draw_card(lay.update_card);
+        const bool upd_glass = lay.update_action[0].top < lay.update_card.top + 60.0f * scale_;
+        const float ux = lay.update_card.left + (upd_glass ? 54.0f : 16.0f) * scale_;
+        const float uw = (std::max)(0.0f, (upd_glass ? lay.update_action[0].left - 16.0f * scale_
+                                                     : lay.update_card.right - 16.0f * scale_) - ux);
+        if (upd_glass) {
+            card_icon(lay.update_card, command_icons::Icon::Download);
+            if (lay.update_auto_row.bottom > lay.update_auto_row.top)
+                FillRect(dc, brStrokeDivider_.get(), lay.update_card.left + 20.0f * scale_, lay.update_auto_row.top,
+                         lay.update_card.right - lay.update_card.left - 40.0f * scale_, 1);
+        }
         MakeBrush(dc, theme.text, brText_);
         DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
                      pulse::l10n::Get(pulse::l10n::StringId::Update),
-                     lay.update_card.left + 16.0f * scale_, lay.update_card.top + 12.0f * scale_,
-                     lay.update_card.right - lay.update_card.left - 32.0f * scale_,
-                     22.0f * scale_);
+                     ux, lay.update_card.top + (upd_glass ? 20.0f : 12.0f) * scale_, uw, 22.0f * scale_);
         MakeBrush(dc, theme.text_secondary, brTextSecondary_);
         DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                      vm.settings_version,
-                     lay.update_card.left + 16.0f * scale_, lay.update_card.top + 40.0f * scale_,
-                     lay.update_card.right - lay.update_card.left - 32.0f * scale_,
-                     22.0f * scale_);
+                     ux, lay.update_card.top + (upd_glass ? 44.0f : 40.0f) * scale_, uw, (upd_glass ? 20.0f : 22.0f) * scale_);
         DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                      vm.settings_update_status,
-                     lay.update_card.left + 16.0f * scale_, lay.update_card.top + 66.0f * scale_,
-                     lay.update_card.right - lay.update_card.left - 32.0f * scale_,
-                     38.0f * scale_);
+                     ux, lay.update_card.top + (upd_glass ? 64.0f : 66.0f) * scale_, uw, (upd_glass ? 20.0f : 38.0f) * scale_);
         fluent::ControlState check{};
         check.enabled = vm.settings_update_enabled && !vm.settings_update_checking &&
             !vm.settings_update_downloading && !vm.settings_update_installing;
@@ -1418,16 +1450,21 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                 row.right - row.left - 8.0f * scale_, row.bottom - row.top,
                                 4.0f * scale_);
             }
+            const float ax = upd_glass ? 54.0f * scale_ : 16.0f * scale_;
+            if (upd_glass)
+                DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Refresh)),
+                    D2D1::RectF(row.left + 19.0f * scale_, row.top + 19.0f * scale_, row.left + 37.0f * scale_, row.top + 37.0f * scale_),
+                    theme.text_secondary, theme.text_secondary);
             MakeBrush(dc, theme.text, brText_);
             DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsAutoUpdate),
-                         row.left + 16.0f * scale_, row.top + 8.0f * scale_,
-                         row.right - row.left - 80.0f * scale_, 22.0f * scale_);
+                         row.left + ax, row.top + 8.0f * scale_,
+                         row.right - row.left - ax - 64.0f * scale_, 22.0f * scale_);
             MakeBrush(dc, theme.text_secondary, brTextSecondary_);
             DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsAutoUpdateDesc),
-                         row.left + 16.0f * scale_, row.top + 30.0f * scale_,
-                         row.right - row.left - 80.0f * scale_, 18.0f * scale_);
+                         row.left + ax, row.top + 30.0f * scale_,
+                         row.right - row.left - ax - 64.0f * scale_, 18.0f * scale_);
             fluent::ControlState st{};
             st.checked = vm.settings_update_auto;
             st.hovered = hovered;
@@ -1449,8 +1486,12 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         draw_card(lay.release_card);
         {
             const D2D1_RECT_F& card = lay.release_card;
-            const float x0 = card.left + 16.0f * scale_;
+            const float x0 = card.left + (diag_glass ? 54.0f : 16.0f) * scale_;
             const float head_w = (std::max)(0.0f, lay.release_all.left - 12.0f * scale_ - x0);
+            if (diag_glass)
+                DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::History)),
+                    D2D1::RectF(card.left + 19.0f * scale_, card.top + 14.0f * scale_, card.left + 37.0f * scale_, card.top + 32.0f * scale_),
+                    theme.text_secondary, theme.text_secondary);
             MakeBrush(dc, theme.text, brText_);
             DrawTextRect(dc, compositor_->TextFormat(), brText_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::ReleaseNotes),

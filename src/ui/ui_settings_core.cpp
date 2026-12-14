@@ -205,9 +205,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
         }
     };
-    auto toggle=[&](D2D1_RECT_F r,I title,I desc,const wchar_t* icon,bool on,int hit,float text_right=0.0f) {
+    auto toggle=[&](D2D1_RECT_F r,I title,I desc,const wchar_t* icon,bool on,int hit,float text_right=0.0f,bool enabled=true) {
         if(r.bottom<=r.top) return;
-        if (IsHovered(vm, H::SettingsToggle, hit) &&
+        if (enabled && IsHovered(vm, H::SettingsToggle, hit) &&
             !glass_style_.Widget(GlassWidget::MenuItem, r, {.hovered = true, .pressed = vm.button_pressed})) {
             MakeBrush(dc,theme.fill_hover,brFillHover_);
             FillRoundedRect(dc,brFillHover_.get(),r.left+2*scale_,r.top+2*scale_,r.right-r.left-4*scale_,r.bottom-r.top-4*scale_,6*scale_);
@@ -218,8 +218,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             painter_.DrawGlyph(icon,D2D1::RectF(r.left+18*scale_,r.top+19*scale_,r.left+36*scale_,r.top+37*scale_),theme.text_secondary);
             painter_.DrawWrappedBody(l10n::Get(title),D2D1::Point2F(r.left+54*scale_,r.top+12*scale_),width,theme.text);
             painter_.DrawWrappedCaption(l10n::Get(desc),D2D1::Point2F(r.left+54*scale_,r.top+18*scale_+title_h),width,theme.text_secondary);
-        } else label(r,l10n::Get(title),l10n::Get(desc),icon,text_right,hit==15 ? 43.0f : 21.0f);
-        fluent::ControlState state{}; state.checked=on; state.hovered=IsHovered(vm,H::SettingsToggle,hit);
+        } else label(r,l10n::Get(title),enabled ? l10n::Get(desc) : std::wstring{},icon,text_right,hit==15 ? 43.0f : 21.0f);
+        // An inert row keeps its value but shows it on a neutral (disabled) switch.
+        fluent::ControlState state{}; state.checked=on; state.enabled=enabled;
+        state.hovered=enabled && IsHovered(vm,H::SettingsToggle,hit);
         controls.Switch(state, Group::Toggle, hit);
         painter_.DrawSwitch(D2D1::RectF(r.right-60*scale_,r.top+16*scale_,r.right-16*scale_,r.top+48*scale_),L"",state);
     };
@@ -1989,24 +1991,39 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 return dim;
             };
             auto dim_end=[&](bool dim) { if(dim) dc->PopLayer(); };
-            const bool dim=dim_begin(!vm.settings_global_search_enabled);
-            toggle(lay.global_search_double_ctrl_row,I::GlobalSearchDoubleCtrl,I::GlobalSearchDoubleCtrlDesc,L"\xE765",vm.settings_global_search_double_ctrl,40);
+            // Why a row is inert, at full caption contrast in place of its description:
+            // a small lock and "Turn on ... first".
+            auto needs=[&](D2D1_RECT_F r,I hint) {
+                if(r.bottom<=r.top) return;
+                const float x=r.left+54*scale_, y=r.top+35*scale_;
+                DrawUilIcon(static_cast<wchar_t>(0x100+static_cast<int>(command_icons::Icon::Lock)),
+                    D2D1::RectF(x,y+4.5f*scale_,x+12*scale_,y+16.5f*scale_),theme.text_secondary,theme.text_secondary);
+                painter_.DrawText(l10n::Get(hint),D2D1::RectF(x+17*scale_,y,(std::max)(x+17*scale_,r.right-72*scale_),y+21*scale_),
+                    compositor_->SmallFormat(),theme.text_secondary);
+            };
+            const bool gs=vm.settings_global_search_enabled;
+            const bool dim=dim_begin(!gs);
+            toggle(lay.global_search_double_ctrl_row,I::GlobalSearchDoubleCtrl,I::GlobalSearchDoubleCtrlDesc,L"\xE765",vm.settings_global_search_double_ctrl,40,0.0f,gs);
             divider(lay.global_search_double_ctrl_row);
             dim_end(dim);
-            const bool dim_gap=dim_begin(!vm.settings_global_search_enabled || !vm.settings_global_search_double_ctrl);
+            if(dim) needs(lay.global_search_double_ctrl_row,I::SettingsNeedsGlobalSearch);
+            const bool dim_gap=dim_begin(!gs || !vm.settings_global_search_double_ctrl);
             const I gaps[]={I::DoubleCtrlFast,I::DoubleCtrlNormal,I::DoubleCtrlSlow};const int gap_values[]={200,300,400};
             segmented(lay.global_search_gap_card,lay.global_search_gap,gaps,gap_values,vm.settings_global_search_double_ctrl_ms,H::SettingsDoubleCtrlGap,
-                I::GlobalSearchDoubleCtrlGap,I::GlobalSearchDoubleCtrlGapDesc,3,L"\xE916");
+                I::GlobalSearchDoubleCtrlGap,dim_gap ? I::GlobalSearchDoubleCtrlGap : I::GlobalSearchDoubleCtrlGapDesc,3,L"\xE916",dim_gap ? 7u : 0u);
             divider(lay.global_search_gap_card);
             dim_end(dim_gap);
-            const bool dim_apps=dim_begin(!vm.settings_global_search_enabled);
-            toggle(lay.global_search_apps_row,I::GlobalSearchApps,I::GlobalSearchAppsDesc,L"\xE71D",vm.settings_global_search_apps,43);
+            if(dim_gap) needs(lay.global_search_gap_card,gs ? I::SettingsNeedsDoubleCtrl : I::SettingsNeedsGlobalSearch);
+            const bool dim_apps=dim_begin(!gs);
+            toggle(lay.global_search_apps_row,I::GlobalSearchApps,I::GlobalSearchAppsDesc,L"\xE71D",vm.settings_global_search_apps,43,0.0f,gs);
             divider(lay.global_search_apps_row);
             dim_end(dim_apps);
-            const bool dim_apps_first=dim_begin(!vm.settings_global_search_enabled || !vm.settings_global_search_apps);
-            toggle(lay.global_search_apps_first_row,I::GlobalSearchAppsFirst,I::GlobalSearchAppsFirstDesc,L"\xE74A",vm.settings_global_search_apps_first,47);
+            if(dim_apps) needs(lay.global_search_apps_row,I::SettingsNeedsGlobalSearch);
+            const bool dim_apps_first=dim_begin(!gs || !vm.settings_global_search_apps);
+            toggle(lay.global_search_apps_first_row,I::GlobalSearchAppsFirst,I::GlobalSearchAppsFirstDesc,L"\xE74A",vm.settings_global_search_apps_first,47,0.0f,!dim_apps_first);
             divider(lay.global_search_apps_first_row);
             dim_end(dim_apps_first);
+            if(dim_apps_first) needs(lay.global_search_apps_first_row,gs ? I::SettingsNeedsApps : I::SettingsNeedsGlobalSearch);
         }
         toggle(lay.search_pinyin_row,I::SearchPinyin,I::SearchPinyinDesc,L"\xE721",vm.settings_search_pinyin,9);divider(lay.search_pinyin_row);
         toggle(lay.jump_history_row,I::JumpHistory,I::JumpHistoryDesc,L"\xE823",vm.settings_jump_history,44,lay.jump_history_clear.left-12*scale_);

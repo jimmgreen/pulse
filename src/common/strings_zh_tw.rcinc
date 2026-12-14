@@ -7161,4 +7161,7 @@ BEGIN
     IDS_DUP_WHERE_DESC "在一個資料夾、選定的磁碟或全部本機磁碟裡尋找。"
     IDS_DUP_EMPTY_DESC "三步都相同才算重複；掃描只讀取，不會改動任何檔案。"
     IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC "在擴充商店安裝並啟用增強套件後，它們的設定會出現在這裡。"
+    IDS_SETTINGS_NEEDS_GLOBAL_SEARCH "需先開啟「全域搜尋」"
+    IDS_SETTINGS_NEEDS_DOUBLE_CTRL "需先開啟「連按兩次 Ctrl 叫出」"
+    IDS_SETTINGS_NEEDS_APPS "需先開啟「結果裡顯示應用程式」"
 END

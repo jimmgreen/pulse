@@ -7183,5 +7183,8 @@
 #define IDS_DUP_WHERE_DESC                                                               8732
 #define IDS_DUP_EMPTY_DESC                                                               8733
 #define IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC                                         8734
+#define IDS_SETTINGS_NEEDS_GLOBAL_SEARCH                                                 8735
+#define IDS_SETTINGS_NEEDS_DOUBLE_CTRL                                                   8736
+#define IDS_SETTINGS_NEEDS_APPS                                                          8737
 
 #endif  // PULSE_STRING_IDS_H

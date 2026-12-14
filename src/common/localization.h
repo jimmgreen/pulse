@@ -7173,6 +7173,9 @@ enum class StringId : UINT {
     DupWhereDesc = IDS_DUP_WHERE_DESC,
     DupEmptyDesc = IDS_DUP_EMPTY_DESC,
     NativeExtensionSettingsEmptyDesc = IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC,
+    SettingsNeedsGlobalSearch = IDS_SETTINGS_NEEDS_GLOBAL_SEARCH,
+    SettingsNeedsDoubleCtrl = IDS_SETTINGS_NEEDS_DOUBLE_CTRL,
+    SettingsNeedsApps = IDS_SETTINGS_NEEDS_APPS,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

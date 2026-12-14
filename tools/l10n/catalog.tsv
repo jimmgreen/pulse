@@ -7190,3 +7190,6 @@ DesktopQuickEmpty	IDS_DESKTOP_QUICK_EMPTY	8676	这里还没有文件	No files he
 DupWhereDesc	IDS_DUP_WHERE_DESC	8732	在一个文件夹、选定的磁盘或全部本地磁盘里查找。	Look in one folder, the drives you pick, or every local disk.	在一個資料夾、選定的磁碟或全部本機磁碟裡尋找。
 DupEmptyDesc	IDS_DUP_EMPTY_DESC	8733	三步都相同才算重复；扫描只读取，不会改动任何文件。	Only files that pass all three checks count. Scanning only reads; nothing is changed.	三步都相同才算重複；掃描只讀取，不會改動任何檔案。
 NativeExtensionSettingsEmptyDesc	IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC	8734	在扩展商店安装并启用增强包后，它们的设置会出现在这里。	Install and enable extensions from the store, and their settings show up here.	在擴充商店安裝並啟用增強套件後，它們的設定會出現在這裡。
+SettingsNeedsGlobalSearch	IDS_SETTINGS_NEEDS_GLOBAL_SEARCH	8735	需先打开「全局搜索」	Turn on Global search first	需先開啟「全域搜尋」
+SettingsNeedsDoubleCtrl	IDS_SETTINGS_NEEDS_DOUBLE_CTRL	8736	需先打开「连按两次 Ctrl 呼出」	Turn on “Press Ctrl twice to open” first	需先開啟「連按兩次 Ctrl 叫出」
+SettingsNeedsApps	IDS_SETTINGS_NEEDS_APPS	8737	需先打开「结果里显示应用」	Turn on “Show apps in results” first	需先開啟「結果裡顯示應用程式」
