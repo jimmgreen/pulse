@@ -218,7 +218,8 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         const float available=r.right-r.left-32*scale;
         const float shrink=(std::min)(1.0f,available/total);
         const bool stacked=narrow || available-total<300*scale;
-        if(stacked && r.bottom-r.top<100*scale) {r.bottom+=44*scale;y+=44*scale;}
+        // A narrow row (seg_h 98) already holds the stacked line; only a short row grows.
+        if(stacked && r.bottom-r.top<90*scale) {r.bottom+=44*scale;y+=44*scale;}
         float x=stacked ? r.left+16*scale : r.right-16*scale-total*shrink;
         for(size_t i=0;i<widths.size();++i) {
             const float width=widths[i]*shrink;

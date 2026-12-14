@@ -2288,6 +2288,16 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     if (spec.drop_target) {
         StrokeRounded(spec.bounds, radius, BrushId::Accent, std::max(2.0f, Px(2.0f)));
     }
+    if (spec.state.selected && GlassMode() && !high_contrast_ && Width(spec.bounds) > Px(96.0f)) {
+        // NavigationView: a drop of accent liquid with a bright rim on the
+        // selected row's left edge (the settings nav and sub-navs wear the same).
+        const float cy = (spec.bounds.top + spec.bounds.bottom) * 0.5f;
+        const float half = (std::min)(Px(8.0f), Height(spec.bounds) * 0.22f);
+        const float w = Px(3.0f), x = spec.bounds.left + Px(3.0f), ring = Px(1.25f);  // clear of the icon at +10
+        FillRoundedRect(D2D1::RectF(x - ring, cy - half - ring, x + w + ring, cy + half + ring), w * 0.5f + ring,
+                        dark_ ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
+        FillRoundedRect(D2D1::RectF(x, cy - half, x + w, cy + half), w * 0.5f, theme_->accent);
+    }
     const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
         : (spec.accent_text && !high_contrast_ ? theme_->accent : theme_->text);
     const float icon_slot = Px(16.0f);
