@@ -42,7 +42,8 @@ struct Holder {
     void Stop() { if (stop) SetEvent(stop); if (process) { WaitForSingleObject(process, 10000); CloseHandle(process); process = nullptr; } if (ready) { CloseHandle(ready); ready = nullptr; } if (stop) { CloseHandle(stop); stop = nullptr; } }
     ~Holder() { Stop(); }
 };
-bool Apply(const fs::path& app, const fs::path& package, bool fail_registration = false, bool lock_new = false, bool interrupt = false) {
+bool Apply(const fs::path& app, const fs::path& package, bool fail_registration = false, bool lock_new = false,
+           bool interrupt = false, FileTransaction::Recovery app_commit = {}) {
     fs::create_directories(app);
     auto registered = Utf8ToWide(Read(app / L".test-registration"));
     if (registered.empty()) registered = Dll(app);
@@ -72,26 +73,37 @@ bool Apply(const fs::path& app, const fs::path& package, bool fail_registration 
             fs::copy_file(e.path(), target, fs::copy_options::overwrite_existing);
         }
         DialogVersionPlan plan;
-        ok = PrepareDialogVersion(app.wstring(), tx.StagingDir(), files, plan, error) &&
-            PublishDialogVersion(app.wstring(), tx.StagingDir(), plan, error);
+        ok = PrepareDialogVersion(app.wstring(), tx.StagingDir(), files, plan, error);
+        const bool app_only = plan.app_runtime.versioned && !plan.versioned;
         if (ok) {
             std::erase(files, L".pulse-files");
             std::string installed_manifest;
-            for (const auto& file : files) installed_manifest += WideToUtf8(file) + "\r\n";
+            for (const auto& file : files) if (!IsDialogBridgeStageFile(file)) installed_manifest += WideToUtf8(file) + "\r\n";
             ok = Write(fs::path(tx.StagingDir()) / L".pulse-files", installed_manifest);
             std::erase(plan.replacements, L".pulse-files");
-            plan.replacements.insert(plan.versioned ? plan.replacements.end()-1 : plan.replacements.end(), L".pulse-files");
+            if (app_only && (plan.replacements.empty() || plan.replacements.back() != L"app-current.json")) {
+                tx.Abort();
+                return false;
+            }
+            plan.replacements.insert(plan.versioned || app_only ? plan.replacements.end() - 1 : plan.replacements.end(), L".pulse-files");
+            ok = ok && PublishDialogVersion(app.wstring(), tx.StagingDir(), plan, error);
+        }
+        if (ok) {
             auto obsolete = LegacyDialogFiles(app.wstring(), files);
             std::erase_if(obsolete, IsDialogVersionFile);
             const auto retired = RetiredRuntimeFiles(files);
             obsolete.insert(obsolete.end(), retired.begin(), retired.end());
-            migration.SetVersionDirectory(plan.relative_directory);
-            ok = ok && migration.Prepare(error) && tx.Commit(plan.replacements, error, obsolete, [&](std::wstring& e) { return migration.Apply(e); });
+            if (app_only) {
+                ok = tx.Commit(plan.replacements, error, obsolete, app_commit);
+            } else {
+                migration.SetVersionDirectory(plan.relative_directory);
+                ok = migration.Prepare(error) && tx.Commit(plan.replacements, error, obsolete, [&](std::wstring& e) { return migration.Apply(e); });
+            }
         }
         if (ok) {
             tx.Finish();
-            if (!status.enabled) { status.enabled = true; status.dll_path = Dll(app); Write(app / L".test-registration", WideToUtf8(status.dll_path)); }
-        }
+            if (!app_only && !status.enabled) { status.enabled = true; status.dll_path = Dll(app); Write(app / L".test-registration", WideToUtf8(status.dll_path)); }
+        } else if (app_only) tx.Abort();
     }
     if (new_lock != INVALID_HANDLE_VALUE) CloseHandle(new_lock);
     if (!ok) std::fwprintf(stderr, L"apply: %s\n", error.c_str());
@@ -641,6 +653,88 @@ int SplitRuntimeTransactions(const fs::path& legacy, const fs::path& split_a, co
 }
 }
 
+int AppRuntimeRepair(const fs::path& a, const fs::path& b) {
+    namespace bundle = pulse::dialog_bundle;
+    const auto digest = [](const fs::path& app) {
+        bundle::BundleLease lease;
+        return bundle::ResolveStartupBundle(app.wstring(), lease) ? std::string() : lease.ManifestDigest();
+    };
+    const auto first = digest(a), next = digest(b);
+    Check(IsDialogVersionDigest(first) && IsDialogVersionDigest(next) && first != next,
+        "two verified application runtimes for repair");
+    if (failures) return 1;
+    const auto app = fs::absolute(L"bench_data") /
+        (L"app-repair-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    const auto relative = fs::path(L"AppRuntime") / Utf8ToWide(next);
+    const auto target = app / relative;
+    const auto shell = target / L"pulse_shell.exe";
+    const auto marker = target / L"VERIFIED.json";
+    const auto pointer = app / L"app-current.json";
+    const auto previous = app / L".pulse-app-previous";
+    const auto installed_files = app / L".pulse-files";
+    if (!fs::create_directories(app)) return 1;
+    Check(Apply(app, a) && digest(app) == first, "install verified previous runtime");
+    if (failures) return 1;
+    const auto initial_pointer = Read(pointer);
+    const auto initial_list = Read(installed_files);
+    fs::create_directories(target / L"licenses");
+    bool reached = false;
+    const auto fail_commit = [&](std::wstring& reason) {
+        reached = true;
+        reason = L"injected app commit failure";
+        return false;
+    };
+    Check(!Apply(app, b, false, false, false, fail_commit) && reached && Read(pointer) == initial_pointer && digest(app) == first &&
+        !initial_list.empty() && Read(installed_files) == initial_list && !fs::exists(previous),
+        "empty retired tree repairs before commit and rollback keeps previous startup and installed file list");
+    if (failures) return 1;
+    Check(Apply(app, b) && digest(app) == next && Read(previous) == first, "retry reuses fully repaired destination");
+    if (failures) return 1;
+    const auto host = target / L"pulse.exe";
+    HANDLE held = CreateFileW(host.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    fs::remove(shell);
+    fs::remove(marker);
+    fs::rename(target / L"licenses", app / L"saved-licenses");
+    Check(held != INVALID_HANDLE_VALUE && Apply(app, b) && digest(app) == next &&
+        Read(previous) == first, "restore missing binary, marker and license tree without replacing a live member or losing rollback");
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    if (failures) return 1;
+    fs::remove(target / L"manifest.json");
+    Check(Apply(app, b) && digest(app) == next, "missing manifest recovered from the verified package");
+    fs::remove(shell);
+    const auto extra = target / L"notes.txt";
+    Write(extra, "user-owned");
+    Check(!Apply(app, b) && !fs::exists(shell) && Read(extra) == "user-owned", "unknown file prevents changes to an incomplete tree");
+    fs::rename(extra, app / L"saved-notes.txt");
+    fs::remove(marker);
+    const auto license = target / L"licenses" / L"pulse" / L"LICENSE";
+    auto corrupted = Read(license);
+    if (corrupted.empty()) return 1;
+    corrupted.front() ^= 1;
+    Check(Write(license, corrupted) && !Apply(app, b) && Read(license) == corrupted && !fs::exists(marker) &&
+        !fs::exists(shell), "a same-size hash mismatch prevents even the first missing file from being restored");
+    fs::copy_file(b / relative / L"licenses" / L"pulse" / L"LICENSE", license, fs::copy_options::overwrite_existing);
+    {
+        FileTransaction tx(app.wstring());
+        std::wstring error;
+        Check(tx.Begin(error), "begin staged recheck");
+        auto files = CopyPackage(b, tx.StagingDir());
+        DialogVersionPlan plan;
+        const bool prepared = PrepareDialogVersion(app.wstring(), tx.StagingDir(), files, plan, error);
+        Check(prepared && !fs::exists(shell), "prepare leaves the incomplete target untouched");
+        Check(prepared && Write(fs::path(tx.StagingDir()) / relative / shell.filename(), "changed") &&
+            !PublishDialogVersion(app.wstring(), tx.StagingDir(), plan, error) && !fs::exists(shell),
+            "changed staged member is rejected before any repair");
+        tx.Abort();
+    }
+    Check(Apply(app, b) && digest(app) == next, "retry after a rejected repair resolves the verified startup bundle");
+    const auto cleanup = CleanupAppRuntimeVersionsReport(app.wstring(), false, false);
+    Check(cleanup.Complete() && cleanup.protected_directories.size() == 2 && Read(previous) == first,
+        "maintenance retains both the repaired current version and the verified previous version");
+    std::printf("app-runtime-repair failures=%d\n", failures);
+    return failures ? 1 : 0;
+}
+
 int RetireLegacyBridgeSuite(const fs::path& dual_a, const fs::path& dual_b, const fs::path& app_only_c) {
     const auto root = fs::absolute(L"bench_data") /
         (L"retire-legacy-bridge-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -787,6 +881,7 @@ int wmain(int argc, wchar_t** argv) {
         if (argc == 4 && std::wstring(argv[1]) == L"--cleanup-6-bench")
             return CleanupSixBench(fs::absolute(argv[2]), static_cast<DWORD>(_wtoi(argv[3])));
         if (argc == 4 && std::wstring(argv[1]) == L"--orphan-repair") return OrphanRepair(fs::absolute(argv[2]), fs::absolute(argv[3]));
+        if (argc == 4 && std::wstring(argv[1]) == L"--app-runtime-repair") return AppRuntimeRepair(fs::absolute(argv[2]), fs::absolute(argv[3]));
         if (argc == 5 && std::wstring(argv[1]) == L"--thin-suite") return ThinVersions(fs::absolute(argv[2]), fs::absolute(argv[3]), fs::absolute(argv[4]));
         if (argc == 5 && std::wstring(argv[1]) == L"--dual-suite") return DualVersions(fs::absolute(argv[2]), fs::absolute(argv[3]), fs::absolute(argv[4]));
         if (argc == 5 && std::wstring(argv[1]) == L"--split-suite")

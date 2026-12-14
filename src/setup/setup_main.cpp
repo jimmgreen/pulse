@@ -83,7 +83,7 @@ int RunVersionCleanup(const Options& o, const std::wstring& self) {
 
 void ShowError(const Options& o, const std::wstring& text) {
     if (o.very_silent || o.suppress_msgboxes) return;
-    MessageBoxW(nullptr, text.c_str(), L"Pulse Setup", MB_OK | MB_ICONERROR);
+    MessageBoxW(nullptr, text.c_str(), Text(DetectLanguage(o.lang.c_str()), Str::WindowTitle), MB_OK | MB_ICONERROR);
 }
 
 void LaunchPulse(const std::wstring& app, const wchar_t* args) {
@@ -357,18 +357,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     Payload payload;
     std::wstring error;
+    const Lang lang = DetectLanguage(o.lang.c_str());
     if (!payload.Open(self, error)) {
         Log(L"Payload: " + error);
-        ShowError(o, L"The setup file is damaged or incomplete. Please download it again.\n\n" + error);
+        ShowError(o, DescribeInstallError(lang, o.pulse_update, kExitPrepareFailed, InstallIssue::Package, error)
+            .Message(lang, LogPath()));
         return kExitPrepareFailed;
     }
     // Same gate as [Setup] MinVersion in PulseSetup.iss (10.0 / 6.3).
     const DWORD build = WindowsBuild();
     if (payload.Info().min_windows_build && build < payload.Info().min_windows_build) {
         Log(L"Windows build " + std::to_wstring(build) + L" < required " + std::to_wstring(payload.Info().min_windows_build));
-        ShowError(o, payload.Info().min_windows_build >= 10240
-                         ? L"This version of Pulse requires Windows 10 or later.\n\nOn Windows 8.1, please download the Windows 8.1 x64 edition."
-                         : L"This version of Pulse requires Windows 8.1 x64 or later.");
+        ShowError(o, Text(lang, payload.Info().min_windows_build >= 10240 ? Str::ErrorWindows10 : Str::ErrorWindows81));
         return kExitPrepareFailed;
     }
 
@@ -389,14 +389,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool launch = false;
     if (!o.silent) {
         // The wizard reports its own errors.
-        const WizardOutcome w = RunWizard(payload, self, request, DetectLanguage(o.lang.c_str()));
+        const WizardOutcome w = RunWizard(payload, self, request, lang);
         result.exit_code = w.exit_code;
         result.app_dir = w.app_dir;
         launch = w.launch;
         if (launch && o.test) { Log(L"Test install: not starting Pulse"); launch = false; }
     } else {
         result = RunInstall(payload, self, request, {});
-        if (result.exit_code != kExitOk && result.exit_code != kExitCancelledBefore) ShowError(o, result.error);
+        if (result.exit_code != kExitOk && result.exit_code != kExitCancelledBefore && result.exit_code != kExitCancelledDuring)
+            ShowError(o, DescribeInstallError(lang, request.upgrade || o.pulse_update, result.exit_code, result.issue,
+                result.error).Message(lang, LogPath()));
     }
     if (!o.result_file.empty() && result.exit_code == kExitOk) {
         const std::string data = WideToUtf8(result.app_dir) + (launch ? "\nlaunch" : "\n");

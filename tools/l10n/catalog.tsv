@@ -7187,3 +7187,56 @@ DesktopLayoutUpdate	IDS_DESKTOP_LAYOUT_UPDATE	8673	更新当前布局	Update cur
 DesktopLayoutInvalid	IDS_DESKTOP_LAYOUT_INVALID	8674	未保存。请使用不重复的名称（最多 40 个字符），最多可保存 12 套布局。	Couldn't save. Use a unique name of up to 40 characters. You can save up to 12 layouts.	未儲存。請使用不重複的名稱（最多 40 個字元），最多可儲存 12 套版面配置。
 DesktopProjectHint	IDS_DESKTOP_PROJECT_HINT	8675	输入项目名称或从列表选择	Enter or choose a project	輸入項目名稱或從清單選擇
 DesktopQuickEmpty	IDS_DESKTOP_QUICK_EMPTY	8676	这里还没有文件	No files here yet	這裡還沒有檔案
+SetupErrorInstallCode	IDS_SETUP_ERROR_INSTALL_CODE	8820	安装未完成 · 错误 %1	Setup did not finish · Error %1	安裝未完成 · 錯誤 %1
+SetupErrorUpgradeCode	IDS_SETUP_ERROR_UPGRADE_CODE	8821	升级未完成 · 错误 %1	Update did not finish · Error %1	升級未完成 · 錯誤 %1
+SetupErrorSystemCode	IDS_SETUP_ERROR_SYSTEM_CODE	8822	Windows 错误 %1	Windows error %1	Windows 錯誤 %1
+SetupErrorFile	IDS_SETUP_ERROR_FILE	8823	相关文件或文件夹  %1	File or folder  %1	相關檔案或資料夾  %1
+SetupErrorHelp	IDS_SETUP_ERROR_HELP	8824	如果仍有问题，请打开安装日志，将末尾的报错信息反馈给我们。	If the problem persists, open the setup log and send us the last error message.	如果問題仍然存在，請開啟安裝記錄，將末尾的錯誤訊息回報給我們。
+SetupErrorLogPath	IDS_SETUP_ERROR_LOG_PATH	8825	安装日志  %1	Setup log  %1	安裝記錄  %1
+SetupErrorMissing	IDS_SETUP_ERROR_MISSING	8826	找不到部分 Pulse 程序文件	Some Pulse files are missing	找不到部分 Pulse 程式檔案
+SetupErrorMismatch	IDS_SETUP_ERROR_MISMATCH	8827	现有的 Pulse 文件未通过校验	Existing Pulse files could not be verified	現有的 Pulse 檔案未通過驗證
+SetupErrorVersion	IDS_SETUP_ERROR_VERSION	8828	无法验证 Pulse 程序文件	Pulse files could not be verified	無法驗證 Pulse 程式檔案
+SetupErrorPackage	IDS_SETUP_ERROR_PACKAGE	8829	安装包不完整或已损坏	The installer is incomplete or damaged	安裝程式不完整或已損毀
+SetupErrorExtract	IDS_SETUP_ERROR_EXTRACT	8830	无法解压安装文件	Setup could not extract the files	無法解壓縮安裝檔案
+SetupErrorWrite	IDS_SETUP_ERROR_WRITE	8831	无法写入安装文件	Setup could not write the files	無法寫入安裝檔案
+SetupErrorAccess	IDS_SETUP_ERROR_ACCESS	8832	无法访问安装文件	Setup cannot access the installation files	無法存取安裝檔案
+SetupErrorLocation	IDS_SETUP_ERROR_LOCATION	8833	安装目录不可用	The installation folder is unavailable	安裝資料夾無法使用
+SetupErrorScope	IDS_SETUP_ERROR_SCOPE	8834	找不到要升级的 Pulse	Setup could not find the copy of Pulse to update	找不到要升級的 Pulse
+SetupErrorRunning	IDS_SETUP_ERROR_RUNNING	8835	Pulse 仍在运行	Pulse is still running	Pulse 仍在執行
+SetupErrorLocked	IDS_SETUP_ERROR_LOCKED	8836	部分安装文件正被其他程序占用	Another app is using Pulse files	部分安裝檔案正由其他程式使用
+SetupErrorMaintenance	IDS_SETUP_ERROR_MAINTENANCE	8837	另一个 Pulse 安装或维护任务正在运行	Another Pulse setup or maintenance task is running	另一個 Pulse 安裝或維護工作正在執行
+SetupErrorReplace	IDS_SETUP_ERROR_REPLACE	8838	无法完成文件替换	Setup could not finish replacing files	無法完成檔案替換
+SetupErrorRecovery	IDS_SETUP_ERROR_RECOVERY	8839	上次安装尚未恢复完成	Setup could not finish recovering the previous installation	上次安裝尚未復原完成
+SetupErrorIndex	IDS_SETUP_ERROR_INDEX	8840	无法完成索引服务配置	Setup could not configure the index service	無法完成索引服務設定
+SetupErrorExplorer	IDS_SETUP_ERROR_EXPLORER	8841	文件已安装，资源管理器集成未完成	Files installed, but Explorer integration failed	檔案已安裝，檔案總管整合未完成
+SetupErrorRegister	IDS_SETUP_ERROR_REGISTER	8842	文件已安装，系统注册未完成	Files installed, but Windows registration failed	檔案已安裝，系統註冊未完成
+SetupErrorMove	IDS_SETUP_ERROR_MOVE	8843	新文件已安装，旧版迁移未完成	Files installed, but migration did not finish	新檔案已安裝，舊版移轉未完成
+SetupErrorWindows10	IDS_SETUP_ERROR_WINDOWS10	8844	此安装包需要 Windows 10 或更高版本。使用 Windows 8.1 的用户请下载 Pulse 的 Windows 8.1 x64 专用安装包。	This installer requires Windows 10 or later. On Windows 8.1, download the Windows 8.1 x64 edition of Pulse.	此安裝程式需要 Windows 10 或更新版本。使用 Windows 8.1 的使用者請下載 Pulse 的 Windows 8.1 x64 專用安裝程式。
+SetupErrorWindows81	IDS_SETUP_ERROR_WINDOWS81	8845	此安装包需要 Windows 8.1 x64 或更高版本。请先检查系统版本和架构。	This installer requires Windows 8.1 x64 or later. Check your Windows version and system type.	此安裝程式需要 Windows 8.1 x64 或更新版本。請先檢查系統版本和架構。
+SetupFixQuarantine	IDS_SETUP_FIX_QUARANTINE	8846	查看 Windows 安全中心的“保护历史记录”或杀毒软件的隔离记录，确认是否有 Pulse 文件被拦截。	Check Protection history in Windows Security or your antivirus quarantine for blocked Pulse files.	查看 Windows 安全性的「保護歷程記錄」或防毒軟體的隔離記錄，確認是否有 Pulse 檔案遭封鎖。
+SetupFixReinstall	IDS_SETUP_FIX_REINSTALL	8847	退出 Pulse，从官方渠道重新下载完整安装包，安装到原目录。无需先卸载。	Quit Pulse and download the full installer from the official source. Install it in the original folder without uninstalling first.	結束 Pulse，從官方管道下載完整安裝程式，安裝到原資料夾。無須先解除安裝。
+SetupFixExtraFiles	IDS_SETUP_FIX_EXTRA_FILES	8848	请移出你存放在 AppRuntime 中的个人文件，保留所有程序文件。	If you saved personal files in the Pulse AppRuntime folder, move them elsewhere. Keep the program files in place.	請移出你存放在 AppRuntime 中的個人檔案，保留所有程式檔案。
+SetupFixDownload	IDS_SETUP_FIX_DOWNLOAD	8849	从 Pulse 官方渠道重新下载完整安装包，等下载完成后再打开。	Download a fresh copy of the full installer from the official Pulse source. Wait for the download to finish before opening it.	從 Pulse 官方管道重新下載完整安裝程式，等下載完成後再開啟。
+SetupFixLocal	IDS_SETUP_FIX_LOCAL	8850	将安装包保存到本机磁盘。如果下载的是压缩包，请先完整解压。	Save the installer to a local drive. If it came in an archive, extract all files first.	將安裝程式儲存到本機磁碟。如果下載的是壓縮檔，請先完整解壓縮。
+SetupFixFreeSpace	IDS_SETUP_FIX_FREE_SPACE	8851	在安装目录所在的磁盘上释放空间，例如清理临时文件。	Free up space on the drive where you are installing Pulse, for example by clearing temporary files.	在安裝資料夾所在的磁碟上釋放空間，例如清理暫存檔。
+SetupFixRetrySpace	IDS_SETUP_FIX_RETRY_SPACE	8852	重新打开安装包，确认可用空间大于所需空间后再安装。	Reopen the installer. Check that the available space exceeds the space required before continuing.	重新開啟安裝程式，確認可用空間大於所需空間後再安裝。
+SetupFixWritable	IDS_SETUP_FIX_WRITABLE	8853	确认安装目录所在的磁盘已连接、可以写入，并且有足够的可用空间。	Check that the installation drive is connected, writable and has enough free space.	確認安裝資料夾所在的磁碟已連接、可以寫入，而且有足夠的可用空間。
+SetupFixAdmin	IDS_SETUP_FIX_ADMIN	8854	使用有安装权限的账户重新运行安装包，并在 Windows 提示时允许安装。	Run the installer with an account that can install apps and approve the Windows prompt.	使用具備安裝權限的帳戶重新執行安裝程式，並在 Windows 提示時允許安裝。
+SetupFixPolicy	IDS_SETUP_FIX_POLICY	8855	如果设备由单位管理，请联系管理员确认该目录的写入权限。	On a managed device, ask your administrator to check write access to the folder.	如果裝置由組織管理，請聯絡管理員確認該資料夾的寫入權限。
+SetupFixLocation	IDS_SETUP_FIX_LOCATION	8856	选择本机磁盘上可写入的文件夹，尽量使用较短的路径。	Choose a writable folder on a local drive and keep the path short.	選擇本機磁碟上可寫入的資料夾，盡量使用較短的路徑。
+SetupFixSeparate	IDS_SETUP_FIX_SEPARATE	8857	升级时可直接选择原安装目录。若要更换目录，请勿让新旧目录相互包含。	Use the original folder for an update. If you change folders, neither folder should be inside the other.	升級時可直接選擇原安裝資料夾。若要更換資料夾，請勿讓新舊資料夾互相包含。
+SetupFixOriginal	IDS_SETUP_FIX_ORIGINAL	8858	确认原安装盘已连接，并检查原安装目录中是否还有 pulse.exe。	Connect the original drive and check that the original installation folder contains pulse.exe.	確認原安裝磁碟已連接，並檢查原安裝資料夾中是否仍有 pulse.exe。
+SetupFixExit	IDS_SETUP_FIX_EXIT	8859	等复制或移动任务结束，保存工作后从托盘菜单退出 Pulse。	Wait for file transfers to finish, save your work and quit Pulse from the system tray.	等複製或移動工作結束，儲存工作後從系統匣選單結束 Pulse。
+SetupFixClient	IDS_SETUP_FIX_CLIENT	8860	关闭连接到 Pulse 的应用（包括 MCP 客户端），然后重新运行安装包。	Close apps connected to Pulse, including MCP clients, then run the installer again.	關閉連線至 Pulse 的應用程式（包括 MCP 用戶端），然後重新執行安裝程式。
+SetupFixLocked	IDS_SETUP_FIX_LOCKED	8861	保存工作，关闭正在使用 Pulse 的程序及打开的文件对话框，然后退出 Pulse。	Save your work. Close apps using Pulse and any open file dialogs, then quit Pulse.	儲存工作，關閉正在使用 Pulse 的程式及開啟的檔案對話方塊，然後結束 Pulse。
+SetupFixRestart	IDS_SETUP_FIX_RESTART	8862	重新运行安装包。如果仍然失败，请重启电脑后先安装，再打开其他程序。	Run the installer again. If it still fails, restart your PC and install Pulse before opening other apps.	重新執行安裝程式。如果仍然失敗，請重新啟動電腦後先安裝，再開啟其他程式。
+SetupFixWait	IDS_SETUP_FIX_WAIT	8863	等另一个安装、卸载或维护任务结束，避免同时运行多个安装包。	Wait for the other setup, uninstall or maintenance task to finish. Run only one installer at a time.	等另一個安裝、解除安裝或維護工作結束，避免同時執行多個安裝程式。
+SetupFixKeep	IDS_SETUP_FIX_KEEP	8864	保留原安装目录和其中的文件，以便安装程序恢复上次操作。	Keep the original installation folder and its files in place so setup can recover the previous operation.	保留原安裝資料夾和其中的檔案，以便安裝程式復原上次操作。
+SetupFixIndex	IDS_SETUP_FIX_INDEX	8865	确认索引目录所在的磁盘已连接，且当前账户可以写入该目录。	Check that the index drive is connected and your account can write to the index folder.	確認索引資料夾所在的磁碟已連接，且目前的帳戶可以寫入該資料夾。
+SetupFixSameFolder	IDS_SETUP_FIX_SAME_FOLDER	8866	重启电脑，再次运行安装包并选择相同的安装目录。	Restart your PC, run the installer again and select the same installation folder.	重新啟動電腦，再次執行安裝程式並選擇相同的安裝資料夾。
+SetupFixKeepBoth	IDS_SETUP_FIX_KEEP_BOTH	8867	先保留新旧两个目录。确认文件关联和快捷方式正常后再处理旧版本。	Keep both folders until you have checked your file associations and shortcuts.	先保留新舊兩個資料夾。確認檔案關聯和捷徑正常後再處理舊版。
+SetupErrorSpace	IDS_SETUP_ERROR_SPACE	8868	安装盘空间不足	Not enough space on the installation drive	安裝磁碟空間不足
+SetupErrorUnknown	IDS_SETUP_ERROR_UNKNOWN	8869	安装时遇到意外错误	Setup encountered an unexpected error	安裝時發生未預期的錯誤
+SetupFixDamaged	IDS_SETUP_FIX_DAMAGED	8870	退出 Pulse，保留原安装目录。请勿手动删除或替换其中的程序文件。	Quit Pulse and keep the original folder. Do not delete or replace program files by hand.	結束 Pulse，保留原安裝資料夾。請勿手動刪除或替換其中的程式檔案。
+SetupFixNewFolder	IDS_SETUP_FIX_NEW_FOLDER	8871	打开完整安装包，点击“自定义安装”，在原目录之外选一个空文件夹。	Run the official full installer. Choose “Custom install” and select a new empty folder outside the original one.	開啟完整安裝程式，按一下「自訂安裝」，在原資料夾外選一個空白資料夾。
+SetupErrorReadPackage	IDS_SETUP_ERROR_READ_PACKAGE	8872	无法读取安装包	Setup could not read the installer	無法讀取安裝程式

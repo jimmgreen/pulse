@@ -57,7 +57,7 @@ add_executable(pulse_setup WIN32
     setup_dialog_admin_task_transaction.cpp ../common/dialog_admin_auto_task.cpp ../common/dialog_admin_trust.cpp
     ../common/dialog_bridge_paths.cpp ../common/dialog_com_hklm.cpp setup_dialog_bridge.cpp setup_dialog_pack_pins.cpp
     setup_runtime_transaction.cpp setup_dialog_versions.cpp setup_dialog_migration.cpp setup_file_locks.cpp setup_main.cpp setup_engine.cpp setup_common.cpp setup_log.cpp setup_options.cpp setup_process.cpp
-    setup_registry.cpp setup_service.cpp setup_shortcut.cpp setup_transaction.cpp setup_strings.cpp
+    setup_registry.cpp setup_service.cpp setup_shortcut.cpp setup_transaction.cpp setup_strings.cpp setup_error.cpp
     start_pin_registration.cpp
     setup_ui.cpp setup_uninstall.cpp setup.rc setup.manifest ${CMAKE_CURRENT_BINARY_DIR}/setup.ico)
 target_link_libraries(pulse_setup PRIVATE oleaut32 taskschd)
@@ -123,6 +123,12 @@ foreach(setup_target pulse_setup_p0 pulse_setup)
     set_target_properties(${setup_target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
     target_link_options(${setup_target} PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
 endforeach()
+
+add_executable(pulse_setup_error_test EXCLUDE_FROM_ALL setup_error_test.cpp setup_error.cpp setup_strings.cpp setup_common.cpp)
+target_link_libraries(pulse_setup_error_test PRIVATE shell32 ole32 advapi32 user32)
+target_compile_definitions(pulse_setup_error_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_setup_error_test PRIVATE /W4)
+set_target_properties(pulse_setup_error_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 add_executable(pulse_setup_options_test setup_options_test.cpp setup_options.cpp setup_common.cpp)
 target_link_libraries(pulse_setup_options_test PRIVATE shell32 ole32 advapi32 user32)

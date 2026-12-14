@@ -3,6 +3,7 @@
 // drives the same engine; silent and update installs call it directly.
 
 #include "setup_common.h"
+#include "setup_error.h"
 #include "setup_options.h"
 #include "setup_payload.h"
 #include "setup_file_locks.h"
@@ -41,6 +42,7 @@ struct InstallRequest {
 struct InstallResult {
     int exit_code = 0;
     std::wstring error;
+    InstallIssue issue = InstallIssue::General;
     std::wstring app_dir;
     bool index_running = false;  // for the summary on the finish page
     bool index_configured = false; // a deliberately stopped service is not a start failure
