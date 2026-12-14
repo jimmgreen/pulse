@@ -203,7 +203,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         search.state.focused = vm.settings_search_edit_visible;
         search.state.hovered = IsHovered(vm, HitTestResult::SettingsFind);
         if (lay.search_clear.right > lay.search_clear.left) search.trailing_width = 30.0f;
-        else if (!compact_nav && !vm.settings_search_edit_visible) search.trailing_keycap = L"Ctrl+F";
+        else if (!compact_nav && !vm.settings_search_edit_visible && lay.search_box.right - lay.search_box.left >= 170*scale_)
+            search.trailing_keycap = L"Ctrl+F";
         const auto& field_theme = kit_content ? content_theme : theme;
         const float saved_veil = painter_.GlassVeilAlpha();
         if (kit_content) painter_.SetGlassRowTheme(field_theme, content_veil);
@@ -218,6 +219,14 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         if (kit_content) painter_.SetGlassRowTheme(theme, saved_veil);
     };
     if (!floating_search) draw_search();
+    if (lay.nav_toggle.right > lay.nav_toggle.left) {
+        // NavigationView hamburger: a frosted bead on hover, ink kept legible.
+        apply_nav_band(lay.nav_toggle);
+        const bool hot = IsHovered(vm, HitTestResult::SettingsNavToggle);
+        const bool drawn = hot && glass_mode && glass_style_.Draw(GlassPart::Hover, lay.nav_toggle, vm.button_pressed);
+        DrawButton(lay.nav_toggle, theme, hot && !drawn ? theme.fill_hover : kTransparent,
+                   L"\xE700", L"", theme.text, true, true, 1.0f);
+    }
     MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
     if (lay.nav_row[3].bottom > lay.nav_row[3].top) {  // dropped by a very low window
         apply_nav_band(lay.nav_row[3]);
@@ -316,6 +325,21 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             if (i != nav_page && r.bottom > r.top && r.right > r.left && IsHovered(vm, HitTestResult::SettingsNav, i))
                 hovered_row = i;
         }
+        // Shot hook: PULSE_SHOT_NAV_HOVER=<row>:<x fraction> hovers a row with the pointer at that x.
+        static const std::pair<int, float> shot_hover = [] {
+            wchar_t v[32]{};
+            if (GetEnvironmentVariableW(L"PULSE_SHOT_NAV_HOVER", v, ARRAYSIZE(v)) == 0) return std::pair<int, float>{-1, 0.0f};
+            wchar_t* end = nullptr;
+            const int row = static_cast<int>(wcstol(v, &end, 10));
+            return std::pair<int, float>{row, end && *end == L':' ? static_cast<float>(_wtof(end + 1)) : 0.5f};
+        }();
+        if (hovered_row < 0 && shot_hover.first >= 0 && shot_hover.first < kSettingsNavCount && shot_hover.first != nav_page &&
+            lay.nav_row[shot_hover.first].bottom > lay.nav_row[shot_hover.first].top) {
+            hovered_row = shot_hover.first;
+            const auto& r = lay.nav_row[hovered_row];
+            settings_nav_pointer_ = D2D1::Point2F(r.left + (r.right - r.left) * shot_hover.second, (r.top + r.bottom) * 0.5f);
+        }
+        settings_nav_hover_rc_ = {};
         if (hovered_row >= 0) {
             const D2D1_RECT_F rc = settings_nav_hover_.Update(
                 rail, hovered_row, lay.nav_row[hovered_row], motion_frame_, now, 120);
@@ -324,6 +348,27 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 MakeBrush(dc, theme.fill_hover, brFillSelected_);
                 FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
                                 rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
+            }
+            settings_nav_hover_rc_ = D2D1::RectF(rc.left - 2.0f * scale_, rc.top - 2.0f * scale_,
+                                                 rc.right + 2.0f * scale_, rc.bottom + 2.0f * scale_);
+            // NavigationView hover: a faint frost that follows the pointer along the row.
+            const auto pt = settings_nav_pointer_;
+            if (glass_mode && !IsHighContrast() && pt.x >= rc.left && pt.x <= rc.right &&
+                pt.y >= rc.top - 6.0f * scale_ && pt.y <= rc.bottom + 6.0f * scale_) {
+                const float h = rc.bottom - rc.top, rad = h * 0.5f;
+                const D2D1_GRADIENT_STOP stops[] = {
+                    {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, nav_dark ? 0.20f : 0.62f)},
+                    {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
+                ID2D1GradientStopCollection* collection = nullptr;
+                ID2D1RadialGradientBrush* frost = nullptr;
+                if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &collection)) && collection &&
+                    SUCCEEDED(dc->CreateRadialGradientBrush(
+                        D2D1::RadialGradientBrushProperties(D2D1::Point2F(pt.x, (rc.top + rc.bottom) * 0.5f),
+                                                            D2D1::Point2F(0.0f, 0.0f), h * 1.7f, h * 0.9f),
+                        collection, &frost)) && frost)
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(rc, rad, rad), frost);
+                if (frost) frost->Release();
+                if (collection) collection->Release();
             }
         }
         if (nav_page >= 0 && nav_page < kSettingsNavCount &&

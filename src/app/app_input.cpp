@@ -2474,6 +2474,12 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         const int prev_row = s->hoverRow, prev_pane = s->hoverPaneIndex, prev_region = s->hoverRegion;
         const int prev_crumb = s->breadcrumbHover;
         const bool prev_sidebar_hot = s->sidebarScrollbarHot;
+        if (hit.region == ui::HitTestResult::SettingsNav) {
+            // NavigationView: the hover frost follows the pointer along the row.
+            s->renderer.SetSettingsNavPointer(static_cast<float>(mx), static_cast<float>(my));
+            const D2D1_RECT_F plate = s->renderer.SettingsNavHoverRect();
+            if (!target_changed && plate.right > plate.left) app::InvalidatePartial(hwnd, app::DamagePixels(plate));
+        }
         if (UpdatePointerHover(*s, hit, POINT{mx, my})) {
             s->uiDirty = true;
             D2D1_RECT_F rows{};

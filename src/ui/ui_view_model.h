@@ -1599,6 +1599,10 @@ struct WindowViewModel {
     struct SettingsSearchResult { std::wstring title, category; int page = 0; int command = 0; };
     std::wstring settings_search_query;
     bool settings_search_edit_visible = false;
+    // Settings nav folded by its hamburger; collapse_t runs 0 (open) .. 1 (rail),
+    // a little past either end while the elastic width settles.
+    bool settings_nav_collapsed = false;
+    float settings_nav_collapse_t = 0.0f;
     int settings_search_selected = 0;
     int settings_search_target = 0;
     float settings_search_target_alpha = 0.0f;
@@ -1951,7 +1955,7 @@ struct HitTestResult {
         NetworkIndexAdd,
         PaneBannerButton,         // index = ui::PaneBannerAction
         SettingsContentIndex,
-        SettingsFind, SettingsSearchResult, SettingsSearchClear, SettingsDisclosure, SettingsTheme, SettingsDropdown,
+        SettingsFind, SettingsSearchResult, SettingsSearchClear, SettingsNavToggle, SettingsDisclosure, SettingsTheme, SettingsDropdown,
         SettingsContentAction,
         AddressSearchClear,
         AddressSearchClose,

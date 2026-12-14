@@ -483,6 +483,20 @@ void FillSettingsSearchVm(AppState& s, ui::WindowViewModel& vm) {
     vm.settings_search_edit_visible = s.hwndSettingsSearchEdit && IsWindowVisible(s.hwndSettingsSearchEdit);
     vm.settings_search_selected = s.settingsSearchSelected;
     const auto now = GetTickCount64();
+    {
+        // Elastic (back-out) spring over 340 ms, overshooting about 8 percent.
+        const double p = s.settingsNavToggleAt ? (std::min)(1.0, static_cast<double>(now - s.settingsNavToggleAt) / 340.0) : 1.0;
+        const double c1 = 1.3, c3 = c1 + 1.0, q = p - 1.0;
+        const double e = 1.0 + c3 * q * q * q + c1 * q * q;
+        vm.settings_nav_collapsed = s.settingsNavCollapsed;
+        vm.settings_nav_collapse_t = static_cast<float>(s.settingsNavCollapsed ? e : 1.0 - e);
+        // Shot hook: PULSE_SHOT_NAV_COLLAPSED=<t> renders the nav at spring position t (1: folded rail).
+        static const float shot_t = [] {
+            wchar_t v[16]{};
+            return GetEnvironmentVariableW(L"PULSE_SHOT_NAV_COLLAPSED", v, ARRAYSIZE(v)) ? static_cast<float>(_wtof(v)) : -1.0f;
+        }();
+        if (shot_t >= 0.0f && !s.settingsNavToggleAt) { vm.settings_nav_collapsed = shot_t >= 0.5f; vm.settings_nav_collapse_t = shot_t; }
+    }
     if (now < s.settingsSearchTargetUntil) {
         vm.settings_search_target = s.settingsSearchTarget;
         vm.settings_search_target_alpha = static_cast<float>(s.settingsSearchTargetUntil-now) / 1500.0f;
@@ -598,6 +612,15 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
         if (s.hwndSettingsSearchEdit) SetWindowTextW(s.hwndSettingsSearchEdit, L"");
         s.settingsSearchQuery.clear(); s.settingsSearchSelected = 0; s.settings.SetScroll(0,0);
         StartSettingsSearch(s);
+        InvalidateRect(s.hwnd,nullptr,FALSE); break;
+    case H::SettingsNavToggle:
+        s.settingsNavCollapsed = !s.settingsNavCollapsed;
+        s.settingsNavToggleAt = GetTickCount64();
+        SetTimer(s.hwnd, 0x534E, 15, [](HWND hwnd, UINT, UINT_PTR id, DWORD) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            auto* state = reinterpret_cast<AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            if (!state || GetTickCount64() >= state->settingsNavToggleAt + 360) KillTimer(hwnd, id);
+        });
         InvalidateRect(s.hwnd,nullptr,FALSE); break;
     case H::SettingsFind: FindSetting(s);break;
     case H::SettingsToggle: {

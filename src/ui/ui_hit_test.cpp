@@ -347,6 +347,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             return r;
         }
         if (ContainsPt(lay.search_clear, x, y) || ContainsPt(lay.search_empty_clear, x, y)) { r.region = HitTestResult::SettingsSearchClear; return r; }
+        if (ContainsPt(lay.nav_toggle, x, y)) { r.region = HitTestResult::SettingsNavToggle; return r; }
         if (ContainsPt(lay.search_box, x, y)) { r.region = HitTestResult::SettingsFind; return r; }
         if (!vm.settings_search_query.empty() && ContainsPt(lay.content, x, y)) {
             for (size_t i = 0; i < lay.search_results.size(); ++i) {

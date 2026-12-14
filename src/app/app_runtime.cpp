@@ -4175,6 +4175,7 @@ std::wstring TooltipForHover(AppState& s) {
     case R::TitleTrayButton: return text(I::TrayShelfTitle) + L"  Ctrl+Shift+S";
     case R::SettingsButton: return text(I::Settings);
     case R::SettingsFind: return text(I::SettingsFind);
+    case R::SettingsNavToggle: return text(I::ToggleSidebar);
     case R::SettingsNav: {
         if (s.hoverControlIndex == 5) return l10n::Get(l10n::StringId::QuickPreview).c_str();
         if (s.hoverControlIndex == 2) return l10n::Get(l10n::StringId::ContextMenu).c_str();  // one entry for both pages

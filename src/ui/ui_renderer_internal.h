@@ -3135,7 +3135,7 @@ struct SettingsLayout {
         return D2D1::RoundedRect(D2D1::RectF(content.left + rim, content.top + rim,
             content.right - rim, content.bottom - rim), r, r);
     }
-    D2D1_RECT_F search_box{};
+    D2D1_RECT_F search_box{}, nav_toggle{};
     D2D1_RECT_F search_clear{}, search_empty_clear{};
     std::vector<D2D1_RECT_F> search_results;
     // Rows of vm.settings_items; only Pulse's own commands (group 5) are laid

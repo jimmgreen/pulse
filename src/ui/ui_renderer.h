@@ -1184,6 +1184,10 @@ public:
     // so repeated clicks land on the next close button (as in Chrome).
     void FreezeTabWidths(const WindowViewModel& vm, float window_w);
     bool ReleaseTabWidths();
+    // Settings nav (NavigationView): the pointer over a row, client px, for the
+    // hover frost that follows it; the plate last drawn bounds the repaint.
+    void SetSettingsNavPointer(float x, float y) { settings_nav_pointer_ = D2D1::Point2F(x, y); }
+    D2D1_RECT_F SettingsNavHoverRect() const { return settings_nav_hover_rc_; }
     // Settings > 快捷键: how far to scroll so the open popover is in view (0: it is).
     float SettingsShortcutsRevealDelta(const WindowViewModel& vm, float window_w, float window_h) const;
     D2D1_RECT_F NativeSettingsRect(float window_w, float window_h, const WindowViewModel& vm) const;
@@ -1859,6 +1863,8 @@ private:
     motion::RectMotion settings_nav_pill_;
     std::unordered_map<int, motion::RectMotion> settings_segment_motion_;
     motion::RectMotion settings_nav_hover_;
+    D2D1_POINT_2F settings_nav_pointer_{-1.0f, -1.0f};
+    D2D1_RECT_F settings_nav_hover_rc_{};
     std::array<motion::ListHoverMotion, 8> list_hover_motion_{};
     std::array<LinkPillMotion, 8> link_pill_motion_{};
     std::array<motion::ListShiftMotion, 8> list_shift_{};

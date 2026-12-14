@@ -10,8 +10,9 @@ namespace pulse::ui {
 
 namespace {
 struct SettingsFrame {
-    D2D1_RECT_F body{}, nav{}, content{}, search_box{};
+    D2D1_RECT_F body{}, nav{}, content{}, search_box{}, nav_toggle{};
     float content_radius = 0;
+    float rows_shift = 0;  // DIP the nav rows move down under a folded nav's toggle
 };
 
 // The hosted EDIT is repositioned after every frame. Compute only the shell here,
@@ -26,8 +27,14 @@ SettingsFrame LayoutSettingsFrame(const WindowViewModel& vm, const D2D1_RECT_F& 
                                          window.top, right_edge, window.bottom);
     SettingsFrame l;
     l.body = D2D1::RectF(rect.left, title_h, rect.right, rect.bottom - status_h);
-    const float nav_width = (rect.right - rect.left < 760 * scale ? 64.0f :
-        rect.right - rect.left < 1000 * scale ? 200.0f : 220.0f) * scale;
+    const float auto_nav = rect.right - rect.left < 760 * scale ? 64.0f :
+        rect.right - rect.left < 1000 * scale ? 200.0f : 220.0f;
+    // NavigationView: from 760 DIP up a hamburger folds the nav to the 64 DIP
+    // icon rail; collapse_t carries the elastic spring between the two widths.
+    const bool nav_toggle = rect.right - rect.left >= 760 * scale;
+    const float nav_width = (nav_toggle
+        ? (std::max)(52.0f, auto_nav + (64.0f - auto_nav) * vm.settings_nav_collapse_t)
+        : auto_nav) * scale;
     l.nav = D2D1::RectF(l.body.left, l.body.top, l.body.left + nav_width, l.body.bottom);
     l.content = D2D1::RectF(l.nav.right, l.body.top, l.body.right, l.body.bottom);
     if (painter && painter->GlassWorkspace()) {
@@ -54,6 +61,19 @@ SettingsFrame LayoutSettingsFrame(const WindowViewModel& vm, const D2D1_RECT_F& 
     }
 #endif
     l.search_box = D2D1::RectF(l.nav.left + 8*scale, l.nav.top + 10*scale, l.nav.right - 8*scale, l.nav.top + 46*scale);
+    if (nav_toggle) {
+        if (nav_width >= 100*scale) {
+            // Open: the toggle leads the search row.
+            l.nav_toggle = D2D1::RectF(l.nav.left + 8*scale, l.search_box.top, l.nav.left + 44*scale, l.search_box.bottom);
+            l.search_box.left = l.nav_toggle.right + 6*scale;
+        } else {
+            // Folded: the toggle takes the top row, search the next, the rows follow.
+            l.nav_toggle = l.search_box;
+            l.search_box.top += 42*scale;
+            l.search_box.bottom += 42*scale;
+            l.rows_shift = 42;
+        }
+    }
     if (nav_width < 100*scale && (vm.settings_search_edit_visible || !vm.settings_search_query.empty())) {
         l.search_box.right = (std::min)(l.body.right - 8*scale, l.nav.left + 252*scale);
         // WM_KILLFOCUS runs before click hit testing. Preserve the expanded field
@@ -101,11 +121,12 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
     l.content = frame.content;
     l.content_radius = frame.content_radius;
     l.search_box = frame.search_box;
+    l.nav_toggle = frame.nav_toggle;
     const float nav_width = l.nav.right - l.nav.left;
     if (!vm.settings_search_query.empty())
         l.search_clear = D2D1::RectF(l.search_box.right-30*scale, l.search_box.top+4*scale,
                                      l.search_box.right-4*scale, l.search_box.bottom-4*scale);
-    const float nav_top = l.nav.top + 52*scale;
+    const float nav_top = l.nav.top + (52 + frame.rows_shift)*scale;
     {
         // 关于 (3) stays at the bottom; 系统右键菜单 (6) has no row of its own: the
         // 右键菜单 (2) layer cards switch between the two, see ctx_layer.
