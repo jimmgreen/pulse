@@ -1463,8 +1463,11 @@ private:
             return;
         }
 #endif
+        // LiquidGlassUI 玻璃由 painter 画出时也要父窗口合成 EDIT，否则原生 EDIT 会盖一块实底矩形。
+        const bool parent_paint = painter_.Glass().Active() || dialog_glass::HasOpticalPixels(hwnd_);
         for (HWND e : {edit_kw_, edit_exts_, edit_exclude_, edit_name_also_})
-            dialog_field::Draw(compositor_, e, compositor_.TextFormat(), theme.text);
+            dialog_field::DrawIfOptical(compositor_, e, compositor_.TextFormat(), theme.text, parent_paint,
+                                        !IsWindowVisible(hwnd_));
         EndSurface(compositor_);
     }
 

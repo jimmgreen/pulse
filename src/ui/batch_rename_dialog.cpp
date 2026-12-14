@@ -1813,8 +1813,12 @@ private:
         }
         DrawPreview();
         DrawFooter();
+        // LiquidGlassUI 玻璃由 painter 画出时也要父窗口合成 EDIT，否则原生 EDIT 会盖一块实底矩形。
+        const bool parent_paint = optical || painter_.Glass().Active();
         for (const auto& field : fields_) {
-            if (field.want_visible) dialog_field::Draw(compositor_, field.hwnd, FieldFormat(field), pal_.text);
+            if (field.want_visible)
+                dialog_field::DrawIfOptical(compositor_, field.hwnd, FieldFormat(field), pal_.text, parent_paint,
+                                            preparing);
         }
         DrawMenus();
 

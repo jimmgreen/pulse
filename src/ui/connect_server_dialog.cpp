@@ -345,7 +345,10 @@ private:
         confirm.text_format = compositor_.SmallFormat();
         painter_.DrawButton(confirm);
 
-        dialog_field::Draw(compositor_, edit_, compositor_.TextFormat(), theme.text);
+        // LiquidGlassUI 玻璃由 painter 画出时也要父窗口合成 EDIT，否则原生 EDIT 会盖一块实底矩形。
+        dialog_field::DrawIfOptical(compositor_, edit_, compositor_.TextFormat(), theme.text,
+                                    painter_.Glass().Active() || dialog_glass::HasOpticalPixels(hwnd_),
+                                    !IsWindowVisible(hwnd_));
         pulse::ui::EndSurface(compositor_);
     }
 
