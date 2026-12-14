@@ -414,19 +414,48 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         const bool toned = kind == GlassWidget::Card && color.a > 0;
         const auto tint = (item || toned) && color.a > 0 ? color : neutral;
         if (panel) {
+            // lg::Popup 的弹出面：pane 玻璃（60% 中性色、磨砂、0.3px 细线），没有自己的光、没有内高光。
             const bool composited = kind == GlassWidget::Menu && state.selected;
+            const lg::Color hair = dark ? lg::Color{1, 1, 1, 0.20f} : lg::Color{0, 0, 0, 0.075f};
+            const lg::Rect edge{rect.x + 0.25f, rect.y + 0.25f, rect.w - 0.5f, rect.h - 0.5f};
+            bool glass = false;
             if (!composited) {
-                lg::GlassPaint glass;
-                glass.material = lg::Material::Frosted();
-                glass.shape = {rect, r};
-                glass.dark = dark;
-                glass.alpha = 0.93f;
-                lg::PaintGlass(painter, c.root, glass);
+                lg::Material m = material;
+                m.optics = lg::GlassOptics::Kit;
+                m.tint = 0.6f;
+                m.tinted = false;
+                m.color = {dark ? 0.0f : 1.0f, dark ? 0.0f : 1.0f, dark ? 0.0f : 1.0f, 0.0f};
+                m.saturation = 1.5f;
+                m.dispersion = 0.0f;
+                m.cursor_light = false;
+                m.line = dark ? lg::Color{1, 1, 1, 0.79f * 0.3f} : lg::Color{0, 0, 0, 0.08f * 0.3f};
+                lg::GlassPaint g;
+                g.shape = {rect, r};
+                g.material = m;
+                g.dark = dark;
+                g.surface = theme.bg;
+                g.has_lens = true;
+                lg::kit::LayerLook look;
+                look.tint = 0.6f;
+                look.refraction = m.refraction;
+                look.dispersion = 0.0f;
+                look.light = 0.0f;
+                look.shadow = 0.0f;
+                g.lens = lg::kit::LayerLens(48.0f, 0.0f, look);
+                g.lens.blur_center = 0.89f * m.frost_lod;
+                g.lens.blur_edge = std::min(1.0f, 0.89f * 1.15f) * m.frost_lod;
+                g.lens.bend_curve = 12.0f;
+                g.lens.bend_depth = 0.7f;
+                g.lens.shadow_opacity = 0.0f;
+                glass = lg::PaintGlass(painter, c.root, g);
             }
-            // A compositor-provided scene is already frosted; paint its readable
-            // overlay directly instead of replacing the backdrop with a second lens.
-            lg::PaintFrostedOverlay(painter, {rect, r}, dark,
-                composited && color.a > 0 ? color : lg::DefaultFrostedTint(dark));
+            if (!glass) {
+                // 合成器已经给了磨砂底（或没有可取样的背景）：只铺中性色和细线。
+                const lg::Color base = dark ? lg::Color::Hex(0x1c1c1e) : lg::Color::Hex(0xffffff);
+                const float a = !composited ? 0.97f : color.a > 0 ? color.a : (dark ? 0.72f : 0.66f);
+                painter.FillRoundedRectLinear(rect, r, Opacity(base, a), Opacity(base, a * 0.96f));
+            }
+            painter.StrokeRoundedRect(edge, std::max(0.0f, r - 0.25f), hair, 0.5f);
             return true;
         }
         if (item && !(color.a > 0)) {

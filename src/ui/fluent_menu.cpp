@@ -1640,7 +1640,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     // The host may not yet have a valid frame on the first open. Use the
     // same readable overlay before and after it arrives, not a white card.
     const bool glass_pending = supplied_material && !plate;
-    const auto tint = dark_ ? D2D1::ColorF(0x111B2C, 0.70f) : D2D1::ColorF(0xF2F7FF, 0.64f);
+    const auto tint = dark_ ? D2D1::ColorF(0x1C1C1E, 0.72f) : D2D1::ColorF(0xFFFFFF, 0.66f);   // LiquidGlassUI pane: neutral, no blue cast
 
     // Query real-time screen-space per-band ink polarity whenever native glass / live
     // popup backdrop is active (or material_painter_ didn't populate bands already).

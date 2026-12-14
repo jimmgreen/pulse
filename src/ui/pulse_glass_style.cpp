@@ -284,6 +284,43 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     const bool use_host = kind != GlassWidget::Menu || !state.selected;
     const bool prepare_host = use_host && !s.painted && !s.controls_ready;
     const auto target_size = prepare_host ? s.dc->GetSize() : D2D1_SIZE_F{};
+    if (kind == GlassWidget::Menu) {
+        // lg::Popup 的投影：落在弹出窗口留出的透明边里（fluent_menu 的 20 px），
+        // 挖掉卡片本身，免得压暗已经画好的磨砂底。
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        s.dc->GetFactory(&factory);
+        const float margin = 20.0f;
+        const float r_px = std::min(position > 0.0f ? position : 14.0f * s.scale,
+                                    0.5f * std::min(rect.right - rect.left, rect.bottom - rect.top));
+        Microsoft::WRL::ComPtr<ID2D1RectangleGeometry> outer;
+        Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> inner;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> mask;
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+        const auto around = D2D1::RectF(rect.left - 4.0f * margin, rect.top - 4.0f * margin,
+                                        rect.right + 4.0f * margin, rect.bottom + 4.0f * margin);
+        if (factory && SUCCEEDED(factory->CreateRectangleGeometry(around, &outer)) &&
+            SUCCEEDED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(rect, r_px, r_px), &inner)) &&
+            SUCCEEDED(factory->CreatePathGeometry(&mask)) && SUCCEEDED(mask->Open(&sink)) &&
+            SUCCEEDED(outer->CombineWithGeometry(inner.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.Get())) &&
+            SUCCEEDED(sink->Close())) {
+            s.dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
+                            nullptr);
+            {
+                PaintScope shadow_scope(s.painter, s.dc.Get(), s.scale);
+                const lg::Rect card = ToDip(rect, s.scale);
+                const float room = margin / s.scale;
+                const float blur = std::min(14.0f, room * 0.7f), dy = std::min(5.0f, room * 0.3f);
+                const float rr = r_px / s.scale;
+                if (s.dark) {
+                    lg::DrawBoxShadow(s.painter, card, rr, dy, blur, lg::Color{0, 0, 0, 0.36f});
+                } else {
+                    lg::DrawBoxShadow(s.painter, card, rr, dy, blur, lg::Color{0, 0, 0, 0.11f});
+                    lg::DrawBoxShadow(s.painter, card, rr, 1.0f, 3.0f, lg::Color{0, 0, 0, 0.05f});
+                }
+            }
+            s.dc->PopLayer();
+        }
+    }
     PaintScope scope(s.painter, s.dc.Get(), scale);
     if (prepare_host) {
         // Detached popup and live desktop targets already have their own
