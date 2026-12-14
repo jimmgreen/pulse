@@ -227,9 +227,12 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             const auto label = group.title + L"   " + std::to_wstring(group.rows.size());
             glass_style_.Widget(GlassWidget::Divider, card.head, {}, {}, 0, 0, label);
             if (group.issues > 0) {
+                // Sit beside the centred group pill instead of drifting to the far edge.
                 const float y = (card.head.top + card.head.bottom) * 0.5f;
+                const float cx = (card.head.left + card.head.right) * 0.5f;
+                const float bx = cx + SysCtxTextWidth(&painter_, label, s) * 0.5f + 6*s;
                 glass_style_.Widget(GlassWidget::Count,
-                    D2D1::RectF(card.head.right - 32*s, y - 10*s, card.head.right, y + 10*s),
+                    D2D1::RectF(bx, y - 10*s, bx + 24*s, y + 10*s),
                     {}, level_color(group.level), 0, 0, std::to_wstring(group.issues));
             }
         } else {
