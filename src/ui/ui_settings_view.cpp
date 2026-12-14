@@ -153,7 +153,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     const bool dark_ui = ThemeIsDark(content_theme);
     if (glass_style_.Active() && !glass_mode) {
         glass_style_.Draw(GlassPart::Sidebar, lay.nav);
-        glass_style_.Draw(GlassPart::Pane, lay.content, false, glass_style_.Workspace() ? 0.48f : 1.0f);
+        // LiquidGlassUI: the page has no slab of its own. Its cards are glass straight over the window backdrop, like the gallery.
     } else if (!glass_mode) {
         D2D1_COLOR_F nav_bg = nav_theme.tab_bg;
         if (vm.backdrop_enabled) {
