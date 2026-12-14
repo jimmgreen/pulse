@@ -244,6 +244,9 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
     l.page_heading=D2D1::RectF(l.content.left+pad,y,l.content.right-pad,y+36.0f*scale);
     y = l.page_heading.bottom;
     y += 8.0f * scale;
+    // 有导语的页：导语画在 origin+60..84（ui_settings_view.cpp），第一组标题和它留 24 的间距。
+    if ((IsGeneralSettingsPage(vm.settings_page) && vm.settings_page != 11) || vm.settings_page == 1)
+        y = (std::max)(y, l.content_origin + 86.0f * scale);
     if (IsGeneralSettingsPage(vm.settings_page)) {
         y = LayoutSettingsGeneral(l, vm, scale, y, painter);
     } else if (vm.settings_page == 1) {

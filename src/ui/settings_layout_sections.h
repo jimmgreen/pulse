@@ -199,8 +199,10 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         y = r.bottom;
         return r;
     };
+    // 并排卡片里的下拉框和分段控件从文字列（+54，与标题、说明左对齐）开始，不再贴卡片边。
     auto choice = [&](D2D1_RECT_F r, float width) {
-        return D2D1::RectF(narrow || (grid && r.right-r.left < right-left-40*scale) ? r.left+16*scale : r.right-(width+16)*scale,
+        const bool paired = grid && r.right-r.left < right-left-40*scale;
+        return D2D1::RectF(paired ? r.left+54*scale : narrow ? r.left+16*scale : r.right-(width+16)*scale,
             r.bottom-44*scale, r.right-16*scale, r.bottom-12*scale);
     };
     auto segments = [&](D2D1_RECT_F r, D2D1_RECT_F* output, int count, float width) {
@@ -256,7 +258,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
     if (page == 0) {
         section(I::SettingsSecThemeColor);
         if (grid) {
-            pair_cards(l.theme_row, l.accent_card, 150.0f);
+            pair_cards(l.theme_row, l.accent_card, 156.0f);
             pair_cards(l.theme_pack_card, l.icon_theme_card, 124.0f);
         } else {
             l.theme_row = row(narrow ? 142.0f : 112.0f);
@@ -264,22 +266,32 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             l.icon_theme_card = row(seg_h);
             l.accent_card = row(96);
         }
-        const float tw = (std::min)(96*scale, (l.theme_row.right-l.theme_row.left-32*scale)/3);
-        const float tile_left = grid ? l.theme_row.left+16*scale : narrow ? left+16*scale : right-16*scale-3*tw;
+        // 并排时主题小样与文字列对齐（首个小样左缘 = +54），底边留 18。
+        const float tw = (std::min)(96*scale, (l.theme_row.right-l.theme_row.left-(grid ? 66 : 32)*scale)/3);
+        const float tile_left = grid ? l.theme_row.left+50*scale : narrow ? left+16*scale : right-16*scale-3*tw;
+        const float tile_bottom = l.theme_row.bottom-(grid ? 18 : 12)*scale;
         for(int i=0;i<3;++i) l.theme_tile[i]=D2D1::RectF(tile_left+i*tw+4*scale,
-            l.theme_row.bottom-90*scale,tile_left+(i+1)*tw-4*scale,l.theme_row.bottom-12*scale);
+            tile_bottom-78*scale,tile_left+(i+1)*tw-4*scale,tile_bottom);
         l.theme_pack_choice=choice(l.theme_pack_card,176);
         l.icon_theme_choice=choice(l.icon_theme_card,176);
         const float picker=kBloomPickerDip*scale;
-        const float color_y = grid ? l.accent_card.bottom - 48*scale : l.accent_card.top + 48*scale;
-        l.accent_picker=D2D1::RectF(right-16*scale-picker,color_y-picker/2,right-16*scale,color_y+picker/2);
+        // 并排时色盘和主题小样同一套排法：从文字列开始，竖直居中在小样那一行。
+        const float color_y = grid ? l.accent_card.bottom - 57*scale : l.accent_card.top + 48*scale;
+        const float picker_left = grid ? l.accent_card.left+54*scale : right-16*scale-picker;
+        l.accent_picker=D2D1::RectF(picker_left,color_y-picker/2,picker_left+picker,color_y+picker/2);
         {
             const bool open=(vm.settings_expanded & 32u)!=0;
             // The separate glass disclosure toggles. The well always says Custom.
             const float bw = button_w(open && !glass ? I::AccentCustomDone : I::AccentCustom, 72) +
                              (glass ? 28 : 22) * scale;
             const float mid=color_y;
-            l.accent_custom_button=D2D1::RectF(l.accent_picker.left-20*scale-bw,mid-16*scale,l.accent_picker.left-20*scale,mid+16*scale);
+            if (grid) {
+                // AccentButtons 把「自定义」画在 bounds 左侧 40 处、调色键在 bounds 右端：整组从色盘右侧 20 开始。
+                const float bl = l.accent_picker.right+60*scale;
+                l.accent_custom_button=D2D1::RectF(bl,mid-16*scale,bl+bw,mid+16*scale);
+            } else {
+                l.accent_custom_button=D2D1::RectF(l.accent_picker.left-20*scale-bw,mid-16*scale,l.accent_picker.left-20*scale,mid+16*scale);
+            }
             if(open) {
                 l.accent_custom_head=row(64,true);
                 l.accent_custom_swatch=D2D1::RectF(right-16*scale-120*scale,l.accent_custom_head.top+16*scale,
@@ -298,10 +310,12 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         const float effect_row_pitch = 102.0f;
         l.effect_card=row(effect_top+effect_row_pitch*effect_rows+10.0f);
         l.effect_choice = {};
+        // 卡片里的小样、分段从标题文字列开始（玻璃网格 +54，否则 +16），和上方并排卡片对齐。
+        const float content_inset = (grid ? 54.0f : 16.0f) * scale;
         const float effect_gap=10*scale;
-        const float effect_width=(right-left-32*scale-effect_gap*(effect_columns-1))/effect_columns;
+        const float effect_width=(right-left-content_inset-16*scale-effect_gap*(effect_columns-1))/effect_columns;
         for(int i=0;i<kWindowEffectCount;++i) {
-            const float tile_x=left+16*scale+(i%effect_columns)*(effect_width+effect_gap);
+            const float tile_x=left+content_inset+(i%effect_columns)*(effect_width+effect_gap);
             const float tile_y=l.effect_card.top+effect_top*scale+(i/effect_columns)*effect_row_pitch*scale;
             l.effect_row[i]=D2D1::RectF(tile_x,tile_y,tile_x+effect_width,tile_y+effect_tile_h*scale);
         }
@@ -313,9 +327,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             const float style_row_pitch = 108.0f;
             l.glass_style = row(style_top + rows*style_row_pitch + 6.0f, true);
             const float style_gap = 10.0f*scale;
-            const float w = (l.glass_style.right-l.glass_style.left-32*scale-style_gap*(cols-1))/cols;
+            const float w = (l.glass_style.right-l.glass_style.left-content_inset-16*scale-style_gap*(cols-1))/cols;
             for (int i=0; i<4; ++i) {
-                const float x=l.glass_style.left+16*scale+(i%cols)*(w+style_gap);
+                const float x=l.glass_style.left+content_inset+(i%cols)*(w+style_gap);
                 const float top=l.glass_style.top+(style_top+(i/cols)*style_row_pitch)*scale;
                 l.glass_preset[i]=D2D1::RectF(x,top,x+w,top+style_tile_h*scale);
             }
@@ -325,12 +339,12 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             };
             const bool wrap_rates = right-left-32*scale < 320*scale;
             l.glass_rate=row(wrap_rates ? 181.0f : 137.0f,true);
-            const float rate_width=(std::min)(368*scale,l.glass_rate.right-l.glass_rate.left-32*scale);
+            const float rate_width=(std::min)(368*scale,l.glass_rate.right-l.glass_rate.left-content_inset-16*scale);
             const int rate_columns=wrap_rates ? 2 : 4;
             for(int i=0;i<4;++i) {
                 const float top=l.glass_rate.bottom-(wrap_rates ? 88.0f : 44.0f)*scale+(i/rate_columns)*44*scale;
-                l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+16*scale+(i%rate_columns)*rate_width/rate_columns,
-                    top,l.glass_rate.left+16*scale+(i%rate_columns+1)*rate_width/rate_columns,top+32*scale);
+                l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+content_inset+(i%rate_columns)*rate_width/rate_columns,
+                    top,l.glass_rate.left+content_inset+(i%rate_columns+1)*rate_width/rate_columns,top+32*scale);
             }
             glass_slider(0);
             for(int i=0;i<4;++i) l.glass_switches[i]=row(i==3 ? 80.0f : 64.0f,true);
