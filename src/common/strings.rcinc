@@ -6667,6 +6667,8 @@ BEGIN
     IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
     IDS_SHORTCUT_PREVIOUS_TAB "上一个标签页"
     IDS_SHORTCUT_NEXT_TAB "下一个标签页"
+    IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE "拖放到文件夹时默认移动"
+    IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE_DESC "未按 Ctrl 或 Shift 时，将项目移动到普通目标文件夹；Ctrl 仍复制，Shift 仍移动，来源明确要求复制的应用不受影响。"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13333,6 +13335,8 @@ BEGIN
     IDS_STORE_INSTALL_STORE_BUILD "Install store build"
     IDS_SHORTCUT_PREVIOUS_TAB "Previous Tab"
     IDS_SHORTCUT_NEXT_TAB "Next Tab"
+    IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE "Move by default when dropping into folders"
+    IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE_DESC "Move items to regular folder targets when no modifier is pressed. Ctrl still copies, Shift still moves, and sources that explicitly request copying are respected."
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

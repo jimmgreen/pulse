@@ -368,6 +368,8 @@ std::wstring AppPrefs::ToJson() const {
     out += sidebar_new_tab ? L"true" : L"false";
     out += L",\n  \"confirm_recycle_delete\":";
     out += confirm_recycle_delete ? L"true" : L"false";
+    out += L",\n  \"drag_drop_default_move\":";
+    out += drag_drop_default_move ? L"true" : L"false";
     out += L",\n  \"start_in_tray\":";
     out += start_in_tray ? L"true" : L"false";
     out += L",\n  \"lan_discovery\":";
@@ -765,6 +767,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     close_tab_on_double_click = pulse::json::ExtractBool(json, L"close_tab_on_double_click", false);
     sidebar_new_tab = pulse::json::ExtractBool(json, L"sidebar_new_tab", false);
     confirm_recycle_delete = pulse::json::ExtractBool(json, L"confirm_recycle_delete", false);
+    drag_drop_default_move = pulse::json::ExtractBool(json, L"drag_drop_default_move", false);
     start_in_tray = pulse::json::ExtractBool(json, L"start_in_tray", false);
     lan_discovery = pulse::json::ExtractBool(json, L"lan_discovery", true);
     network_recent_enabled = pulse::json::ExtractBool(json, L"network_recent_enabled", true);

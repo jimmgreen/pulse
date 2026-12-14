@@ -147,6 +147,8 @@ struct AppPrefs {
     // location is reused. Ctrl+click and the middle button always do.
     bool sidebar_new_tab = false;
     bool confirm_recycle_delete = false; // ask before Delete moves items to the Recycle Bin
+    // Prefer moving when a folder drop source leaves the choice to Pulse.
+    bool drag_drop_default_move = false;
     // Sign-in launches (Run value with --startup) stay hidden behind the tray icon.
     bool start_in_tray = false;
     std::wstring home_folder;

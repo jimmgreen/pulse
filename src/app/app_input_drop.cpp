@@ -389,7 +389,8 @@ static std::wstring DropLaunchProgramAt(const app::Tab& tab, int index) {
 // and returns the DROPEFFECT_* to report back. Also drives the 800ms
 // spring-loaded folder enter and Esc-back.
 static DWORD FolderDropEffect(DWORD key_state, const std::vector<std::wstring>& sources,
-                              const std::wstring& dest, DWORD allowed, DWORD preferred_effect);
+                              const std::wstring& dest, DWORD allowed, DWORD preferred_effect,
+                              bool default_move);
 
 // The phone folder Pulse's own drag-out started in (StartDragOut): its rows
 // released over that same folder are not a target, as in Explorer.
@@ -941,7 +942,8 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
             path::StripExtendedPathPrefix(s.dropDestDir).c_str()) == 0;
     });
     DWORD effect = layout_drop ? ((key_state & MK_SHIFT) ? DROPEFFECT_MOVE : DROPEFFECT_COPY) & allowed
-        : FolderDropEffect(key_state, sources, s.dropDestDir, allowed, preferred_effect);
+        : FolderDropEffect(key_state, sources, s.dropDestDir, allowed, preferred_effect,
+                            s.appPrefs.drag_drop_default_move);
     if (already_here && effect == DROPEFFECT_MOVE) {
         wchar_t badge[1024]{};
         swprintf_s(badge, l10n::Get(l10n::StringId::DragDropAlreadyHereFormat).c_str(), destName.c_str());
@@ -1020,14 +1022,16 @@ static bool CreateDropShortcuts(AppState& s, const std::vector<std::wstring>& so
 // The effect of a drop into a folder: Alt or Ctrl+Shift links (shortcuts in
 // the folder) when the source allows it, otherwise Ctrl copies, Shift moves.
 static DWORD FolderDropEffect(DWORD key_state, const std::vector<std::wstring>& sources,
-                              const std::wstring& dest, DWORD allowed, DWORD preferred_effect) {
+                              const std::wstring& dest, DWORD allowed, DWORD preferred_effect,
+                              bool default_move) {
     const bool link = (key_state & MK_ALT) != 0 ||
         ((key_state & MK_CONTROL) != 0 && (key_state & MK_SHIFT) != 0);
     if (link && (allowed & DROPEFFECT_LINK) && !dest.empty() && !fs::IsVirtualPath(dest) &&
         !ShellItemDrag(sources))
         return DROPEFFECT_LINK;
     return ui::ComputeDropEffect(key_state, sources.front(), dest,
-                                 allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE), preferred_effect);
+                                 allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE), preferred_effect,
+                                 default_move);
 }
 
 DWORD DropExecute(AppState& s, const std::vector<std::wstring>& sources,

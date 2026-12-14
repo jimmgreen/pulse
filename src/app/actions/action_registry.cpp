@@ -963,6 +963,7 @@ constexpr std::pair<std::string_view, const wchar_t*> kSettingGlyphs[] = {
     {"shelf_shake", L"\xE7C2"}, {"shelf_sensitivity", L"\xE8A4"}, {"shelf_position", L"\xE8A7"}, {"shelf_auto_hide", L"\xE718"},
     {"change_tracking", L"\xE823"}, {"lan_discovery", L"\xE701"}, {"network_recent", L"\xE81C"},
     {"hidden_shares", L"\xED1A"}, {"confirm_delete", L"\xE897"}, {"global_search", L"\xE721"},
+    {"drag_drop_default_move", L"\xE7C2"},
     {"pinyin_search", L"\xE721"},
 };
 

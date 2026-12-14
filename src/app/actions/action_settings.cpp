@@ -158,6 +158,7 @@ const SetDef kSettingDefs[] = {
     SET_SW("recent_items", SettingsRecentItems, 12, 0, 86, recent_items_enabled),
     SET_SW("hidden_shares", NetworkShowHiddenShares, 12, 0, 42, show_hidden_shares),
     SET_SW("confirm_delete", SettingsConfirmDelete, 12, 0, 32, confirm_recycle_delete),
+    SET_SW("drag_drop_default_move", SettingsDragDropDefaultMove, 12, 0, 91, drag_drop_default_move),
     // 搜索与索引
     SET_SW("global_search", GlobalSearch, 1, kSetSys, 15, global_search_enabled),
     SET_SW("pinyin_search", SearchPinyin, 1, 0, 9, search_pinyin),

@@ -31,10 +31,10 @@ std::wstring VolumeRoot(const std::wstring& path);
 // preferred_effect the source's Preferred DropEffect (0 when it sets none).
 // Modifiers win. With no modifier, a source that asks for exactly COPY or
 // exactly MOVE gets it; COPY|MOVE ("either is fine", which Pulse's own drags
-// publish) keeps the same-volume default.
+// publish) keeps the same-volume default, unless default_move opts into MOVE.
 DWORD ComputeDropEffect(DWORD key_state, const std::wstring& source_sample,
                         const std::wstring& dest_dir, DWORD allowed,
-                        DWORD preferred_effect = 0);
+                        DWORD preferred_effect = 0, bool default_move = false);
 
 // First source that is a real directory (not a file or broken path).
 // Used when dropping onto a pane header to navigate instead of copy/move.
