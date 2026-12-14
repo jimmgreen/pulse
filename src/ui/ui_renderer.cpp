@@ -2614,17 +2614,20 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     if (vm.window_effect != WindowEffect::LiquidGlass) in_frame_flyout_.reset();
     Theme theme = base_theme;
     const bool system_colors = vm.high_contrast || IsHighContrast();
-    glass_style_.Begin(compositor_ ? compositor_->Dc() : nullptr, vm, theme, scale_, embedded_, system_colors);
+    // 文件对话框和主窗口共用浏览组件：选择器布局也走 LiquidGlassUI 玻璃（列表卡片、表头、
+    // 工具栏控件），其它嵌入宿主保持原样。
+    const bool picker_glass = EmbeddedPickerLayout();
+    glass_style_.Begin(compositor_ ? compositor_->Dc() : nullptr, vm, theme, scale_, embedded_ && !picker_glass, system_colors);
     // Change geometry before building this frame's hit maps. Keep the compact
     // workspace on short displays, and leave embedded and system layouts intact.
-    const bool floating = glass_style_.Workspace() && rect.right >= 760 * scale_ && rect.bottom >= 620 * scale_;
+    const bool floating = !embedded_ && glass_style_.Workspace() && rect.right >= 760 * scale_ && rect.bottom >= 620 * scale_;
     if (floating_chrome_ != floating) {
         floating_chrome_ = floating;
         SetScale(scale_);
         UpdateTabLayout(vm, rect.right);
     }
     // An embedded browser owns its outer surface but still hosts shared widgets.
-    painter_.BindGlass(embedded_ && !system_colors && !vm.safe_mode ? nullptr : &glass_style_);
+    painter_.BindGlass(embedded_ && !picker_glass && !system_colors && !vm.safe_mode ? nullptr : &glass_style_);
     if (!IsHighContrast()) SetFolderAccent(base_theme.accent);
     const bool glass_text = (!embedded_ || external_glass_backdrop_) && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast();
     if (vm.button_pressed) theme.fill_hover = theme.fill_pressed;

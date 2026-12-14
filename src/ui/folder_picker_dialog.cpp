@@ -6973,6 +6973,9 @@ private:
         if (partial) SyncViewIfNeeded();
         else SyncVm();
         vm_.backdrop_enabled = optical || (!hc && compositor_.UsesTransparentComposition() && backdrop_enabled_);
+        // 滚动条和主窗口一样平时不露：指针在侧栏或列表上、或正在拖动时才显示。
+        vm_.sidebar_scrollbar_opacity = scroll_zone_ == 1 || (dragging_scrollbar_ && scrollbar_sidebar_) ? 1.0f : 0.0f;
+        vm_.pane.scrollbar_opacity = scroll_zone_ == 2 || (dragging_scrollbar_ && !scrollbar_sidebar_) ? 1.0f : 0.0f;
         // The main window's layer opacities over the same material.
         vm_.wallpaper_look = spec_.panel_transparency;
         vm_.frame_transparency = spec_.frame_transparency;
@@ -10531,6 +10534,13 @@ private:
                 return 0;
             }
             hover_point_ = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            {
+                const D2D1_RECT_F pane = PaneBounds();
+                const float px = static_cast<float>(hover_point_.x), py = static_cast<float>(hover_point_.y);
+                const int zone = ContainsRect(pane, px, py) ? 2
+                    : px >= 0.0f && px < pane.left && py >= pane.top && py < pane.bottom ? 1 : 0;
+                if (zone != scroll_zone_) { scroll_zone_ = zone; InvalidateFrame(); }
+            }
             if (hover_preview_.view.visible && hover_preview_.view.folder &&
                 ContainsRect(renderer_.HoverCardRect(), static_cast<float>(hover_point_.x), static_cast<float>(hover_point_.y))) return 0;
             UpdateHover(HitAt(static_cast<float>(hover_point_.x), static_cast<float>(hover_point_.y), true));
@@ -10540,6 +10550,7 @@ private:
         }
         case WM_MOUSELEAVE:
             hover_point_ = {-1, -1};
+            if (scroll_zone_ != 0) { scroll_zone_ = 0; InvalidateFrame(); }
             UpdateHover({});
             return 0;
         case kCustomUpdateMessage:
@@ -11237,6 +11248,7 @@ private:
     bool validation_navigation_only_ = false;
     bool setting_edits_ = false;
     bool dragging_scrollbar_ = false;
+    int scroll_zone_ = 0;   // 指针所在的滚动区：0 无，1 侧栏，2 列表
     bool scrollbar_sidebar_ = false;
     bool scrollbar_horizontal_ = false;  // the List view's bottom bar; scrollbar_drag_y_ then holds x
     float scrollbar_drag_y_ = 0.0f;

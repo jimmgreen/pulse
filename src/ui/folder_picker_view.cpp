@@ -870,6 +870,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     const bool adaptive = c.adaptive_ink && c.adaptive_ink->Valid() && !high_contrast;
     auto& glass = painter.Glass();
     const bool native = !adaptive && !high_contrast && glass.Active();
+    const bool dark_ui = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
     const float inv_scale = 1.0f / std::max(0.1f, scale);
     const D2D1_SIZE_F win_dip{std::max(1.0f, l.width * inv_scale), std::max(1.0f, l.height * inv_scale)};
     const auto to_dip = [&](const D2D1_RECT_F& px) noexcept -> D2D1_RECT_F {
@@ -941,8 +942,9 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     if (high_contrast || (c.frame_title_alpha >= 1.0f && c.frame_sheet_alpha >= 1.0f)) {
         if (!native || !glass.Draw(GlassPart::Shelf, l.title))
             painter.FillRoundedRect(l.title, 0, theme.surface_title);
-        // 底栏是窗口面，不是玻璃板：板里的控件会被压成平面，文件名输入框和按钮要做成玻璃珠。
-        painter.FillRoundedRect(l.footer, 0, theme.surface_sheet);
+        // 底栏是窗口面，不是玻璃板（板里的控件会被压成平面）。玻璃路径下露出和标题栏同一张
+        // 工作台背景，不盖实底；其它情况保留原来的底色。
+        if (!native) painter.FillRoundedRect(l.footer, 0, theme.surface_sheet);
     } else {
         // Translucent frame: the title layer over everything, the sheet below the title.
         const auto right_of = [&](D2D1_RECT_F r) { r.left = std::max(r.left, c.frame_left); return r; };
@@ -1050,7 +1052,11 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             }
             auto state = StateFor(c, id);
             state.selected = on;
-            if (!native || !glass.Widget(on ? GlassWidget::MenuItem : GlassWidget::Button, r, state, theme.accent)) {
+            if (native && glass.Widget(GlassWidget::Button, r, state, theme.accent)) {
+                if (on) painter.FillRoundedRect(D2D1::RectF(r.left + Dip(scale, 2.0f), r.top + Dip(scale, 2.0f),
+                                                            r.right - Dip(scale, 2.0f), r.bottom - Dip(scale, 2.0f)),
+                                                std::max(0.0f, chip_pill - Dip(scale, 2.0f)), WithAlpha(theme.accent, dark_ui ? 0.30f : 0.16f));
+            } else {
                 painter.FillRoundedRect(r, chip_pill, chip_fill);
                 painter.StrokeRoundedRect(r, chip_pill, chip_stroke, std::max(1.0f, Dip(scale, 1.0f)));
             }
@@ -1429,7 +1435,12 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             painter.FillRoundedRect(rect, pill, fill);
             painter.StrokeRoundedRect(rect, pill, border_col, line);
             ink = on ? accent_col : resolve_ink(rect, AdaptiveInkRole::Secondary, fill).color;
-        } else if (!native || !glass.Widget(on ? GlassWidget::MenuItem : GlassWidget::Button, rect, state, theme.accent)) {
+        } else if (native && glass.Widget(GlassWidget::Button, rect, state, theme.accent)) {
+            // 和批量重命名的选项芯片一样：玻璃胶囊珠，打开时珠内透一层强调色。
+            if (on) painter.FillRoundedRect(D2D1::RectF(rect.left + Dip(scale, 2.0f), rect.top + Dip(scale, 2.0f),
+                                                        rect.right - Dip(scale, 2.0f), rect.bottom - Dip(scale, 2.0f)),
+                                            std::max(0.0f, pill - Dip(scale, 2.0f)), WithAlpha(theme.accent, dark_ui ? 0.30f : 0.16f));
+        } else {
             painter.FillRoundedRect(rect, pill, fill);
             if (!on && (state.hovered || state.pressed) && filter.enabled)
                 painter.FillRoundedRect(rect, pill, state.pressed ? theme.fill_selected : theme.fill_hover);
@@ -1602,7 +1613,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
 
     // The shared sheet runs to the bottom edge; a hairline separates the footer
     // from the panes like the main window's status bar.
-    {
+    if (!native) {   // 玻璃路径下列表卡片的下沿已经分开了区域，不再画直线
         const D2D1_RECT_F div{l.footer.left, l.footer.top, l.footer.right, l.footer.top + 1.0f};
         painter.FillRoundedRect(div, 0, adaptive ? WithAlpha(resolve_ink(div, AdaptiveInkRole::Primary, footer_scrim).color, 0.16f) : theme.stroke_divider);
     }
