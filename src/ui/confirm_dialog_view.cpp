@@ -340,8 +340,8 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
     auto& glass = painter.Glass();
     // Hosted dialogs have already painted the surface in BeginSurface. The
     // offscreen gallery draws this view directly and still needs its plate.
-    const bool plate = !high_contrast && (prepared_surface ? glass.Active() :
-        glass.Widget(GlassWidget::Menu, D2D1::RectF(0, 0, l.width, l.height), {}, {}, 8.0f));
+    if (!high_contrast && !prepared_surface)
+        glass.Widget(GlassWidget::Menu, D2D1::RectF(0, 0, l.width, l.height), {}, {}, 8.0f);
 
     fluent::ControlState close_state{};
     close_state.hovered = visual.hover == kConfirmClose;

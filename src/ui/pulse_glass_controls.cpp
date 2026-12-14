@@ -470,11 +470,28 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
                                                       : lg::Color{0, 0, 0, state.pressed ? 0.08f : 0.045f});
             return true;
         }
-        const float strength = toned ? 0.87f : item
-            ? (state.pressed ? 0.60f : state.hovered ? 0.41f : 0.24f) : 0.32f;
-        painter.FillRoundedRectLinear(rect, r, Opacity(tint, strength), Opacity(tint, strength * 0.88f));
-        painter.StrokeRoundedRect(rect, r, Opacity(white, dark ? 0.18f : 0.68f), 1.0f);
-        painter.DrawInnerLight(rect, r, Opacity(white, dark ? 0.21f : 0.5f), Opacity(ink, 0.09f));
+        const lg::Rect edge{rect.x + 0.25f, rect.y + 0.25f, rect.w - 0.5f, rect.h - 0.5f};
+        const float er = std::max(0.0f, r - 0.25f);
+        if (item) {
+            // lg::Popup 的着色行：上浅下深的一层色，选中再加一道 0.85px 的色环；没有白边和内高光。
+            const bool on = state.selected || state.checked;
+            const float strength = on ? (dark ? 0.32f : 0.18f) * (state.pressed ? 1.25f : 1.0f)
+                                      : state.pressed ? (dark ? 0.22f : 0.14f)
+                                      : state.hovered ? (dark ? 0.16f : 0.11f) : (dark ? 0.10f : 0.07f);
+            painter.FillRoundedRectLinear(rect, r, Opacity(tint, strength * 0.65f), Opacity(tint, strength));
+            if (on) painter.StrokeRoundedRect(edge, er, Opacity(tint, 0.38f), 0.85f);
+            return true;
+        }
+        if (toned) {
+            // 有色卡片：实色面 + 细线。
+            painter.FillRoundedRectLinear(rect, r, Opacity(tint, 0.87f), Opacity(tint, 0.87f * 0.94f));
+            painter.StrokeRoundedRect(edge, er, dark ? lg::Color{1, 1, 1, 0.10f} : lg::Color{0, 0, 0, 0.06f}, 0.5f);
+            return true;
+        }
+        // 玻璃上的卡片：页面 muted 色的一层浅底 + 0.5px 细线（LiquidGlassUI kLightPage / kDarkPage）。
+        painter.FillRoundedRect(rect, r, dark ? lg::Color{1, 1, 1, state.hovered ? 0.075f : 0.05f}
+                                              : lg::Color{1, 1, 1, state.hovered ? 0.72f : 0.55f});
+        painter.StrokeRoundedRect(edge, er, dark ? lg::Color{1, 1, 1, 0.08f} : lg::Color{0, 0, 0, 0.06f}, 0.5f);
         return true;
     }
     case GlassWidget::ScrollThumb:
