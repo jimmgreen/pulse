@@ -44,6 +44,14 @@ if ($Key -eq 'dialog' -and @($names | Where-Object { $PulseDialogPackX86Executab
     $x86Names = $PulseDialogPackX86Executables
 }
 $expected = @($executables + $x86Names | Sort-Object)
+if ($Key -eq 'content') {
+    # Only Pulse binaries go through release signing. Hash-pin the vendor DLLs,
+    # weights, dictionaries and notices from the same build in this catalog.
+    $resources = @('det.onnx','rec.onnx',
+        'dictionary.txt','LICENSE-PaddleOCR.txt','onnxruntime.dll','onnxruntime_providers_shared.dll',
+        'ort-LICENSE.txt','ort-ThirdPartyNotices.txt')
+    $expected = @($expected + $resources | Sort-Object)
+}
 if (($names -join '|') -ne ($expected -join '|')) { throw "$label files differ: $($names -join ', ')" }
 if ($Key -eq 'dialog' -and -not $x86Names) { Write-Warning "$label has no 32-bit members: 32-bit programs keep the system dialog." }
 

@@ -1,4 +1,7 @@
 #include "content_sort_sql.h"
+#ifdef PULSE_SEARCH_ENHANCED
+#include "search_pack/assets.h"
+#endif
 #include "../fs/drive_kind.h"
 #include "../fs/cloud_state.h"
 #include "content_config_storage.h"
@@ -255,7 +258,15 @@ std::wstring ProbeFileVersion(const std::wstring& path, bool extracted, uint64_t
         std::to_wstring(id.nFileIndexLow) + L":" + std::to_wstring(basic.ChangeTime.QuadPart);
     // Re-extract documents cached by older parsers, including empty Office
     // bodies, without rebuilding unrelated text or user settings.
-    if (extracted) version += L":extract2";
+    const wchar_t* suffix = extracted ? L":extract2" : L"";
+#ifdef PULSE_SEARCH_ENHANCED
+    if (extracted && enhanced::HasOcr()) {
+        const auto dot = path.find_last_of(L'.');
+        if (dot != path.npos && (!_wcsicmp(path.c_str() + dot, L".pdf") ||
+            enhanced::ImageExtension(std::wstring_view(path).substr(dot)))) suffix = L":extract4";
+    }
+#endif
+    version += suffix;
     return version;
 }
 std::wstring FileVersion(const std::wstring& path) {

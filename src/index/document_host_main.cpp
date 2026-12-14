@@ -4,6 +4,10 @@
 #include "document_filter.h"
 #include "office_ooxml.h"
 #include "pdfium_text.h"
+#ifdef PULSE_SEARCH_ENHANCED
+#include "search_pack/assets.h"
+#include "search_pack/ocr.h"
+#endif
 #include "document_memory_trace.h"
 #include "document_file_version.h"
 #include "document_source_digest.h"
@@ -79,6 +83,10 @@ DWORD Extract(const std::wstring& path, uint64_t maximum_bytes, std::wstring& bo
     } else if (ext == L".doc" || ext == L".xls" || ext == L".ppt" || ext == L".rtf") {
         pulse::index::DocumentMetricScope timing(metrics.filter_us);
         hr = pulse::index::ExtractOfficeFilter(path, body, stop_needle, case_sensitive);
+#ifdef PULSE_SEARCH_ENHANCED
+    } else if (pulse::index::enhanced::ImageExtension(ext)) {
+        hr = pulse::index::enhanced::RecognizeImage(file, file_bytes, body);
+#endif
     } else if (ext == L".pdf") {
         const bool filter_only = begin.engine == 2;
         if (!filter_only) {

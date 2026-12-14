@@ -670,6 +670,7 @@ endif()
 
 file(GLOB_RECURSE PULSE_APP_SOURCES CONFIGURE_DEPENDS
     src/app/*.cpp src/ui/*.cpp src/fs/*.cpp src/ops/*.cpp src/ipc/*.cpp src/index/*.cpp)
+list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/index/search_pack/")
 list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "index_host\\.cpp$")
 list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "network_agent_main\\.cpp$")
 list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "content_host_main\\.cpp$")
@@ -1647,10 +1648,8 @@ foreach(document_target pulse pulse_content pulse_content_search_test pulse_cont
 endforeach()
 target_include_directories(pulse_document PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
-# The content enhancement pack: LZMS release assets of Pulse.Content.exe and
-# Pulse.Document.exe in build/content-pack, and the catalog pulse.exe checks
-# them against (size + SHA-256, downloaded from this version's GitHub release).
-# Re-generated whenever either file changes, including after release signing.
+# A single signed catalog for keyword, semantic and OCR search.
+include(cmake/SearchPack.cmake)
 add_executable(pulse_pack_catalog src/build_tools/pack_catalog_tool.cpp)
 target_link_libraries(pulse_pack_catalog PRIVATE cabinet bcrypt)
 set(PULSE_CONTENT_PACK_DIR "${CMAKE_BINARY_DIR}/content-pack")
@@ -1660,19 +1659,22 @@ add_custom_command(OUTPUT "${PULSE_CONTENT_PACK_CATALOG}"
         --channel "${PULSE_CONTENT_PACK_CHANNEL}"
         --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
         --out-dir "${PULSE_CONTENT_PACK_DIR}" --header "${PULSE_CONTENT_PACK_CATALOG}"
-        "$<TARGET_FILE:pulse_content>" "$<TARGET_FILE:pulse_document>"
-    DEPENDS pulse_pack_catalog pulse_content pulse_document
+        "$<TARGET_FILE:pulse_content>" "$<TARGET_FILE:pulse_document>" ${PULSE_SEARCH_ASSETS}
+    DEPENDS pulse_pack_catalog pulse_content pulse_document pulse_search_assets ${PULSE_SEARCH_ASSETS}
         "$<TARGET_FILE:pulse_content>" "$<TARGET_FILE:pulse_document>"
     COMMENT "Content enhancement pack catalog"
     VERBATIM)
 add_custom_target(pulse_content_pack DEPENDS "${PULSE_CONTENT_PACK_CATALOG}")
-add_executable(pulse_content_pack_test src/bench/content_pack_test.cpp src/app/content_pack.cpp
-    src/app/pack_installer.cpp src/app/update_installer.cpp src/app/update_transport.cpp
-    src/app/update_download_cleanup.cpp)
+foreach(pack_test content_pack_test search_pack_test)
+    add_executable(pulse_${pack_test} src/bench/${pack_test}.cpp src/app/content_pack.cpp
+        src/app/pack_installer.cpp src/app/update_installer.cpp src/app/update_transport.cpp
+        src/app/update_download_cleanup.cpp)
+    target_include_directories(pulse_${pack_test} PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(pulse_${pack_test} PRIVATE pulse_runtime_log bcrypt cabinet shell32 user32 winhttp crypt32 advapi32)
+endforeach()
 target_compile_definitions(pulse_content_pack_test PRIVATE PULSE_CONTENT_PACK_NO_CATALOG=1)
-target_include_directories(pulse_content_pack_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
-target_link_libraries(pulse_content_pack_test PRIVATE pulse_runtime_log bcrypt cabinet shell32 user32 winhttp crypt32 advapi32)
 add_dependencies(pulse_content_pack_test pulse_pack_catalog)
+add_dependencies(pulse_search_pack_test pulse_content_pack)
 if(TARGET pulse)
     add_dependencies(pulse pulse_content_pack)
     target_sources(pulse PRIVATE "${PULSE_CONTENT_PACK_CATALOG}")

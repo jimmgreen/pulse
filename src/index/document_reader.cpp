@@ -1,4 +1,5 @@
 #include "document_reader.h"
+#include "search_pack/assets.h"
 #include "document_office_observer.h"
 #include "document_protocol.h"
 #include "document_admission.h"
@@ -558,7 +559,7 @@ bool IsIndexedContentExtension(std::wstring_view extension) noexcept {
     return text::IsKnownTextExtension(extension) || IsExtractedDocumentExtension(extension);
 }
 bool IsExtractedDocumentExtension(std::wstring_view extension) noexcept {
-    return IsOfficeDocumentExtension(extension) || Equal(extension, L".pdf");
+    return IsOfficeDocumentExtension(extension) || Equal(extension, L".pdf") || enhanced::ImageExtension(extension);
 }
 bool ReadSearchableDocument(const std::wstring& path, uint64_t maximum_bytes,
                             std::wstring& output, uint64_t& bytes_read, DWORD* error,

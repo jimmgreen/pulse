@@ -1,4 +1,11 @@
 #include "pdfium_text.h"
+#ifdef PULSE_SEARCH_ENHANCED
+#include "search_pack/ocr.h"
+#include "search_pack/assets.h"
+#include "../../third_party/pdfium/include/fpdf_edit.h"
+#include <algorithm>
+#include <cmath>
+#endif
 #include "pdf_unicode.h"
 #include "document_protocol.h"
 #include "document_literal_match.h"
@@ -71,6 +78,12 @@ struct Api {
     PDF_FUNCTION(FPDF_LoadPage); PDF_FUNCTION(FPDF_ClosePage);
     PDF_FUNCTION(FPDFText_LoadPage); PDF_FUNCTION(FPDFText_ClosePage);
     PDF_FUNCTION(FPDFText_CountChars); PDF_FUNCTION(FPDFText_GetUnicode);
+#ifdef PULSE_SEARCH_ENHANCED
+    PDF_FUNCTION(FPDF_GetPageWidthF); PDF_FUNCTION(FPDF_GetPageHeightF);
+    PDF_FUNCTION(FPDFBitmap_CreateEx); PDF_FUNCTION(FPDFBitmap_Destroy); PDF_FUNCTION(FPDF_RenderPageBitmap);
+    PDF_FUNCTION(FPDFPage_CountObjects); PDF_FUNCTION(FPDFPage_GetObject);
+    PDF_FUNCTION(FPDFPageObj_GetType); PDF_FUNCTION(FPDFPageObj_GetBounds);
+#endif
 #undef PDF_FUNCTION
     bool ready = false;
     Api() {
@@ -93,12 +106,72 @@ struct Api {
         LOAD_PDF(FPDF_LoadPage); LOAD_PDF(FPDF_ClosePage);
         LOAD_PDF(FPDFText_LoadPage); LOAD_PDF(FPDFText_ClosePage);
         LOAD_PDF(FPDFText_CountChars); LOAD_PDF(FPDFText_GetUnicode);
+#ifdef PULSE_SEARCH_ENHANCED
+        if (enhanced::HasOcr()) {
+            LOAD_PDF(FPDF_GetPageWidthF); LOAD_PDF(FPDF_GetPageHeightF);
+            LOAD_PDF(FPDFBitmap_CreateEx); LOAD_PDF(FPDFBitmap_Destroy); LOAD_PDF(FPDF_RenderPageBitmap);
+#define OPTIONAL_PDF(name) name##_fn = reinterpret_cast<decltype(name##_fn)>(GetProcAddress(module, #name))
+            OPTIONAL_PDF(FPDFPage_CountObjects); OPTIONAL_PDF(FPDFPage_GetObject);
+            OPTIONAL_PDF(FPDFPageObj_GetType); OPTIONAL_PDF(FPDFPageObj_GetBounds);
+#undef OPTIONAL_PDF
+        }
+#endif
 #undef LOAD_PDF
         FPDF_LIBRARY_CONFIG config{}; config.version = 2;
         FPDF_InitLibraryWithConfig_fn(&config); ready = true;
     }
     ~Api() { if (ready) FPDF_DestroyLibrary_fn(); if (module) FreeLibrary(module); }
 };
+#ifdef PULSE_SEARCH_ENHANCED
+// A printed page number, watermark or letterhead is not a searchable scan.
+// Inspect the page objects only on sparse pages. Don't load ONNX for a short
+// native PDF or for an ordinary logo.
+bool NeedsOcr(const Api& api, FPDF_PAGE page, std::wstring_view native) {
+    size_t visible = 0;
+    for (wchar_t ch : native)
+        if (ch > L' ' && ++visible > 160) return false;
+    if (!visible) return !api.FPDFPage_CountObjects_fn || api.FPDFPage_CountObjects_fn(page) != 0;
+    if (!api.FPDFPage_CountObjects_fn || !api.FPDFPage_GetObject_fn ||
+        !api.FPDFPageObj_GetType_fn || !api.FPDFPageObj_GetBounds_fn) return false;
+    const double area = double(api.FPDF_GetPageWidthF_fn(page)) * api.FPDF_GetPageHeightF_fn(page);
+    const int count = (std::min)(api.FPDFPage_CountObjects_fn(page), 4096);
+    double covered = 0;
+    for (int i = 0; i < count; ++i) {
+        auto object = api.FPDFPage_GetObject_fn(page, i);
+        if (!object || api.FPDFPageObj_GetType_fn(object) != FPDF_PAGEOBJ_IMAGE) continue;
+        float x, y, right, top;
+        if (api.FPDFPageObj_GetBounds_fn(object, &x, &y, &right, &top) && right > x && top > y) {
+            covered += double(right - x) * (top - y);
+            if (covered >= area * .25) return true;
+        }
+    }
+    return false;
+}
+
+void MergeScan(std::wstring& native, std::wstring scan) {
+    if (native.find_first_not_of(L" \t\r\n\0", 0, 5) == native.npos) {
+        native = std::move(scan);
+        return;
+    }
+    auto compact = [](std::wstring_view line) {
+        std::wstring key;
+        for (wchar_t ch : line) if (ch > L' ') key += ch;
+        return key;
+    };
+    const auto original = compact(native);
+    std::wstring_view rest(scan);
+    while (!rest.empty()) {
+        const auto end = rest.find(L'\n');
+        const auto line = rest.substr(0, end);
+        if (original.find(compact(line)) == original.npos) {
+            native += L'\n';
+            native += line;
+        }
+        if (end == rest.npos) break;
+        rest.remove_prefix(end + 1);
+    }
+}
+#endif
 struct Reader {
     HANDLE file;
     uint64_t size;
@@ -214,6 +287,34 @@ HRESULT ExtractPdfiumText(HANDLE file, uint64_t bytes, std::wstring& output,
             const HRESULT result = AppendPdfUnicode(page_text, value, capacity);
             if (FAILED(result)) return result;
         }
+#ifdef PULSE_SEARCH_ENHANCED
+        if (enhanced::HasOcr() && NeedsOcr(api, page, page_text)) {
+            // A live literal lookup can finish on a native header immediately.
+            // Full indexing always continues to the scanned part of the page.
+            if (!needle.empty() && !page_text.empty()) {
+                const auto start = output.size();
+                if (separator) output += L'\n';
+                AppendPage(output, page_text);
+                if (DocumentLiteralMatch(needle, case_sensitive).Found(
+                    std::wstring_view(output).substr(start))) return S_OK;
+                output.resize(start);
+            }
+            const float w = api.FPDF_GetPageWidthF_fn(page), h = api.FPDF_GetPageHeightF_fn(page);
+            if (!(w > 0 && h > 0 && std::isfinite(w) && std::isfinite(h))) return HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);
+            const float scale = (std::min)(2.5f, 1920.f / (std::max)(w, h));
+            const int width = std::clamp(int(w * scale), 1, 1920), height = std::clamp(int(h * scale), 1, 1920);
+            std::vector<unsigned char> pixels(size_t(width) * height * 4, 255);
+            auto bitmap = api.FPDFBitmap_CreateEx_fn(width, height, FPDFBitmap_BGRA, pixels.data(), 4 * width);
+            if (!bitmap) return E_OUTOFMEMORY;
+            api.FPDF_RenderPageBitmap_fn(bitmap, page, 0, 0, width, height, 0, 0);
+            api.FPDFBitmap_Destroy_fn(bitmap);
+            std::wstring scan;
+            const auto hr = enhanced::RecognizePage(pixels.data(), width, height, scan);
+            if (SUCCEEDED(hr)) MergeScan(page_text, std::move(scan));
+            else if (page_text.find_first_not_of(L" \t\r\n\0", 0, 5) == page_text.npos) return hr;
+            if (page_text.size() > capacity) return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+        }
+#endif
         if (separator) output += L'\n';
         AppendPage(output, page_text);
         if (match.Found(output)) return S_OK;
