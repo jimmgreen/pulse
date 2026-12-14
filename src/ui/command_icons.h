@@ -64,6 +64,8 @@ enum class Icon {
     ViewXL, ViewLarge, ViewSmall, ViewTiles, ViewContent, SysMenu, Plug, WinArrange, ExtractSel,
     // Title bar (title_bar_icons.html): the button group and the caption buttons on one grid and one weight.
     TitleSettings, TitleTheme, TitleThemeDark, CapMinimize, CapMaximize, CapRestore, CapClose,
+    // 快速预览的「向右旋转」(Segoe E7AD)：LiquidGlassUI RotateClockwise 同形，不再回落到字体。
+    Rotate,
     Count
 };
 
@@ -198,6 +200,7 @@ inline Icon FromGlyph(std::wstring_view glyph) noexcept {
     case L'\xE73E': return Icon::Check;
     case L'\xE890': return Icon::Eye;
     case L'\xE946': return Icon::Info;
+    case L'\xE7AD': return Icon::Rotate;
     case L'\xE80F': return Icon::Home;
     case L'\xE8A1': return Icon::Tray;
     case L'\xE718': case L'\xE840': case L'\xE841': return Icon::Pin;
@@ -1299,7 +1302,9 @@ inline constexpr DesignPart kDesignParts[] = {
     {"M7.25 8h7.5A1.75 1.75 0 0 1 16.5 9.75v7.5A1.75 1.75 0 0 1 14.75 19h-7.5A1.75 1.75 0 0 1 5.5 17.25v-7.5A1.75 1.75 0 0 1 7.25 8Z", 0},
     {"M8.5 8V6.75A1.75 1.75 0 0 1 10.25 5h6.5a1.75 1.75 0 0 1 1.75 1.75v6.5a1.75 1.75 0 0 1-1.75 1.75H16.5", 0},
     // 345: CapClose - caption: two diagonals as wide as the line above
-    {"M6.5 6.5l11 11M17.5 6.5l-11 11", 0}
+    {"M6.5 6.5l11 11M17.5 6.5l-11 11", 0},
+    // 346: Rotate - three quarters of a circle turning clockwise, the arrow at the top right
+    {"M19.5 12a7.5 7.5 0 1 1 -2.2 -5.3L19.5 9M19.5 4.5V9H15", 0}
 };
 inline constexpr Design kDesigns[] = {
     {Icon::Back, Tone::None, 0, 2, 2, 0},  // 后退
@@ -1410,6 +1415,7 @@ inline constexpr Design kDesigns[] = {
     {Icon::CapMaximize, Tone::None, 342, 1, 343, 0},  // 最大化
     {Icon::CapRestore, Tone::None, 343, 2, 345, 0},  // 还原
     {Icon::CapClose, Tone::None, 345, 1, 346, 0},  // 关闭
+    {Icon::Rotate, Tone::None, 346, 1, 347, 0},  // 旋转
 };
 
 inline const Design* DesignFor(Icon icon) noexcept {
