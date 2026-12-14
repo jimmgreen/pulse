@@ -1869,8 +1869,10 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     auto badge = WorkspaceActionRect(slot.rc, scale_, 0);
                     badge.right = WorkspaceActionRect(slot.rc, scale_, 1).right;
                     badge.top += 3.0f * scale_; badge.bottom -= 3.0f * scale_;
-                    painter_.FillRoundedRect(badge, 5.0f * scale_, WithAlpha(theme.accent, 0.16f));
-                    painter_.DrawText(item.badge, badge, compositor_->SmallFormat(), theme.accent, fluent::HorizontalAlignment::Center);
+                    // LiquidGlassUI soft badge: a pill; on dark the ink is lifted toward white so it reads on the tint.
+                    const D2D1_COLOR_F badge_ink = dark_ui ? D2D1::ColorF(theme.accent.r + (1.0f - theme.accent.r) * 0.55f, theme.accent.g + (1.0f - theme.accent.g) * 0.55f, theme.accent.b + (1.0f - theme.accent.b) * 0.55f) : theme.accent;
+                    painter_.FillRoundedRect(badge, (badge.bottom - badge.top) * 0.5f, WithAlpha(theme.accent, dark_ui ? 0.24f : 0.14f));
+                    painter_.DrawText(item.badge, badge, compositor_->SmallFormat(), badge_ink, fluent::HorizontalAlignment::Center);
                 }
                 if (item.workspace_dirty) {
                     const auto drift = WorkspaceDriftRect(slot.rc, scale_);
