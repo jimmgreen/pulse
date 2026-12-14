@@ -4680,7 +4680,9 @@ private:
     }
     void DrawPaintedEdits() {
         if (basic_picker_rendering_) return;
-        const bool optical = OpticalEditSurface();
+        // 实色窗口里输入框画在 LiquidGlassUI 玻璃上时，也由父窗口合成文字，
+        // 否则原生 EDIT 会在玻璃输入框里盖一块实底矩形。
+        const bool optical = OpticalEditSurface() || (!IsHighContrast() && painter_.Glass().Active());
         if (!spec_.pulse_painted_plain_child) {
             for (HWND edit : AllEdits())
                 if (edit) dialog_field::DrawIfOptical(compositor_, edit, EditFormat(edit), EditForegroundFor(edit),

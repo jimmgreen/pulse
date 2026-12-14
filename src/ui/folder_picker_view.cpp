@@ -941,8 +941,8 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     if (high_contrast || (c.frame_title_alpha >= 1.0f && c.frame_sheet_alpha >= 1.0f)) {
         if (!native || !glass.Draw(GlassPart::Shelf, l.title))
             painter.FillRoundedRect(l.title, 0, theme.surface_title);
-        if (!native || !glass.Draw(GlassPart::Shelf, l.footer))
-            painter.FillRoundedRect(l.footer, 0, theme.surface_sheet);
+        // 底栏是窗口面，不是玻璃板：板里的控件会被压成平面，文件名输入框和按钮要做成玻璃珠。
+        painter.FillRoundedRect(l.footer, 0, theme.surface_sheet);
     } else {
         // Translucent frame: the title layer over everything, the sheet below the title.
         const auto right_of = [&](D2D1_RECT_F r) { r.left = std::max(r.left, c.frame_left); return r; };
@@ -1623,7 +1623,8 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                 painter.FillRoundedRect(l.filename, r_ctrl, fn_scrim);
                 const D2D1_COLOR_F fn_stroke = field.focused ? GlassAccentInk(theme.accent, fns.light_ink) : fns.stroke_color;
                 painter.StrokeRoundedRect(l.filename, r_ctrl, fn_stroke, std::max(1.0f, Dip(scale, field.focused ? 1.5f : 1.0f)));
-            } else {
+            } else if (!native || !glass.Widget(GlassWidget::Field, l.filename, field, theme.accent)) {
+                // 和其它对话框一样用 LiquidGlassUI 玻璃输入框；高对比度保留系统框。
                 painter.DrawTextFieldFrame(l.filename, field, c.hosted_edit);
             }
         }
