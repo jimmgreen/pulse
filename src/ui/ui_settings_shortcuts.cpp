@@ -236,7 +236,8 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             if (!card.rows.empty()) glass_style_.Widget(GlassWidget::Sheet, body, {});
             // 分组标题与其他设置页相同：左对齐的标题字，后面跟灰色条数和问题数。
             IDWriteTextFormat* head_fmt = compositor_->HeaderFormat();
-            const auto title = D2D1::RectF(card.head.left + 2*s, card.head.bottom - 24*s, card.head.right, card.head.bottom);
+            // 卡片从 head.bottom-4 开始；字框放在卡片顶上 26~2 DIP，与其他设置页一致。
+            const auto title = D2D1::RectF(card.head.left + 2*s, card.head.bottom - 30*s, card.head.right, card.head.bottom - 6*s);
             painter_.DrawText(group.title, title, head_fmt, theme.text);
             const std::wstring count = std::to_wstring(group.rows.size());
             const float count_x = title.left + text_width(group.title, head_fmt) + 8*s;

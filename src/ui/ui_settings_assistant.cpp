@@ -114,8 +114,9 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     };
     const bool glass = painter_.GlassWorkspace();
     // 分组标题与其他设置页相同：左对齐的标题字，不再用居中的分隔胶囊。
+    // 字框在卡片顶上 26~2 DIP，和常规设置页的分组标题同一几何。
     auto section_title = [&](const D2D1_RECT_F& r, std::wstring_view label) {
-        painter_.DrawText(label, D2D1::RectF(r.left + 2*s, r.bottom - 24*s, r.right, r.bottom),
+        painter_.DrawText(label, D2D1::RectF(r.left + 2*s, r.bottom - 26*s, r.right, r.bottom - 2*s),
                           compositor_->HeaderFormat(), theme.text);
     };
     auto card = [&](D2D1_RECT_F r) {
