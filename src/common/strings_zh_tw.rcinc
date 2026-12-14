@@ -6665,4 +6665,6 @@ BEGIN
     IDS_STORE_INSTALL_STORE_BUILD "安裝商店版"
     IDS_SHORTCUT_PREVIOUS_TAB "上一個分頁"
     IDS_SHORTCUT_NEXT_TAB "下一個分頁"
+    IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE "拖放至資料夾時預設移動"
+    IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE_DESC "未按 Ctrl 或 Shift 時，將項目移動至一般目標資料夾；Ctrl 仍會複製，Shift 仍會移動，來源明確要求複製的應用程式不受影響。"
 END

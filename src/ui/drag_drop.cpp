@@ -190,7 +190,7 @@ std::wstring VolumeRoot(const std::wstring& path) {
 
 DWORD ComputeDropEffect(DWORD key_state, const std::wstring& source_sample,
                         const std::wstring& dest_dir, DWORD allowed,
-                        DWORD preferred_effect) {
+                        DWORD preferred_effect, bool default_move) {
     const bool ctrl = (key_state & MK_CONTROL) != 0;
     const bool shift = (key_state & MK_SHIFT) != 0;
     DWORD want;
@@ -205,10 +205,12 @@ DWORD ComputeDropEffect(DWORD key_state, const std::wstring& source_sample,
         // Browser download lists, Electron-style staged drags and archive
         // tools offer COPY|MOVE but ask for COPY; moving those deletes the
         // user's original. COPY|MOVE itself means "either is fine" (Pulse's
-        // own drags publish it), so it keeps Explorer's same-volume default.
+        // own drags publish it); default_move opts into MOVE, otherwise volume decides.
         const DWORD preferred = preferred_effect & (DROPEFFECT_COPY | DROPEFFECT_MOVE);
         if (preferred == DROPEFFECT_COPY || preferred == DROPEFFECT_MOVE) {
             want = preferred;
+        } else if (default_move) {
+            want = DROPEFFECT_MOVE;
         } else {
             std::wstring sv = VolumeRoot(source_sample);
             std::wstring dv = VolumeRoot(dest_dir);

@@ -1559,6 +1559,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         }
         if(page==12) {
         toggle(lay.confirm_delete_row,I::SettingsConfirmDelete,I::SettingsConfirmDeleteDesc,L"\xE897",vm.settings_confirm_delete,32);
+        toggle(lay.drag_default_move_row,I::SettingsDragDropDefaultMove,I::SettingsDragDropDefaultMoveDesc,L"\xE7C2",vm.settings_drag_drop_default_move,91);
         toggle(lay.shelf_shake_row,I::SettingsShelfShake,I::SettingsShelfShakeDesc,L"\xE7C2",vm.settings_shelf_shake,82);
         {
             const I sens[]={I::SettingsShelfSensLow,I::SettingsShelfSensMed,I::SettingsShelfSensHigh};const int sens_vals[]={0,1,2};

@@ -797,6 +797,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
     } else {
         section(I::SettingsSecDelete);
         l.confirm_delete_row=row(64);
+        l.drag_default_move_row=row(64);
 
         section(I::SettingsSecStaging);
         l.shelf_shake_row=row(64);

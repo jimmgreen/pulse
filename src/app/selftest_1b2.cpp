@@ -3352,6 +3352,18 @@ void TestDragDropPure() {
           L"dnd: same volume defaults to move");
     Check(ui::ComputeDropEffect(0, L"C:\\a.txt", L"D:\\dst", both) == DROPEFFECT_COPY,
           L"dnd: cross volume defaults to copy");
+    Check(ui::ComputeDropEffect(0, LR"(C:\a.txt)", LR"(D:\dst)", both, 0, true) == DROPEFFECT_MOVE,
+          L"dnd: default move applies when source allows either");
+    Check(ui::ComputeDropEffect(0, LR"(C:\a.txt)", LR"(D:\dst)", both, DROPEFFECT_COPY, true) == DROPEFFECT_COPY,
+          L"dnd: explicit source copy preference is preserved");
+    Check(ui::ComputeDropEffect(0, LR"(C:\a.txt)", LR"(D:\dst)", both, DROPEFFECT_MOVE, true) == DROPEFFECT_MOVE,
+          L"dnd: explicit source move preference is preserved");
+    Check(ui::ComputeDropEffect(0, LR"(C:\a.txt)", LR"(D:\dst)", DROPEFFECT_COPY, 0, true) == DROPEFFECT_COPY,
+          L"dnd: default move falls back when move is not allowed");
+    Check(ui::ComputeDropEffect(MK_CONTROL, LR"(C:\a.txt)", LR"(D:\dst)", both, 0, true) == DROPEFFECT_COPY,
+          L"dnd: Ctrl forces copy when default move is enabled");
+    Check(ui::ComputeDropEffect(MK_SHIFT, LR"(C:\a.txt)", LR"(D:\dst)", both, 0, true) == DROPEFFECT_MOVE,
+          L"dnd: Shift forces move when default move is enabled");
     Check(ui::ComputeDropEffect(MK_CONTROL, L"C:\\a.txt", L"C:\\dst", both) == DROPEFFECT_COPY,
           L"dnd: Ctrl forces copy");
     Check(ui::ComputeDropEffect(MK_SHIFT, L"D:\\a.txt", L"C:\\dst", both) == DROPEFFECT_MOVE,

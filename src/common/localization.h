@@ -6677,6 +6677,8 @@ enum class StringId : UINT {
     StoreInstallStoreBuild = IDS_STORE_INSTALL_STORE_BUILD,
     ShortcutPreviousTab = IDS_SHORTCUT_PREVIOUS_TAB,
     ShortcutNextTab = IDS_SHORTCUT_NEXT_TAB,
+    SettingsDragDropDefaultMove = IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE,
+    SettingsDragDropDefaultMoveDesc = IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE_DESC,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

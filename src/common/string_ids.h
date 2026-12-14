@@ -6687,5 +6687,7 @@
 #define IDS_STORE_INSTALL_STORE_BUILD                                                    8068
 #define IDS_SHORTCUT_PREVIOUS_TAB                                                        8069
 #define IDS_SHORTCUT_NEXT_TAB                                                            8070
+#define IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE                                              8071
+#define IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE_DESC                                         8072
 
 #endif  // PULSE_STRING_IDS_H

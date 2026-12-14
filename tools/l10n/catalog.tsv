@@ -6694,3 +6694,5 @@ StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Swi
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
 ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8069	上一个标签页	Previous Tab	上一個分頁
 ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8070	下一个标签页	Next Tab	下一個分頁
+SettingsDragDropDefaultMove	IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE	8071	拖放到文件夹时默认移动	Move by default when dropping into folders	拖放至資料夾時預設移動
+SettingsDragDropDefaultMoveDesc	IDS_SETTINGS_DRAG_DROP_DEFAULT_MOVE_DESC	8072	未按 Ctrl 或 Shift 时，将项目移动到普通目标文件夹；Ctrl 仍复制，Shift 仍移动，来源明确要求复制的应用不受影响。	Move items to regular folder targets when no modifier is pressed. Ctrl still copies, Shift still moves, and sources that explicitly request copying are respected.	未按 Ctrl 或 Shift 時，將項目移動至一般目標資料夾；Ctrl 仍會複製，Shift 仍會移動，來源明確要求複製的應用程式不受影響。

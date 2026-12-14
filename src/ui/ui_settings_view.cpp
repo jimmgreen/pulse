@@ -1524,6 +1524,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsCloseTabDoubleClick: target=l.close_tab_double_click_row;break;
     case I::SettingsSidebarNewTab: target=l.sidebar_new_tab_row;break;
     case I::SettingsConfirmDelete: target=l.confirm_delete_row;break;
+    case I::SettingsDragDropDefaultMove: target=l.drag_default_move_row;break;
     case I::SettingsOpenFolders: target=l.integration_cover[0];break;
     case I::SettingsRowHeight: target=l.density_card;break;
     case I::SettingsShowPerformance: target=l.diagnostics_perf;break;

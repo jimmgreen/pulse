@@ -729,6 +729,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (ContainsPt(lay.confirm_delete_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 32; return r;
                 }
+                if (ContainsPt(lay.drag_default_move_row, x, y)) {
+                    r.region = HitTestResult::SettingsToggle; r.index = 91; return r;
+                }
                 // 文件操作 → 网络位置 (zero rects on the other pages).
                 if (ContainsPt(lay.lan_discovery_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 40; return r;
