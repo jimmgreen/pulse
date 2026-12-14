@@ -480,6 +480,7 @@ struct LayoutTab {
     std::wstring workspace_root; // non-empty while bound to a sidebar workspace (#638)
     uint32_t marker_rgb = 0;
     bool pinned = false;
+    bool marker_from_pin = false; // A manually chosen color survives unpinning.
     int tab_group = 0;
     LayoutPreset layout = LayoutPreset::Single;
     std::vector<std::unique_ptr<Pane>> panes;

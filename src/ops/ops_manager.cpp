@@ -41,7 +41,6 @@
 #include "../fs/drive_kind.h"
 #include "shell_command.h"
 #include "image_open_dispatch.h"
-#include "open_item_directory.h"
 #include "shortcut_launch.h"
 #include "elevated_transfer.h"
 #include "source_listing.h"
@@ -3579,7 +3578,7 @@ void OpsManager::OpenThread(bool program_lane) {
         const std::wstring shell_path = pulse::path::StripExtendedPathPrefix(item.open_path);
         const std::wstring target = item.open_file.empty() ? shell_path : item.open_file;
         const std::wstring item_dir = item.open_file.empty()
-            ? OpenItemWorkingDirectory(item.open_path) : shell_path;
+            ? ShellOpenWorkingDirectory(item.open_path) : shell_path;
         std::vector<std::wstring> custom_exts;
         if (item.allow_archive_fallback && archive_open_fallback_enabled_ && item.open_verb.empty() && item.open_file.empty()) {
             std::lock_guard lock(open_mutex_);

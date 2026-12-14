@@ -2255,6 +2255,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             [s] { return s->appPrefs.close_window_with_last_tab; },
             [hwnd] { PostMessageW(hwnd, WM_CLOSE, 0, 0); },
             [s](const std::vector<size_t>& indices) { RememberClosingTabs(*s, indices); },
+            [s] { SaveWindowSession(*s, s->hwnd, false); },
         });
         if (init_core) {
             if (s->isolatedTest) {
@@ -2698,25 +2699,26 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 const std::wstring launch_path = s->open_path == L"pulse:this-pc" || s->appPrefs.new_window_shows == 1
                     ? std::wstring() : s->appPrefs.new_window_shows == 0
                     ? app::DefaultLocation(s->appPrefs) : s->session_path;
-                s->session_layout_tabs.clear();
-                s->session_tab_groups.clear();
-                s->session_active_layout_tab = 0;
-                s->session_path.clear();
-                s->core.pending_session_windows.clear();
                 s->open_path = launch_path.empty() ? L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}" : launch_path;
             }
-            // "Open the default location" drops only the saved tabs; the rest of the
-            // session (sidebar, details pane, window state) still applies.
+            // A fresh start drops ordinary tabs, but keeps pins ahead of the requested location.
             const bool open_default_location =
                 !s->shot.active && !app::RestoresLastTabs(s->appPrefs, s->restoreUpdateSession);
-            if (open_default_location) {
-                s->session_layout_tabs.clear();
+            const bool fresh_start = explicit_launch || open_default_location;
+            if (fresh_start) {
+                app::RetainPinnedTabs(s->session_layout_tabs, s->core.pending_session_windows);
+                s->core.pending_session_windows.clear();
                 s->session_tab_groups.clear();
                 s->session_active_layout_tab = 0;
                 s->session_path.clear();
+                if (!s->session_layout_tabs.empty()) {
+                    const std::wstring location = s->open_path.empty() ? app::DefaultLocation(s->appPrefs)
+                        : app::IsThisPcArgument(s->open_path) ? std::wstring() : ResolveOpenFolderPath(s->open_path);
+                    s->session_active_layout_tab = app::EnsureStartupLocation(s->session_layout_tabs, location);
+                }
             }
             // The session's other windows (M4d) come back only with its tabs.
-            if (open_default_location || s->session_layout_tabs.empty() || s->menushot ||
+            if (s->session_layout_tabs.empty() || s->menushot ||
                 s->colorpickshot || s->colorpickdialog)
                 s->core.pending_session_windows.clear();
             if (!s->shot.active && !s->session_layout_tabs.empty()) {
@@ -2726,6 +2728,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                     RememberPath(*s, s->session_path);
                 else if (app::Tab* t = ActiveTab(*s))
                     RememberPath(*s, t->current_path);
+                if (fresh_start && !s->open_path.empty()) SelectLaunchedFile(*s, s->open_path);
             } else {
             // Shots accept the This PC arguments too (GUI checks of the drive view).
             std::wstring startPath = !s->shot.active ? L"C:\\"
@@ -2749,7 +2752,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 SelectLaunchedFile(*s, s->open_path);
             }
 
-            if (!s->shot.active && !s->open_path.empty() &&
+            if (!fresh_start && !s->shot.active && !s->open_path.empty() &&
                 (!s->session_layout_tabs.empty() || !s->session_path.empty())) {
                 const bool this_pc = app::IsThisPcArgument(s->open_path);
                 const std::wstring open_path = this_pc ? std::wstring() : ResolveOpenFolderPath(s->open_path);

@@ -874,6 +874,7 @@ bool TickHoverSelect(AppState& s, ULONGLONG now) {
     if (s.listSelection.PendingFile() || s.listSelection.PendingBand() || s.listSelection.BandActive() || s.renameIndex >= 0 || GetCapture() ||
         (GetKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetKeyState(VK_RBUTTON) & 0x8000) != 0) return false;
     s.hoverSelectFired = s.ctxHoverSince;
+    if (s.hoverRegion == static_cast<int>(ui::HitTestResult::RowCheck)) return false;
     if (s.hwnd && GetForegroundWindow() != GetAncestor(s.hwnd, GA_ROOT)) return false;
     app::Pane* pane = s.hoverPaneIndex >= 0 ? PaneAtSlot(s, s.hoverPaneIndex) : s.pane;
     if (!pane || pane != s.pane) return false;
@@ -886,6 +887,7 @@ bool TickHoverSelect(AppState& s, ULONGLONG now) {
         tab->ToggleSelect(row);
         return true;
     }
+    if (s.appPrefs.item_checkboxes && tab->SelectedCount() > 1) return false;
     if (tab->SelectedCount() == 1 && tab->selected_index == row) return false;
     tab->SelectOnly(row);
     return true;
@@ -905,6 +907,9 @@ static bool HandleItemCheckPress(AppState& s, const ui::HitTestResult& hit) {
         return true;
     }
     if (hit.index < 0 || hit.index >= tab->CountBound()) return false;
+    // Keep the hover-only box under the pointer, including a second click without moving.
+    s.hoverRow = hit.index;
+    s.hoverSelectFired = s.ctxHoverSince;
     if ((GetKeyState(VK_SHIFT) & 0x8000) == 0 && tab->InheritsTreeSelection(hit.index)) return false; // An inherited child cannot be excluded.
     if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) HandleListRowClick(s, hit.index, true, true);
     else tab->ToggleSelect(hit.index);

@@ -73,6 +73,7 @@
 #include "host/window_restore.h"
 #include "../../../src/common/localization.h"
 #include "../../../src/common/config_json.h"
+#include "../../../src/ops/shortcut_launch.h"
 #include "host/model/drag_damage.h"
 #include "host/model/app_drawer_catalog.h"
 #include "host/model/drag_motion.h"
@@ -9390,8 +9391,10 @@ private:
         }
 
         const bool should_deelevate = IsCurrentProcessElevated() && !is_uri;
-        std::thread([path = target, args = arguments, dir = std::move(work_dir), should_deelevate, is_uri, receipt = std::move(receipt)] {
+        std::thread([path = target, args = arguments, dir = std::move(work_dir), should_deelevate, is_uri, receipt = std::move(receipt)]() mutable {
             const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            if (dir.empty() && !is_uri && SUCCEEDED(com))
+                dir = pulse::ops::ProgramShortcutDirectory(path);
             bool launched = false;
             if (receipt && !is_uri) {
                 auto image = ResolveShortcutTargetPath(path);

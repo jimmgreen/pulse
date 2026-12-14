@@ -253,6 +253,7 @@ target_link_libraries(pulse_desktop PRIVATE
 add_executable(pulse_desktop_host
     host/host_main.cpp
     host/live/widget_data.cpp
+    "${PULSE_SHARED_SRC}/ops/shortcut_launch.cpp"
 )
 target_compile_features(pulse_desktop_host PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_host PRIVATE /W4 /permissive- /utf-8)

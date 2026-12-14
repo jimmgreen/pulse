@@ -16,6 +16,11 @@ struct ShortcutLaunch {
 // Reads `lnk_path` (no target tracking, no UI). The caller owns COM.
 bool ReadShortcutLaunch(const std::wstring& lnk_path, ShortcutLaunch& out);
 
+// STA open worker only. Pass the original .lnk to ShellExecute so its valid
+// Start In, arguments and run-as settings still take precedence.
+std::wstring ProgramShortcutDirectory(const std::wstring& path);
+std::wstring ShellOpenWorkingDirectory(const std::wstring& path);
+
 // "<shortcut arguments> <dropped arguments>", either part may be empty.
 std::wstring CombineShortcutArguments(std::wstring_view own, std::wstring_view dropped);
 

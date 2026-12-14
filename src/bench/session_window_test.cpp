@@ -325,9 +325,58 @@ int RunStagingShelfTests() {
     return g_failures ? 1 : 0;
 }
 
+int RunPinnedStartupTests() {
+    auto sample = SampleSession();
+    sample.layout_tabs[0].marker_rgb = 0x0078D4;
+    sample.layout_tabs[0].marker_from_pin = true;
+    WindowSessionSnapshot other;
+    other.layout_tabs = sample.layout_tabs;
+    other.layout_tabs[0].marker_from_pin = false;
+    other.layout_tabs[0].panes.front().path.clear(); // This PC
+    sample.windows.resize(1);
+    sample.windows[0].layout_tabs = sample.layout_tabs;
+    sample.windows.push_back(other);
+    SessionSnapshot restored;
+    Check(ParseSessionJson(SessionToJson(sample), restored) &&
+          restored.layout_tabs.size() == 2 && restored.windows.size() == 2 &&
+          restored.windows[1].layout_tabs.size() == 2, "full restore keeps ordinary tabs and windows");
+    if (g_failures) return 1;
+    auto& tabs = restored.layout_tabs;
+    const auto path = tabs[0].panes.front().path;
+    RetainPinnedTabs(tabs, {restored.windows[1]});
+    Check(tabs.size() == 2 && tabs[0].pinned && tabs[1].pinned &&
+          tabs[0].marker_from_pin && !tabs[1].marker_from_pin &&
+          tabs[0].marker_rgb == tabs[1].marker_rgb, "fresh launch keeps only pins and distinguishes identical marker colors");
+    if (g_failures) return 1;
+    Check(EnsureStartupLocation(tabs, L"") == 1 && tabs.size() == 2,
+          "This PC activates the matching pin without a duplicate");
+    Check(EnsureStartupLocation(tabs, path) == 0 && tabs.size() == 2,
+          "an explicit folder activates an existing pin");
+    const int active = EnsureStartupLocation(tabs, L"D:\\Home");
+    Check(active == 2 && tabs.size() == 3 && !tabs.back().pinned,
+          "a different home folder opens after all pins");
+    WindowTabs window;
+    RestoreWindowTabs(window, tabs, {}, active,
+        [](Tab& tab, const std::wstring& folder) { tab.current_path = folder; });
+    Check(window.active == 2 && window.items.size() == 3 && window.items[0]->marker_from_pin &&
+          !window.items[1]->marker_from_pin && window.items[0]->tab_group == 0 &&
+          window.items[2]->ActiveFolder()->current_path == L"D:\\Home",
+          "restored live tabs keep order, color origin and active folder");
+    Check(CaptureLayoutTab(*window.items[0]).marker_from_pin &&
+          !CaptureLayoutTab(*window.items[1]).marker_from_pin, "a second save preserves marker origin");
+    std::vector<LayoutTabSnapshot> old;
+    Check(ParseLayoutTabs(L"[{\"pinned\":true,\"marker_rgb\":30932,\"panes\":[{\"path\":\"\"}]}]", old) &&
+          old.size() == 1 && old.front().marker_from_pin, "legacy pinned dots are treated as pin colors");
+    tabs = {sample.layout_tabs[1]};
+    RetainPinnedTabs(tabs, {});
+    Check(tabs.empty(), "no pins leaves normal fresh startup unchanged");
+    return g_failures ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--pins-only") == 0) return RunPinnedStartupTests();
     if (argc == 2 && std::strcmp(argv[1], "--staging-shelf-only") == 0) return RunStagingShelfTests();
     if (argc == 2 && std::strcmp(argv[1], "--history-save-only") == 0) return RunSessionHistorySaveTests();
     const SessionSnapshot sample = SampleSession();

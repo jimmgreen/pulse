@@ -233,6 +233,8 @@ std::wstring LayoutTabsToJson(const std::vector<LayoutTabSnapshot>& tabs) {
         out += tab.pinned ? L"true" : L"false";
         out += L",\"group\":" + std::to_wstring(tab.group);
         out += L",\"marker_rgb\":" + std::to_wstring(tab.marker_rgb);
+        if (tab.pinned && tab.marker_rgb)
+            out += tab.marker_from_pin ? L",\"marker_from_pin\":true" : L",\"marker_from_pin\":false";
         out += L",\"title\":\"";
         std::wstring escaped;
         pulse::json::Escape(tab.title, escaped);
@@ -348,6 +350,9 @@ bool ParseLayoutTabs(const std::wstring& array_json,
         tab.title = pulse::json::ExtractString(tabJson, L"title");
         tab.marker_rgb = static_cast<uint32_t>(std::clamp(
             pulse::json::ExtractInt(tabJson, L"marker_rgb"), 0, 0xFFFFFF));
+        // Older versions gave every uncolored pin a dot without recording its origin.
+        tab.marker_from_pin = tab.pinned && tab.marker_rgb != 0 &&
+            pulse::json::ExtractBool(tabJson, L"marker_from_pin", true);
         tab.layout = pulse::json::ExtractInt(tabJson, L"layout");
         tab.focused = pulse::json::ExtractInt(tabJson, L"focused");
         tab.target = pulse::json::ExtractInt(tabJson, L"target");

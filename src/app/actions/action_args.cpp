@@ -222,30 +222,6 @@ std::vector<std::wstring> TabNames(AppState& s, const std::vector<size_t>& idx) 
     return names;
 }
 
-// The color a pin gave a tab that had none: a later tab.color says 无 → 蓝色
-// (what the user had), not the pin's color. Kept by tab and color, so a
-// tab recolored or closed since no longer matches.
-struct AutoMarker {
-    const LayoutTab* tab;
-    uint32_t rgb;
-};
-std::vector<AutoMarker>& AutoMarkers() {
-    static std::vector<AutoMarker> marks;
-    return marks;
-}
-void ForgetAutoMarker(const LayoutTab* tab) {
-    std::erase_if(AutoMarkers(), [tab](const AutoMarker& m) { return m.tab == tab; });
-}
-void NoteAutoMarker(const LayoutTab* tab) {
-    ForgetAutoMarker(tab);
-    AutoMarkers().push_back({tab, tab->marker_rgb});
-}
-bool IsAutoMarker(const LayoutTab* tab, uint32_t rgb) {
-    for (const AutoMarker& m : AutoMarkers())
-        if (m.tab == tab && m.rgb == rgb) return true;
-    return false;
-}
-
 ArgRun TabPin(AppState& s, const json::Value& args) {
     std::vector<size_t> idx;
     if (!TabsForArg(s, args, idx)) return Fail("no such tab (get_state lists them)", I::AiActWhyNoTab);
@@ -259,10 +235,12 @@ ArgRun TabPin(AppState& s, const json::Value& args) {
         LayoutTab* tab;
         int index;
         uint32_t rgb;
+        bool from_pin;
     };
     std::vector<Was> changed;
     for (const size_t i : idx)
-        if (LayoutTab* t = TabPtr(s, i); t && t->pinned != pin) changed.push_back({t, static_cast<int>(i), t->marker_rgb});
+        if (LayoutTab* t = TabPtr(s, i); t && t->pinned != pin)
+            changed.push_back({t, static_cast<int>(i), t->marker_rgb, t->marker_from_pin});
     r.ok = true;
     if (changed.empty()) {
         r.skip = true;
@@ -271,7 +249,6 @@ ArgRun TabPin(AppState& s, const json::Value& args) {
     for (const Was& w : changed) {
         const int at = IndexOfTab(s, w.tab);
         if (at >= 0) s.tabs.RunTabCommand(s.window_tabs, at, CmdTabPin);
-        if (pin && w.rgb == 0 && w.tab->marker_rgb != 0) NoteAutoMarker(w.tab);
     }
     const std::wstring what = changed.size() == 1 ? TabName(s, static_cast<size_t>((std::max)(0, IndexOfTab(s, changed[0].tab))))
                                                   : Fill(Text(I::AiActNTabs), L"{n}", Num(changed.size()));
@@ -283,10 +260,11 @@ ArgRun TabPin(AppState& s, const json::Value& args) {
         for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
             const int at = IndexOfTab(st, it->tab);
             if (at < 0 || it->tab->pinned != pin) continue;
-            const uint32_t auto_rgb = it->tab->marker_rgb;
             st.tabs.RunTabCommand(st.window_tabs, at, CmdTabPin);
-            if (pin && it->rgb == 0 && IsAutoMarker(it->tab, auto_rgb)) it->tab->marker_rgb = 0;
-            ForgetAutoMarker(it->tab);
+            if (!pin && it->tab->marker_from_pin && (it->from_pin || !it->rgb)) {
+                it->tab->marker_rgb = it->rgb;
+                it->tab->marker_from_pin = it->from_pin;
+            }
             const int now = IndexOfTab(st, it->tab);
             const int back = (std::min)(it->index, static_cast<int>(st.window_tabs.items.size()) - 1);
             if (now >= 0 && back >= 0 && now != back) st.window_tabs.MoveTab(static_cast<size_t>(now), static_cast<size_t>(back));
@@ -306,18 +284,20 @@ ArgRun TabColor(AppState& s, const json::Value& args) {
     r.ok = true;
     r.arg = ColorName(color);
     r.sub = TabsLabel(s, idx);
-    std::vector<std::pair<LayoutTab*, uint32_t>> before;
+    struct Marker { LayoutTab* tab; uint32_t rgb; bool from_pin; };
+    std::vector<Marker> before;
     for (const size_t i : idx)
-        if (LayoutTab* t = TabPtr(s, i); t && t->marker_rgb != rgb) before.push_back({t, t->marker_rgb});
+        if (LayoutTab* t = TabPtr(s, i); t && (t->marker_rgb != rgb || t->marker_from_pin))
+            before.push_back({t, t->marker_rgb, t->marker_from_pin});
     if (before.empty()) {
         r.skip = true;
         return r;
     }
     // What the user had: a pin's own color counts as none.
-    const uint32_t had = IsAutoMarker(before.front().first, before.front().second) ? 0 : before.front().second;
+    const uint32_t had = before.front().from_pin ? 0 : before.front().rgb;
     const std::wstring from = had == 0 ? Text(I::ActColorNone) : ColorName(ColorOfRgb(had));
-    for (const auto& [t, _] : before) {
-        const int at = IndexOfTab(s, t);
+    for (const auto& marker : before) {
+        const int at = IndexOfTab(s, marker.tab);
         if (at >= 0) s.tabs.RunTabCommand(s.window_tabs, at, color >= 0 ? CmdTabColorBase + color : CmdTabColorNone);
     }
     // 标签页颜色 无 → 蓝色 (the step's sub says how many).
@@ -326,8 +306,11 @@ ArgRun TabColor(AppState& s, const json::Value& args) {
     r.data.set("from", U8(from));
     r.data.set("to", U8(r.arg));
     r.undo = [before, rgb](AppState& st) {
-        for (const auto& [t, old_rgb] : before)
-            if (IndexOfTab(st, t) >= 0 && t->marker_rgb == rgb) t->marker_rgb = old_rgb;
+        for (const auto& [t, old_rgb, from_pin] : before) {
+            if (IndexOfTab(st, t) < 0 || t->marker_rgb != rgb || t->marker_from_pin) continue;
+            t->marker_rgb = from_pin && !t->pinned ? 0 : old_rgb;
+            t->marker_from_pin = from_pin && t->pinned;
+        }
         Redraw(st);
     };
     return r;
