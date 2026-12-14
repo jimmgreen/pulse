@@ -525,7 +525,7 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
     float buttons_w = 0.0f;
     for (size_t i = 0; i < actions_.size(); ++i) {
         labels.push_back(Line(compositor, actions_[i].label, text_format, max_width, height, i == 0));
-        buttons_w += LineWidth(labels.back().get()) + px(16.0f) + (i ? px(2.0f) : 0.0f);
+        buttons_w += LineWidth(labels.back().get()) + px(24.0f) + (i ? px(2.0f) : 0.0f);   // 胶囊按钮左右各 12
     }
     ComPtr<IDWriteTextLayout> key;
     if (!key_.empty()) key = Line(compositor, key_, small_format, max_width, px(18.0f), true);
@@ -603,7 +603,7 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
     for (size_t i = 0; i < actions_.size(); ++i) {
         if (i) x += px(2.0f);
         const float label_w = LineWidth(labels[i].get());
-        const D2D1_RECT_F button = D2D1::RectF(x, mid - px(13.0f), x + label_w + px(16.0f), mid + px(13.0f));
+        const D2D1_RECT_F button = D2D1::RectF(x, mid - px(13.0f), x + label_w + px(24.0f), mid + px(13.0f));
         action_rects_[i] = button;
         const bool pressed = pressed_action_ == static_cast<int>(i);
         const bool hot = visible_ && (Contains(button, cx, cy) || pressed);
@@ -611,7 +611,8 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
         const D2D1_RECT_F wash = pressed ? D2D1::RectF(button.left + px(1.5f), button.top + px(1.0f),
                                                        button.right - px(1.5f), button.bottom - px(1.0f))
                                          : button;
-        const bool liquid = painter_.Glass().Widget(i == 0 ? GlassWidget::MenuItem : GlassWidget::Button, wash,
+        // 首个动作是 LG 的强调胶囊按钮（h/2，和外面的胶囊同心），其余是普通玻璃胶囊。
+        const bool liquid = painter_.Glass().Widget(i == 0 ? GlassWidget::Accent : GlassWidget::Button, wash,
             {.hovered = hot, .pressed = pressed, .selected = i == 0}, theme.accent);
         if (!liquid && i == 0 && !high_contrast) {
             painter_.FillRoundedRect(wash, px(13.0f), hot ? SnackAlpha(pal.accent_wash, pal.accent_wash.a * 1.8f)
@@ -619,7 +620,9 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
         } else if (!liquid && hot) {
             painter_.FillRoundedRect(wash, px(13.0f), pal.hover);
         }
-        draw(labels[i].get(), x + px(8.0f), label_w + 1.0f, height, top, i == 0 ? pal.accent : pal.text_secondary);
+        const D2D1_COLOR_F label_ink = i == 0 ? (liquid ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : pal.accent)
+                                              : pal.text_secondary;
+        draw(labels[i].get(), x + px(12.0f), label_w + 1.0f, height, top, label_ink);
         x = button.right;
     }
     if (key_w > 0.0f && key.get()) {
