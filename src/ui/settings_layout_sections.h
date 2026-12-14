@@ -483,9 +483,10 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             pair_cards(l.tab_active_style_card, l.tab_layout_card, 192.0f, 0.46f);
             auto previews = [&](D2D1_RECT_F card, D2D1_RECT_F* tiles, int count) {
                 const float gap = 8 * scale;
-                const float w = (card.right - card.left - 32 * scale - (count - 1) * gap) / count;
+                // 小样从标题文字列（+54）开始，与其他卡片里的内容对齐。
+                const float w = (card.right - card.left - 70 * scale - (count - 1) * gap) / count;
                 for (int i = 0; i < count; ++i) {
-                    const float x = card.left + 16 * scale + i * (w + gap);
+                    const float x = card.left + 54 * scale + i * (w + gap);
                     tiles[i] = D2D1::RectF(x, card.bottom - 114 * scale, x + w, card.bottom - 16 * scale);
                 }
             };
@@ -645,7 +646,8 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             l.integration_cover[i]=irow((std::max)(64.0f,46.0f+desc_h/scale)+(stacked ? choice_h/scale+10.0f : 0.0f));
         }
         const auto r=l.integration_cover[i];
-        const float choice_left=stacked ? r.left+(paired ? 16 : 54)*scale : r.right-16*scale-choice_w;
+        // 并排的子卡片也从标题文字列（+54）开始放分段。
+        const float choice_left=stacked ? r.left+54*scale : r.right-16*scale-choice_w;
         const float choice_top=stacked ? r.bottom-choice_h-(paired ? 14 : 10)*scale : (r.top+r.bottom)*0.5f-16*scale;
         l.integration_choice[i]=D2D1::RectF(choice_left,choice_top,r.right-16*scale,choice_top+choice_h);
         const float w=(l.integration_choice[i].right-choice_left)/columns;
@@ -1739,7 +1741,8 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
     // 快速预览 (page 5): how previews open and which formats they cover, then a
     // card leading to the 增强包 page (8), which holds the packs themselves.
     if (vm.settings_page != 8) {
-    y += caption_h(pack_text::Intro(), right - left) + 10*scale;
+    // 导语与第一组标题之间留 24（与其他设置页一致）。
+    y += caption_h(pack_text::Intro(), right - left) + 24*scale;
     // 预览方式: one card per choice row, segments at the right (below when narrow).
     {
         const bool narrow = right - left < 560*scale;
@@ -1747,7 +1750,9 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
             // Inline segments stay centred when a wrapped description makes the row taller.
             const bool below = narrow || stack;
             const float mid = (r.top + r.bottom)*0.5f + 4*scale;
-            const auto c = D2D1::RectF(below ? r.left + 16*scale : r.right - (width + 16)*scale,
+            // 并排卡片里放在下方的分段从标题文字列（+54）开始；窄布局仍贴 +16。
+            const float inset = (stack && !narrow ? 54.0f : 16.0f) * scale;
+            const auto c = D2D1::RectF(below ? r.left + inset : r.right - (width + 16)*scale,
                 below ? r.bottom - 44*scale : mid - 16*scale, r.right - 16*scale,
                 below ? r.bottom - 12*scale : mid + 16*scale);
             const float w = (c.right - c.left) / static_cast<float>(count);
