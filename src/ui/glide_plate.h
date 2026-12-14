@@ -126,22 +126,22 @@ struct GlidePlate {
     }
 
 private:
-    void StepPress(float target, float dt, bool animations) noexcept {
+    void StepPress(float goal, float dt, bool animations) noexcept {
         if (!animations) {
-            press = target;   // 无动画：静态压扁，不回弹
+            press = goal;   // 无动画：静态压扁，不回弹
             press_v = 0.0f;
             return;
         }
         // 按下：近临界阻尼，约 60 ms 压到底；松开：欠阻尼（ζ≈0.45），回弹约越过 15%。
-        const bool down = target > press;
+        const bool down = goal > press;
         const float k = down ? 0.0035f : 0.0016f, c = down ? 0.11f : 0.036f;
         for (float left = dt; left > 0.0f; left -= 4.0f) {
             const float h = (std::min)(left, 4.0f);
-            press_v += (k * (target - press) - c * press_v) * h;
+            press_v += (k * (goal - press) - c * press_v) * h;
             press += press_v * h;
         }
-        if (std::fabs(target - press) < 0.003f && std::fabs(press_v) < 2e-4f) {
-            press = target;
+        if (std::fabs(goal - press) < 0.003f && std::fabs(press_v) < 2e-4f) {
+            press = goal;
             press_v = 0.0f;
         }
     }
