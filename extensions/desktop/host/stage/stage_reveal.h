@@ -20,6 +20,19 @@ inline constexpr double kPushDip = 60.0;            // raw movement past the edg
 inline constexpr double kReleaseGraceMs = 300.0;    // a pan that ends at the edge does not open it
 inline constexpr double kLeaveMs = 320.0;           // a revealed strip closes this long after the pointer left
 
+enum class SideHit : uint8_t { Away, Near, Edge };
+
+// Monitor-relative x, work-area-relative y. Keep the title/menu rows out of both
+// the dwell timer and the fast pointer ticks, even where they meet the side.
+constexpr SideHit HitSide(int x, int y, int width, int height, bool right, float scale) noexcept {
+    if (x < 0 || x >= width || y < 0 || y >= height) return SideHit::Away;
+    const int menu = static_cast<int>(96.0f * scale + 0.5f);
+    if (y < menu && y < height / 4) return SideHit::Away;
+    const int distance = right ? width - 1 - x : x;
+    if (distance < 2) return SideHit::Edge;
+    return distance < 32 ? SideHit::Near : SideHit::Away;
+}
+
 struct RevealInput {
     ForegroundKind foreground = ForegroundKind::Normal;
     bool strip_covered = false;      // a stage window overlaps the strip's band, or 最近使用 is set to auto-hide

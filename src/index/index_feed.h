@@ -37,6 +37,15 @@ public:
                      uint64_t* revision = nullptr) {
         if (paths.empty() || paths.size() > kFolderSizeBatch) return false;
         if (!EnsureConnected()) return false;
+        // The folder-size worker outlives its requests. A completed batch
+        // must not keep an otherwise unused search host alive indefinitely.
+        struct Batch {
+            HANDLE& pipe;
+            ~Batch() {
+                if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+                pipe = INVALID_HANDLE_VALUE;
+            }
+        } batch{pipe_};
         // Peek briefly for the host's initial unsolicited status frame so even
         // the very first query upgrades to V2 without stalling mock V1 fixtures.
         if (!status_seen_) DrainPendingStatus(2);

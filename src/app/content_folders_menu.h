@@ -30,16 +30,16 @@ public:
             info.enabled = false;
             items.push_back(std::move(info));
         }
-        if (index::FolderAuthorized(config, here)) {
-            here_ = here;
-            const auto key = index::ContentScopeKey(here);
+        here_ = here;
+        if (index::content_remote::Normalize(here_) && index::FolderAuthorized(config, here_)) {
+            const auto key = index::ContentScopeKey(here_);
             const bool covered = std::any_of(folders_.roots.begin(), folders_.roots.end(), [&](const auto& r) {
                 return index::ContentPathUnder(key, index::ContentScopeKey(r.path));
             });
             if (!covered && folders_.roots.size() < 32) items.push_back(Action(current, Id::ContentIndexAddCurrent));
         }
         auto choose = Action(add, Id::ContentIndexAdd);
-        choose.enabled = !config.roots.empty() && folders_.roots.size() < 32;
+        choose.enabled = folders_.roots.size() < 32;
         items.push_back(std::move(choose));
         if (!folders_.roots.empty()) {
             auto list = Action(0, Id::ContentIndexRemove);
@@ -60,7 +60,7 @@ public:
         } else if (command == current || command == add) {
             auto path = here_;
             if (command == add && !PickFolder(s, path, l10n::Get(Id::ContentIndexAdd).c_str(), L"content-index")) return true;
-            if (!index::FolderAuthorized(s.contentSearch.GetConfig(), path)) {
+            if (!index::content_remote::Normalize(path) || !index::FolderAuthorized(s.contentSearch.GetConfig(), path)) {
                 s.notification_toast.Show(s.hwnd, l10n::Get(Id::ContentIndexNotCovered), l10n::Get(Id::ContentIndexNotCoveredDesc));
                 return true;
             }

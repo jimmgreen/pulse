@@ -79,6 +79,7 @@ constexpr wchar_t kDeleteClass[] = L"PulsePermanentDeleteWindow";
 constexpr wchar_t kLockedClass[] = L"PulseLockedItemWindow";
 constexpr UINT_PTR kRenderTimer = 1;
 constexpr UINT_PTR kZoomTimer = 7;
+constexpr UINT kProgressPaint = WM_APP + 0x264;
 // Progress window (DIPs). The footer
 // stays anchored to the bottom edge; everything above it is laid out from the
 // top: title 8, route 34, percent 58, graph 110–174, rows 182–218.
@@ -115,7 +116,6 @@ constexpr float kTaskRowH = 44.0f;
 constexpr float kTaskStripPadY = 6.0f;
 constexpr size_t kTaskMaxRows = 4;  // the 3 others that can run beside the shown one, + 1 queued
 constexpr float kTaskMoreH = 20.0f;
-constexpr size_t kTaskExpandedRows = 8;  // "show all": the rest past this stay counted
 constexpr int kHitTaskMore = 58;         // the "+N" / "show less" line
 constexpr size_t kTimeGraphPoints = ops::OpSpeedGraph::kMaxTimePoints;
 constexpr float kPi = 3.14159265f;
@@ -3342,8 +3342,7 @@ void FileOperationWindow::Update(const ops::OpStatus& incoming) {
         FinishShowFromStatus();
     }
     const bool armed_dismiss = previous_dismiss_at == 0 && success_dismiss_at_ != 0;
-    if (visual_changed || armed_dismiss)
-        InvalidateRect(hwnd_, nullptr, FALSE);
+    if (visual_changed || armed_dismiss) InvalidateProgress();
     SyncRenderTimer();
 }
 
@@ -3665,13 +3664,14 @@ void FileOperationWindow::ApplyWindowTheme() {
     backdrop_enabled_ = pulse::ui::ApplyBackdrop(hwnd_, dark_);
 }
 
-void FileOperationWindow::SetOtherTasks(std::vector<ops::OpStatus> tasks) {
+void FileOperationWindow::SetOtherTasks(std::vector<ops::OpStatus> tasks, size_t omitted_queued) {
     std::erase_if(tasks, [&](const ops::OpStatus& task) { return !task.active || task.task_id == status_.task_id; });
     std::stable_sort(tasks.begin(), tasks.end(), [](const ops::OpStatus& a, const ops::OpStatus& b) {
         return TaskStripRank(a) < TaskStripRank(b);
     });
     const float before = TaskStripDip();
     other_tasks_ = std::move(tasks);
+    other_task_count_ = other_tasks_.size() + omitted_queued;
     if (other_tasks_.size() <= kTaskMaxRows) strip_expanded_ = false;  // nothing left to show all of
     // The strip grows the card downwards: the body is laid out from the top
     // and the footer from the bottom, so neither moves.
@@ -3683,7 +3683,7 @@ void FileOperationWindow::SetOtherTasks(std::vector<ops::OpStatus> tasks) {
     }
     SyncSuccessDismiss(GetTickCount64());
     SyncRenderTimer();
-    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    if (hwnd_ && (before > 0 || !other_tasks_.empty())) InvalidateProgress();
 }
 
 size_t FileOperationWindow::TaskStripRows() const {
@@ -3845,6 +3845,17 @@ bool FileOperationWindow::NeedsContinuousAnimation() const {
         !status_.enumeration_complete;
 }
 
+void FileOperationWindow::InvalidateProgress() {
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    // A continuous stream of posted messages can keep both WM_PAINT and
+    // WM_TIMER waiting. Give dirty progress one coalesced turn in that stream,
+    // outside the status callback. Normal paints still run at their own pace.
+    if (progress_paint_pending_ || closing_ || !IsWindowVisible(hwnd_) || IsIconic(hwnd_)) return;
+    const auto last_paint = presentation_tick_[2];
+    if (last_paint && GetTickCount64() - last_paint < 40) return;
+    progress_paint_pending_ = PostMessageW(hwnd_, kProgressPaint, 0, 0) != FALSE;
+}
+
 void FileOperationWindow::SyncRenderTimer() {
     if (!hwnd_) return;
     const bool visible = !closing_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
@@ -3858,9 +3869,12 @@ void FileOperationWindow::SyncRenderTimer() {
     }
     const UINT desired = (NeedsContinuousAnimation() || has_held_status_) ? 33u : 125u;
     if (render_timer_ms_ != desired) {
-        SetTimer(hwnd_, kRenderTimer, desired, nullptr);
-        render_timer_ms_ = desired;
+        render_timer_ms_ = SetTimer(hwnd_, kRenderTimer, desired, nullptr) ? desired : 0;
     }
+    // A resumed task can stall before the first tick. Measure from the time
+    // its visible timer is armed, never across the previous hidden interval.
+    if (render_timer_ms_ && status_.active && !presentation_tick_[1])
+        presentation_tick_[1] = GetTickCount64();
 }
 
 void FileOperationWindow::FlushPaintStats() {
@@ -4779,16 +4793,16 @@ void FileOperationWindow::Render() {
             // Collapsed: "+N more", which shows them all. Expanded: "show less"
             // (with what still does not fit counted in front of it).
             std::wstring more;
-            if (other_tasks_.size() > rows)
+            if (other_task_count_ > rows)
                 more = l10n::Get(l10n::StringId::OpMoreTasksPrefix) +
-                    pulse::format::GroupedInt(other_tasks_.size() - rows) + l10n::Get(l10n::StringId::OpMoreTasksSuffix);
+                    pulse::format::GroupedInt(other_task_count_ - rows) + l10n::Get(l10n::StringId::OpMoreTasksSuffix);
             if (strip_expanded_) more += (more.empty() ? L"" : L" · ") + l10n::Get(l10n::StringId::OpStripShowLess);
-            const auto line = TaskMoreLine();
+            const auto more_line = TaskMoreLine();
             const bool hot = hover_ == kHitTaskMore || pressed_ == kHitTaskMore;
-            if (hot) painter_.FillRoundedRect(Rect(s, line.left, line.top, line.right - line.left, line.bottom - line.top),
+            if (hot) painter_.FillRoundedRect(Rect(s, more_line.left, more_line.top, more_line.right - more_line.left, more_line.bottom - more_line.top),
                                               ScaleDip(s, 4.0f), WithAlpha(theme.text, dark_ ? 0.06f : 0.037f));
             DrawEllipsizedText(compositor_, label_format_.get(),
-                               Rect(s, kPadX + 26.0f, line.top + 1.0f, content_w - 26.0f, 16.0f), more, link);
+                               Rect(s, kPadX + 26.0f, more_line.top + 1.0f, content_w - 26.0f, 16.0f), more, link);
         }
     }
 
@@ -5010,6 +5024,14 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         ResizeForDetails(false);
         return 0;
     }
+    case kProgressPaint:
+        progress_paint_pending_ = false;
+        if (!closing_ && !rendering_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) &&
+            GetUpdateRect(hwnd_, nullptr, FALSE)) {
+            if (status_.active) SampleGraph(GetTickCount64());
+            UpdateWindow(hwnd_);
+        }
+        return 0;
     case WM_TIMER:
         if (wparam == kZoomTimer) {
             ObservePresentation(4, GetTickCount64());
@@ -5208,6 +5230,7 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         return 1;
     case WM_DESTROY:
         FlushPaintStats();
+        progress_paint_pending_ = false;
         flight_.Stop();
         KillTimer(hwnd_, kZoomTimer);
         KillTimer(hwnd_, kRenderTimer);

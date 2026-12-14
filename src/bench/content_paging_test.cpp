@@ -214,6 +214,28 @@ int wmain(int argc, wchar_t** argv) {
             "filtered stream updates only changed membership and retains current sort");
         Check(store->CachedRows()<=index::ContentResultStore::kCachePages*index::ContentResultStore::kPageSize,"mixed-source display cache stays bounded");
         auto tied=std::make_shared<index::ContentResultStore>(nullptr,0);
+        {
+            auto suggestions=std::make_shared<index::ContentResultStore>(nullptr,0);
+            auto main_hit=make(L"match.txt",1,0), weak=make(L"related.txt",2,0);
+            weak.group=index::kRelatedContentGroup;
+            Check(suggestions->StreamUpsert({main_hit,weak},request.sort,false) &&
+                suggestions->RelatedCount()==1 && suggestions->Count()==1 && suggestions->RawCount()==2,
+                "related files start collapsed and do not enter selection");
+            auto wait_filter=[&] {
+                const auto end=GetTickCount64()+5000;
+                while (suggestions->Filtering() && GetTickCount64()<end) Sleep(1);
+                return !suggestions->Filtering() && !suggestions->Error();
+            };
+            suggestions->ShowRelated(true,[](const fs::DirEntry& e){return e.size==2;});
+            Check(wait_filter() && suggestions->Count()==1 && WaitRow(suggestions,0,row) &&
+                row.entry.name==weak.name,"expansion respects the active filter");
+            suggestions->ShowRelated(false,{});
+            Check(wait_filter() && suggestions->Count()==1 && WaitRow(suggestions,0,row) &&
+                row.entry.name==main_hit.name,"collapse restores strong hits");
+            weak.group=0;
+            Check(suggestions->StreamUpsert({weak},request.sort,false) &&
+                !suggestions->RelatedCount() && suggestions->Count()==2,"promote without duplicating");
+        }
         auto temporary=make(L"first.xls",1,0),cached=make(L"second.txt",1,20);
         Check(tied->StreamUpsert({temporary,cached},index::ContentResultSort::Size,false) && WaitRow(tied,0,row) && row.entry.name==temporary.name,
             "equal sort keys retain first displayed task identity");

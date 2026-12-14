@@ -349,14 +349,11 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     compositor_->HeaderFormat(),theme.text);
             }
             if(lay.section_title[i]==I::StartupDialogsTitle) {
-                const float title_width=MeasureTextWidth(compositor_->DwriteFactory(),compositor_->HeaderFormat(),l10n::Get(I::StartupDialogsTitle));
+                const float title_width=DialogSectionTitleWidth(*compositor_);
                 const auto experimental=l10n::Get(I::IntegrationExperimentalTag);
                 const float badge_width=painter_.MeasureBadgeWidth(experimental);
                 fluent::BadgeSpec badge{};badge.text=experimental;badge.kind=fluent::BadgeKind::Warning;
-                // Beside the title; in the side column, under it when the title fills the line.
-                const float bx=side && title_width+12*scale_+badge_width>name.right-name.left ? name.left : (side ? name.left : r.left)+title_width+12*scale_;
-                const float by=side ? (bx==name.left ? name.bottom+2*scale_ : name.top+1*scale_) : r.top+7*scale_;
-                badge.bounds=D2D1::RectF(bx,by,bx+badge_width,by+22*scale_);
+                badge.bounds=DialogSectionBadgeBounds(lay,i,title_width,badge_width,scale_);
                 painter_.DrawBadge(badge);
             }
         }
@@ -785,7 +782,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 state.checked=on;state.enabled=master_on;
                 state.hovered=master_on && IsHovered(vm,H::SettingsIntegration,action);
                 if(state.hovered) hover_fill(D2D1::RectF(r.left+40*scale_,r.top,r.right-6*scale_,r.bottom));
-                const bool extra=action==4 || action==9;
+                const bool extra=action==4;
                 const float x=r.left+54*scale_, text_left=r.left+(extra?54.0f:84.0f)*scale_;
                 if(extra) {
                     painter_.DrawSwitch(D2D1::RectF(r.right-60*scale_,r.top+12*scale_,r.right-16*scale_,r.top+44*scale_),L"",state);
@@ -810,8 +807,6 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 vm.settings_integration_recycle_bin,7,lay.recycle_bin_row.right-16*scale_);
             item(lay.explorer_windows_row,I::IntegrationExperimental,I::IntegrationExperimentalDesc,L"\xE8A7",
                 vm.settings_integration_experimental,4,lay.explorer_windows_row.right-16*scale_);
-            item(lay.folders_compat_row,I::IntegrationCompat,I::IntegrationCompatDesc,L"\xE90F",
-                vm.settings_integration_folders_compat,9,lay.folders_compat_row.right-16*scale_);
             if(lay.integration_hint.bottom>lay.integration_hint.top) {
                 const auto r=lay.integration_hint;
                 divider(D2D1::RectF(r.left,r.top-1,r.right,r.top-1));

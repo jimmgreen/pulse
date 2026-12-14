@@ -48,10 +48,27 @@ void CurveChecks() {
 }
 
 #ifdef PULSE_SIDEBAR_NATIVE
+#include "../app/partial_redraw.h"
 #include "../ui/ui_renderer.h"
 #include "../common/localization.h"
 #include <filesystem>
+#include <mutex>
+#include <string_view>
+#include <vector>
 namespace pulse::ui {
+struct ShellIconCacheTestAccess {
+    static bool Wait(ShellIconCache& cache) {
+        const auto end = GetTickCount64() + 10000;
+        while (GetTickCount64() < end) {
+            {
+                std::lock_guard lock(cache.mutex_);
+                if (cache.queued_.empty()) return true;
+            }
+            Sleep(2);
+        }
+        return false;
+    }
+};
 struct UiModuleAuditTest {
     static void Sample(MainRenderer& renderer, bool collapsed, float from, unsigned ms) {
         renderer.sidebar_collapsed_ = renderer.user_sidebar_collapsed_ = collapsed;
@@ -65,10 +82,109 @@ struct UiModuleAuditTest {
     static bool Active(const MainRenderer& r) { return r.collapse_anim_; }
 };
 }
+namespace {
+using namespace pulse::ui;
+
+void CheckPeekDamage(HWND window, Compositor& comp, const std::filesystem::path& out) {
+    for (const bool right : {false, true}) {
+        const float scale = right ? 1.0f : 1.5f;
+        const int width = static_cast<int>(1180 * scale), height = static_cast<int>(740 * scale);
+        SetWindowPos(window, nullptr, 0, 0, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        comp.Resize(width, height);
+        comp.RecreateTextFormats(scale);
+        RenderCaches caches;
+        MainRenderer renderer(caches);
+        renderer.SetCompositor(&comp);
+        renderer.SetScale(scale);
+        MainRenderer::UiChromeFlags chrome;
+        chrome.sidebar_mode = 1;
+        chrome.sidebar_side = right ? 1 : 0;
+        renderer.SetUiChrome(chrome);
+        renderer.SetSidebarWidthDip(224);
+        WindowViewModel vm;
+        vm.dark = !right;
+        vm.tray_deck.hidden = true;
+        SidebarGroup group;
+        group.header = L"Quick access";
+        for (const auto* name : {L"Desktop", L"Downloads", L"Documents", L"Pictures", L"Music", L"Programs"}) {
+            SidebarItem item;
+            item.label = name;
+            item.icon_glyph = L"\xE8B7";
+            group.items.push_back(item);
+        }
+        vm.sidebar.push_back(group);
+        for (int i = 0; i < 24; ++i) {
+            ListEntryView entry;
+            entry.name = L"Document - Copy (" + std::to_wstring(i + 1) + L").docx";
+            vm.pane.entries.push_back(entry);
+        }
+        vm.pane.selected_index = 2;
+        vm.pane.selected_count = 1;
+        vm.hover_pane_index = 0;
+        vm.hover_region = HitTestResult::Row;
+        vm.pane.hover_index = 1;
+        const auto bounds = D2D1::RectF(0, 0, static_cast<float>(width), static_cast<float>(height));
+        const auto theme = MakeTheme(vm.dark, D2D1::ColorF(0x0078D4));
+        const auto draw = [&](const D2D1_RECT_F* damage = nullptr) {
+            auto* dc = comp.Dc();
+            renderer.SetFrameDamage(damage);
+            dc->BeginDraw();
+            if (damage) dc->PushAxisAlignedClip(*damage, D2D1_ANTIALIAS_MODE_ALIASED);
+            dc->Clear(D2D1::ColorF(0, 0.0f));
+            renderer.Render(vm, bounds, theme);
+            if (damage) dc->PopAxisAlignedClip();
+            renderer.SetFrameDamage(nullptr);
+            return SUCCEEDED(dc->EndDraw());
+        };
+        const auto capture = [&](const wchar_t* suffix) {
+            const auto name = std::wstring(right ? L"right-" : L"left-") + suffix + L".png";
+            Check(comp.SaveSnapshot((out / name).c_str()), "capture sidebar transition frame");
+        };
+        // The asynchronous file icon must not change between the two pixel samples.
+        Check(draw() && SUCCEEDED(comp.Present()) && ShellIconCacheTestAccess::Wait(caches.icons) && draw(),
+              "prime details list and resolve document icons");
+        D2D1_RECT_F rows{};
+        Check(renderer.PartialRedrawSafe(vm) && renderer.HoverRowDamage(0, 1, 6, &rows),
+              "ordinary list still accepts hover-only redraw");
+        // Retain a single D2D target between draws so pixels outside the clip
+        // survive even when DXGI considers the private desktop occluded.
+        const RECT px = pulse::app::DamagePixels(rows);
+        const auto clip = D2D1::RectF(static_cast<float>(px.left), static_cast<float>(px.top),
+                                      static_cast<float>(px.right), static_cast<float>(px.bottom));
+        struct Bands {
+            std::vector<uint32_t> above, below;
+        } opened, dismissed, reference;
+        const auto sample = [&](Bands& bands) {
+            RECT above{0, 0, width, px.top}, below{0, px.bottom, width, height};
+            return comp.ReadPixels(above, bands.above) && comp.ReadPixels(below, bands.below);
+        };
+        renderer.SetSidebarPeek(true, right);
+        Check(renderer.SidebarPeekVisible(bounds.right) && !renderer.PartialRedrawSafe(vm),
+              "opening the peek requires its entire card");
+        Check(draw() && sample(opened), "render expanded sidebar above the list");
+        capture(L"open");
+        Check(!renderer.PartialRedrawSafe(vm), "visible overlay is protected from row-only damage");
+        renderer.SetSidebarPeek(false);
+        vm.pane.hover_index = 6;
+        const bool partial = renderer.PartialRedrawSafe(vm);
+        Check(!partial, "closing the peek clears the previous overlay before row redraw");
+        Check(draw(partial ? &clip : nullptr) && sample(dismissed), "render move from sidebar to another row");
+        capture(L"leave");
+        Check(draw() && sample(reference), "render full list reference");
+        capture(L"full");
+        Check(opened.above != reference.above && dismissed.above == reference.above,
+              "first dismissed frame restores pixels above the row damage");
+        Check(opened.below != reference.below && dismissed.below == reference.below,
+              "first dismissed frame restores pixels below the row damage");
+        Check(renderer.PartialRedrawSafe(vm), "hover-only redraw resumes with the overlay gone");
+    }
+}
+}
 int wmain(int argc, wchar_t** argv) {
     using namespace pulse::ui;
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc != 2) return 2;
+    const bool peek_only = argc == 3 && std::wstring_view(argv[2]) == L"--peek";
+    if (argc != 2 && !peek_only) return 2;
     const auto out = std::filesystem::absolute(argv[1]);
     std::filesystem::create_directories(out);
     const auto desktop_name = L"PulseSidebarTail-" + std::to_wstring(GetCurrentProcessId());
@@ -77,7 +193,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!desktop || !SetThreadDesktop(desktop)) return 3;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"en-US");
-    CurveChecks();
+    if (!peek_only) CurveChecks();
     const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, L"STATIC",
         L"Pulse sidebar tail probe", WS_POPUP, 0, 0, 2600, 1500, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     Check(window != nullptr, "create isolated native window without activating user desktop");
@@ -87,6 +203,10 @@ int wmain(int argc, wchar_t** argv) {
         Check(initialized, "initialize real D2D and DirectComposition renderer");
         if (initialized) {
             comp.SetSyncInterval(0);
+            Compositor::SetFrameCopyEnabled(false);
+            CheckPeekDamage(window, comp, out);
+        }
+        if (initialized && !peek_only) {
             Compositor::SetFrameCopyEnabled(true);
             MainRenderer renderer;
             renderer.SetCompositor(&comp);
@@ -146,7 +266,8 @@ int wmain(int argc, wchar_t** argv) {
         DestroyWindow(window);
     }
     CoUninitialize(); SetThreadDesktop(previous); CloseDesktop(desktop);
-    std::printf("SIDEBAR_NATIVE checks=%u failures=%u dpi=100,125,150,200 themes=light,dark desktop=private input_sent=0\n", checks, failures);
+    std::printf("SIDEBAR_NATIVE checks=%u failures=%u dpi=%s themes=light,dark desktop=private input_sent=0\n",
+                checks, failures, peek_only ? "100,150" : "100,125,150,200");
     return failures ? 1 : 0;
 }
 #else

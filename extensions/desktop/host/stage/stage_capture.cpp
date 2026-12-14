@@ -1,6 +1,7 @@
 // stage_capture.cpp - see stage_capture.h.
 #include "host/stage/stage_capture.h"
 
+#include <appmodel.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #include <wrl/client.h>
@@ -8,6 +9,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.Graphics.h>
+#include <winrt/Windows.Security.Authorization.AppCapabilityAccess.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
@@ -33,21 +35,24 @@ struct CaptureDevice {
     wgdd::IDirect3DDevice device{nullptr};
 };
 
+// Keep a warm device per capture thread, never a process-wide immediate
+// context. The worker releases it before uninitializing its apartment.
+thread_local CaptureDevice capture;
+
 CaptureDevice* Device() {
-    static CaptureDevice dev;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
-                                        D3D11_SDK_VERSION, &dev.d3d, nullptr, &dev.ctx))) {
-            ComPtr<IDXGIDevice> dxgi;
-            winrt::com_ptr<::IInspectable> inspectable;
-            if (SUCCEEDED(dev.d3d.As(&dxgi)) && SUCCEEDED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()))) {
-                try { dev.device = inspectable.as<wgdd::IDirect3DDevice>(); } catch (...) { dev.device = nullptr; }
-            }
-        }
-    }
-    return dev.device ? &dev : nullptr;
+    if (capture.device && capture.d3d->GetDeviceRemovedReason() == S_OK) return &capture;
+    capture = {};
+    CaptureDevice dev;
+    ComPtr<IDXGIDevice> dxgi;
+    winrt::com_ptr<::IInspectable> inspectable;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                 D3D11_SDK_VERSION, &dev.d3d, nullptr, &dev.ctx)) ||
+        FAILED(dev.d3d.As(&dxgi)) ||
+        FAILED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()))) return nullptr;
+    dev.device = inspectable.try_as<wgdd::IDirect3DDevice>();
+    if (!dev.device) return nullptr;
+    capture = std::move(dev);
+    return &capture;
 }
 
 // A frame (premultiplied BGRA) into a picture whose long edge is at most `max_long_edge`, by box averaging.
@@ -75,9 +80,21 @@ std::shared_ptr<StageImage> ToPicture(CaptureDevice& dev, const wgc::Direct3D11C
         ch = box.bottom - box.top;
     }
     if (cw < 8 || ch < 8) return nullptr;
+    const float f = std::max(1.0f, static_cast<float>(std::max(cw, ch)) / static_cast<float>(std::max(16, max_long_edge)));
+    const UINT ow = std::max<UINT>(1, static_cast<UINT>(std::lround(static_cast<float>(cw) / f)));
+    const UINT oh = std::max<UINT>(1, static_cast<UINT>(std::lround(static_cast<float>(ch) / f)));
+    auto img = std::make_shared<StageImage>();
+    img->width = static_cast<int>(ow);
+    img->height = static_cast<int>(oh);
+    img->bgra.resize(static_cast<size_t>(ow) * oh);
+    // Keep the staging allocation near 4 MiB even at 4K. Boundaries follow
+    // output rows so every sample of a box stays in the same readback.
+    constexpr UINT kStagingBudget = 4u * 1024u * 1024u;
+    const UINT budget_rows = kStagingBudget / (cw * 4u);
+    const UINT step = std::clamp<UINT>(std::min(ch, budget_rows) * oh / ch, 1, oh);
     D3D11_TEXTURE2D_DESC sd = d;
     sd.Width = cw;
-    sd.Height = ch;
+    sd.Height = (step * ch + oh - 1) / oh;
     sd.MipLevels = 1;
     sd.ArraySize = 1;
     sd.Usage = D3D11_USAGE_STAGING;
@@ -86,38 +103,38 @@ std::shared_ptr<StageImage> ToPicture(CaptureDevice& dev, const wgc::Direct3D11C
     sd.MiscFlags = 0;
     ComPtr<ID3D11Texture2D> staging;
     if (FAILED(dev.d3d->CreateTexture2D(&sd, nullptr, &staging))) return nullptr;
-    dev.ctx->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, tex.Get(), 0, &box);
-    D3D11_MAPPED_SUBRESOURCE m{};
-    if (FAILED(dev.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return nullptr;
-    const float f = std::max(1.0f, static_cast<float>(std::max(cw, ch)) / static_cast<float>(std::max(16, max_long_edge)));
-    const UINT ow = std::max<UINT>(1, static_cast<UINT>(std::lround(static_cast<float>(cw) / f)));
-    const UINT oh = std::max<UINT>(1, static_cast<UINT>(std::lround(static_cast<float>(ch) / f)));
-    auto img = std::make_shared<StageImage>();
-    img->width = static_cast<int>(ow);
-    img->height = static_cast<int>(oh);
-    img->bgra.resize(static_cast<size_t>(ow) * oh);
-    const auto* base = static_cast<const uint8_t*>(m.pData);
-    for (UINT y = 0; y < oh; ++y) {
-        const UINT y0 = y * ch / oh, y1 = std::max(y0 + 1, (y + 1) * ch / oh);
-        for (UINT x = 0; x < ow; ++x) {
-            const UINT x0 = x * cw / ow, x1 = std::max(x0 + 1, (x + 1) * cw / ow);
-            uint32_t sum[4] = {0, 0, 0, 0};
-            uint32_t n = 0;
-            // At most a 4×4 grid of samples per output pixel: enough to keep text and edges from shimmering.
-            const UINT sx = std::max<UINT>(1, (x1 - x0) / 4), sy = std::max<UINT>(1, (y1 - y0) / 4);
-            for (UINT yy = y0; yy < y1; yy += sy) {
-                const auto* row = reinterpret_cast<const uint32_t*>(base + static_cast<size_t>(yy) * m.RowPitch);
-                for (UINT xx = x0; xx < x1; xx += sx) {
-                    const uint32_t p = row[xx];
-                    sum[0] += p & 0xFF; sum[1] += (p >> 8) & 0xFF; sum[2] += (p >> 16) & 0xFF; sum[3] += p >> 24;
-                    ++n;
+    const UINT top = box.top;
+    for (UINT start = 0; start < oh; start += step) {
+        const UINT end = std::min(oh, start + step);
+        const UINT first = start * ch / oh;
+        box.top = top + first;
+        box.bottom = top + end * ch / oh;
+        dev.ctx->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, tex.Get(), 0, &box);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(dev.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return nullptr;
+        const auto* base = static_cast<const uint8_t*>(m.pData);
+        for (UINT y = start; y < end; ++y) {
+            const UINT y0 = y * ch / oh, y1 = std::max(y0 + 1, (y + 1) * ch / oh);
+            for (UINT x = 0; x < ow; ++x) {
+                const UINT x0 = x * cw / ow, x1 = std::max(x0 + 1, (x + 1) * cw / ow);
+                uint32_t sum[4] = {0, 0, 0, 0};
+                uint32_t n = 0;
+                // At most a 4×4 grid of samples per output pixel: enough to keep text and edges from shimmering.
+                const UINT sx = std::max<UINT>(1, (x1 - x0) / 4), sy = std::max<UINT>(1, (y1 - y0) / 4);
+                for (UINT yy = y0; yy < y1; yy += sy) {
+                    const auto* row = reinterpret_cast<const uint32_t*>(base + static_cast<size_t>(yy - first) * m.RowPitch);
+                    for (UINT xx = x0; xx < x1; xx += sx) {
+                        const uint32_t p = row[xx];
+                        sum[0] += p & 0xFF; sum[1] += (p >> 8) & 0xFF; sum[2] += (p >> 16) & 0xFF; sum[3] += p >> 24;
+                        ++n;
+                    }
                 }
+                img->bgra[static_cast<size_t>(y) * ow + x] =
+                    (sum[0] / n) | ((sum[1] / n) << 8) | ((sum[2] / n) << 16) | ((sum[3] / n) << 24);
             }
-            img->bgra[static_cast<size_t>(y) * ow + x] =
-                (sum[0] / n) | ((sum[1] / n) << 8) | ((sum[2] / n) << 16) | ((sum[3] / n) << 24);
         }
+        dev.ctx->Unmap(staging.Get(), 0);
     }
-    dev.ctx->Unmap(staging.Get(), 0);
     return img;
 }
 
@@ -134,12 +151,25 @@ bool OnInputDesktop() noexcept {
     return same;
 }
 
+// A successful IsBorderRequired(false) setter is not proof of permission.
+// Never prompt from the background or start a session without an existing grant.
+bool HasBorderlessGrant() noexcept {
+    namespace access = winrt::Windows::Security::Authorization::AppCapabilityAccess;
+    try {
+        return access::AppCapability::Create(L"graphicsCaptureWithoutBorder").CheckAccess() ==
+               access::AppCapabilityAccessStatus::Allowed;
+    } catch (...) {
+        return false;
+    }
+}
 }  // namespace
 
 bool BorderlessWindowCaptureAvailable() noexcept {
     static const bool ok = [] {
+        UINT32 size = 0;
+        if (GetCurrentPackageFullName(&size, nullptr) != ERROR_INSUFFICIENT_BUFFER) return false;
         try {
-            return wgc::GraphicsCaptureSession::IsSupported() &&
+            return HasBorderlessGrant() && wgc::GraphicsCaptureSession::IsSupported() &&
                    winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
                        L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired");
         } catch (...) {
@@ -174,7 +204,8 @@ std::shared_ptr<StageImage> CaptureMonitorPicture(HMONITOR monitor, const RECT& 
 namespace {
 std::vector<std::shared_ptr<StageImage>> CaptureTargets(const std::vector<Target>& windows, int max_long_edge, DWORD timeout_ms) {
     std::vector<std::shared_ptr<StageImage>> out(windows.size());
-    if (windows.empty() || !BorderlessWindowCaptureAvailable() || !OnInputDesktop()) return out;
+    // Permission may have been revoked since the host queued this batch.
+    if (windows.empty() || !BorderlessWindowCaptureAvailable() || !OnInputDesktop() || !HasBorderlessGrant()) return out;
     CaptureDevice* dev = Device();
     if (!dev) return out;
     struct Job {
@@ -200,6 +231,7 @@ std::vector<std::shared_ptr<StageImage>> CaptureTargets(const std::vector<Target
                                                                              j.item.Size());
                 j.session = j.pool.CreateCaptureSession(j.item);
                 j.session.IsBorderRequired(false);
+                if (j.session.IsBorderRequired()) continue;
                 try { j.session.IsCursorCaptureEnabled(false); } catch (...) {}
                 j.session.StartCapture();
                 j.done = false;
@@ -400,6 +432,7 @@ void PictureWorker::Loop(const std::shared_ptr<Shared>& s) {
         }
         if (notify && IsWindow(notify)) PostMessageW(notify, msg, tag, 0);
     }
+    capture = {};
     winrt::uninit_apartment();
 }
 

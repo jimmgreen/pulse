@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 namespace pulse::picker_layout {
+inline constexpr unsigned kCollapseSlots = 10;
 struct State {
     int view_mode = 0, sort = 0;
     bool descending = false, maximized = false;

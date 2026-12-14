@@ -45,7 +45,7 @@ TRAILER = struct.Struct("<8sQQ32s")
 DEFAULT_LAYOUT = [
     ("{build}/pulse.exe", "pulse.exe"),
     ("{build}/Pulse.AI.exe", "Pulse.AI.exe"),
-    ("{build}/Pulse.Content.exe", "Pulse.Content.exe"),
+    # Batch rename and AI attachments also need the reader beside pulse.exe.
     ("{build}/Pulse.Document.exe", "Pulse.Document.exe"),
     ("{build}/Pulse.Index.exe", "Pulse.Index.exe"),
     ("{build}/Pulse.Preview.exe", "Pulse.Preview.exe"),

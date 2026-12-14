@@ -276,7 +276,17 @@ int wmain(int argc, wchar_t** argv) {
     }
     ops::OpsManager manager;
     manager.SetJournalPath((root / L"journal.json").wstring());
-    manager.Start([] {}, true);
+    std::atomic<bool> skip_second{false}, accepted{false};
+    std::atomic<uint64_t> skipped_token{0};
+    manager.Start([&] {
+        if (!skip_second.load()) return;
+        manager.AcknowledgeNotify();
+        const auto status = manager.Status();
+        if (status.completed_items == 1 && status.current_item_token && skip_second.exchange(false)) {
+            skipped_token = status.current_item_token;
+            accepted = manager.SkipCurrentItem(status.task_id, status.current_item_token);
+        }
+    }, true);
     if (argc == 2 && wcscmp(argv[1], L"--duplicate-recycle") == 0) {
         const bool ok = DuplicateRecycleFixture(manager, root);
         manager.Stop();
@@ -301,6 +311,21 @@ int wmain(int argc, wchar_t** argv) {
     };
     auto file = root / L"file"; std::ofstream(file) << "fixture";
     run({file.wstring()}, false); check(!fs::exists(file), "ordinary file success");
+    std::vector<std::wstring> selection;
+    for (int i = 0; i < 70; ++i) {
+        const auto path = root / (L"selected-" + std::to_wstring(i));
+        std::ofstream(path) << i;
+        selection.push_back(path.wstring());
+    }
+    skip_second = true;
+    const auto batch = run(selection, false);
+    skip_second = false;
+    const auto final = manager.FinalStatus(batch);
+    bool matching = true;
+    for (size_t i = 0; i < selection.size(); ++i)
+        matching &= fs::exists(selection[i]) == (i == 1);
+    check(accepted && matching && final && final->completed_items == 69 && !final->current_item_token &&
+        !manager.SkipCurrentItem(batch, skipped_token), "bulk delete skips only the announced second item and retires its token");
     auto tree = root / L"tree"; fs::create_directories(tree / L"child");
     std::ofstream(tree / L"child" / L"file") << "fixture";
     const auto overlap = run({(tree / L"child").wstring(), tree.wstring(), tree.wstring()}, false);

@@ -1136,11 +1136,22 @@ ID2D1Bitmap* MainRenderer::AppIconBitmap(const common::MenuIconRef& pixels) {
     return app_icon_bitmaps_.back().bitmap.get();
 }
 
+// A horizontal strip can use the same single-button rail as a full-height
+// sidebar. Folding the sidebar for a docked assistant alone keeps the title.
+static bool TitleUsesRailToggle(const MainRenderer& renderer, bool user_collapsed, float width) {
+    return (user_collapsed || renderer.SidebarAutoCollapsed(width)) &&
+           (renderer.BrandAligned() || renderer.TabStripShown());
+}
+
 float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
     const float aligned = TitleSidebarWidth(w);
     title_brand_width_ = aligned;
     title_brand_name_ = true;
     if (BrandAligned() || embedded_ || !compositor_) return aligned;
+    if (TitleUsesRailToggle(*this, user_sidebar_collapsed_, w)) {
+        title_brand_name_ = false;
+        return title_brand_width_ = kSidebarRailWidthDip * scale_;
+    }
     if (w < 360.0f*scale_) { title_brand_name_ = false; return title_brand_width_ = 54.0f*scale_; }
     const float logo = 78 * scale_; // 12 + 24 mark + 4 + 34 toggle + 4
     const bool rail = user_sidebar_collapsed_ || SidebarAutoCollapsed(w);
@@ -1185,13 +1196,13 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
 D2D1_RECT_F MainRenderer::SidebarToggleRect(float w) const {
     const float size = (!BrandAligned() && !embedded_ && w < 360.0f*scale_ ? 24.0f : 32.0f) * scale_;
     const float top = (TitleControlsHeight() - size) * 0.5f;
+    if (TitleUsesRailToggle(*this, user_sidebar_collapsed_, w)) {
+        const float left = (kSidebarRailWidthDip * scale_ - size) * 0.5f;
+        return D2D1::RectF(left, top, left + size, top + size);
+    }
     if (!BrandAligned() && !embedded_ && title_brand_width_ > 0) {
         const float right = title_brand_width_ - 4 * scale_;
         return D2D1::RectF(right - size, top, right, top + size);
-    }
-    if (user_sidebar_collapsed_ || SidebarAutoCollapsed(w)) {
-        const float left = (kSidebarRailWidthDip * scale_ - size) * 0.5f;
-        return D2D1::RectF(left, top, left + size, top + size);
     }
     const float right = TitleSidebarWidth(w) - 8.0f * scale_ - (panel_cards_through_ ? 4.0f * scale_ : 0.0f);
     return D2D1::RectF(right - size, top, right, top + size);
@@ -1227,7 +1238,7 @@ MainRenderer::WindowIdentityGeometry MainRenderer::WindowIdentityLayout(const Wi
     }
     g.compact = true;
     g.dot_radius = 4.0f * scale_;
-    if (has_toggle && title_rail && (BrandAligned() || embedded_)) {
+    if (has_toggle && TitleUsesRailToggle(*this, user_sidebar_collapsed_, w)) {
         g.dot = D2D1::Point2F(toggle.right - 3.0f * scale_, toggle.bottom - 3.0f * scale_);
         const float reach = g.dot_radius + 3.0f * scale_;
         g.hit = D2D1::RectF(g.dot.x - reach, g.dot.y - reach, g.dot.x + reach, g.dot.y + reach);
@@ -2340,7 +2351,9 @@ void UnionInto(D2D1_RECT_F& r, bool& any, const D2D1_RECT_F& a) {
 bool MainRenderer::OverlayUp(const WindowViewModel& vm) const {
     // Everything the tail of Render floats over the window, and the hover card.
     // Marquee box drags are handled by PartialRedrawSafe / MarqueePartialDamage.
-    return vm.settings_open || vm.content_drop || vm.drag_ghost.on ||
+    // A row-only repaint on dismissal would erase just a strip of the peek.
+    // Track it on both sides of the transition via last_frame_overlay_.
+    return sidebar_peek_ || vm.settings_open || vm.content_drop || vm.drag_ghost.on ||
            !vm.drag_badge.empty() || vm.change_popover.visible ||
            (vm.address_editing && !vm.address_suggestions.empty()) ||
            !vm.filter_tag_suggestions.empty() || vm.teach.visible || !vm.tooltip_text.empty() ||
@@ -3935,7 +3948,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                                 brTextSecondary_.get());
         }
     }
-    if (hasToggle && (user_sidebar_collapsed_ || SidebarAutoCollapsed(right)) && (BrandAligned() || embedded_)) {
+    if (hasToggle && TitleUsesRailToggle(*this, user_sidebar_collapsed_, right)) {
         // Rail: the toggle stands in for the brand mark.
     } else if (ID2D1Bitmap* logo = LogoBitmap()) {
         // 1:1 on whole pixels so the pixel-fitted frame stays sharp.
@@ -4050,7 +4063,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     const D2D1_RECT_F pill = D2D1::RectF(left + scale_, py, left + tabW - scale_, py + ph);
                     const auto rr = D2D1::RoundedRect(pill, ph * 0.5f, ph * 0.5f);
                     if (active || raised) {
-                        MakeBrush(dc, WithAlpha(HexColor(0x000000), dark_ui ? 0.22f : 0.07f), brFillPressed_);
+                        MakeBrush(dc, WithAlpha(HexColor(0x000000), dark_ui ? 0.20f : 0.06f), brFillPressed_);
                         dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left, pill.top + scale_, pill.right, pill.bottom + scale_),
                                                                    ph * 0.5f, ph * 0.5f), brFillPressed_.get());
                         MakeBrush(dc, glass_mode ? theme.tab_active_bg : theme.surface_card, brFillSelected_);
@@ -4105,7 +4118,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 FillChromeTab(dc, brFillSelected_.get(), tabRc, shape);
             } else if (active) {
                 if (!strip.item_rects.empty() && !connect) {
-                    MakeBrush(dc,WithAlpha(HexColor(0x000000),0.08f),brFillPressed_);
+                    MakeBrush(dc, WithAlpha(HexColor(0x000000), 0.07f), brFillPressed_);
                     const auto shadow=D2D1::RectF(tabRc.left,tabRc.top+2*scale_,tabRc.right,tabRc.bottom+2*scale_);
                     FillChromeTab(dc,brFillPressed_.get(),shadow,shape);
                 }
@@ -4114,11 +4127,11 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     // bar. Stacked widenings stand in for a blur; the bottom stays
                     // on the sheet edge, so the toolbar row below is never darkened.
                     for (int k = 3; k >= 1; --k) {
-                        const float grow = static_cast<float>(k) * scale_;
+                        const float grow = static_cast<float>(k) * 0.9f * scale_;
                         ChromeTabShape halo = shape;
                         halo.top_radius += grow;
-                        MakeBrush(dc, dark_ui ? WithAlpha(HexColor(0x000000), glass_mode ? 0.10f : 0.12f)
-                                              : WithAlpha(HexColor(0x303B50), 0.03f), brFillPressed_);
+                        MakeBrush(dc, dark_ui ? WithAlpha(HexColor(0x000000), glass_mode ? 0.09f : 0.105f)
+                                              : WithAlpha(HexColor(0x303B50), 0.027f), brFillPressed_);
                         FillChromeTab(dc, brFillPressed_.get(),
                                       D2D1::RectF(tabRc.left - grow, tabRc.top - grow, tabRc.right + grow, tabRc.bottom), halo);
                     }
@@ -5630,6 +5643,11 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
             const float top = m.y + (static_cast<float>(row) * kTabRowHeight) * scale_;
             m.item_rects[i] = D2D1::RectF(slot.x * scale_, top,
                 (slot.x + (std::max)(0.5f, slot.width - 2.0f)) * scale_, top + m.h);
+            // Let the leading tab reach the rail without shifting the grid's
+            // other columns, pinned tabs or a leading group chip.
+            if (vm.tab_layout == 1 && row == 0 && tab_slots[i] == 0 && !vm.tabs[i].pinned &&
+                TitleUsesRailToggle(*this, user_sidebar_collapsed_, window_w))
+                m.item_rects[i].left = (std::min)(m.item_rects[i].left, m.x0);
         }
         const auto& plus=layout.slots.back();
         const int plus_row=layout.VisibleRow(plus.row);

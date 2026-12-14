@@ -645,6 +645,10 @@ void QuickPreviewWindow::Show(const QuickPreviewItem& item, bool dark, WindowEff
                               const std::vector<RECT>* avoid_rects) {
     if (path::OnAnyVolume(item.path, suspended_volumes_)) return;
     if (!hwnd_ || item.path.empty()) return;
+    if (closed_trim_at_) {
+        KillTimer(hwnd_, kClosedTrimTimer);
+        closed_trim_at_ = 0;
+    }
     if (closing_) {
         // Re-opened while the close zoom is still running.
         KillTimer(hwnd_, kZoomCloseTimer);
@@ -955,6 +959,11 @@ void QuickPreviewWindow::FinishClose(bool restore_focus) {
     compositor_.ClearZoom();
     if (restore_focus && had_focus && !detached_popup_ && owner_) SetForegroundWindow(owner_);
     if (was_pinned && !embedded_) PostAction(QuickPreviewAction::DetachedClosed, &item_);
+    // Only Close starts the grace period. Search overlays hide a live pane with SW_HIDE.
+    if (hwnd_ && !closed_trim_at_ && !embedded_open_ && !IsWindowVisible(hwnd_) &&
+        SetTimer(hwnd_, kClosedTrimTimer, kClosedTrimDelayMs, nullptr)) {
+        closed_trim_at_ = GetTickCount64() + kClosedTrimDelayMs;
+    }
 }
 
 bool QuickPreviewWindow::visible() const noexcept {
@@ -966,7 +975,7 @@ bool QuickPreviewWindow::OfflinePlaceholder() const noexcept {
 }
 
 void QuickPreviewWindow::Resize() {
-    if (!hwnd_ || !compositor_.Dc()) return;
+    if (!hwnd_ || closed_trim_at_ || compositor_.NeedsRecovery()) return;
     RECT rect{};
     GetClientRect(hwnd_, &rect);
     const int width = (std::max)(1L, rect.right);
@@ -3032,7 +3041,7 @@ void QuickPreviewWindow::RecordFrameEvidence(FrameEvidence evidence, uint64_t te
 }
 
 void QuickPreviewWindow::Render() {
-    if (rendering_) return;
+    if (rendering_ || closed_trim_at_) return;
     struct RenderGuard {
         bool& flag;
         explicit RenderGuard(bool& f) noexcept : flag(f) { flag = true; }
@@ -3068,13 +3077,14 @@ void QuickPreviewWindow::Render() {
         tile_thumbs_.SetDeviceContext(compositor_.Dc());
         open_icons_.SetDeviceContext(compositor_.Dc());
     }
-    if (!compositor_.Dc()) {
+    // Dc() wakes a sleeping swap chain. Resize first to avoid allocating its old size too.
+    Resize();
+    auto* dc = compositor_.Dc();
+    if (!dc) {
         evidence.phase = 2;
         RecordFrameEvidence(evidence, 0);
         return;
     }
-    Resize();
-    auto* dc = compositor_.Dc();
     dc->BeginDraw();
     const ChromePalette palette = Palette();
     const bool high_contrast = palette.high_contrast;
@@ -4726,6 +4736,30 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_TIMER:
+        if (wparam == kClosedTrimTimer) {
+            if (!closed_trim_at_) return 0;
+            // KillTimer does not discard a message queued before a rapid reopen and close.
+            const auto now = GetTickCount64();
+            if (now < closed_trim_at_) {
+                SetTimer(hwnd_, kClosedTrimTimer, static_cast<UINT>(closed_trim_at_ - now), nullptr);
+                return 0;
+            }
+            KillTimer(hwnd_, kClosedTrimTimer);
+            if (embedded_open_ || IsWindowVisible(hwnd_)) return 0;
+            // Keep the deadline set until Show so late paints and resizes cannot wake the surface.
+            compositor_.HibernateHiddenSurface();
+            item_.gallery.reset();
+            item_.gallery_row = -1;
+            // ResetPages clears these vectors for reuse while browsing.
+            const auto release = []<class T>(std::vector<T>& v) { std::vector<T>{}.swap(v); };
+            release(line_starts_);
+            release(page_aspect_);
+            release(pdf_outline_);
+            release(pdf_page_text_);
+            release(pdf_find_matches_);
+            release(pdf_geometry_);
+            return 0;
+        }
         if (wparam == kArchiveStageTimer) { PollArchiveDrag(); return 0; }
         if (wparam == kGalleryTimer) {
             TickGallery();
@@ -5206,6 +5240,8 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         Close();
         return 0;
     case WM_DESTROY:
+        KillTimer(hwnd_, kClosedTrimTimer);
+        closed_trim_at_ = 0;
         CancelArchiveDrag();
         std::erase(g_live_previews, this);
         if (archive_drop_) {

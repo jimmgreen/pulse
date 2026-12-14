@@ -17,6 +17,11 @@
 namespace pulse {
 struct DoubleCtrlWatcherTestAccess {
     static ULONG_PTR Generation(const DoubleCtrlWatcher& watcher) { return watcher.generation_.load(); }
+    static bool Trigger(DoubleCtrlWatcher& watcher) {
+        return PostThreadMessageW(GetThreadId(watcher.thread_.native_handle()), WM_APP + 1,
+            Generation(watcher), 0) != FALSE;
+    }
+    static void Prime(DoubleCtrlWatcher& watcher, UINT key) { watcher.detector_.Prime(key); }
     static bool Released(const DoubleCtrlWatcher& watcher) {
         return !watcher.thread_.joinable() && !watcher.ready_ && !watcher.stop_;
     }
@@ -322,6 +327,43 @@ void Callbacks() {
         Access::Key(watcher, VK_LCONTROL, false, 0, 1140);
         Check(count() == 1, "a missed blocker release is reconciled before the next clean pair");
     }
+    const auto pair_at = [](pulse::DoubleCtrlWatcher& watcher, DWORD t) {
+        for (DWORD offset : {0u, 100u}) {
+            Access::Key(watcher, VK_LCONTROL, true, 0, t + offset);
+            Access::Key(watcher, VK_LCONTROL, false, 0, t + offset + 40);
+        }
+    };
+    for (const UINT key : {VK_F24, VK_RBUTTON, VK_LCONTROL}) {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Prime(watcher, key);
+        pair_at(watcher, 1000);
+        Check(count() == 1, "a missing release after hook startup or renewal does not eat a clean pair");
+    }
+    for (const DWORD flags : {DWORD{0}, DWORD{LLKHF_INJECTED}}) {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Key(watcher, VK_F24, true, flags, 100);
+        for (DWORD t = 200; t <= 900; t += 100) {
+            Access::Key(watcher, 'A', true, 0, t);
+            Access::Key(watcher, 'A', false, 0, t + 40);
+        }
+        pair_at(watcher, 1000);
+        Check(count() == 1, "unrelated typing cannot prolong a lost key release");
+    }
+    {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Key(watcher, VK_RCONTROL, true, 0, 0xfffffe00u);
+        pair_at(watcher, 0xffffff00u);
+        Check(count() == 0, "a recent overlapping Ctrl still blocks the pair");
+        pair_at(watcher, 100);
+        Check(count() == 1, "stale Ctrl recovers across tick wrap even with repeated attempts");
+    }
+    {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Key(watcher, VK_F24, true, 0, 100);
+        Access::Key(watcher, VK_F24, true, 0, 990);
+        pair_at(watcher, 1000);
+        Check(count() == 0, "a fresh repeat of a held key still blocks activation");
+    }
 }
 std::vector<RAWINPUTDEVICE> Registrations() {
     UINT count = 0;
@@ -339,6 +381,39 @@ bool Same(const std::vector<RAWINPUTDEVICE>& a, const std::vector<RAWINPUTDEVICE
         if (a[i].usUsagePage != b[i].usUsagePage || a[i].usUsage != b[i].usUsage ||
             a[i].dwFlags != b[i].dwFlags || a[i].hwndTarget != b[i].hwndTarget) return false;
     return true;
+}
+void BusyTarget(pulse::DoubleCtrlWatcher& watcher, HWND target) {
+    // Only the current test thread's queue is filled. The production watcher
+    // dispatches to a message-only window owned by this thread.
+    constexpr UINT filler = WM_APP + 21, trigger = WM_APP + 20;
+    const auto dispatch = [&](DWORD busy_ms, bool restart) {
+        unsigned posted = 0;
+        while (posted < 100000 && PostMessageW(target, filler, 0, 0)) ++posted;
+        const bool full = posted && posted < 100000 && GetLastError() == ERROR_NOT_ENOUGH_QUOTA;
+        Check(full, "private test queue reached its message quota");
+        Check(pulse::DoubleCtrlWatcherTestAccess::Trigger(watcher), "hook thread receives the trigger while UI is busy");
+        Sleep(busy_ms);
+        if (restart) {
+            watcher.Stop();
+            watcher.Update(target, trigger, true, 300);
+        }
+        MSG msg{};
+        while (PeekMessageW(&msg, target, filler, filler, PM_REMOVE)) {}
+        int received = 0;
+        const auto until = GetTickCount64() + 300;
+        do {
+            while (PeekMessageW(&msg, target, trigger, trigger, PM_REMOVE)) {
+                Check(watcher.IsCurrentTrigger(msg.wParam), "delivered gesture belongs to the active listener");
+                ++received;
+            }
+            Sleep(5);
+        } while (GetTickCount64() < until);
+        std::printf("queue_fill=%u busy_ms=%lu restart=%d delivered=%d\n", posted, busy_ms, restart, received);
+        return received;
+    };
+    Check(dispatch(50, false) == 1, "one valid trigger survives transient target queue saturation");
+    Check(dispatch(400, false) == 0, "a prolonged UI stall cannot replay a stale trigger");
+    Check(dispatch(50, true) == 0, "stop and restart discard pending deliveries");
 }
 void Lifecycle(bool leak_fixture) {
     using Access = pulse::DoubleCtrlWatcherTestAccess;
@@ -365,7 +440,8 @@ void Lifecycle(bool leak_fixture) {
     Check(Same(before, Registrations()), "enabled watcher does not claim raw registrations");
     watcher.Update(target, WM_APP + 20, true, 300);
     Check(Access::Generation(watcher) == generation, "identical update does not restart listener");
-    PostMessageW(target, WM_APP + 20, generation, 0);
+    BusyTarget(watcher, target);
+    PostMessageW(target, WM_APP + 20, Access::Generation(watcher), 0);
     watcher.Update(target, WM_APP + 20, true, 400);
     MSG msg{};
     const bool queued = PeekMessageW(&msg, target, WM_APP + 20, WM_APP + 20, PM_REMOVE) != FALSE;

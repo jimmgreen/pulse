@@ -126,6 +126,7 @@ struct ExtensionTreeView::Impl {
     int scroll = 0, total = 0, last_layout_w = 0;
     app::FramePump scroll_pump;
     float scroll_remaining = 0, outer_scroll_position = 0;
+    float scroll_time_left_ms = 0;
     POINT scroll_point{};
     std::chrono::steady_clock::time_point scroll_tick{};
     static constexpr UINT ScrollFrameMessage = WM_APP + 0x353;
@@ -1380,8 +1381,13 @@ struct ExtensionTreeView::Impl {
                 std::chrono::duration<float, std::milli>(now - self->scroll_tick).count(),
                 1.0f, 50.0f);
             self->scroll_tick = now;
-            const float delta = std::abs(self->scroll_remaining) <= 0.35f ? self->scroll_remaining :
-                self->scroll_remaining * (1.0f - std::exp(-elapsed_ms / 28.0f));
+            // A finite quadratic ease-out spreads a notch over the whole animation. Keep
+            // the same clock when the header reaches its limit and the body takes over.
+            const float left = self->scroll_time_left_ms;
+            const float next = std::max(0.0f, left - elapsed_ms);
+            const float ratio = left > 0.0f ? next / left : 0.0f;
+            const float delta = self->scroll_remaining * (1.0f - ratio * ratio);
+            self->scroll_time_left_ms = next;
             self->scroll_remaining -= delta;
             if (!self->ApplyScrollDelta(delta) && delta != 0.0f) {
                 self->scroll_remaining = 0.0f;
@@ -1496,12 +1502,16 @@ struct ExtensionTreeView::Impl {
         if (message == WM_MOUSEWHEEL) {
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ScreenToClient(window, &point);
-            if (!self->scroll_pump.Armed()) {
+            const int wheel = GET_WHEEL_DELTA_WPARAM(wparam);
+            if (!wheel) return 0;
+            const float delta = -static_cast<float>(wheel) / WHEEL_DELTA * 48.0f * self->scale;
+            const bool reversed = self->scroll_remaining * delta < 0.0f;
+            if (reversed) self->scroll_remaining = 0;
+            if (!self->scroll_pump.Armed() || reversed) {
                 self->outer_scroll_position = static_cast<float>(self->scroll);
                 self->scroll_tick = std::chrono::steady_clock::now();
             }
             self->scroll_point = point;
-            const float delta = static_cast<float>(-GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * 48;
             if (!motion::SystemAnimationsEnabled()) {
                 self->scroll_pump.Disarm();
                 const float pending = self->scroll_remaining;
@@ -1512,6 +1522,8 @@ struct ExtensionTreeView::Impl {
             if (!self->scroll_pump.Running()) self->scroll_pump.Start(window, ScrollFrameMessage);
             if (self->scroll_pump.Running()) {
                 self->scroll_remaining += delta;
+                // High-resolution wheel packets already arrive as a stream.
+                self->scroll_time_left_ms = std::abs(wheel) < WHEEL_DELTA ? 64.0f : 150.0f;
                 self->scroll_pump.Arm();
             } else self->ApplyScrollDelta(delta);
             return 0;

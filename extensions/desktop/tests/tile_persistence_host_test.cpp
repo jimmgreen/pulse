@@ -8,7 +8,42 @@
 namespace {
 struct DesktopPersistenceHostTestPeer {
 
-    static int RenderDesktopFlow(const std::filesystem::path& output) {
+    static bool CheckFlowReversal(DesktopHostSession& host, const model::RectI& wa,
+                                  render::DesktopInteractionState inter) {
+        auto& dock = host.live_data_.dock;
+        const auto key = dock.items[1].key;
+        dock.OpenFlowPills(key, dock.flow_pills, 3000.);
+        for (int tick = 3000; tick <= 3128; tick += 16)
+            dock.ComputeGeometry(wa, host.state_.settings, dock.items[1].rest_cx, 1, tick);
+        if (dock.flow_open_amt <= 0 || dock.flow_open_amt >= 1) return false;
+        const auto clip = dock.flow_pills_clip;
+        // Hold geometry fixed across the two input events. The title pixels must
+        // match until the next motion step, even with time spent outside the bar.
+        const auto capture = [&](double time, std::vector<uint8_t>& pixels) {
+            inter.dock_now_ms = time;
+            return host.renderer_.RenderCompositeMapped(host.state_, host.group_views_, host.tile_board_rect_,
+                host.live_data_, inter, {}, [&](const uint8_t* data, uint32_t pitch, uint32_t w, uint32_t h) {
+                    const int x0 = std::max(0, static_cast<int>(clip.left));
+                    const int x1 = std::min(static_cast<int>(w), static_cast<int>(clip.right));
+                    const int y0 = std::max(0, static_cast<int>(clip.top));
+                    const int y1 = std::min(static_cast<int>(h), static_cast<int>(clip.bottom));
+                    if (x1 <= x0 || y1 <= y0) return false;
+                    for (int y = y0; y < y1; ++y) {
+                        const auto* row = data + static_cast<size_t>(y) * pitch;
+                        pixels.insert(pixels.end(), row + 4 * x0, row + 4 * x1);
+                    }
+                    return true;
+                });
+        };
+        std::vector<uint8_t> partial, full, folding, resumed;
+        if (!capture(3128., partial) || !capture(3900., full) || partial.empty() || partial == full) return false;
+        dock.CloseFlowPills(3130.);
+        if (!capture(3140., folding) || partial != folding) return false;
+        dock.OpenFlowPills(key, dock.flow_pills, 3140.);
+        return capture(3140., resumed) && resumed == partial;
+    }
+
+    static int RenderDesktopFlow(const std::filesystem::path& output, bool long_titles) {
         if (output.empty() || !output.is_absolute()) return 2;
         DesktopHostSession host({}, 0);
         auto& state = host.state_;
@@ -62,6 +97,12 @@ struct DesktopPersistenceHostTestPeer {
             std::vector<render::LiquidDockBarState::FlowPill> pills(15);
             for (size_t i = 0; i < pills.size(); ++i) {
                 pills[i].title = L"Quarterly report " + std::to_wstring(i + 1);
+                if (long_titles) {
+                    const std::wstring prefixes[] = {L"Quarterly report ", L"年度计划与项目预算汇总", L"Café 📌 Résumé ",
+                                                     L"東京オフィスの予定表", L"Design notes 🗂️ "};
+                    pills[i].title = prefixes[i % 5] + std::to_wstring(i + 1);
+                    pills[i].title.resize(255, i % 2 ? L'文' : L'W');
+                }
                 pills[i].hwnd = reinterpret_cast<HWND>(0x100 + i);
             }
             pills[1].focused = true;
@@ -107,7 +148,21 @@ struct DesktopPersistenceHostTestPeer {
                     return true;
                 });
             const bool png_ok = gfx.RenderCompositePng(png.wstring(), state, host.group_views_, host.tile_board_rect_, live, inter);
-            const bool ok = png_ok && hit && compared && readable == 6 && live.dock.HasAppOverflow() && live.dock.flow_pills.size() == 6;
+            if (long_titles) {
+                // Measure full offscreen composition and readback after the first draw.
+                for (int frame = 0; frame < 7; ++frame) {
+                    const double start = NowAnimMs();
+                    const bool mapped = gfx.RenderCompositeMapped(state, host.group_views_, host.tile_board_rect_,
+                        live, inter, {}, [](const uint8_t*, uint32_t, uint32_t, uint32_t) { return true; });
+                    if (!mapped) return 1;
+                    std::printf("[COMPOSITE] look=%s frame=%d ms=%.3f\n", look, frame, NowAnimMs() - start);
+                }
+            }
+            const bool complete = png_ok && hit && compared && readable == 6 && live.dock.HasAppOverflow() &&
+                                  live.dock.flow_pills.size() == 6;
+            const bool reversal = complete && CheckFlowReversal(host, wa, inter);
+            const bool ok = complete && reversal;
+            std::printf("title pixels continuous on leave and return=%d\n", reversal);
             std::printf("captions visible=%zu/6\n", readable);
             std::printf("[%s] %s, pages=%d, overflow row=%d\n", ok ? "PASS" : "FAIL", look,
                         static_cast<int>(live.dock.app_page_count), live.dock.flow_pills_above);
@@ -382,8 +437,9 @@ int main(int argc, char** argv) {
         return result;
     }
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    if (argc == 3 && std::string_view(argv[1]) == "--render-desktop-flow") {
-        const int code = DesktopPersistenceHostTestPeer::RenderDesktopFlow(argv[2]);
+    const bool long_titles = argc == 3 && std::string_view(argv[1]) == "--render-desktop-flow-long";
+    if (argc == 3 && (long_titles || std::string_view(argv[1]) == "--render-desktop-flow")) {
+        const int code = DesktopPersistenceHostTestPeer::RenderDesktopFlow(argv[2], long_titles);
         CoUninitialize();
         return code;
     }

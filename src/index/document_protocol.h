@@ -27,6 +27,9 @@ inline uint32_t PdfEngineMode() noexcept {
 // children still return their normal text with no completeness assertion.
 inline constexpr uint32_t kRequestBodyProof = 1;
 inline constexpr uint32_t kRequestDigestProof = 2;
+// DWG only. Zero preserves the legacy combined reader for older parents.
+inline constexpr uint32_t kDrawingParser = 3;
+inline constexpr uint32_t kDrawingFilter = 1;
 inline constexpr uint32_t kResponseCompleteBody = 1;
 inline constexpr uint32_t kResponseSourceDigest = 2;
 

@@ -9,8 +9,11 @@ from urllib.request import urlopen
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+BGE = "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/75c43b069aac4d136ba6bc1122f995fedcfd2781/"
 OCR = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_"
 SOURCES = {
+    "bge-zh-int8.onnx": (BGE + "onnx/model_quantized.onnx", "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"),
+    "vocab.txt": (BGE + "vocab.txt", "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c"),
     "det.onnx": (OCR + "det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx", "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"),
     "rec.onnx": (OCR + "rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx", "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"),
     "onnxruntime.nupkg": ("https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.22.0/microsoft.ml.onnxruntime.1.22.0.nupkg",
@@ -54,7 +57,7 @@ def prepare(out, cache):
         for name in ort.namelist():
             if name.startswith("build/native/include/") and name.endswith(".h"):
                 (headers / Path(name).name).write_bytes(ort.read(name))
-    for name in ("dictionary.txt", "LICENSE-PaddleOCR.txt"):
+    for name in ("dictionary.txt", "LICENSE-PaddleOCR.txt", "BGE-LICENSE.txt"):
         assets[name] = resources / name
     for name, path in assets.items():
         if path.resolve() != (out / name).resolve():

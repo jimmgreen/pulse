@@ -1,5 +1,7 @@
 // stage_strip_render_test.cpp - 台前调度 card layout (pure) and card drawing, rendered offscreen to PNG.
 #include "host/stage/stage_strip_render.h"
+#include "host/stage/stage_manager.h"
+#include "host/render/dock_snapshot_cache.h"
 #include "host/render/desktop_text_renderer.h"
 #include "host/render/tile_liquid_glass.h"
 
@@ -10,6 +12,16 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+
+namespace pulse::desktop::stage {
+struct StageManagerTestAccess {
+    static void Add(StageManager& m, WinId id, const std::shared_ptr<StageImage>& image, uint64_t tick) {
+        m.shots_[id] = image;
+        m.shot_time_[id] = tick;
+    }
+    static void Age(StageManager& m, uint64_t tick) { m.CompactPictures(tick); }
+};
+}  // namespace pulse::desktop::stage
 
 using namespace pulse::desktop::stage;
 using Microsoft::WRL::ComPtr;
@@ -115,6 +127,52 @@ int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const std::filesystem::path out = argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::temp_directory_path() / L"pulse-stage-strip";
     std::filesystem::create_directories(out);
+
+    {
+        StageManager m({});
+        auto a = FakeWindow(640, 400, 0xff553322u, false);
+        auto b = FakeWindow(640, 400, 0xff662233u, true);
+        StageManagerTestAccess::Add(m, 1, a, 1200);
+        StageManagerTestAccess::Add(m, 2, b, 1200);
+        StageManagerTestAccess::Age(m, 3199);
+        Check(!a->bgra.empty() && !b->bgra.empty(), "picture aging: keep recent shots directly accessible");
+        StageManagerTestAccess::Age(m, 3200);
+        Check(a->bgra.empty() != b->bgra.empty(), "picture aging: submit one cold picture per sync");
+        const auto start = GetTickCount64();
+        while ((a->Packing() || b->Packing()) && GetTickCount64() - start < 3000) Sleep(1);
+        StageManagerTestAccess::Age(m, 4200);
+        Check(a->bgra.empty() && b->bgra.empty(), "picture aging: continue with the next idle picture");
+    }
+
+    {
+        using namespace pulse::desktop::render;
+        auto picture = FakeWindow(641, 399, 0xff2158d7u, false);
+        const auto original = picture->bgra;
+        CachedDockSnapshot dock(DockWindowSnapshot{641, 399, {}, std::move(picture->bgra)});
+        StageImage fallback;
+        Check(fallback.UseWindowSnapshot(dock) && fallback.Valid() && fallback.bgra.empty() &&
+                  fallback.width == 641 && fallback.height == 399,
+              "fallback: Stage borrows an unexpanded Dock frame at its original dimensions");
+        Check(fallback.StoreWindowPixels() && !dock.CompactAsync(),
+              "fallback: Stage and Dock schedule only one compression for the same frame");
+        const auto start = GetTickCount64();
+        while (fallback.Packing() && GetTickCount64() - start < 3000) Sleep(1);
+        Check(!fallback.Packing() && dock.Bytes() < original.size() * sizeof(uint32_t) && dock.Restore().pixels == original,
+              "fallback: Stage compression releases the original Dock allocation");
+        StageImage cold;
+        Check(cold.UseWindowSnapshot(dock) && cold.bgra.empty() && !cold.StoreWindowPixels(),
+              "fallback: a compressed frame stays compressed during handoff");
+        dock = CachedDockSnapshot(DockWindowSnapshot{129, 129, {}, std::vector<uint32_t>(129 * 129, 0xff334455)});
+        std::vector<uint32_t> scratch;
+        const auto newer = dock.Restore();
+        Check(fallback.Pixels(scratch) && scratch == original && newer.Valid() && newer.pixels.front() == 0xff334455,
+              "fallback: replacing a Dock entry preserves the previous Stage picture");
+        StageImage last_owner;
+        Check(last_owner.UseWindowSnapshot(dock), "fallback: hand off a new frame before its first idle tick");
+        dock = {};
+        Check(last_owner.StoreWindowPixels() && cold.Pixels(scratch) && scratch == original,
+              "fallback: evicting a Dock entry leaves Stage able to compact or read its own frame");
+    }
 
     // ---- Layout --------------------------------------------------------------------------------
     {
@@ -446,7 +504,32 @@ int wmain(int argc, wchar_t** argv) {
         Canvas canvas;
         if (!canvas.Create(d2d.Get(), w, h, scale)) { Check(false, "a D2D device on WARP"); return 1; }
         ID2D1DeviceContext* dc = canvas.dc.Get();
-        StripCard one{9, L"x", 1, false, L"", {FakeWindow(640, 400, 0xFF2F6DF0u, false)}, {}, nullptr};
+        auto shot = FakeWindow(640, 400, 0xFF2F6DF0u, false);
+        StripCard one{9, L"x", 1, false, L"", {shot}, {}, nullptr};
+        const auto read_card = [&]() {
+            std::vector<uint32_t> pixels(w * h);
+            dc->BeginDraw();
+            dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+            DrawCard(dc, one, CardStyle{false, false, true}, dw.Get());
+            if (FAILED(dc->EndDraw())) return std::vector<uint32_t>{};
+            const auto bmp = canvas.Read(wic.Get());
+            if (!bmp || FAILED(bmp->CopyPixels(nullptr, w * 4, w * h * 4, reinterpret_cast<BYTE*>(pixels.data()))))
+                pixels.clear();
+            return pixels;
+        };
+        const auto before = read_card();
+        const auto original = shot->bgra;
+        Check(shot->StoreWindowPixels() && shot->Valid() && !shot->StoreWindowPixels(),
+              "cold picture: storage changes once, the card retains the same valid image");
+        const auto start = GetTickCount64();
+        while (shot->Packing() && GetTickCount64() - start < 3000) Sleep(1);
+        std::vector<uint32_t> scratch;
+        Check(!shot->Packing() && shot->bgra.empty() && shot->Pixels(scratch) && scratch == original,
+              "cold picture: restore exact pixels on demand after the raw frame has been moved");
+        Check(!before.empty() && read_card() == before, "cold picture: tilted D2D card draws pixel-for-pixel identically");
+        auto icon = FakeIcon(0xff332211u);
+        Check(!icon->StoreWindowPixels() && icon->Pixels(scratch) == icon->bgra.data(),
+              "cold picture: an icon keeps direct access to its pixels");
         // Height of the opaque card 6 px inside its own left and right edges.
         auto edges = [&](bool tilted, bool right_side, int& left_h, int& right_h) {
             left_h = right_h = 0;

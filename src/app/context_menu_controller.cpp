@@ -40,6 +40,24 @@ bool SameComCommand(const ops::ShellMenuItem& cached, const ops::ShellMenuItem& 
     return cached.text == live.text;
 }
 
+// Cached IDs are synthetic. Only one enabled command in the same handler and
+// submenu can consume a click. Never ask the host to guess by label or verb.
+uint32_t ArchiveRoute(const std::vector<ops::ShellMenuItem>& items,
+                      const ops::ShellMenuItem& leaf, const std::wstring& parent) {
+    const auto parents = ParentKeys(items);
+    uint32_t found = 0;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
+        if (!item.id || (item.id >= ContextMenuController::kPredictedIdFirst &&
+                         item.id <= ContextMenuController::kPredictedIdLast)) continue;
+        if (parents[i] != parent || !SameComCommand(leaf, item) || leaf.text != item.text ||
+            (leaf.clsid.empty() && leaf.handler != item.handler)) continue;
+        if (found || !item.enabled) return 0;
+        found = item.id;
+    }
+    return found;
+}
+
 // A partial answer laid over rows painted from the cache: matched rows take
 // the live row (its host id, label, state), the others stay as painted, and
 // live rows the cache did not have wait for the complete answer.
@@ -464,6 +482,12 @@ void ContextMenuController::StartQuery(
         return;
     }
     Close();
+    const auto now = GetTickCount64();
+    std::erase_if(archive_clicks_, [&](const auto& entry) {
+        if (now - entry.second.since <= kDrainMs) return false;
+        if (operations_.close) operations_.close(entry.first);
+        return true;
+    });
     if (draining_.token != 0 && draining_.token != token_ &&
         GetTickCount64() - draining_.since > kDrainMs) {
         if (operations_.close) operations_.close(draining_.token);
@@ -842,6 +866,24 @@ bool ContextMenuController::ExecuteShellCommand(
         };
         if (!capture_snapshot(menu_com_items_))
             capture_snapshot(com_items_);
+        if (token_ && has_snapshot && clicked >= kPredictedIdFirst && clicked <= kPredictedIdLast &&
+            (ipc::IsArchiveProvider(snapshot.clsid, snapshot.handler) ||
+             ipc::IsArchiveCommand(snap_parent, snapshot.verb, snapshot.text))) {
+            if (snapshot.enabled && !snapshot.has_children && operations_.invoke &&
+                query_cache_generation_ == cache_generation_) {
+                if (const auto route = ArchiveRoute(com_items_, snapshot, snap_parent)) {
+                    operations_.invoke(token_, route, {}, {});
+                    token_ = 0;
+                } else if (!com_ready_) {
+                    archive_clicks_.emplace(token_, ArchiveClick{
+                        std::move(snapshot), std::move(snap_parent), GetTickCount64() });
+                    token_ = 0;
+                }
+            }
+            Close();
+            if (refresh_folder) refresh_folder();
+            return true;
+        }
         // A partial host answer already carries a stable wire route for each
         // completed handler. Do not block input waiting for unrelated handlers
         // when this exact, non-predicted leaf can already be dispatched.
@@ -1035,6 +1077,10 @@ bool ContextMenuController::CompleteStaticVerbs(const std::wstring& extension,
 
 void ContextMenuController::InvalidateCaches() {
     ++cache_generation_;
+    if (operations_.close) {
+        for (const auto& entry : archive_clicks_) operations_.close(entry.first);
+    }
+    archive_clicks_.clear();
     if (draining_.token != 0 && operations_.close) operations_.close(draining_.token);
     draining_ = {};
     static_cache_.clear();
@@ -1201,6 +1247,19 @@ ContextMenuController::QueryCompletion ContextMenuController::CompleteComQuery(
     uint32_t token, std::vector<ops::ShellMenuItem> items, uint64_t completed_at,
     bool partial, std::vector<ops::ShellMenuHandlerStatus> handlers) {
     QueryCompletion result;
+    if (const auto pending = archive_clicks_.find(token); pending != archive_clicks_.end()) {
+        const auto& click = pending->second;
+        const bool expired = completed_at > click.since && completed_at - click.since > kDrainMs;
+        const auto id = expired ? 0 : ArchiveRoute(items, click.leaf, click.parent);
+        if (id || expired || !partial) {
+            archive_clicks_.erase(pending);
+            if (id && operations_.invoke) operations_.invoke(token, id, {}, {});
+            else if (partial && operations_.close) operations_.close(token);
+        }
+        // This answer is not for the visible menu. The caller closes a
+        // rejected final answer; a queued invoke consumes its token first.
+        return result;
+    }
     if (token != 0 && token == draining_.token && token != token_) {
         if (!partial) {
             if (draining_.generation == cache_generation_)

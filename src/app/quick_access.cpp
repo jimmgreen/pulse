@@ -157,6 +157,21 @@ void CommitQuickAccessDrag(AppState& s, const std::wstring& key, size_t gap) {
                                   app::BuiltinQuickAccessDefaultKeys(s.sidebar.quick_access));
 }
 
+bool MoveQuickAccessRelative(AppState& s, const std::wstring& source,
+                             const std::wstring& anchor, bool after) {
+    const auto visible = app::QuickAccessDisplayKeys(s.sidebar.quick_access, &s.places,
+                                                    s.sidebarQuickAccessHiddenMask, false);
+    const auto find = [&](const std::wstring& path) {
+        return std::find_if(visible.begin(), visible.end(), [&](const auto& key) {
+            // Picker display paths omit the extended prefix stored by PlacesCatalog.
+            return shell_libraries::SamePath(QuickAccessKeyPath(s, key), path);
+        });
+    };
+    const auto from = find(source), to = find(anchor);
+    if (from == visible.end() || to == visible.end() || from == to) return false;
+    CommitQuickAccessDrag(s, *from, static_cast<size_t>(to - visible.begin()) + (after ? 1u : 0u));
+    return true;
+}
 namespace {
 bool ShortcutDropRow(const ui::HitTestResult& hit) {
     return hit.region == ui::HitTestResult::SidebarItem ||

@@ -41,6 +41,8 @@ private:
                  uint32_t& response_type, std::vector<uint8_t>& response);
     void SearchRequest(Query query, uint32_t id);
     void SearchLoop();
+    bool MayHaveRoots() const;
+    static bool ConfigMayHaveRoots(const std::wstring& path);
     void RefreshRoots();
     static std::wstring ExePath();
 

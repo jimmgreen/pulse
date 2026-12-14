@@ -137,6 +137,13 @@ constexpr PointI IconCellMetrics(DesktopIconSize sz) noexcept {
     }
 }
 
+// Loose cells must match hit testing and contain the complete painted label.
+constexpr PointI LooseCellMetrics(DesktopIconSize size) noexcept {
+    const auto m = IconCellMetrics(size);
+    return {m.x + 6 < kLooseCellW ? kLooseCellW : m.x + 6,
+            m.y + 6 < kLooseCellH ? kLooseCellH : m.y + 6};
+}
+
 struct BeautifySettings {
     bool dark_mode = true;
     CardMaterial default_material = CardMaterial::Acrylic;
@@ -191,13 +198,9 @@ struct BeautifySettings {
     uint8_t dock_stack_sort = 0;      // 0=Date created, 1=Name, 2=Date modified, 3=Kind
     bool dock_apps_stack = true;      // 应用程序 stack (Start menu apps in a grid) beside 下载
     bool dock_window_preview = true;  // 窗口预览: live thumbnails of a running app's windows on hover
-    // 程序坞样式: 0 = macOS 程序坞 (centred capsule, fisheye), 1 = 流转栏 (a full-width glass bar along the bottom:
-    // an app's windows open inline as capsules, a liquid indicator follows the pointer). 流转栏 is bottom-only; new
-    // installs start with it, existing layouts keep the Dock (set where a fresh layout is made).
+    // 程序坞样式: 0 = macOS 程序坞 (centred capsule, fisheye), 1 = 流转栏 (bottom bar with inline window pills).
+    // Both follow the desktop effect. Fresh layouts start with 流转栏; existing layouts keep their Dock style.
     uint8_t dock_style = 0;
-    // 流转栏的背景: 0 = 亚克力 (default, a calm frosted bar like the taskbar's), 1 = the desktop's card material
-    // (液态玻璃 when cards use it). The macOS Dock always follows the card material.
-    uint8_t dock_flow_material = 0;
     // 台前调度 (Stage Manager): the apps in use stay on the desktop, the rest wait as cards on the left.
     bool stage_manager = true;             // 台前调度 (on unless turned off; see stage_schema in undo_history.cpp)
     bool stage_auto_hide = false;          // 最近使用的应用: only at the edge, never just sitting there
@@ -357,6 +360,7 @@ struct DesktopItem {
     bool in_apps_tile = false;     // transient (UpdateAppsTileMembership): shown in the 应用 tile, not on the desktop
     std::string mapped_owner_group_id; // transient: enumerated directly from group.mapped_folder_path
     bool hidden_by_mapped_group = false; // transient: top-level folder currently displayed as a mapped group card
+    bool manual_loose_pos = false; // a user drop, including a valid (0,0), overrides Explorer's snapshot
 };
 // pinned_group_id of a shortcut dragged into the 应用 tile.
 inline constexpr char kAppsTileGroupId[] = "@apps";

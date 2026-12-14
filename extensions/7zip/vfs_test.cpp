@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <string>
 #include <vector>
@@ -331,6 +332,102 @@ int wmain() {
           ReadFileBytes(vfs_out2) == bin_data,
           "VFS extract_file atomically replaces pre-created placeholder temp file");
 
+    {
+        MockVfsHost protected_host;
+        ArchiveVfsManager reader;
+        reader.Initialize(protected_host.Table());
+        std::atomic<unsigned> prompts = 0;
+        bool retried = false;
+        reader.SetPrompt([&](const std::wstring&, bool retry, const engine::Cancelled&, std::wstring& password) {
+            ++prompts;
+            if (prompts == 1) return false;
+            if (prompts == 3) retried = retry;
+            password = prompts == 2 ? L"wrong" : L"s3cret";
+            return true;
+        });
+        const auto secret = out_dir / L"secret.7z";
+        Check(reader.OpenArchive(secret.wstring()) == PULSE_OK, "encrypted archive mounts without blocking the UI");
+        const auto& mounted = protected_host.mounts.begin()->second;
+        const auto& m = mounted.desc;
+        const auto location = "pulse:vfs:pulse.7zip/" + mounted.mount_id;
+        reader.Navigation(location);
+        CollectCtx entries;
+        const auto list = [&] {
+            entries.items.clear();
+            return m.list_dir(m.user, m.mount_id, {"", 0}, CollectCtx::Emit, &entries, &token);
+        };
+        Check(list() != PULSE_OK && prompts == 1 && entries.items.empty(), "cancel reveals no encrypted filenames");
+        Check(list() == PULSE_OK && prompts == 3 && retried && entries.items.size() == 1 &&
+              (entries.items[0].flags & PULSE_VFS_ENTRY_READONLY), "retry unlocks and marks the encrypted listing read-only");
+        const auto as_utf8 = [](const fs::path& file) {
+            const auto bytes = file.u8string();
+            return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        };
+        const auto preview = ext_dir / L"preview-secret.bin";
+        const auto file = as_utf8(preview);
+        const PulseStringView entry{"data.bin", 8};
+        reader.Navigation(location + "/nested");
+        Check(m.extract_file(m.user, m.mount_id, entry, pulse::sdk::View(file), &token) == PULSE_OK &&
+              ReadFileBytes(preview) == bin_data && prompts == 3, "preview reuses only this visit's validated password");
+        const auto dest = ext_dir / L"selected-secret";
+        fs::create_directory(dest);
+        PulseVfsOperation op{sizeof(PulseVfsOperation), nullptr, &token, nullptr, nullptr};
+        Check(m.extract_items(m.user, m.mount_id, &entry, 1, pulse::sdk::View(as_utf8(dest)), &op) == PULSE_OK &&
+              ReadFileBytes(dest / L"data.bin") == bin_data && prompts == 3, "extract selected reuses the same unlock");
+        reader.Navigation("C:\\other");
+        Check(list() == PULSE_OK && prompts == 4, "leaving the archive drops decrypted listing and password");
+        Check(reader.OpenArchive(secret.wstring()) == PULSE_OK && list() == PULSE_OK && prompts == 5,
+              "explicit reopen of a cached mount starts a new visit");
+        fs::copy_file(archive, secret, fs::copy_options::overwrite_existing);
+        Check(list() == PULSE_OK && entries.items.size() == 3 && prompts == 5 &&
+              !(entries.items[0].flags & PULSE_VFS_ENTRY_READONLY), "a replaced file never inherits the old encrypted tree");
+
+        engine::CreateOptions locked_zip = zip_opts;
+        locked_zip.password = L"s3cret";
+        const auto zip = engine::Create({(src / L"sub" / L"deep" / L"data.bin").wstring()}, out_dir.wstring(),
+                                        L"lazy.zip", locked_zip, never, quiet);
+        Check(zip.status == engine::Status::Ok && reader.OpenArchive((out_dir / L"lazy.zip").wstring()) == PULSE_OK,
+              "create and mount AES zip with visible names");
+        const auto& zm = protected_host.mounts.rbegin()->second.desc;
+        CollectCtx visible;
+        Check(zm.list_dir(zm.user, zm.mount_id, {"", 0}, CollectCtx::Emit, &visible, &token) == PULSE_OK &&
+              prompts == 5 && visible.items.size() == 1 && (visible.items.front().flags & PULSE_VFS_ENTRY_READONLY),
+              "listing public ZIP names does not prompt for a password");
+        WriteFileBytes(preview, "");
+        const auto second_file = ext_dir / L"parallel.bin";
+        auto parallel = std::async(std::launch::async, [&] {
+            return zm.extract_file(zm.user, zm.mount_id, entry, pulse::sdk::View(as_utf8(second_file)), &token);
+        });
+        const auto first = zm.extract_file(zm.user, zm.mount_id, entry, pulse::sdk::View(file), &token);
+        Check(parallel.get() == PULSE_OK && first == PULSE_OK &&
+              ReadFileBytes(preview) == bin_data && ReadFileBytes(second_file) == bin_data && prompts == 6,
+              "concurrent AES zip previews prompt only once on first content access");
+
+        const auto swapped = out_dir / L"swapped.7z";
+        const auto another = engine::Create({(root / L"empty.bin").wstring()}, out_dir.wstring(), L"swapped.7z",
+                                            enc_opts, never, quiet);
+        bool replaced = false;
+        reader.SetPrompt([&](const std::wstring&, bool, const engine::Cancelled&, std::wstring& password) {
+            if (!replaced) {
+                const auto copy = out_dir / L"replacement.7z";
+                fs::copy_file(swapped, copy);
+                replaced = MoveFileExW(copy.c_str(), swapped.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+            }
+            password = enc_opts.password;
+            return true;
+        });
+        Check(another.status == engine::Status::Ok && reader.OpenArchive(swapped.wstring()) == PULSE_OK,
+              "encrypted replacement fixture mounts");
+        const auto& replacement = protected_host.mounts.rbegin()->second.desc;
+        CollectCtx contents;
+        const auto refresh = [&] {
+            return replacement.list_dir(replacement.user, replacement.mount_id, {"", 0}, CollectCtx::Emit, &contents, &token);
+        };
+        Check(refresh() != PULSE_OK && replaced && contents.items.empty(),
+              "a password entered during replacement is not passed to the new archive");
+        Check(refresh() == PULSE_OK && contents.items.size() == 1, "fresh unlock works after replacement");
+    }
+
     // LRU cap test (9 additional archives => total 10 opened => max 8 active mounts).
     for (int i = 0; i < 9; ++i) {
         const fs::path arc_i = out_dir / (L"extra_" + std::to_wstring(i) + L".zip");
@@ -344,6 +441,36 @@ int wmain() {
     manager.Clear();
     Check(manager.MountCount() == 0 && host.unregister_calls == 10 && host.mounts.empty(),
           "ArchiveVfsManager::Clear unregisters all mounts cleanly");
+
+    // Replace a same-length ASCII name in both ZIP headers with legacy Shift-JIS bytes.
+    {
+        const auto legacy = out_dir / L"legacy.zip";
+        auto bytes = ReadFileBytes(archive);
+        size_t replaced = 0;
+        for (size_t p = 0; (p = bytes.find("empty.bin", p)) != std::string::npos; p += 9) {
+            bytes.replace(p, 9, "\x93\x8c\x8b\x9e" "x.bin");
+            ++replaced;
+        }
+        WriteFileBytes(legacy, bytes);
+        const bool mounted = replaced == 2 && manager.Initialize(host.Table()) &&
+            manager.OpenArchive(legacy.wstring(), false, 932) == PULSE_OK && host.mounts.size() == 1;
+        Check(mounted, "legacy ZIP opens with a per-mount filename encoding");
+        if (!mounted) return 1;
+        const auto& jp = host.mounts.begin()->second.desc;
+        CollectCtx items;
+        Check((jp.capabilities & PULSE_VFS_CAP_READONLY) && !jp.modify &&
+              jp.list_dir(jp.user, jp.mount_id, {"", 0}, CollectCtx::Emit, &items, &token) == PULSE_OK &&
+              std::any_of(items.items.begin(), items.items.end(), [](const auto& e) { return e.name == "東京x.bin"; }),
+              "ZIP encoding override decodes filenames and disables destructive edits");
+        const std::string name = "東京x.bin";
+        const auto dest = (root / L"legacy.bin").u8string();
+        Check(jp.extract_file(jp.user, jp.mount_id, {name.data(), static_cast<uint32_t>(name.size())},
+                  {reinterpret_cast<const char*>(dest.data()), static_cast<uint32_t>(dest.size())}, &token) == PULSE_OK &&
+              fs::file_size(root / L"legacy.bin") == 0, "VFS extracts the selected legacy-encoded file");
+        Check(manager.OpenArchive(legacy.wstring()) == PULSE_OK && manager.OpenArchive(legacy.wstring(), true, 932) == PULSE_OK &&
+              manager.MountCount() == 2, "default and corrected ZIP views are cached independently");
+        manager.Clear();
+    }
 
     // 5. Write support: extract_items, modify, one-step undo; read-only formats stay read-only.
     {

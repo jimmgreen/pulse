@@ -5,6 +5,7 @@
 #include "../index/content_instant_session.h"
 #include "../index/content_search_protocol.h"
 #include "../index/content_folders.h"
+#include "../index/content_change_tracker.h"
 #include "../app/search_response.h"
 #include "../../third_party/sqlite/sqlite3.h"
 #include <thread>
@@ -329,6 +330,44 @@ static int CheckFolderCache(ContentSearchClient& client, const std::filesystem::
     ContentSearchRequest query;
     query.session_id = 73; query.generation = 100; query.root = files.wstring();
     query.task_scan = true;
+    {
+        auto tracker = std::make_shared<ContentChangeTracker>();
+        ContentIndex local(db, ContentAgentMode::Instant);
+        local.BindChangeTracker(tracker);
+        local.UseFolderCache(db, [](const auto&) {});
+        auto request = query;
+        request.needle = L"instant_marker";
+        std::atomic<bool> cancelled{false};
+        for (int i = 0; i < 3; ++i) {
+            ++request.generation;
+            size_t count = 0;
+            const bool ok = local.SearchTask(request, cancelled, [&](const auto&, auto hits) {
+                count += hits.size();
+                return true;
+            });
+            Check(ok && count == 1, "session reader preserves a fresh hit across successive transactions");
+        }
+        sqlite3* reader = tracker->TakeReader(db);
+        Check(reader && sqlite3_db_readonly(reader, "main") == 1 && sqlite3_get_autocommit(reader) &&
+            sqlite3_txn_state(reader, "main") == SQLITE_TXN_NONE && !tracker->TakeReader(db),
+            "idle reader is read only, owns no snapshot and cannot be borrowed twice");
+        if (reader) {
+            sqlite3_int64 mapped = -1;
+            Check(sqlite3_file_control(reader, "main", SQLITE_FCNTL_MMAP_SIZE, &mapped) == SQLITE_OK && mapped == 0,
+                "idle session reader drops the mapped page budget");
+            { std::lock_guard guard(tracker->mutex); tracker->KeepReader(db, reader); }
+            Check(!tracker->TakeReader(db + L".other") && !tracker->TakeReader(db),
+                "a database path switch discards the session reader");
+            ++request.generation;
+            const bool reopened = local.SearchTask(request, cancelled, [](const auto&, auto) { return true; });
+            reader = tracker->TakeReader(db);
+            Check(reopened && reader, "next search can open a fresh reader after discarding one");
+            if (reader) { std::lock_guard guard(tracker->mutex); tracker->KeepReader(db, reader); }
+        }
+    }
+    HANDLE exclusive = CreateFileW(db.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(exclusive != INVALID_HANDLE_VALUE, "retiring the search session releases its database handle");
+    if (exclusive != INVALID_HANDLE_VALUE) CloseHandle(exclusive);
     auto search = [&](const wchar_t* word, std::vector<std::wstring> expected) {
         query.needle = word; ++query.generation;
         client.SearchAsync(query);

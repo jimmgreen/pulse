@@ -140,9 +140,6 @@ public:
     // (call after renderer releases its ComPtr<IDXGISwapChain1> on FreezeAndRelease).
     void TrimDeviceMemory();
 
-    // Copies the most recently published 1/4-res frame (or current frame) for drawer preview.
-    bool CopyLatestPreviewFrame(FrozenFrameSnapshot& out_frame) const;
-
     VideoPlayerStats Stats() const;
     bool IsRunning() const noexcept { return running_.load(std::memory_order_acquire); }
 
@@ -187,6 +184,8 @@ private:
     void ReleaseExternalGlassTexture(Pipeline& p) noexcept;
     bool PublishExternalGlassFrame(Pipeline& p, ID3D11Texture2D* decoded_tex, UINT slice, bool force);
     bool CaptureFrozenSnapshot(Pipeline& p, FrozenFrameSnapshot& out);
+    bool CaptureFullFrame(Pipeline& p, FrozenFrameSnapshot& out);
+    bool ReadSnapshot(Pipeline& p, ID3D11Texture2D* texture, FrozenFrameSnapshot& out);
     bool PresentSample(Pipeline& p, struct IMFSample* sample, bool force_glass);
     void UpdateStatsLocked(const Pipeline& p);
 
@@ -209,9 +208,6 @@ private:
 
     mutable std::mutex stats_mtx_;
     VideoPlayerStats stats_{};
-
-    mutable std::mutex preview_mtx_;
-    FrozenFrameSnapshot latest_preview_{};
 };
 
 } // namespace pulse::desktop::video

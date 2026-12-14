@@ -60,6 +60,8 @@ public:
     bool ShowDocked(HWND parent, const RECT& bounds, ExtensionPanelSpec spec, bool dark, D2D1_COLOR_F accent, float scale, bool visible = true);
     bool IsDocked() const;
     void UpdateDocked(const RECT& bounds, bool dark, D2D1_COLOR_F accent, float scale);
+    // Forward a header wheel to the docked panel at an owner-client point.
+    static bool ForwardDockedWheel(HWND owner, POINT point, WPARAM wheel);
     // Moves the same HWND/tree between owned-window and child hosting.
     bool Remount(HWND owner, const RECT* dock_bounds, bool dark, D2D1_COLOR_F accent, float scale);
     void UpdateAppearance(bool dark, D2D1_COLOR_F accent, float scale);

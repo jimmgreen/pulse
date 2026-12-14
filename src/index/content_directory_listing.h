@@ -16,8 +16,13 @@ BOOL Next(HANDLE handle, WIN32_FIND_DATAW& data);
 void Close(HANDLE handle);
 #else
 inline HANDLE First(const std::wstring& query, WIN32_FIND_DATAW& data, DWORD flags) {
-    return FindFirstFileExW(query.c_str(), FindExInfoBasic, &data,
+    auto find = FindFirstFileExW(query.c_str(), FindExInfoBasic, &data,
         FindExSearchNameMatch, nullptr, flags);
+    if (find != INVALID_HANDLE_VALUE || !flags) return find;
+    const DWORD error = GetLastError();
+    if (error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED && error != ERROR_INVALID_FUNCTION)
+        return INVALID_HANDLE_VALUE;
+    return FindFirstFileExW(query.c_str(), FindExInfoStandard, &data, FindExSearchNameMatch, nullptr, 0);
 }
 inline BOOL Next(HANDLE handle, WIN32_FIND_DATAW& data) {
     return FindNextFileW(handle, &data);

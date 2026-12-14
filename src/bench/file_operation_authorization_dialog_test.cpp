@@ -22,6 +22,10 @@ struct FileOperationWindowTestAccess {
     static void RenderFrame(FileOperationWindow& window) { window.Render(); }
     static void NoFlight(FileOperationWindow& window) { window.flight_animations_override_ = false; }
     static uint64_t Task(FileOperationWindow& window) { return window.status_.task_id; }
+    static bool TaskCount(FileOperationWindow& window, size_t expected) {
+        return window.other_task_count_ == expected && window.TaskStripHasMoreLine() &&
+            window.other_tasks_.size() == FileOperationWindow::kTaskExpandedRows + 1;
+    }
     static bool Active(FileOperationWindow& window) { return window.status_.active; }
     static ULONGLONG Deadline(FileOperationWindow& window) { return window.success_dismiss_at_; }
     static void ArmOldDeadline(FileOperationWindow& window, uint64_t task) {
@@ -311,6 +315,14 @@ int TaskHandoffCases() {
         window.SetOtherTasks({queued});
         Check(window.IsVisible() && Access::Deadline(window) == 0,
             "a queued deletion arriving in the task strip cancels an automatic success flight");
+        std::vector<ops::OpStatus> rows;
+        for (size_t i = 0; i <= ui::FileOperationWindow::kTaskExpandedRows; ++i) {
+            auto row = queued;
+            row.task_id = 1000 + i;
+            rows.push_back(std::move(row));
+        }
+        window.SetOtherTasks(rows, 2048 - rows.size());
+        Check(Access::TaskCount(window, 2048), "task strip includes waiting rows beyond the visible snapshot in its count");
         Access::ZoomPulse(window);
         Check(window.IsVisible() && reached == 0, "a cancelled success flight cannot later hide queued work");
         Access::ClosingForFixture(window, false); window.SetOtherTasks({queued});

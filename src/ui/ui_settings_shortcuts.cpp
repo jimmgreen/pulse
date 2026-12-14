@@ -106,23 +106,32 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         const float text_left = o.search.left + 10 * s + 18 * s + 6 * s;
         if (show_caps) {
             draw_caps(v->find_caps, text_left, (o.search.top + o.search.bottom) * 0.5f, 0, false);
-        } else if (v->search_focused && [&] {
+        } else if (v->search_focused) {
             // Blink like a native caret, solid again after each edit.
             if (!shortcut_caret_focus_ || v->query != shortcut_caret_query_) {
                 shortcut_caret_query_ = v->query;
                 shortcut_caret_epoch_ = GetTickCount();
             }
             shortcut_caret_focus_ = true;
-            const UINT blink = GetCaretBlinkTime();
-            if (blink == 0 || blink == INFINITE) return true;
-            const DWORD since = GetTickCount() - shortcut_caret_epoch_;
-            caret_due_ms_ = std::max<UINT>(1, blink - since % blink);
-            return (since / blink) % 2u == 0u;
-        }()) {
             const float caret_x = text_left + text_width(v->query, compositor_->TextFormat()) + 1 * s;
-            if (caret_x < o.search.right - 30 * s)
-                painter_.FillRoundedRect(D2D1::RectF(caret_x, o.search.top + 8 * s, caret_x + 1 * s, o.search.bottom - 8 * s), 0,
-                                         theme.text);
+            const auto ink = D2D1::RectF(caret_x, o.search.top + 8 * s, caret_x + s, o.search.bottom - 8 * s);
+            if (caret_x < o.search.right - 30 * s && ink.bottom > l.content.top && ink.top < l.content.bottom) {
+                const UINT interval = GetCaretBlinkTime();
+                const bool blinking = interval && interval != INFINITE;
+                const DWORD elapsed = GetTickCount() - shortcut_caret_epoch_;
+                if (blinking) caret_due_ms_ = interval - elapsed % interval;
+                // The settings page still has a layer clip here. Composite the
+                // caret after that layer closes only when it is wholly inside.
+                if (blinking && blink_.enabled && !vm.safe_mode && !vm.content_drop && !vm.drag_ghost.on &&
+                    hosted_edit_draw_ && CanCacheCaret() && compositor_->CanPresentPartial() &&
+                    v->pop.kind == ShortcutPopView::None && vm.tooltip_text.empty() &&
+                    ink.top >= l.content.top && ink.bottom <= l.content.bottom &&
+                    ink.left >= l.content.left && ink.right <= l.content.right) {
+                    blink_.shortcut = {motion_frame_, ink, theme.text, shortcut_caret_epoch_, interval};
+                } else if (!blinking || (elapsed / interval) % 2u == 0u) {
+                    painter_.FillRoundedRect(ink, 0, theme.text);
+                }
+            }
         }
         if (o.search_clear.right > o.search_clear.left) {
             if (hot(kScSearchClear)) painter_.FillRoundedRect(o.search_clear, 4 * s, theme.fill_hover);

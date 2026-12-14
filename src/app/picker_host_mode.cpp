@@ -269,23 +269,4 @@ bool IsCurrentWarmPickerHost(const std::wstring& executable) {
     return CompareStringOrdinal(expected.c_str(), -1, executable.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
-void SeedPickerStandby() noexcept {
-    try {
-        const auto executable = OwnExecutable();
-        if (!IsCurrentWarmPickerHost(executable)) return;
-        const std::wstring name = wire::StandbyIdleMutexName(executable) + L".WarmV2";
-        wire::PipeHandle existing(OpenMutexW(SYNCHRONIZE, FALSE, name.c_str()));
-        if (existing || GetLastError() != ERROR_FILE_NOT_FOUND) return;
-        std::wstring cmd = L"\"" + executable + L"\" --picker-warm-remote-host";
-        STARTUPINFOW startup{}; startup.cb = sizeof(startup);
-        PROCESS_INFORMATION info{};
-        if (CreateProcessW(executable.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                           CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info)) {
-            CloseHandle(info.hThread);
-            CloseHandle(info.hProcess);
-        }
-    } catch (...) {
-        // Cold launch remains available if the optional standby cannot start.
-    }
-}
 } // namespace pulse::app

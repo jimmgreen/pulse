@@ -49,6 +49,7 @@
 #include "app_hover_preview.h"
 #include "app_sidebar_refresh.h"
 #include "favorites_bar.h"
+#include "sidebar_visibility.h"
 #include "tray_reveal.h"
 #include "group_wheel_ui.h"
 #include "text_diff.h"
@@ -108,6 +109,7 @@
 #include "search_refresh_log.h"
 #include "selection_caps.h"
 #include "drive_verbs.h"
+#include "drive_eject_prompt.h"
 #include "cloud_roots.h"
 #include "../fs/cloud_pin.h"
 #include "../fs/cloud_state.h"
@@ -1684,9 +1686,8 @@ void ApplyDriveVerbResult(AppState& s, const app::DriveVerbResult& result) {
     }
     spec.title = (eject ? l10n::Get(l10n::StringId::CannotEject).c_str() :
         l10n::Get(l10n::StringId::CannotDisconnectNetworkDrive).c_str()) + drive;
-    if (eject && result.error == ERROR_DEVICE_IN_USE) {
-        spec.message = l10n::Get(l10n::StringId::TheDeviceIsInUseCloseAnyProgramsOrWindowsThatMightBeUsingFil).c_str();
-        if (!result.veto_name.empty()) spec.note = l10n::Get(l10n::StringId::InUseBy).c_str() + result.veto_name;
+    if (eject && (result.error == ERROR_DEVICE_IN_USE || result.block != app::EjectBlock::None)) {
+        app::DescribeEjectBlock(spec, result);
     } else {
         wchar_t* text = nullptr;
         FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -1699,12 +1700,38 @@ void ApplyDriveVerbResult(AppState& s, const app::DriveVerbResult& result) {
     }
     spec.confirm_text = l10n::Get(l10n::StringId::IntegrationRetry).c_str();
     spec.cancel_text = l10n::Get(l10n::StringId::Close).c_str();
-    if (!ui::ShowConfirmDialog(s.hwnd, spec, s.darkMode, s.accentColor)) return;
-    if (eject) {
-        uint8_t type = static_cast<uint8_t>(GetDriveTypeW(result.root.c_str()));
-        StartPreparedDriveEject(s, result.root, type);
-    } else {
-        app::StartDriveDisconnect(s.hwnd, WM_DRIVE_VERB, result.root, false);
+    for (;;) {
+        const auto choice = ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor);
+        if (choice == ui::ConfirmChoice::Cancel) return;
+        if (!eject) {
+            app::StartDriveDisconnect(s.hwnd, WM_DRIVE_VERB, result.root, false);
+            return;
+        }
+        const ops::LockOwner* selected = nullptr;
+        if (choice == ui::ConfirmChoice::Secondary) {
+            if (result.owners.empty()) return;
+            if (result.owners.size() == 1) selected = &result.owners.front();
+            else {
+                if (!EnsureMenu(s)) return;
+                std::vector<ui::FluentMenuItem> items;
+                for (const auto& owner : result.owners) {
+                    auto& item = items.emplace_back();
+                    item.text = app::EjectOwnerLabel(owner);
+                    item.command = static_cast<int>(items.size());
+                    item.enabled = owner.closable;
+                }
+                POINT point{};
+                GetCursorPos(&point);
+                const int command = s.menu->TrackPopup(point, std::move(items));
+                if (command <= 0 || static_cast<size_t>(command) > result.owners.size()) continue;
+                selected = &result.owners[command - 1];
+            }
+            if (!selected->closable || !ui::ShowConfirmDialog(s.hwnd, app::ConfirmEndEjectOwner(*selected),
+                                                              s.darkMode, s.accentColor)) continue;
+        }
+        const auto type = static_cast<uint8_t>(GetDriveTypeW(result.root.c_str()));
+        StartPreparedDriveEject(s, result.root, type, &result, selected);
+        return;
     }
 }
 
@@ -2135,7 +2162,7 @@ void DispatchMenuCommand(AppState& s, int cmd) {
         s.renderer.RefreshFolderThumbnails();
         if (const auto* tab = ActiveTab(s)) {
             s.store.MarkDirty(tab->current_path);
-            RefreshActiveTab(s);
+            RefreshFolderFromUser(s);
         }
         break;
     case app::CmdFolderProperties:
@@ -2450,7 +2477,7 @@ void DispatchMenuCommand(AppState& s, int cmd) {
         s.index.RequestInstallService();
         break;
     case app::CmdSettings:
-        OpenSettingsTab(s, 0);
+        OpenSettingsTab(s, ui::kSettingsHome);
         break;
     case app::CmdExitPulse:
         PostMessageW(s.hwnd, WM_EXIT_PULSE, 0, 0);
@@ -4826,9 +4853,16 @@ void ShowViewDropdown(AppState& s, int pane_index) {
         choose.glyph = L"\xE8FD";
     }
     items.back().separator_after=true;
+    constexpr int kListSettings = 34499;
+    auto& settings = items.emplace_back();
+    settings.command = kListSettings;
+    settings.text = l10n::Get(l10n::StringId::SettingsHubFileListSettings);
+    settings.glyph = L"\xE713";
+    settings.separator_after = true;
     items.push_back(app::BuildShortcutHints());
     const int cmd = s.menu->TrackPopup(anchor, items);
-    if (cmd == kChooseColumns) ShowPaneColumns(s, anchor, pane_index);
+    if (cmd == kListSettings) OpenSettingsDestination(s, l10n::StringId::SettingsShowHidden);
+    else if (cmd == kChooseColumns) ShowPaneColumns(s, anchor, pane_index);
     else if (cmd != app::CmdNone) DispatchMenuCommand(s, cmd);
 }
 
@@ -7833,8 +7867,9 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
         l10n::StringId::SidebarCloudDrives, l10n::StringId::StarredItems};
     static_assert(std::size(kSectionGlyphs) == static_cast<size_t>(app::kSidebarSectionCount) &&
                   std::size(kSectionNames) == static_cast<size_t>(app::kSidebarSectionCount));
+    const uint32_t hidden_sections = SidebarHiddenMaskWithBar(s);
     for (const int id : app::NormalizeSidebarOrder(s.sidebarOrder)) {
-        if (id < 0 || id >= app::kSidebarSectionCount || ((s.sidebarHiddenMask >> id) & 1u) == 0) continue;
+        if (id < 0 || id >= app::kSidebarSectionCount || ((hidden_sections >> id) & 1u) == 0) continue;
         if (id == static_cast<int>(app::SidebarSectionId::Starred) && FavoritesBarShown(s)) continue;
         const size_t k = static_cast<size_t>(id);
         st.spare_sections.push_back({id, std::wstring(kSectionGlyphs[k]), std::wstring(l10n::Get(kSectionNames[k]))});
@@ -8167,7 +8202,8 @@ static std::wstring FormatUiProfile(const app::AppPrefs& p, bool columns, const 
     }
     o += L"]";
     o += L",\n  \"toolbar_tools_v\": " + std::to_wstring(app::kToolbarToolsVersion);
-    o += L",\n  \"sidebar_hidden\": " + std::to_wstring(sidebar_hidden & ((1u << app::kSidebarSectionCount) - 1u));
+    o += L",\n  \"sidebar_hidden\": " + std::to_wstring(sidebar_hidden & app::kSidebarSectionMask);
+    o += L",\n  \"sidebar_lite_shown\": " + std::to_wstring(app::LiteShownSections(sidebar_hidden));
     o += L"\n}";
     return o;
 }
@@ -8338,8 +8374,9 @@ bool ReadUiProfileInto(app::AppPrefs& p, uint32_t& sidebar_hidden, const std::ws
         p.toolbar_tools = std::move(tools);
     }
     if (has(L"sidebar_hidden"))
-        sidebar_hidden = static_cast<uint32_t>(J::ExtractInt(text, L"sidebar_hidden", 0)) &
-                         ((1u << app::kSidebarSectionCount) - 1u);
+        sidebar_hidden = app::SidebarVisibilityState(
+            static_cast<uint32_t>(J::ExtractInt(text, L"sidebar_hidden", 0)),
+            static_cast<uint32_t>(J::ExtractInt(text, L"sidebar_lite_shown", 0)));
     return true;
 }
 
@@ -8655,7 +8692,8 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
         if (kind == 2) settings_shown = b.shown;
     }
     vm.settings_uil_title_warn = !settings_shown && !layout_shown;
-    if (s.settings.menu_drag_live() && s.settings.menu_drag_item() >= kSettingsTitleDragBase) {
+    if (s.settings.menu_drag_live() && s.settings.menu_drag_item() >= kSettingsTitleDragBase &&
+        s.settings.menu_drag_item() < app::kPinnedSettingDragBase) {
         vm.settings_uil_title_drag = s.settings.menu_drag_item() - kSettingsTitleDragBase;
         vm.settings_uil_title_drag_pos = s.settings.menu_drag_pos();
         vm.settings_uil_title_drag_grab = s.settings.menu_drag_grab();
@@ -8807,7 +8845,8 @@ void ShowLayoutTitleButton(AppState& s, int kind) {
 }
 
 void ShowLayoutSidebarSection(AppState& s, int section) {
-    if (section < 0 || section >= app::kSidebarSectionCount || ((s.sidebarHiddenMask >> section) & 1u) == 0) return;
+    if (section < 0 || section >= app::kSidebarSectionCount ||
+        ((app::EffectiveSidebarHidden(s.sidebarHiddenMask, s.appPrefs.ui_sidebar_lite) >> section) & 1u) == 0) return;
     ToggleSidebarSection(s, section);  // the mask is per id, so it comes back in its place
     InvalidateRect(s.hwnd, nullptr, FALSE);
     RefreshLayoutSurfaces(s);

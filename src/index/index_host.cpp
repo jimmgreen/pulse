@@ -8,6 +8,7 @@
 //   Pulse.Index.exe --install    UAC once; creates AUTO_START service
 //   Pulse.Index.exe --uninstall  removes the service
 #include "index_protocol.h"
+#include "change_session.h"
 #include "../ipc/deadline_pipe.h"
 #include "index_directory_security.h"
 #include "index_engine.h"
@@ -19,6 +20,7 @@
 #include "../common/runtime_log.h"
 #include "index_paths.h"
 #include "index_path_service.h"
+#include "index_purge.h"
 #include "network_agent_host.h"
 #include "../common/current_user_security.h"
 #include <windows.h>
@@ -93,6 +95,9 @@ struct Client {
     std::atomic<bool> thread_done{false};
     std::wstring tracking_owner;
     bool tracking_lease = false;
+    bool can_sleep = false, tracking_only = true;
+    ChangeSession offer;
+    uint32_t armed = UINT32_MAX, relay_mask = 0;
     std::shared_ptr<VolumePause> volume_pause;
     // #66: the caller's own token, captured from its first request, and the
     // folders already checked against it for searches (search thread only).
@@ -145,7 +150,10 @@ struct Host {
     std::deque<SearchTask> search_queue;
     std::thread search_thread;
     ULONGLONG idle_since = 0;
-    bool ever_client = false;
+    bool parking = false;
+    bool test_journal = false;
+    std::wstring test_watch;
+    bool reloading = false;
     bool test_mode = false;
     bool caller_filter_test = false;  // PULSE_INDEX_TEST_CALLER_FILTER=1 with --test-host
     std::wstring pipe_name = kPipeName;
@@ -323,6 +331,7 @@ std::vector<uint8_t> SearchPayload(const SearchResult& sr) {
         w.PutU32(static_cast<uint32_t>(h.mtime >> 32));
     }
     w.PutU64(sr.revision);
+    if (sr.partial) w.PutU32(1); // Older clients ignore this optional trailing field.
     return w.data();
 }
 
@@ -398,6 +407,12 @@ void QueueSearch(std::shared_ptr<Client> c, uint32_t id, Query query, bool refre
         subscription.id = id; subscription.query = query; latest = subscription.latest; *latest = id;
     }
     std::lock_guard<std::mutex> lock(g.search_mu);
+    if (!c->alive || latest->load() != id) return;
+    // An idle status broadcast must not replace the queued exact-count pass
+    // with another first page. The queued pass reads the current index.
+    if (refresh && std::any_of(g.search_queue.begin(), g.search_queue.end(), [&](const SearchTask& task) {
+            return task.latest == latest && task.id == id;
+        })) return;
     g.search_queue.erase(
         std::remove_if(g.search_queue.begin(), g.search_queue.end(),
             [&](const SearchTask& task) { return task.client == c && task.query.session_id == query.session_id; }),
@@ -424,20 +439,35 @@ HANDLE CaptureCallerToken(HANDLE pipe) {
     return token;
 }
 
-bool CallerCanList(HANDLE token, std::wstring dir) {
-    if (!token || dir.empty()) return false;
-    while (dir.size() > 3 && dir.back() == L'\\') dir.pop_back();
-    if (dir.size() == 2 && dir[1] == L':') dir += L'\\';
-    if (dir.size() >= MAX_PATH && dir.rfind(L"\\\\", 0) != 0) dir.insert(0, L"\\\\?\\");
-    if (!SetThreadToken(nullptr, token)) return false;
-    const HANDLE h = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY,
+class CallerScope {
+public:
+    explicit CallerScope(HANDLE token) : active_(token && SetThreadToken(nullptr, token)) {}
+    ~CallerScope() { if (active_) RevertToSelf(); }
+    CallerScope(const CallerScope&) = delete;
+    CallerScope& operator=(const CallerScope&) = delete;
+
+    bool CanList(const std::wstring& dir) const {
+        if (!active_ || dir.empty()) return false;
+        const wchar_t* path = dir.c_str();
+        std::wstring normalized;
+        if (dir.size() == 2 || dir.back() == L'\\' || dir.size() >= MAX_PATH) {
+            normalized = dir;
+            while (normalized.size() > 3 && normalized.back() == L'\\') normalized.pop_back();
+            if (normalized.size() == 2 && normalized[1] == L':') normalized += L'\\';
+            if (normalized.size() >= MAX_PATH && normalized.rfind(L"\\\\", 0) != 0)
+                normalized.insert(0, L"\\\\?\\");
+            path = normalized.c_str();
+        }
+        const HANDLE h = CreateFileW(path, FILE_LIST_DIRECTORY,
                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                  OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    RevertToSelf();
-    if (h == INVALID_HANDLE_VALUE) return false;
-    CloseHandle(h);
-    return true;
-}
+        if (h == INVALID_HANDLE_VALUE) return false;
+        CloseHandle(h);
+        return true;
+    }
+private:
+    bool active_;
+};
 
 std::wstring ParentDir(const std::wstring& path) {
     const size_t slash = path.find_last_of(L'\\');
@@ -454,7 +484,7 @@ struct ListCheck {
     bool Dir(const std::wstring& dir) {
         if (!CallerFilter()) return true;
         auto [found, added] = memo.try_emplace(dir, false);
-        if (added) found->second = CallerCanList(token, dir);
+        if (added) found->second = CallerScope(token).CanList(dir);
         return found->second;
     }
     bool Record(const ChangeRecord& record) {
@@ -464,10 +494,12 @@ struct ListCheck {
 };
 
 // New searches only: finishing passes never wait on each other.
-bool SearchesWaiting() {
+bool SearchesWaiting(const SearchTask& current) {
     std::lock_guard<std::mutex> lock(g.search_mu);
     return std::any_of(g.search_queue.begin(), g.search_queue.end(),
-                       [](const SearchTask& queued) { return !queued.finishing; });
+        [&](const SearchTask& queued) {
+            return !queued.finishing && (queued.latest != current.latest || queued.id != current.id);
+        });
 }
 
 // A broad first query can name tens of thousands of folders; each check is
@@ -479,10 +511,17 @@ bool CheckDirs(Client& c, const SearchTask& task,
     std::atomic<size_t> next{0};
     std::atomic<bool> yielded{false};
     auto work = [&] {
-        for (size_t i; (i = next.fetch_add(1)) < dirs.size();) {
-            if (!c.alive || task.latest->load() != task.id) return;
-            if (task.finishing && (i & 15) == 15 && SearchesWaiting()) { yielded = true; return; }
-            state[i] = CallerCanList(c.caller_token, dirs[i].second) ? 1 : 0;
+        // Impersonate once per worker. Every folder still gets its own list
+        // check, and a failed impersonation denies every entry in the batch.
+        const CallerScope caller(c.caller_token);
+        constexpr size_t batch = 8;
+        for (size_t first; (first = next.fetch_add(batch)) < dirs.size();) {
+            if (yielded || (task.finishing && SearchesWaiting(task))) { yielded = true; return; }
+            const size_t end = (std::min)(first + batch, dirs.size());
+            for (size_t i = first; i < end; ++i) {
+                if (!c.alive || task.latest->load() != task.id) return;
+                state[i] = caller.CanList(dirs[i].second) ? 1 : 0;
+            }
         }
     };
     const unsigned threads = dirs.size() < 128 ? 1u
@@ -526,10 +565,12 @@ SearchResult SearchForCaller(Client& c, const SearchTask& task, bool& yielded) {
 
 void Requeue(SearchTask task) {
     std::lock_guard<std::mutex> lock(g.search_mu);
-    // A newer request of this session replaced the page meanwhile.
-    if (std::any_of(g.search_queue.begin(), g.search_queue.end(), [&](const SearchTask& queued) {
-            return queued.client == task.client && queued.query.session_id == task.query.session_id; }))
+    if (!task.client->alive || task.latest->load() != task.id) return;
+    for (auto& queued : g.search_queue) {
+        if (queued.latest != task.latest) continue;
+        if (queued.id == task.id && task.finishing) queued.finishing = true;
         return;
+    }
     g.search_queue.push_back(std::move(task));
     g.search_cv.notify_one();
 }
@@ -596,6 +637,7 @@ void SearchThread() {
 
 void SetTrackingLease(Client& c, const std::wstring& owner, bool enabled) {
     std::lock_guard lock(g.clients_mu);
+    if (g.parking) return; // Closing the pipe on our own idle stop is not an opt-out.
     c.tracking_owner = owner; c.tracking_lease = enabled;
     bool active = enabled;
     for (const auto& other : g.clients)
@@ -648,15 +690,77 @@ std::wstring TrackingOwner(HANDLE pipe) {
     CloseHandle(token); return owner;
 }
 
+uint32_t TrackingWatchMask() {
+    if (g.test_journal) return g.test_watch.empty() ? 0u : 1u;
+    return g.engine.TrackingWatchMask();
+}
+
+bool ObservedPath(const std::wstring& path, uint32_t mask) {
+    if (path.size() < 4 || path.size() > 32767 || path.find_first_of(L"/\0", 0, 2) != path.npos ||
+        path.find(L':', 2) != path.npos || path.find(L"\\..\\") != path.npos ||
+        path.find(L"\\.\\") != path.npos || path.ends_with(L"\\..") || path.ends_with(L"\\."))
+        return false;
+    if (!g.test_watch.empty()) return path.starts_with(g.test_watch + L"\\");
+    return path[0] >= L'A' && path[0] <= L'Z' && path[1] == L':' && path[2] == L'\\' &&
+           (mask & (1u << (path[0] - L'A')));
+}
+
 bool HandleChanges(Client& client, const MsgHeader& hdr, const std::vector<uint8_t>& payload) {
     const auto owner = TrackingOwner(client.pipe.load());
     if (owner.empty()) return false;
     PayloadReader r(payload.data(), payload.size()); PayloadWriter w;
     if (hdr.type == REQ_IDX_CHANGE_LEASE) {
-        uint32_t enabled = 0;
-        if (!r.GetU32(enabled) || enabled > 1 || r.remaining()) return false;
+        uint32_t enabled = 0, capability = 0, armed = UINT32_MAX;
+        if (!r.GetU32(enabled) || enabled > 1) return false;
+        if (r.remaining() && (!enabled || !r.GetU32(capability) ||
+                capability != kChangeSleepCapability || !r.GetU32(armed) || r.remaining())) return false;
+        if (capability && !client.offer) return false;
+        if (!client.tracking_owner.empty() && client.tracking_owner != owner) return false;
         SetTrackingLease(client, owner, enabled != 0);
+        // Old clients ignore the optional reply and never acknowledge a ticket.
+        // Until a client actually holds it, retain the original live behavior.
+        {
+            std::lock_guard lock(g.clients_mu);
+            if (enabled && (g.as_service || g.test_journal)) {
+                if (!capability) {
+                    const auto name = ChangeSession::Name(owner, g.test_journal ? g.mutex_name : L"");
+                    if (client.offer.Offer(name, owner, g.engine.Changes().ActiveSince(owner), g.test_journal)) {
+                        w.PutU32(kChangeSleepCapability);
+                        w.PutString(name);
+                        client.relay_mask = client.offer.Relay();
+                    } else client.offer.Reset();
+                }
+                if (client.offer) w.PutU32(TrackingWatchMask());
+            } else client.offer.Reset();
+            client.can_sleep = capability != 0;
+            client.armed = armed;
+        }
         return WriteFrame(client, RSP_IDX_CHANGE_LEASE, hdr.request_id, w.data());
+    }
+    if (hdr.type == REQ_IDX_CHANGE_OBSERVED) {
+        // Notifications are never index mutations. Accept only relative-to-scope
+        // observations from this logon's handoff, without opening client paths.
+        uint32_t gap = 0;
+        if (!client.tracking_lease || client.tracking_owner != owner || !client.relay_mask ||
+            !r.GetU32(gap) || gap > 1) return false;
+        std::vector<ChangeRecord> events;
+        while (r.remaining()) {
+            ChangeRecord e;
+            uint32_t kind = 0, dir = 0;
+            if (events.size() == 256 || !r.GetU64(e.time) || !e.time ||
+                !r.GetU32(kind) || kind > static_cast<uint32_t>(ChangeKind::Renamed) ||
+                !r.GetU32(dir) || dir > 1 || !r.GetString(e.path) || !r.GetString(e.old_path) ||
+                !ObservedPath(e.path, client.relay_mask) ||
+                (kind == static_cast<uint32_t>(ChangeKind::Renamed)
+                    ? (!ObservedPath(e.old_path, client.relay_mask) || e.old_path[0] != e.path[0])
+                    : !e.old_path.empty())) return false;
+            e.kind = static_cast<ChangeKind>(kind);
+            e.is_dir = dir != 0;
+            events.push_back(std::move(e));
+        }
+        if (gap) g.engine.Changes().Gap(owner);
+        for (auto& event : events) g.engine.Changes().Record(std::move(event), owner);
+        return WriteFrame(client, RSP_IDX_CHANGE_OBSERVED, hdr.request_id, w.data());
     }
     ChangeResponse response;
     if (hdr.type == REQ_IDX_CHANGE_SUMMARIES) {
@@ -728,6 +832,13 @@ void ClientThread(std::shared_ptr<Client> c) {
             break;
         // Impersonation needs a completed read; searches are queued only after this.
         if (!c->caller_token && CallerFilter()) c->caller_token = CaptureCallerToken(pipe);
+        if (hdr.type != REQ_IDX_CHANGE_LEASE) {
+            std::lock_guard lock(g.clients_mu);
+            if (hdr.type != REQ_IDX_CHANGE_SUMMARIES && hdr.type != REQ_IDX_CHANGE_DETAILS &&
+                hdr.type != REQ_IDX_CHANGE_OBSERVED)
+                c->tracking_only = false;
+            g.idle_since = 0;
+        }
         if (hdr.type == REQ_IDX_VOLUME_PAUSE) {
             c->release_connection = true;
             PayloadReader reader(payload.data(), payload.size());
@@ -808,7 +919,8 @@ void ClientThread(std::shared_ptr<Client> c) {
             else std::erase_if(page.records, [&](const ChangeRecord& record) { return !list.Record(record); });
             PayloadWriter writer;PutFeedPage(writer,page);
             if(!WriteFrame(*c,kFeedResponse,hdr.request_id,writer.data())) break;
-        } else if (hdr.type >= REQ_IDX_CHANGE_LEASE && hdr.type <= REQ_IDX_CHANGE_DETAILS) {
+        } else if ((hdr.type >= REQ_IDX_CHANGE_LEASE && hdr.type <= REQ_IDX_CHANGE_DETAILS) ||
+                   hdr.type == REQ_IDX_CHANGE_OBSERVED) {
             if (!HandleChanges(*c, hdr, payload)) break;
         } else if (hdr.type == REQ_IDX_STATUS) {
             WriteFrame(*c, RSP_IDX_STATUS, hdr.request_id, StatusPayload());
@@ -903,10 +1015,9 @@ void AcceptLoop() {
         bool accepted = false;
         {
             std::lock_guard<std::mutex> lock(g.clients_mu);
-            if (g.clients.size() < kMaxClients) {
+            if (g.running && g.clients.size() < kMaxClients) {
                 g.clients.push_back(c);
                 g.idle_since = 0;
-                g.ever_client = true;
                 accepted = true;
             }
         }
@@ -948,13 +1059,31 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
     if (msg == WM_TIMER && wParam == kIdleTimer) {
-        if (!g.as_service && g.running) {
-            std::lock_guard<std::mutex> lock(g.clients_mu);
-            if (g.ever_client && g.clients.empty() && g.idle_since &&
-                GetTickCount64() - g.idle_since >= kIdleMs) {
-                PostMessageW(hwnd, WM_QUIT_HOST, 0, 0);
+        // Commit the decision under the same lock as AcceptLoop. A deferred
+        // quit could otherwise disconnect a newly admitted search.
+        {
+            std::lock_guard lock(g.clients_mu);
+            if (!g.running || g.reloading) return 0;
+            const auto now = GetTickCount64();
+            const auto mask = TrackingWatchMask();
+            if (mask != UINT32_MAX) for (const auto& c : g.clients) {
+                if (c->can_sleep && c->offer.Relay()) c->offer.SetRelay(0);
             }
+            if (!g.clients.empty() && (mask == UINT32_MAX ||
+                !std::all_of(g.clients.begin(), g.clients.end(), [mask](const auto& c) {
+                    return c->tracking_only && c->tracking_lease && c->can_sleep && c->armed == mask;
+                }))) {
+                g.idle_since = 0;
+                return 0;
+            }
+            if (!g.idle_since || !g.engine.CanIdleExit()) g.idle_since = now;
+            if (now - g.idle_since < kIdleMs) return 0;
+            g.parking = !g.clients.empty();
+            for (const auto& c : g.clients) c->offer.SetRelay(mask);
+            g.running = false;
         }
+        if (g.as_service) SetSvc(SERVICE_STOP_PENDING);
+        SetEvent(g.stop);
         return 0;
     }
     if (msg == WM_DEVICECHANGE) {
@@ -980,32 +1109,6 @@ HWND CreateMsgWindow() {
                            HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
 }
 
-// Empties the index folder after the engine let go of it. Only the folder the
-// service validated as private (service-owned) is touched; links are removed
-// without following them, and the folder itself stays.
-void PurgeIndexContents(const std::wstring& root) {
-    if (root.size() < 4) return;
-    WIN32_FIND_DATAW data{};
-    HANDLE find = FindFirstFileExW((root + L"\\*").c_str(), FindExInfoBasic, &data,
-                                   FindExSearchNameMatch, nullptr, 0);
-    if (find == INVALID_HANDLE_VALUE) return;
-    do {
-        const std::wstring name = data.cFileName;
-        if (name == L"." || name == L"..") continue;
-        const std::wstring path = root + L"\\" + name;
-        const DWORD attributes = data.dwFileAttributes;
-        if (attributes & FILE_ATTRIBUTE_READONLY)
-            SetFileAttributesW(path.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY);
-        if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) PurgeIndexContents(path);
-            RemoveDirectoryW(path.c_str());
-        } else {
-            DeleteFileW(path.c_str());
-        }
-    } while (FindNextFileW(find, &data));
-    FindClose(find);
-}
-
 // Runs as SYSTEM after the engine stopped (or before it ever started).
 void ApplySearchSwitch(SearchSwitchRequest request, const std::wstring& validated_index_path) {
     if (request == SearchSwitchRequest::None) return;
@@ -1018,8 +1121,8 @@ void ApplySearchSwitch(SearchSwitchRequest request, const std::wstring& validate
     }
     if (request == SearchSwitchRequest::DisablePurge && !validated_index_path.empty() &&
         CompareStringOrdinal(validated_index_path.c_str(), -1, config.index_path.c_str(), -1, TRUE) == CSTR_EQUAL) {
-        PurgeIndexContents(validated_index_path);
-        ServiceTrace(L"index files removed with the search switch");
+        const bool removed = PurgeIndexArtifacts(validated_index_path, IndexPurgeScope::Machine);
+        ServiceTrace(removed ? L"index files removed with the search switch" : L"index purge incomplete");
     }
 }
 
@@ -1034,6 +1137,11 @@ int RunHost(bool as_service, bool test_mode = false,
         caller_filter[0] == L'1';
     g.pipe_name = std::move(pipe_name);
     g.mutex_name = std::move(mutex_name);
+    wchar_t journal[4]{};
+    g.test_journal = test_mode && !fixture_root.empty() &&
+        GetEnvironmentVariableW(L"PULSE_INDEX_TEST_JOURNAL", journal, 4) == 1 &&
+        (journal[0] == L'1' || journal[0] == L'2');
+    if (g.test_journal && journal[0] == L'2') g.test_watch = fixture_root;
     ServiceTrace(L"RunHost entered");
     SetMachineIndexScope(as_service);
     PrivateIndexDirectoryLock index_directory_lock;
@@ -1131,6 +1239,13 @@ int RunHost(bool as_service, bool test_mode = false,
     g.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (as_service) SetSvc(SERVICE_RUNNING);
     ServiceTrace(L"service running reported");
+    if (as_service || g.test_journal) {
+        // Restore before starting the worker: even a wake by another caller
+        // can advance the shared journal cursor before the owner reconnects.
+        const auto dir = DataDir();
+        g.engine.Changes().Open(dir);
+        ChangeSession::Restore(g.engine.Changes(), dir, g.test_journal ? g.mutex_name : L"");
+    }
     if (!fixture_root.empty()) {
         g.engine.StartFixture(g.hwnd, WM_ENGINE_NOTIFY, std::move(fixture_root));
     } else if (g.test_mode) {
@@ -1203,7 +1318,17 @@ int RunHost(bool as_service, bool test_mode = false,
 
 DWORD WINAPI SvcCtrl(DWORD ctrl, DWORD, LPVOID, LPVOID) {
     if (ctrl == kServiceReloadControl) {
+        {
+            std::lock_guard lock(g.clients_mu);
+            if (!g.running) return ERROR_SERVICE_NOT_ACTIVE;
+            g.reloading = true;
+        }
         g.engine.RequestRebuild();
+        {
+            std::lock_guard lock(g.clients_mu);
+            g.reloading = false;
+            if (g.clients.empty()) g.idle_since = GetTickCount64();
+        }
         return NO_ERROR;
     }
     if (ctrl == kServiceDisableControl || ctrl == kServiceDisablePurgeControl)
@@ -1311,7 +1436,7 @@ int InstallService() {
         if (!svc && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST) {
             svc = CreateServiceW(scm, kServiceName, L"Pulse Index",
                                  SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
-                                 SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
+                                 SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
                                  bin.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
         }
         if (!svc) {
@@ -1322,7 +1447,7 @@ int InstallService() {
             continue;
         }
 
-        if (!ChangeServiceConfigW(svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+        if (!ChangeServiceConfigW(svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START,
                                   SERVICE_ERROR_NORMAL, bin.c_str(), nullptr, nullptr,
                                   nullptr, nullptr, nullptr, L"Pulse Index")) {
             last_err = GetLastError();
@@ -1357,13 +1482,24 @@ bool IsElevated() {
 bool ReloadService() {
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (!scm) return false;
-    SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_USER_DEFINED_CONTROL);
+    SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_USER_DEFINED_CONTROL | SERVICE_QUERY_STATUS | SERVICE_START);
     if (!svc) {
         CloseServiceHandle(scm);
         return false;
     }
     SERVICE_STATUS status{};
-    const bool ok = ControlService(svc, kServiceReloadControl, &status) != FALSE;
+    bool ok = ControlService(svc, kServiceReloadControl, &status) != FALSE;
+    if (!ok) {
+        // Settings may be left open past idle retirement. A rebuild request
+        // must reach the engine even when there is no search client.
+        const DWORD error = GetLastError();
+        IndexConfig config;
+        if ((error == ERROR_SERVICE_NOT_ACTIVE || error == ERROR_SERVICE_CANNOT_ACCEPT_CTRL) &&
+            LoadMachineConfig(config, nullptr) && config.search_enabled &&
+            EnsureServiceState(svc, true) == ERROR_SUCCESS) {
+            ok = ControlService(svc, kServiceReloadControl, &status) != FALSE;
+        }
+    }
     CloseServiceHandle(svc);
     CloseServiceHandle(scm);
     return ok;

@@ -2,6 +2,7 @@
 // trees and visible-first async icon decoder (premultiplied BGRA8, zero UI-thread blocking).
 #include "host/overlays/app_drawer_scanner.h"
 #include "host/overlays/app_catalog_disk_cache.h"
+#include "host/render/pixel_compression.h"
 
 #include <commctrl.h>
 #include <commoncontrols.h>
@@ -429,18 +430,62 @@ bool AppDrawerScanner::HasCachedApps() const noexcept {
     return !cached_apps_.empty();
 }
 
+struct AppDrawerScanner::CachedIcon {
+    DecodedAppIcon image;
+    std::unique_ptr<BYTE[]> packed;
+    size_t packed_size = 0;
+
+    explicit CachedIcon(DecodedAppIcon icon) : image(std::move(icon)) {}
+
+    static IconPtr Compact(const DecodedAppIcon& source) try {
+        const auto bytes = source.pbgra.size();
+        if (source.failed || bytes < 4096 || bytes != static_cast<size_t>(source.width) * source.height * 4) return {};
+        const auto limit = bytes - bytes / 8;
+        auto buffer = std::make_unique_for_overwrite<BYTE[]>(limit);
+        size_t written = 0;
+        if (render::CompressPixels(source.pbgra.data(), bytes, buffer.get(), limit, written) != ERROR_SUCCESS ||
+            !written || written > limit) return {};
+        auto entry = std::make_shared<CachedIcon>(DecodedAppIcon{source.app_id, source.width, source.height, {}, false});
+        entry->packed = std::make_unique_for_overwrite<BYTE[]>(written);
+        std::copy_n(buffer.get(), written, entry->packed.get());
+        entry->packed_size = written;
+        return entry;
+    } catch (const std::bad_alloc&) {
+        return {};  // Keep the existing uncompressed image.
+    }
+
+    bool Read(DecodedAppIcon& out) const {
+        out = image;
+        if (!packed) return true;
+        out.pbgra.resize(static_cast<size_t>(image.width) * image.height * 4);
+        if (render::DecompressPixels(packed.get(), packed_size, out.pbgra.data(), out.pbgra.size())) return true;
+        out = {};
+        return false;
+    }
+};
+
 bool AppDrawerScanner::LookupCachedIcon(const std::wstring& app_id, DecodedAppIcon& out_icon) {
+    IconPtr entry;
+    {
+        std::lock_guard<std::mutex> lk(icon_mu_);
+        auto it = icon_cpu_cache_.find(app_id);
+        if (it == icon_cpu_cache_.end()) return false;
+        icon_lru_order_.splice(icon_lru_order_.begin(), icon_lru_order_, it->second.lru_it);
+        entry = it->second.icon;
+    }
+    if (entry->Read(out_icon)) return true;
+    // A failed decode must not suppress a fresh extraction or evict a newer icon.
     std::lock_guard<std::mutex> lk(icon_mu_);
     auto it = icon_cpu_cache_.find(app_id);
-    if (it == icon_cpu_cache_.end()) return false;
-    // Touch LRU
-    icon_lru_order_.splice(icon_lru_order_.begin(), icon_lru_order_, it->second.lru_it);
-    out_icon = it->second.icon;
-    return true;
+    if (it != icon_cpu_cache_.end() && it->second.icon == entry) {
+        icon_lru_order_.erase(it->second.lru_it);
+        icon_cpu_cache_.erase(it);
+    }
+    return false;
 }
 
-void AppDrawerScanner::PutCachedIconLocked(DecodedAppIcon icon) {
-    const std::wstring key = icon.app_id;
+void AppDrawerScanner::PutCachedIconLocked(IconPtr icon) {
+    const std::wstring key = icon->image.app_id;
     auto it = icon_cpu_cache_.find(key);
     if (it != icon_cpu_cache_.end()) {
         it->second.icon = std::move(icon);
@@ -622,27 +667,40 @@ void AppDrawerScanner::LoadDiskCacheOnWorker() {
     }
     AppCatalogDiskCache disk;
     if (path.empty() || !ReadAppCatalogCacheFile(path, disk) || disk.apps.empty()) return;
+    // Publish immediately, oldest first to preserve the on-disk MRU order.
+    std::vector<IconPtr> icons;
+    icons.reserve(disk.icons.size());
+    for (auto it = disk.icons.rbegin(); it != disk.icons.rend(); ++it) {
+        if (stop_flag_.load(std::memory_order_acquire)) return;
+        icons.push_back(std::make_shared<CachedIcon>(std::move(*it)));
+    }
     HWND notify_hwnd = nullptr;
     UINT notify_msg = 0;
     uint32_t gen = 0;
     {
-        std::lock_guard<std::mutex> lk(scan_mu_);
+        std::scoped_lock lk(scan_mu_, icon_mu_);
         if (scan_stop_ || !cached_apps_.empty()) return;   // a scan got there first: it is newer
+        for (const auto& icon : icons)
+            if (!icon_cpu_cache_.contains(icon->image.app_id)) PutCachedIconLocked(icon);
         cached_apps_ = std::move(disk.apps);
         cache_tick_ms_ = 0;   // stale by definition: the next RequestScan still refreshes it
         gen = scan_generation_.fetch_add(1, std::memory_order_acq_rel) + 1u;
         notify_hwnd = scan_notify_hwnd_;
         notify_msg = scan_notify_msg_;
     }
-    {
-        std::lock_guard<std::mutex> lk(icon_mu_);
-        // Saved most recent first; put them back oldest first so the LRU order survives.
-        for (auto it = disk.icons.rbegin(); it != disk.icons.rend(); ++it) {
-            if (!icon_cpu_cache_.contains(it->app_id)) PutCachedIconLocked(std::move(*it));
-        }
-    }
     if (notify_hwnd && notify_msg != 0 && IsWindow(notify_hwnd)) {
         PostMessageW(notify_hwnd, notify_msg, static_cast<WPARAM>(gen), 0);
+    }
+    // The drawer can already read the originals. A refresh, eviction or new
+    // extraction during compression must win over the previous disk image.
+    for (auto& icon : icons) {
+        if (stop_flag_.load(std::memory_order_acquire)) return;
+        auto raw = std::move(icon);
+        auto packed = CachedIcon::Compact(raw->image);
+        if (!packed) continue;
+        std::lock_guard<std::mutex> lk(icon_mu_);
+        auto it = icon_cpu_cache_.find(raw->image.app_id);
+        if (it != icon_cpu_cache_.end() && it->second.icon == raw) it->second.icon = std::move(packed);
     }
 }
 
@@ -656,19 +714,25 @@ void AppDrawerScanner::SaveDiskCache() {
         snapshot.apps = cached_apps_;
     }
     icons_dirty_.store(false, std::memory_order_release);
+    std::vector<IconPtr> icons;
     {
         std::unordered_set<std::wstring> listed;
         listed.reserve(snapshot.apps.size());
         for (const auto& a : snapshot.apps) listed.insert(a.app_id);
         std::lock_guard<std::mutex> lk(icon_mu_);
-        snapshot.icons.reserve(icon_cpu_cache_.size());
+        icons.reserve(icon_cpu_cache_.size());
         for (const auto& id : icon_lru_order_) {
             const auto it = icon_cpu_cache_.find(id);
-            if (it == icon_cpu_cache_.end() || it->second.icon.failed || !listed.contains(id)) continue;
-            snapshot.icons.push_back(it->second.icon);
+            if (it == icon_cpu_cache_.end() || it->second.icon->image.failed || !listed.contains(id)) continue;
+            icons.push_back(it->second.icon);
         }
     }
     std::lock_guard<std::mutex> lk(save_mu_);
+    snapshot.icons.reserve(icons.size());
+    for (const auto& icon : icons) {
+        DecodedAppIcon decoded;
+        if (icon->Read(decoded)) snapshot.icons.push_back(std::move(decoded));
+    }
     WriteAppCatalogCacheFile(path, snapshot);
 }
 
@@ -693,13 +757,15 @@ void AppDrawerScanner::IconWorkerLoop() {
         }
 
         DecodedAppIcon decoded = ExtractIconSta(req, px);
+        auto cached = CachedIcon::Compact(decoded);
+        if (!cached) cached = std::make_shared<CachedIcon>(decoded);
         bool should_post = false;
         bool drained = false;
         {
             std::lock_guard<std::mutex> lk(icon_mu_);
             if (icon_stop_) break;
             if (!decoded.failed) icons_dirty_.store(true, std::memory_order_release);
-            PutCachedIconLocked(decoded);
+            PutCachedIconLocked(std::move(cached));
             ready_icons_.push_back(std::move(decoded));
             if (notify_hwnd && notify_msg != 0 &&
                 !icon_notify_posted_.exchange(true, std::memory_order_acq_rel)) {

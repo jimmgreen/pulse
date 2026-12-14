@@ -4,16 +4,16 @@
 <path d="M16 6C17.1046 6 18 6.89543 18 8C18 9.10457 17.1046 10 16 10C14.8954 10 14 9.10457 14 8C14 6.89543 14.8954 6 16 6Z" fill="url(#paint2_linear_72095_9341)"/>
 <defs>
 <radialGradient id="paint0_radial_72095_9341" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(-4.07143 -7.125) rotate(51.6869) scale(49.7729 45.2718)">
-<stop offset="0.337728" stop-color="#0FAFFF"/>
-<stop offset="0.529425" stop-color="#367AF2"/>
+<stop offset="0.337728" stop-color="#FFBD56"/>
+<stop offset="0.529425" stop-color="#EF6237"/>
 </radialGradient>
 <linearGradient id="paint1_linear_72095_9341" x1="9.56733" y1="12.0032" x2="11.5942" y2="21.4772" gradientUnits="userSpaceOnUse">
-<stop stop-color="#B3E0FF"/>
-<stop offset="1" stop-color="#8CD0FF"/>
+<stop stop-color="#FFE8AB"/>
+<stop offset="1" stop-color="#FFB767"/>
 </linearGradient>
 <linearGradient id="paint2_linear_72095_9341" x1="15.2" y1="5.55556" x2="16.6613" y2="10.8163" gradientUnits="userSpaceOnUse">
-<stop stop-color="#FDFDFD"/>
-<stop offset="1" stop-color="#B3E0FF"/>
+<stop stop-color="#FFFDF9"/>
+<stop offset="1" stop-color="#FFF2DF"/>
 </linearGradient>
 </defs>
 </svg>

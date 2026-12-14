@@ -415,6 +415,13 @@ void ThumbnailCache::EndInterestFrame() {
     if (interest.full_frame) {
         const bool changed = grid && interest.visible != interest.drawing_visible;
         if (changed) last_grid_change_ms_ = GetTickCount64();
+        // While moving, retain only misses from the incoming and outgoing screens.
+        // Repeated paints of the same range must not displace the outgoing tiles.
+        if (changed && !interest.glide_misses.empty())
+            std::erase_if(interest.glide_misses, [&](const auto& entry) {
+                const auto& key = entry.second.key;
+                return !interest.visible.contains(key) && !interest.drawing_visible.contains(key);
+            });
         // The pane only submits next-screen prefetch when its range changes.
         // A decode repaint of the same tiles must not cancel that work.
         prune = !grid || changed || interest.visible.empty() ||
@@ -422,6 +429,21 @@ void ThumbnailCache::EndInterestFrame() {
         if (prune) {
             interest.committed.swap(interest.drawing);
             interest.visible.swap(interest.drawing_visible);
+        }
+        if (!interest.gliding && !interest.glide_misses.empty()) {
+            // Only a settled repaint may fill in the adjacent screen. Unranked
+            // requests follow both visible work and the view's normal prefetch.
+            if (!changed && !interest.visible.empty()) {
+                for (auto& [hash, req] : interest.glide_misses) {
+                    if (store_queue_.size() >= 256) break;
+                    if (req.generation != interest.generation || req.epoch != epoch_.load(std::memory_order_relaxed) ||
+                        interest.visible.contains(req.key) || VolumeSuspendedLocked(req.path) ||
+                        items_.contains(req.key) || !pending_.insert(req.key).second) continue;
+                    interest.committed.insert(req.key);
+                    QueueStoreLocked(std::move(req));
+                }
+            }
+            interest.glide_misses.clear();
         }
     } else {
         const size_t before = interest.visible.size();
@@ -461,6 +483,7 @@ void ThumbnailCache::AdvanceFrame(HWND window, bool full) {
     if (window) {
         auto& interest = interests_[window];
         interest.active = true;
+        interest.gliding = false;
         interest.full_frame = full;
         interest.drawing.clear();
         interest.drawing_visible.clear();
@@ -990,20 +1013,25 @@ void ThumbnailCache::StoreWorker() {
             continue;
         }
 
+        bool micro_checked = req.store_checked;  // Requeued glide misses already checked the small preview.
         req.store_checked = true;
         const ThumbnailStoreKey store_key{req.path, req.attrs, req.pixels, req.modified, req.size, false};
         const uint64_t id_hash = MicroThumbPack::IdentityHash(req.path);
         // A cold directory has no tiny previews. Give the leading light images
         // a head start without flooding all lanes with pages being passed over.
-        const bool leading = best.gliding && best.order <= 2 * lane_count_ &&
-            !IsSlowRequest(req) && !fs::IsCloudPlaceholder(req.attrs) && req.size <= (16ull << 20) &&
-            preview::IsImageExtension(ThumbnailExtension(req.path)) &&
-            fs::DriveLetterOf(req.path) && !fs::IsRemoteLikeDrive(req.path);
+        const auto light_local = [&] {
+            return !IsSlowRequest(req) && !fs::IsCloudPlaceholder(req.attrs) && req.size <= (16ull << 20) &&
+                preview::IsImageExtension(ThumbnailExtension(req.path)) &&
+                fs::DriveLetterOf(req.path) && !fs::IsRemoteLikeDrive(req.path);
+        };
+        bool leading = best.gliding && best.order <= 2 * lane_count_ && light_local();
         // The painter resets its per-pane glide flag before the worker usually
         // runs. Use the demand for this tile, including a promotion during I/O.
         if (best.gliding && !leading) {
             MicroThumbData micro;
             req.micro_ready = store->LoadMicro(store_key, micro);
+            micro_checked = true;
+            const bool light = !req.micro_ready && req.interest_tracked && light_local();
             bool upgrade = false;
             {
                 std::lock_guard lock(mutex_);
@@ -1011,18 +1039,32 @@ void ThumbnailCache::StoreWorker() {
                 const bool current = !VolumeSuspendedLocked(req.path) &&
                     (!req.interest_tracked || WantedByWindowLocked(req.key));
                 const auto demand = wanted_.find(req.key);
-                upgrade = current && demand != wanted_.end() && !demand->second.gliding;
+                // A small second batch only when the previous batch is draining.
+                leading = light && req.size <= (1u << 20) && best.order <= 4 * lane_count_ &&
+                    queue_.size() < lane_count_;
+                upgrade = current && (leading || (demand != wanted_.end() && !demand->second.gliding));
                 if (req.micro_ready && current)
                     StageMicroLocked(id_hash, req.modified, req.size, micro);
                 if (!upgrade) {
                     pending_.erase(req.key);
                     wanted_.erase(req.key);
+                    if (current && light) {
+                        for (auto& [window, view] : interests_) {
+                            if (!view.gliding || view.glide_misses.size() >= 128 || view.generation != req.generation) continue;
+                            if (view.visible.contains(req.key) || view.drawing_visible.contains(req.key)) {
+                                view.glide_misses.insert_or_assign(id_hash, std::move(req));
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                 }
                 if (!current) continue;
             }
             if (req.micro_ready) NotifyResult(req);
             if (!upgrade) continue;
         }
+        if (!micro_checked && !best.gliding) req.micro_ready = HasMicroInAtlas(id_hash, req.modified, req.size);
         StoredThumbnail kept;
         if (store->Load(store_key, kept)) {
             Item hit;
@@ -1040,9 +1082,9 @@ void ThumbnailCache::StoreWorker() {
             hit.animation_identity = req.identity;
             hit.cost = hit.pixels.size();
 
-            if (!req.micro_ready && !HasMicroInAtlas(id_hash, req.modified, req.size)) {
+            if (!req.micro_ready) {
                 MicroThumbData micro;
-                if (store->LoadMicro(store_key, micro)) {
+                if (!micro_checked && store->LoadMicro(store_key, micro)) {
                     std::lock_guard lock(mutex_);
                     StageMicroLocked(id_hash, req.modified, req.size, micro);
                 } else if (EncodeMicroThumb(hit.pixels.data(), hit.w, hit.h, hit.stride,
@@ -1073,16 +1115,13 @@ void ThumbnailCache::StoreWorker() {
         }
 
         MicroThumbData micro;
-        if (!req.micro_ready && store->LoadMicro(store_key, micro)) {
+        if (!req.micro_ready && !micro_checked && store->LoadMicro(store_key, micro)) {
             req.micro_ready = true;
-            // Leave the atlas alone on a cold miss or if D2D already has the tile.
-            if (!HasMicroInAtlas(id_hash, req.modified, req.size)) {
-                {
-                    std::lock_guard lock(mutex_);
-                    StageMicroLocked(id_hash, req.modified, req.size, micro);
-                }
-                NotifyResult(req);
+            {
+                std::lock_guard lock(mutex_);
+                StageMicroLocked(id_hash, req.modified, req.size, micro);
             }
+            NotifyResult(req);
         }
 
         {
@@ -1272,6 +1311,10 @@ std::shared_future<void> ThumbnailCache::SuspendVolume(const std::wstring& root)
     if (const auto it = suspended_volumes_.find(normalized); it != suspended_volumes_.end()) return it->second->future;
     auto release = std::make_shared<VolumeRelease>();
     suspended_volumes_[normalized] = release;
+    for (auto& [window, view] : interests_)
+        std::erase_if(view.glide_misses, [&](const auto& entry) {
+            return ThumbnailPathOnVolume(entry.second.path, normalized);
+        });
     for (uint32_t lane = 0; lane < kMaxLanes; ++lane) {
         if (!ThumbnailPathOnVolume(lane_paths_[lane], normalized)) continue;
         if (release_lanes_[lane]) {
@@ -1347,6 +1390,7 @@ void ThumbnailCache::TrimToBytes(size_t max_bytes) {
     queue_.clear();
     store_queue_.clear();
     pending_.clear();
+    for (auto& [window, view] : interests_) view.glide_misses.clear();
     folder_requests_.clear();
     wanted_.clear();
     retry_interest_.clear();
@@ -1413,6 +1457,7 @@ size_t ThumbnailCache::TrimGridWorkingSet(uint64_t now_ms, bool memory_pressure)
         }
         return TrimInactiveLocked(8u << 20, 0, Retain::Wanted);
     }
+    for (auto& [window, view] : interests_) view.glide_misses.clear();
     const bool showing = std::any_of(interests_.begin(), interests_.end(), [](const auto& entry) {
         return entry.second.active || !entry.second.visible.empty();
     });
@@ -1781,6 +1826,10 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
         if (VolumeSuspendedLocked(path)) return PreviewDrawResult::Failed;
         if (interest_window_ && !direct_preview) {
             auto& interest = interests_[interest_window_];
+            if (grid && interest.full_frame) {
+                if (interest.drawing_visible.empty()) interest.generation = generation;
+                interest.gliding |= fast_scroll_glide_.load(std::memory_order_relaxed);
+            }
             interest.drawing.insert(key); interest.drawing_visible.insert(key);
         }
         if (track_retry_interest_) retry_interest_.insert(key);
@@ -1790,9 +1839,17 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
             const bool disk_fast_lane = visible_order && !folder_thumbnail_ &&
                 !(attrs & FILE_ATTRIBUTE_DIRECTORY) && frame_index == 0 &&
                 !psd_refine && !document && g_grid_store.load(std::memory_order_acquire) != nullptr;
-            const bool gliding = visible_order && !folder_thumbnail_ && frame_index == 0 &&
+            bool gliding = visible_order && !folder_thumbnail_ && frame_index == 0 &&
                 !psd_refine && !document && fast_scroll_glide_.load(std::memory_order_relaxed);
             if (gliding && (has_micro_ready || !disk_fast_lane)) return;
+            if (gliding && interest_window_) {
+                // A second exposure (including a reversal) deserves a full request now.
+                auto& misses = interests_.at(interest_window_).glide_misses;
+                if (const auto old = misses.find(micro_id_hash); old != misses.end()) {
+                    if (old->second.key == key && old->second.generation == generation) gliding = false;
+                    misses.erase(old);
+                }
+            }
             if (visible_order) {
                 auto& demand = wanted_[key];
                 if (!gliding || demand.gliding || !demand.frame || demand.frame != frame_)

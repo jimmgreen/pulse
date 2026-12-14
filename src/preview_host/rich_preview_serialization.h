@@ -65,24 +65,19 @@ inline void AppendTableEscaped(std::wstring& out, std::wstring_view text) {
     }
 }
 
-inline void AppendTreeEscaped(std::wstring& out, std::wstring_view text) {
-    for (const wchar_t c : text) {
+inline void AppendTreeEscaped(std::wstring& out, std::wstring_view text, bool attribute = false) {
+    size_t start = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const wchar_t c = text[i];
+        if (c != L'\\' && c != L'\t' && c != L'\n' && c != L'\r') continue;
+        out.append(text.substr(start, i - start));
         if (c == L'\\') out += L"\\\\";
         else if (c == L'\t') out += L"\\t";
         else if (c == L'\n') out += L"\\n";
-        else if (c == L'\r') continue;
-        else out += c;
+        else if (attribute) out += L"\\r";
+        start = i + 1u;
     }
-}
-
-inline void AppendAttrEscaped(std::wstring& out, std::wstring_view text) {
-    for (const wchar_t c : text) {
-        if (c == L'\\') out += L"\\\\";
-        else if (c == L'\t') out += L"\\t";
-        else if (c == L'\n') out += L"\\n";
-        else if (c == L'\r') out += L"\\r";
-        else out += c;
-    }
+    out.append(text.substr(start));
 }
 
 // ---------------------------------------------------------------- HEX ----
@@ -385,26 +380,149 @@ inline bool SerializeTable(std::wstring_view text, std::wstring_view sheet_name,
 
 namespace detail {
 
-struct TreeNode {
-    int depth = 0;
-    wchar_t type = L's';
-    std::wstring key;
-    std::wstring value;
-    std::wstring text;
-    size_t children = 0;
-    std::vector<std::pair<std::wstring, std::wstring>> attributes;
-};
-
 struct TreeFailure {
     std::wstring reason;
     size_t offset = 0;
 };
 
-inline void ClipTreeText(std::wstring& s) {
-    if (s.size() > kMaxTreeValueChars) {
-        s.resize(SafePrefix(s, kMaxTreeValueChars));
-        s.push_back(L'\x2026');
+inline void AppendTreeValue(std::wstring& out, std::wstring_view value) {
+    AppendTreeEscaped(out, value.substr(0, SafePrefix(value, kMaxTreeValueChars)));
+    if (value.size() > kMaxTreeValueChars) out.push_back(L'\x2026');
+}
+
+inline void AppendTreeNumber(std::wstring& out, size_t number) {
+    if (number < 10u) {
+        out.push_back(static_cast<wchar_t>(L'0' + number));
+        return;
     }
+    wchar_t digits[3 * sizeof(size_t)];
+    auto p = std::end(digits);
+    do {
+        *--p = static_cast<wchar_t>(L'0' + number % 10u);
+        number /= 10u;
+    } while (number);
+    out.append(p, static_cast<size_t>(std::end(digits) - p));
+}
+
+// Keep only the encoded prefix. Parsing continues past both limits so a later
+// syntax error or a parent's full child count is still reported.
+class TreeBody {
+public:
+    static constexpr size_t kMissing = std::wstring_view::npos;
+
+    TreeBody(size_t budget, size_t input_size) : budget_(budget) {
+        data_.reserve((std::min)(budget, input_size));
+    }
+
+    size_t size() const noexcept { return nodes_; }
+    size_t Remaining() const noexcept { return full_ ? 0u : budget_ - data_.size(); }
+    void MarkFull() noexcept { full_ = true; }
+
+    size_t Add(int depth, wchar_t type, std::wstring_view key, std::wstring_view value,
+               std::wstring_view attributes = {}) {
+        ++nodes_;
+        if (full_) return kMissing;
+        const size_t mark = data_.size();
+        if (type == L'e' && key.size() > Remaining()) {
+            full_ = true;
+            return kMissing;
+        }
+        data_ += L"N\t";
+        AppendTreeNumber(data_, static_cast<size_t>(depth));
+        data_.push_back(L'\t');
+        data_.push_back(type);
+        data_.push_back(L'\t');
+        if (type == L'e') data_.append(key); // XML names cannot contain protocol escapes.
+        else AppendTreeValue(data_, key);
+        data_.push_back(L'\t');
+        AppendTreeValue(data_, value);
+        data_.push_back(L'\t');
+        const size_t count_at = data_.size();
+        data_ += L"0\t";
+        if (type == L'e') data_ += L"\tattributes-v1";
+        data_.push_back(L'\n');
+        if (data_.size() > budget_ || attributes.size() > budget_ - data_.size()) {
+            data_.resize(mark);
+            full_ = true;
+            return kMissing;
+        }
+        data_.append(attributes);
+        ends_.push_back(data_.size());
+        return count_at;
+    }
+
+    void SetChildren(size_t count_at, size_t children) {
+        if (count_at == kMissing) return;
+        if (children < 10u) data_[count_at] = static_cast<wchar_t>(L'0' + children);
+        else counts_.push_back({count_at, children});
+    }
+
+    // A sole XML text child belongs in the element row, before its attributes.
+    void FoldText(size_t count_at, std::wstring_view decoded) {
+        if (count_at == kMissing) return;
+        folded_.clear();
+        AppendTreeValue(folded_, decoded);
+        if (folded_.size() > Remaining()) {
+            ends_.pop_back();
+            data_.resize(ends_.empty() ? 0u : ends_.back());
+            full_ = true;
+            return;
+        }
+        data_.insert(count_at + 2u, folded_);
+        ends_.back() = data_.size();
+    }
+
+    // The placeholder is one digit. Expand longer counts in preorder in a
+    // single copy, dropping only complete rows (including their attributes).
+    size_t Finish(bool& more) {
+        std::sort(counts_.begin(), counts_.end(), [](const Count& a, const Count& b) {
+            return a.offset < b.offset;
+        });
+        for (auto& count : counts_) {
+            for (size_t n = count.value; n >= 10u; n /= 10u) ++extra_;
+            count.extra = extra_;
+        }
+        while (extra_ > budget_ - data_.size()) {
+            full_ = true;
+            ends_.pop_back();
+            data_.resize(ends_.empty() ? 0u : ends_.back());
+            while (!counts_.empty() && counts_.back().offset >= data_.size()) counts_.pop_back();
+            extra_ = counts_.empty() ? 0u : counts_.back().extra;
+        }
+        more = more || full_;
+        return ends_.size();
+    }
+
+    void AppendTo(std::wstring& out, size_t source_size) const {
+        out.reserve(out.size() + data_.size() + extra_ + source_size + 3u);
+        size_t start = 0;
+        for (const auto& count : counts_) {
+            out.append(data_, start, count.offset - start);
+            AppendTreeNumber(out, count.value);
+            start = count.offset + 1u;
+        }
+        out.append(data_, start, std::wstring::npos);
+    }
+
+private:
+    struct Count {
+        size_t offset;
+        size_t value;
+        size_t extra = 0;
+    };
+    size_t budget_;
+    size_t nodes_ = 0;
+    size_t extra_ = 0;
+    bool full_ = false;
+    std::wstring data_;
+    std::wstring folded_;
+    std::vector<size_t> ends_;
+    std::vector<Count> counts_;
+};
+
+inline bool TreeAlnum(wchar_t c) noexcept {
+    return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'z') ||
+           (c >= L'A' && c <= L'Z') || (c >= 128 && std::iswalnum(c));
 }
 
 inline void ComputeLineColumn(std::wstring_view text, size_t offset, size_t& out_line, size_t& out_col) noexcept {
@@ -444,7 +562,7 @@ inline bool IsJsonNumber(std::wstring_view word) noexcept {
 
 class JsonTreeParser {
 public:
-    JsonTreeParser(std::wstring_view text, std::vector<TreeNode>& nodes,
+    JsonTreeParser(std::wstring_view text, TreeBody& nodes,
                    size_t max_nodes = kMaxTreeNodes, int max_depth = kMaxTreeDepth)
         : s_(text), nodes_(nodes), max_nodes_(max_nodes), max_depth_(max_depth) {}
 
@@ -488,25 +606,34 @@ private:
         }
     }
 
-    size_t Emit(int depth, wchar_t type, std::wstring key, std::wstring value) {
+    size_t Emit(int depth, wchar_t type, std::wstring_view key, std::wstring_view value) {
         if (nodes_.size() >= max_nodes_) {
             truncated_ = true;
-            return static_cast<size_t>(-1);
+            return TreeBody::kMissing;
         }
-        ClipTreeText(key);
-        ClipTreeText(value);
-        nodes_.push_back(TreeNode{depth, type, std::move(key), std::move(value), {}, 0u, {}});
-        return nodes_.size() - 1u;
+        return nodes_.Add(depth, type, key, value);
     }
 
-    bool String(std::wstring& out, TreeFailure& failure) {
-        ++pos_; // opening quote
+    bool String(std::wstring_view& out, std::wstring& decoded_text, TreeFailure& failure) {
+        size_t start = ++pos_; // opening quote
+        bool escaped = false;
+        const size_t limit = nodes_.size() < max_nodes_ && nodes_.Remaining() ? kMaxTreeValueChars + 1u : 0u;
         while (pos_ < s_.size()) {
             const wchar_t c = s_[pos_++];
-            if (c == L'"') return true;
-            if (c != L'\\') {
-                if (out.size() <= kMaxTreeValueChars) out.push_back(c);
-                continue;
+            if (c != L'"' && c != L'\\') continue;
+            const size_t length = pos_ - 1u - start;
+            if (!escaped && c == L'"') {
+                out = s_.substr(start, length);
+                return true;
+            }
+            if (!escaped) {
+                decoded_text.clear();
+                escaped = true;
+            }
+            decoded_text.append(s_.substr(start, (std::min)(length, limit - decoded_text.size())));
+            if (c == L'"') {
+                out = decoded_text;
+                return true;
             }
             if (pos_ >= s_.size()) break;
             const wchar_t esc = s_[pos_++];
@@ -541,13 +668,14 @@ private:
             default:
                 break;
             }
-            if (out.size() <= kMaxTreeValueChars) out.push_back(decoded);
+            if (decoded_text.size() < limit) decoded_text.push_back(decoded);
+            start = pos_;
         }
         Fail(L"string", failure);
         return false;
     }
 
-    bool Value(int depth, std::wstring key, TreeFailure& failure) {
+    bool Value(int depth, std::wstring_view key, TreeFailure& failure) {
         if (depth > max_depth_) {
             Fail(L"depth", failure);
             return false;
@@ -560,18 +688,18 @@ private:
         if (c == L'{' || c == L'[') {
             const bool object = (c == L'{');
             const wchar_t close = object ? L'}' : L']';
-            const size_t index = Emit(depth, object ? L'o' : L'a', std::move(key), {});
+            const size_t index = Emit(depth, object ? L'o' : L'a', key, {});
             ++pos_;
             size_t count = 0;
             Skip();
             while (pos_ < s_.size() && s_[pos_] != close) {
-                std::wstring member;
+                std::wstring_view member;
                 if (object) {
                     if (s_[pos_] != L'"') {
                         Fail(L"key", failure);
                         return false;
                     }
-                    if (!String(member, failure)) return false;
+                    if (!String(member, key_buffer_, failure)) return false;
                     Skip();
                     if (pos_ >= s_.size() || s_[pos_] != L':') {
                         Fail(L"colon", failure);
@@ -580,7 +708,7 @@ private:
                     ++pos_;
                     Skip();
                 }
-                if (!Value(depth + 1, std::move(member), failure)) return false;
+                if (!Value(depth + 1, member, failure)) return false;
                 ++count;
                 Skip();
                 if (pos_ < s_.size() && s_[pos_] == L',') {
@@ -596,26 +724,26 @@ private:
                 return false;
             }
             ++pos_;
-            if (index != static_cast<size_t>(-1)) nodes_[index].children = count;
+            nodes_.SetChildren(index, count);
             return true;
         }
         if (c == L'"') {
-            std::wstring value;
-            if (!String(value, failure)) return false;
-            Emit(depth, L's', std::move(key), std::move(value));
+            std::wstring_view value;
+            if (!String(value, value_buffer_, failure)) return false;
+            Emit(depth, L's', key, value);
             return true;
         }
         const size_t start = pos_;
-        while (pos_ < s_.size() && (std::iswalnum(s_[pos_]) || s_[pos_] == L'-' || s_[pos_] == L'+' || s_[pos_] == L'.')) {
+        while (pos_ < s_.size() && (TreeAlnum(s_[pos_]) || s_[pos_] == L'-' || s_[pos_] == L'+' || s_[pos_] == L'.')) {
             ++pos_;
         }
         const std::wstring_view word = s_.substr(start, pos_ - start);
         if (word == L"true" || word == L"false") {
-            Emit(depth, L'b', std::move(key), std::wstring(word));
+            Emit(depth, L'b', key, word);
         } else if (word == L"null") {
-            Emit(depth, L'z', std::move(key), L"null");
+            Emit(depth, L'z', key, word);
         } else if (IsJsonNumber(word)) {
-            Emit(depth, L'n', std::move(key), std::wstring(word.substr(0, kMaxTreeValueChars + 1u)));
+            Emit(depth, L'n', key, word);
         } else {
             pos_ = start;
             Fail(L"value", failure);
@@ -625,7 +753,10 @@ private:
     }
 
     std::wstring_view s_;
-    std::vector<TreeNode>& nodes_;
+    TreeBody& nodes_;
+    // Each key is consumed by Emit before descending into its children.
+    std::wstring key_buffer_;
+    std::wstring value_buffer_;
     size_t max_nodes_ = kMaxTreeNodes;
     int max_depth_ = kMaxTreeDepth;
     size_t pos_ = 0;
@@ -633,10 +764,13 @@ private:
     bool truncated_ = false;
 };
 
-inline std::wstring XmlAttributeEscape(std::wstring_view value) {
-    std::wstring out;
-    out.reserve(value.size());
+inline void AppendXmlSummary(std::wstring& out, std::wstring_view name, std::wstring_view value) {
+    if (out.size() > kMaxTreeValueChars) return;
+    if (!out.empty()) out.push_back(L' ');
+    out.append(name.substr(0, kMaxTreeValueChars + 1u - out.size()));
+    out += L"=\"";
     for (const wchar_t ch : value) {
+        if (out.size() > kMaxTreeValueChars) break;
         switch (ch) {
         case L'&': out += L"&amp;"; break;
         case L'<': out += L"&lt;"; break;
@@ -647,23 +781,37 @@ inline std::wstring XmlAttributeEscape(std::wstring_view value) {
         default: out.push_back(ch); break;
         }
     }
-    return out;
+    out.push_back(L'"');
 }
 
-inline std::wstring XmlUnescape(std::wstring_view s) {
-    std::wstring out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
+inline std::wstring_view XmlUnescape(std::wstring_view s, std::wstring& out,
+                                     size_t limit = kMaxTreeValueChars + 1u, bool attribute = false) {
+    size_t first = 0;
+    while (first < s.size() && first < limit) {
+        const wchar_t c = s[first];
+        if (c == L'&' || (attribute && (c == L'\r' || c == L'\n' || c == L'\t'))) break;
+        ++first;
+    }
+    if (first == s.size() || first == limit) return s.substr(0, first);
+    out.assign(s.substr(0, first));
+    for (size_t i = first; i < s.size() && out.size() < limit; ++i) {
         if (s[i] != L'&') {
-            out.push_back(s[i]);
+            const wchar_t c = s[i];
+            if (attribute && (c == L'\r' || c == L'\n' || c == L'\t')) {
+                if (c == L'\r' && i + 1u < s.size() && s[i + 1u] == L'\n') ++i;
+                out.push_back(L' ');
+            } else {
+                out.push_back(c);
+            }
             continue;
         }
-        const size_t semi = s.find(L';', i + 1u);
-        if (semi == std::wstring_view::npos || semi - i > 10u) {
+        const size_t length = s.substr(i + 1u, 10u).find(L';');
+        if (length == std::wstring_view::npos) {
             out.push_back(L'&');
             continue;
         }
-        const std::wstring_view ent = s.substr(i + 1u, semi - i - 1u);
+        const size_t semi = i + 1u + length;
+        const std::wstring_view ent = s.substr(i + 1u, length);
         if (ent == L"amp") { out.push_back(L'&'); i = semi; }
         else if (ent == L"lt") { out.push_back(L'<'); i = semi; }
         else if (ent == L"gt") { out.push_back(L'>'); i = semi; }
@@ -707,18 +855,7 @@ inline std::wstring XmlUnescape(std::wstring_view s) {
     return out;
 }
 
-inline std::wstring XmlAttributeValue(std::wstring_view source) {
-    std::wstring normalized;
-    normalized.reserve(source.size());
-    for (size_t i = 0; i < source.size(); ++i) {
-        const wchar_t c = source[i];
-        if (c == L'\r' && i + 1u < source.size() && source[i + 1u] == L'\n') ++i;
-        normalized.push_back((c == L'\r' || c == L'\n' || c == L'\t') ? L' ' : c);
-    }
-    return XmlUnescape(normalized);
-}
-
-inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, TreeFailure& failure, bool& truncated,
+inline bool ParseXmlTree(std::wstring_view s, TreeBody& nodes, TreeFailure& failure, bool& truncated,
                          size_t max_nodes = kMaxTreeNodes, int max_depth = kMaxTreeDepth) {
     size_t pos = 0;
     auto skip_ws = [&]() noexcept {
@@ -728,7 +865,7 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
         }
     };
     auto is_name_char = [](wchar_t c) noexcept {
-        return std::iswalnum(c) != 0 || c == L'_' || c == L'-' || c == L':' || c == L'.';
+        return TreeAlnum(c) || c == L'_' || c == L'-' || c == L':' || c == L'.';
     };
 
     // Skip prolog declarations, PIs, comments, and DOCTYPE before root element.
@@ -771,14 +908,28 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
     }
 
     struct OpenElem {
-        std::wstring tag;
-        size_t node_index = static_cast<size_t>(-1);
+        std::wstring_view tag;
+        size_t node_index = TreeBody::kMissing;
         size_t children = 0;
-        size_t text_children = 0;
-        size_t sole_text_node = static_cast<size_t>(-1);
+        std::wstring_view sole_text;
     };
     std::vector<OpenElem> stack;
     bool saw_root = false;
+    std::wstring decoded, attr_summary, attrs;
+    auto emit_text = [&](std::wstring_view raw) {
+        nodes.Add(static_cast<int>(stack.size()), L't', {},
+                  nodes.Remaining() ? XmlUnescape(raw, decoded) : std::wstring_view{});
+    };
+    // Delay a first text child until we know whether it folds into its parent.
+    // It still needs a free node slot, just like a standalone text row.
+    auto begin_child = [&]() {
+        auto& parent = stack.back();
+        if (!parent.sole_text.empty()) {
+            emit_text(parent.sole_text);
+            parent.sole_text = {};
+        }
+        ++parent.children;
+    };
 
     while (pos < s.size()) {
         if (s[pos] != L'<') {
@@ -799,19 +950,10 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                     failure = {L"trailing", start};
                     return false;
                 }
-                std::wstring decoded = XmlUnescape(chunk);
-                ClipTreeText(decoded);
-                auto& parent = stack.back();
-                ++parent.children;
-                ++parent.text_children;
-                if (nodes.size() < max_nodes) {
-                    const size_t idx = nodes.size();
-                    nodes.push_back(TreeNode{static_cast<int>(stack.size()), L't', {}, std::move(decoded), {}, 0u, {}});
-                    if (parent.children == 1u && parent.text_children == 1u) parent.sole_text_node = idx;
-                    else parent.sole_text_node = static_cast<size_t>(-1);
-                } else {
-                    truncated = true;
-                }
+                begin_child();
+                if (nodes.size() >= max_nodes) truncated = true;
+                else if (stack.back().children == 1u) stack.back().sole_text = chunk;
+                else emit_text(chunk);
             }
             continue;
         }
@@ -823,12 +965,9 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                 return false;
             }
             if (!stack.empty()) {
-                std::wstring comment(s.substr(pos + 4u, end - (pos + 4u)));
-                ClipTreeText(comment);
-                ++stack.back().children;
-                stack.back().sole_text_node = static_cast<size_t>(-1);
+                begin_child();
                 if (nodes.size() < max_nodes) {
-                    nodes.push_back(TreeNode{static_cast<int>(stack.size()), L'c', {}, std::move(comment), {}, 0u, {}});
+                    nodes.Add(static_cast<int>(stack.size()), L'c', {}, s.substr(pos + 4u, end - (pos + 4u)));
                 } else {
                     truncated = true;
                 }
@@ -846,12 +985,9 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                 failure = {L"cdata", pos};
                 return false;
             }
-            std::wstring data(s.substr(pos + 9u, end - (pos + 9u)));
-            ClipTreeText(data);
-            ++stack.back().children;
-            stack.back().sole_text_node = static_cast<size_t>(-1);
+            begin_child();
             if (nodes.size() < max_nodes) {
-                nodes.push_back(TreeNode{static_cast<int>(stack.size()), L'd', {}, std::move(data), {}, 0u, {}});
+                nodes.Add(static_cast<int>(stack.size()), L'd', {}, s.substr(pos + 9u, end - (pos + 9u)));
             } else {
                 truncated = true;
             }
@@ -883,16 +1019,13 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                 failure = {L"mismatch", close_start};
                 return false;
             }
-            OpenElem finished = std::move(stack.back());
+            const OpenElem finished = stack.back();
             stack.pop_back();
-            if (finished.node_index != static_cast<size_t>(-1)) {
-                if (finished.children == 1u && finished.text_children == 1u &&
-                    finished.sole_text_node == nodes.size() - 1u) {
-                    nodes[finished.node_index].text = std::move(nodes.back().value);
-                    nodes[finished.node_index].children = 0u;
-                    nodes.pop_back();
+            if (finished.node_index != TreeBody::kMissing) {
+                if (!finished.sole_text.empty()) {
+                    nodes.FoldText(finished.node_index, XmlUnescape(finished.sole_text, decoded));
                 } else {
-                    nodes[finished.node_index].children = finished.children;
+                    nodes.SetChildren(finished.node_index, finished.children);
                 }
             }
             continue;
@@ -914,9 +1047,11 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
             failure = {L"tag", tag_open};
             return false;
         }
-        std::wstring tag(s.substr(name_start, pos - name_start));
-        std::wstring attr_summary;
-        std::vector<std::pair<std::wstring, std::wstring>> attrs;
+        if (!stack.empty()) begin_child();
+        const std::wstring_view tag = s.substr(name_start, pos - name_start);
+        attr_summary.clear();
+        attrs.clear();
+        size_t attr_count = 0;
         bool self_closing = false;
         bool closed_tag = false;
         while (pos < s.size()) {
@@ -939,7 +1074,7 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                 failure = {L"attr", pos};
                 return false;
             }
-            std::wstring attr_name(s.substr(attr_start, pos - attr_start));
+            const std::wstring_view attr_name = s.substr(attr_start, pos - attr_start);
             skip_ws();
             if (pos >= s.size() || s[pos] != L'=') {
                 failure = {L"attr", pos};
@@ -958,11 +1093,30 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                 failure = {L"attr", val_start};
                 return false;
             }
-            std::wstring decoded = XmlAttributeValue(s.substr(val_start, val_end - val_start));
             pos = val_end + 1u;
-            if (!attr_summary.empty()) attr_summary.push_back(L' ');
-            attr_summary += attr_name + L"=\"" + XmlAttributeEscape(decoded) + L'"';
-            if (attrs.size() < 64u) attrs.emplace_back(std::move(attr_name), std::move(decoded));
+            if (nodes.size() >= max_nodes || !nodes.Remaining()) continue;
+            const bool keep = attr_count++ < 64u;
+            if (!keep && attr_summary.size() > kMaxTreeValueChars) continue;
+            const size_t remaining = nodes.Remaining() - attrs.size();
+            if (keep && attr_name.size() >= remaining) {
+                nodes.MarkFull();
+                continue;
+            }
+            const auto raw = s.substr(val_start, val_end - val_start);
+            const auto value = XmlUnescape(raw, decoded, keep ? remaining : kMaxTreeValueChars + 1u, true);
+            AppendXmlSummary(attr_summary, attr_name, value);
+            if (keep) {
+                if (value.size() >= remaining - attr_name.size()) {
+                    nodes.MarkFull();
+                    continue;
+                }
+                attrs += L"A\t";
+                attrs.append(attr_name);
+                attrs.push_back(L'\t');
+                AppendTreeEscaped(attrs, value, true);
+                attrs.push_back(L'\n');
+                if (attrs.size() > nodes.Remaining()) nodes.MarkFull();
+            }
         }
         if (!closed_tag) {
             failure = {L"eof", tag_open};
@@ -970,20 +1124,14 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
         }
 
         saw_root = true;
-        if (!stack.empty()) {
-            ++stack.back().children;
-            stack.back().sole_text_node = static_cast<size_t>(-1);
-        }
-        size_t node_index = static_cast<size_t>(-1);
+        size_t node_index = TreeBody::kMissing;
         if (nodes.size() < max_nodes) {
-            ClipTreeText(attr_summary);
-            node_index = nodes.size();
-            nodes.push_back(TreeNode{static_cast<int>(stack.size()), L'e', tag, std::move(attr_summary), {}, 0u, std::move(attrs)});
+            node_index = nodes.Add(static_cast<int>(stack.size()), L'e', tag, attr_summary, attrs);
         } else {
             truncated = true;
         }
         if (!self_closing) {
-            stack.push_back(OpenElem{std::move(tag), node_index, 0u, 0u, static_cast<size_t>(-1)});
+            stack.push_back(OpenElem{tag, node_index, 0u, {}});
         }
     }
 
@@ -1008,7 +1156,7 @@ inline std::wstring_view TrimWs(std::wstring_view s) noexcept {
 }
 
 inline void EmitIndentPreorder(const std::vector<IndentNode>& arena, size_t idx, int depth,
-                               bool parent_is_array, std::vector<TreeNode>& out, bool& truncated) {
+                               bool parent_is_array, TreeBody& out, bool& truncated) {
     if (depth > kMaxTreeDepth || out.size() >= kMaxTreeNodes) {
         truncated = true;
         return;
@@ -1027,9 +1175,7 @@ inline void EmitIndentPreorder(const std::vector<IndentNode>& arena, size_t idx,
         if (!parent_is_array && cur.has_value && !cur.value.empty()) {
             key += L" (" + cur.value + L")";
         }
-        ClipTreeText(key);
-        const size_t emit_idx = out.size();
-        out.push_back(TreeNode{depth, kind, std::move(key), {}, {}, 0u, {}});
+        const size_t emit_idx = out.Add(depth, kind, key, {});
         size_t emitted_children = 0;
         for (const size_t child_idx : cur.children) {
             if (out.size() >= kMaxTreeNodes || depth + 1 > kMaxTreeDepth) {
@@ -1039,7 +1185,7 @@ inline void EmitIndentPreorder(const std::vector<IndentNode>& arena, size_t idx,
             EmitIndentPreorder(arena, child_idx, depth + 1, kind == L'a', out, truncated);
             ++emitted_children;
         }
-        out[emit_idx].children = emitted_children;
+        out.SetChildren(emit_idx, emitted_children);
         return;
     }
 
@@ -1051,12 +1197,10 @@ inline void EmitIndentPreorder(const std::vector<IndentNode>& arena, size_t idx,
         else if (value == L"null") kind = L'z';
         else if (IsJsonNumber(value)) kind = L'n';
     }
-    ClipTreeText(key);
-    ClipTreeText(value);
-    out.push_back(TreeNode{depth, kind, std::move(key), std::move(value), {}, 0u, {}});
+    out.Add(depth, kind, key, value);
 }
 
-inline bool ParseIndentedTree(std::wstring_view text, std::vector<TreeNode>& out, bool& truncated) {
+inline bool ParseIndentedTree(std::wstring_view text, TreeBody& out, bool& truncated) {
     if (!text.empty() && text.front() == L'\xFEFF') text.remove_prefix(1);
     std::vector<IndentNode> arena;
     arena.push_back(IndentNode{}); // index 0 = synthetic root
@@ -1133,7 +1277,7 @@ inline bool ParseIndentedTree(std::wstring_view text, std::vector<TreeNode>& out
 
     if (arena[0].children.empty()) return false;
     EmitIndentPreorder(arena, 0u, 0, false, out, truncated);
-    return !out.empty();
+    return out.size() != 0u;
 }
 
 } // namespace detail
@@ -1172,13 +1316,20 @@ inline bool SerializeTreeWithOptions(std::wstring_view text, std::wstring_view f
     const bool use_json = opts.ndjson || explicit_json || (!use_xml && !explicit_indent && (first_ch == L'{' || first_ch == L'['));
     if (!opts.allow_indented && !use_json && first_ch != L'<') return false;
 
-    std::vector<detail::TreeNode> nodes;
+    std::wstring source;
+    const size_t prefix = SafePrefix(text, kMaxSourceChars);
+    source.reserve(prefix);
+    AppendTreeEscaped(source, text.substr(0, prefix));
+    const size_t body_budget =
+        opts.max_payload_chars > source.size() + 256u ? opts.max_payload_chars - source.size() - 256u : 0u;
+    detail::TreeBody nodes(body_budget, text.size());
     detail::TreeFailure failure;
     bool more = false;
     bool parsed = false;
 
     if (opts.ndjson) {
-        nodes.push_back({0, L'a', {}, {}, {}, 0u, {}});
+        const size_t root = nodes.Add(0, L'a', {}, {});
+        size_t records = 0;
         parsed = true;
         more = opts.input_cut;
         for (size_t pos = 0; pos < text.size();) {
@@ -1187,7 +1338,7 @@ inline bool SerializeTreeWithOptions(std::wstring_view text, std::wstring_view f
             const std::wstring_view record =
                 text.substr(pos, end == std::wstring_view::npos ? std::wstring_view::npos : end - pos);
             if (record.find_first_not_of(L" \t\r") != std::wstring_view::npos) {
-                if (nodes.front().children >= 512u) {
+                if (records >= 512u) {
                     more = true;
                     break;
                 }
@@ -1198,7 +1349,7 @@ inline bool SerializeTreeWithOptions(std::wstring_view text, std::wstring_view f
                     parsed = false;
                     break;
                 }
-                ++nodes.front().children;
+                ++records;
                 if (limited) {
                     more = true;
                     break;
@@ -1207,6 +1358,7 @@ inline bool SerializeTreeWithOptions(std::wstring_view text, std::wstring_view f
             if (end == std::wstring_view::npos) break;
             pos = end + 1u;
         }
+        nodes.SetChildren(root, records);
     } else if (opts.input_cut) {
         failure.reason = L"too-large";
         failure.offset = text.size();
@@ -1220,39 +1372,7 @@ inline bool SerializeTreeWithOptions(std::wstring_view text, std::wstring_view f
         if (!parsed) return false;
     }
 
-    if (!parsed) nodes.clear();
-
-    std::wstring source;
-    AppendTreeEscaped(source, text.substr(0, SafePrefix(text, kMaxSourceChars)));
-    const size_t body_budget =
-        opts.max_payload_chars > source.size() + 256u ? opts.max_payload_chars - source.size() - 256u : 0u;
-
-    std::wstring body;
-    size_t written = 0;
-    for (const detail::TreeNode& n : nodes) {
-        const size_t mark = body.size();
-        body += L"N\t" + std::to_wstring(n.depth) + L'\t' + n.type + L'\t';
-        AppendTreeEscaped(body, n.key);
-        body.push_back(L'\t');
-        AppendTreeEscaped(body, n.value);
-        body += L'\t' + std::to_wstring(n.children) + L'\t';
-        AppendTreeEscaped(body, n.text);
-        if (n.type == L'e') body += L"\tattributes-v1";
-        body.push_back(L'\n');
-        for (const auto& [attr_k, attr_v] : n.attributes) {
-            body += L"A\t";
-            AppendTreeEscaped(body, attr_k);
-            body.push_back(L'\t');
-            AppendAttrEscaped(body, attr_v);
-            body.push_back(L'\n');
-        }
-        if (body.size() > body_budget) {
-            body.resize(mark);
-            more = true;
-            break;
-        }
-        ++written;
-    }
+    const size_t written = parsed ? nodes.Finish(more) : 0u;
 
     size_t err_line = 0;
     size_t err_col = 0;
@@ -1263,7 +1383,7 @@ inline bool SerializeTreeWithOptions(std::wstring_view text, std::wstring_view f
     out_payload += L'\t' + std::to_wstring(written) + L'\t' + (more ? L"1" : L"0") + L'\t';
     AppendTreeEscaped(out_payload, failure.reason);
     out_payload += L'\t' + std::to_wstring(err_line) + L'\t' + std::to_wstring(err_col) + L'\n';
-    out_payload += body;
+    if (parsed) nodes.AppendTo(out_payload, source.size());
     out_payload += L"X\t";
     out_payload += source;
     out_payload.push_back(L'\n');

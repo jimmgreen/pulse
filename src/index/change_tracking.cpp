@@ -525,16 +525,56 @@ bool ChangeTracker::Lease(const std::wstring& owner, bool enabled) {
     // Returning false avoids scheduling a full-index mtime baseline scan.
     return false;
 }
+uint64_t ChangeTracker::ActiveSince(const std::wstring& owner) {
+    std::lock_guard lock(mutex_);
+    const auto it = journals_.find(owner);
+    return it != journals_.end() && it->second.active ? it->second.start : 0;
+}
+
+bool ChangeTracker::Resume(const std::wstring& owner, uint64_t start, uint32_t watched) {
+    const auto now = Now();
+    if (owner.empty() || !start || start > now) return false;
+    std::lock_guard lock(mutex_);
+    auto& j = journals_[owner];
+    Load(owner, j);
+    // Only an interrupted, still-authorized observation can cross a host stop.
+    // Keep the original cutoff, never backfill from the first install date.
+    if (!j.active || j.paused_at || !j.tracking_since || start < j.tracking_since) return false;
+    j.start = start;
+    j.replaying = true;
+    j.watched = watched;
+    j.expiry = now + kLeaseSeconds;
+    return true;
+}
+
+void ChangeTracker::FinishReplay(bool complete) {
+    std::lock_guard lock(mutex_);
+    for (auto& [owner, j] : journals_) {
+        if (!j.replaying) continue;
+        j.replaying = false;
+        if (!complete) {
+            j.gap = true; j.gap_end = Now(); j.gap_until = j.gap_end + kRetention; j.dirty = true;
+        }
+    }
+}
+
 void ChangeTracker::Seed(const std::wstring& owner, std::vector<ChangeRecord> records) {
     (void)owner; (void)records;
 }
-void ChangeTracker::Record(ChangeRecord e) {
+void ChangeTracker::Record(ChangeRecord e, const std::wstring& only_owner) {
+    // USN close can repeat a rename already applied to the same node.
+    // Compare exactly so case-only renames still carry their source name.
+    if (e.kind == ChangeKind::Renamed && e.old_path == e.path) return;
     if (e.source != ChangeSource::Event || !NormalizeRecycleEvent(e)) return;
     if (IsChangeJournalName(e.path) || IsChangeJournalName(e.old_path)) return;
     if (e.path.empty() || e.path.size() > 32767 || e.old_path.size() > 32767) return;
     std::lock_guard lock(mutex_); const auto now = Now(); if (!e.time) e.time = now;
     for (auto& [owner, j] : journals_) {
-        if (j.expiry < now || e.time < j.start || e.time > now + 60) continue;
+        if (!only_owner.empty() && owner != only_owner) continue;
+        // A user can close Pulse before startup USN replay has reached the
+        // end of the observed interval. Keep only events up to that cutoff.
+        const bool closing = j.replaying && !j.active && j.paused_at && e.time <= j.paused_at;
+        if ((!closing && j.expiry < now) || e.time < j.start || e.time > now + 60) continue;
         bool duplicate = false;
         for (auto it = j.records.rbegin(); it != j.records.rend() && it->time + 2 >= e.time; ++it) {
             if (e.file_id && it->file_id == e.file_id && it->kind != e.kind) break;
@@ -630,9 +670,11 @@ void ChangeTracker::Flush(bool force, IndexMemoryProbe* memory) {
     }
 }
 
-void ChangeTracker::Gap() {
+void ChangeTracker::Gap(const std::wstring& only_owner, uint32_t volume) {
     std::lock_guard lock(mutex_); const auto now = Now();
     for (auto& [owner, j] : journals_) {
+        if (!only_owner.empty() && owner != only_owner) continue;
+        if (j.replaying && (j.watched & volume)) continue;
         if (!j.active || j.expiry < now) continue;
         j.gap = true; j.gap_end = now; j.gap_until = now + kRetention; j.dirty = true;
     }

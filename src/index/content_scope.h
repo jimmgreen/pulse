@@ -1,6 +1,7 @@
 #pragma once
 #include "content_index.h"
 #include "index_config.h"
+#include "mounted_scope.h"
 #include <algorithm>
 #include <cwctype>
 
@@ -8,7 +9,7 @@ namespace pulse::index {
 inline std::wstring ContentScopeKey(std::wstring path) {
     std::replace(path.begin(), path.end(), L'/', L'\\');
     while (path.size() > 3 && path.back() == L'\\') path.pop_back();
-    std::transform(path.begin(), path.end(), path.begin(), towlower);
+    mounted::FoldKey(path);
     return path;
 }
 inline bool ContentPathUnder(std::wstring_view path, std::wstring_view root) {

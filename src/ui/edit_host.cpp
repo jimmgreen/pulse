@@ -7,7 +7,6 @@
 #include <memory>
 #include <new>
 namespace pulse::ui {
-constexpr UINT_PTR kEditCaretTimer = 71;
 namespace {
 constexpr wchar_t kPaintedPlain[] = L"Pulse.PaintedPlainEdit";
 struct PaintedEditState {

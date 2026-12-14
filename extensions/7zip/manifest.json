@@ -353,6 +353,30 @@
         "maxSelection": 64
       },
       {
+        "id": "zip-names",
+        "title": {
+          "zh": "修复 ZIP 文件名乱码…",
+          "en": "Fix garbled ZIP names…",
+          "tw": "修復 ZIP 檔名亂碼…"
+        },
+        "detail": {
+          "zh": "切换旧版 ZIP 编码，预览文件名后浏览或解压。",
+          "en": "Preview legacy names in another encoding before browsing or extracting.",
+          "tw": "切換舊版 ZIP 編碼，預覽檔名後瀏覽或解壓縮。"
+        },
+        "group": "7-Zip",
+        "submenu": false,
+        "icon": "extract",
+        "kinds": [
+          "files"
+        ],
+        "minSelection": 1,
+        "maxSelection": 1,
+        "extensions": [
+          ".zip"
+        ]
+      },
+      {
         "id": "browse-archive",
         "title": {
           "zh": "打开浏览",

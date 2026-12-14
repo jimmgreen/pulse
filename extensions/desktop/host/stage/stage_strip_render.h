@@ -11,6 +11,9 @@
 #include <windows.h>
 #include <d2d1_1.h>
 #include <dwrite.h>
+#include <wrl/client.h>
+
+#include "host/render/window_snapshot_pixels.h"
 
 #include <cstdint>
 #include <memory>
@@ -18,6 +21,7 @@
 #include <vector>
 
 namespace pulse::desktop::render {
+class CachedDockSnapshot;
 class DesktopTextRenderer;
 }
 
@@ -28,9 +32,19 @@ struct StageImage {
     int width = 0;
     int height = 0;
     std::vector<uint32_t> bgra;
+
     bool Valid() const noexcept {
-        return width > 0 && height > 0 && bgra.size() == static_cast<size_t>(width) * static_cast<size_t>(height);
+        const auto count = bgra.empty() ? stored_.Size() : bgra.size();
+        return width > 0 && height > 0 && count == static_cast<size_t>(width) * static_cast<size_t>(height);
     }
+    bool Packing() const noexcept { return stored_.Packing(); }
+    bool UseWindowSnapshot(const render::CachedDockSnapshot& snapshot);
+    bool StoreWindowPixels();
+    const uint32_t* Pixels(std::vector<uint32_t>& scratch) const;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> Bitmap(ID2D1DeviceContext* dc) const;
+
+private:
+    render::WindowSnapshotPixels stored_;
 };
 
 struct StripCard {

@@ -346,6 +346,35 @@ struct PipeHost {
     }
 };
 
+void TestGridBitmapTransport(const fs::path& file) {
+    using namespace pulse::ipc;
+    PipeHost host;
+    PipeHost::Reply fallback, result;
+    constexpr uint32_t flags = kPreviewRequestFlagGrid | kPreviewRequestFlagInlineBitmap;
+    const auto request = [&](uint32_t edge, uint32_t expected, PipeHost::Reply& reply) {
+        return host.Request(file.wstring(), edge, flags | kPreviewRequestFlagSharedSlot, 0, reply) &&
+            reply.hdr.status == 0 && reply.hdr.mapping_chars == 0 &&
+            (reply.hdr.flags & (kPreviewFlagInlineBitmap | kPreviewFlagSharedSlot)) == expected &&
+            reply.hdr.width == edge && reply.hdr.height == edge && reply.pixels.size() == size_t(edge) * edge * 4;
+    };
+    Check(Write24BitBmp(file, 512, 512) && host.Start(false) &&
+          request(256, kPreviewFlagInlineBitmap, fallback),
+          "grid falls back to inline pixels when no shared slot is available");
+    host.Stop();
+    if (!host.Start(true)) {
+        Check(false, "start shared-slot thumbnail host");
+        return;
+    }
+    Check(request(128, kPreviewFlagInlineBitmap, result), "small grid response stays inline");
+    Check(request(256, kPreviewFlagSharedSlot, result) && result.pixels == fallback.pixels,
+          "256px grid tile uses shared memory with identical pixels");
+    MEMORY_BASIC_INFORMATION info{};
+    Check(VirtualQuery(host.slot.Payload() + kPreviewMaxInlineBitmapBytes, &info, sizeof(info)) &&
+          info.State == MEM_RESERVE, "256px tile leaves the rest of the slot uncommitted");
+    Check(request(512, kPreviewFlagSharedSlot, result) && request(256, kPreviewFlagSharedSlot, result) &&
+          result.pixels == fallback.pixels, "slot grows and publishes the next smaller tile without stale data");
+}
+
 void TestTextStreamIndexProperties() {
     pulse::preview::TextStreamIndex idx;
     const pulse::preview::TextStreamStamp st1{500000, 10, 20};
@@ -965,13 +994,21 @@ void TestPhase3DeduplicationAndInvariants(PipeHost& host, const fs::path& dir, c
     }
 }
 
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
     LARGE_INTEGER freq{};
     QueryPerformanceFrequency(&freq);
 
     const auto dir = fs::absolute(L"bench_data") /
         (L"perf-prop-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
     fs::create_directories(dir);
+
+    const auto tile = dir / L"grid_tile.bmp";
+    TestGridBitmapTransport(tile);
+    if (argc == 2 && wcscmp(argv[1], L"--thumbnail-ipc") == 0) {
+        std::error_code ec;
+        Check(fs::remove(tile, ec) && fs::remove(dir, ec), "thumbnail fixtures released");
+        return g_failures ? 1 : 0;
+    }
 
     const auto pdf_20p = dir / L"sample_20p.pdf";
     const auto pdf_heavy = dir / L"heavy_cancel.pdf";

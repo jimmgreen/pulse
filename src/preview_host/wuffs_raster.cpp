@@ -3,13 +3,16 @@
 #include <algorithm>
 #include <cstring>
 
-// Compile only the three codecs that supply new host coverage. The generated
+// Compile only the raster codecs and SVGZ decompressor we need. The generated
 // implementation is private to this TU and has no CPU-specific instruction paths.
 #define WUFFS_IMPLEMENTATION
 #define WUFFS_CONFIG__AVOID_CPU_ARCH
 #define WUFFS_CONFIG__STATIC_FUNCTIONS
 #define WUFFS_CONFIG__MODULES
 #define WUFFS_CONFIG__MODULE__BASE
+#define WUFFS_CONFIG__MODULE__CRC32
+#define WUFFS_CONFIG__MODULE__DEFLATE
+#define WUFFS_CONFIG__MODULE__GZIP
 #define WUFFS_CONFIG__MODULE__QOI
 #define WUFFS_CONFIG__MODULE__TARGA
 #define WUFFS_CONFIG__MODULE__WBMP
@@ -68,6 +71,26 @@ bool Frame(std::span<uint8_t> input, unsigned cap, std::vector<uint8_t>& pixels,
     return true;
 }
 }
+bool DecodeGzip(std::span<uint8_t> input, size_t max_bytes, std::vector<uint8_t>& output) {
+    output.clear();
+    if (input.size() < 18 || input[0] != 0x1f || input[1] != 0x8b) return false;
+    // ISIZE is only an allocation hint. Check the CRC, exact output length and
+    // end of the single member, including when the actual expansion is larger.
+    const auto* tail = input.data() + input.size() - 4;
+    const size_t size = tail[0] | (uint32_t(tail[1]) << 8) | (uint32_t(tail[2]) << 16) | (uint32_t(tail[3]) << 24);
+    if (!size || size > max_bytes) return false;
+    auto decoder = wuffs_gzip__decoder::alloc();
+    if (!decoder) return false;
+    std::vector<uint8_t> bytes(size);
+    auto src = wuffs_base__ptr_u8__reader(input.data(), input.size(), true);
+    auto dst = wuffs_base__ptr_u8__writer(bytes.data(), bytes.size());
+    uint8_t work[WUFFS_GZIP__DECODER_WORKBUF_LEN_MAX_INCL_WORST_CASE]{};
+    if (!decoder->transform_io(&dst, &src, wuffs_base__make_slice_u8(work, sizeof(work))).is_ok() ||
+        src.meta.ri != input.size() || dst.meta.wi != size) return false;
+    output.swap(bytes);
+    return true;
+}
+
 bool DecodeWuffsRaster(std::span<uint8_t> input, std::wstring_view ext, unsigned cap,
         std::vector<uint8_t>& pixels, unsigned& width, unsigned& height, unsigned& stride,
         unsigned& source_width, unsigned& source_height) {

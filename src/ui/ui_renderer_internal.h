@@ -15,6 +15,7 @@
 #include "typography.h"
 #include "name_highlight.h"
 #include "settings_page_ids.h"
+#include "settings_discovery_layout.h"
 #include "startup_dialog_info.h"
 #include "../app/places.h"
 #include "../app/device_registry.h"
@@ -1339,6 +1340,8 @@ void ClearTextWidthCache() {
         case PaneBannerAction::Unlock: return pulse::l10n::Get(I::BannerUnlock);
         case PaneBannerAction::Refresh: return pulse::l10n::Get(I::Refresh);
         case PaneBannerAction::ManageIndex: return pulse::l10n::Get(I::ContentManageShort);
+        case PaneBannerAction::ExpandRelated: return pulse::l10n::Get(I::ContentShowRelated);
+        case PaneBannerAction::CollapseRelated: return pulse::l10n::Get(I::ContentHideRelated);
         case PaneBannerAction::AddNetworkIndex: return pulse::l10n::Get(I::NetworkLiveAdd);
         case PaneBannerAction::OpenNativeFolder: return pulse::l10n::Get(I::OpenDeniedFolderNative);
         case PaneBannerAction::NetworkSettings: return pulse::l10n::Get(I::Settings);
@@ -2930,11 +2933,12 @@ constexpr float kSettingsNavW = 200.0f;
 // 0 外观, 9 文件列表, 10 标签页与窗口, 11 启动与集成, 12 文件操作.
 // 13 AI 与 MCP has no row (under 增强包); 14 AI 助手 follows 增强包.
 // 16 界面布局 follows 外观 in the sidebar.
-constexpr int kSettingsNavCount = 17;
+constexpr int kSettingsNavCount = kSettingsChanged + 1;
 inline bool IsGeneralSettingsPage(int page) noexcept { return page == 0 || (page >= 9 && page <= 12) || page == kSettingsPageUiLayout; }
 // Sidebar order, top to bottom, in five groups (关于 3 sits at the bottom, 6 has no row).
-constexpr int kSettingsNavOrder[] = {0, kSettingsPageUiLayout, 9, 10, 11, 12, 1, 5, 8, 14, 2, 7, 4};
-constexpr int kSettingsNavGroupStart[] = {0, 2, 4, 6, 12};  // indexes into kSettingsNavOrder
+constexpr int kSettingsNavOrder[] = {kSettingsHome, kSettingsRecent, kSettingsChanged,
+    0, kSettingsPageUiLayout, 9, 10, 11, 12, 1, 5, 8, 14, 2, 7, 4};
+constexpr int kSettingsNavGroupStart[] = {3, 5, 7, 9, 15};  // indexes into kSettingsNavOrder
 constexpr int kSettingsNavGroups = 5;
 
 // System folder groups shown under Settings > Exclusions: 0-4 follow
@@ -3107,6 +3111,7 @@ struct SettingsLayout {
         return D2D1::RoundedRect(D2D1::RectF(content.left + rim, content.top + rim,
             content.right - rim, content.bottom - rim), r, r);
     }
+    SettingsHubLayout hub;
     D2D1_RECT_F search_box{};
     D2D1_RECT_F search_clear{}, search_empty_clear{};
     std::vector<D2D1_RECT_F> search_results;
@@ -3320,16 +3325,14 @@ struct SettingsLayout {
         D2D1_RECT_F enable{}, disable{}, more{}, settings{};
     };
     std::vector<InstalledCard> installed_items;
-    // 增强包 page, 搜索: the 内容搜索 module and the planned OCR one.
+    // 增强包 page, 搜索
     D2D1_RECT_F pack_search_section{}, pack_content_card{}, pack_content_badge{}, pack_content_enable{},
         pack_content_primary{}, pack_content_update{}, pack_content_notice{};
-    D2D1_RECT_F pack_ocr_card{}, pack_ocr_badge{}, pack_ocr_enable{}, pack_ocr_primary{}, pack_ocr_update{},
-        pack_ocr_notice{};
     // 增强包 page, AI: the AI pack (MCP server and, later, the assistant).
     D2D1_RECT_F pack_ai_section{}, pack_ai_card{}, pack_ai_badge{}, pack_ai_enable{}, pack_ai_primary{},
         pack_ai_update{}, pack_ai_notice{};
     float pack_ai_desc_h = 0.0f;
-    float pack_content_desc_h = 0.0f, pack_ocr_desc_h = 0.0f;   // 增强包 page: 全部更新; 快速预览 page: 管理增强包
+    float pack_content_desc_h = 0.0f;
     D2D1_RECT_F pack_summary{}, pack_open{}, pack_media_section{}, pack_card{}, pack_badge{}, pack_enable{},
         pack_primary{}, pack_update{}, pack_notice{}, pack_advanced_section{}, pack_custom_row{}, pack_path_row{},
         pack_detect{}, pack_browse{}, pack_remove_row{}, pack_group{}, pack_note{}, pack_source_group{}, pack_source_status{},
@@ -3454,7 +3457,6 @@ struct SettingsLayout {
     D2D1_RECT_F this_pc_row{};
     D2D1_RECT_F recycle_bin_row{};
     D2D1_RECT_F explorer_windows_row{};
-    D2D1_RECT_F folders_compat_row{};
     D2D1_RECT_F default_manager_row{};
     D2D1_RECT_F shell_tags_row{};
     D2D1_RECT_F change_tracking_row{}, change_days_row{}, change_days[3]{};

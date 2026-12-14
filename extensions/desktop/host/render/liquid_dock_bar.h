@@ -24,6 +24,7 @@
 #include "host/render/dock_icon_tile.h"
 #include "host/model/desktop_model.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -206,6 +207,7 @@ struct LiquidDockBarState {
     float pill_radius = 22.0f;
     float rest_pill_w = 0.0f;
     float rest_pill_h = 0.0f;
+    float flow_rest_top = 0.0f; // client DIPs, independent of auto-hide and reveal animation
     float effective_base_icon = 48.0f;
     // Page the visible slots only. Pin order, hotkeys, running-window associations and drag
     // indices always use the complete items vector.
@@ -249,26 +251,33 @@ struct LiquidDockBarState {
     std::vector<std::wstring> cam_item_keys;
 
     // 流转栏 (settings.dock_style == 1, bottom only; flow-bar.html): one glass bar across the work area,
-    // items from the left, the .dk-sys capsule held at the right end, a slight proximity lift (<= 1.12)
-    // instead of the fisheye, and a liquid indicator that rests on the active app and glides, stretching
-    // with its speed, to the hovered one. A press sends a ripple through the item's cell.
+    // Feedback never changes the layout or the hit boxes. Only one slot can be lit.
     bool flow_style = false;
-    struct FlowBlob {
-        float x = 0.0f, w = 0.0f, vx = 0.0f, vw = 0.0f; // spring state, DIP
-        float h = 0.0f, vh = 0.0f;                      // its height (a capsule is lower than an icon cell)
-        float alpha = 0.0f;                             // 0..1 shown
-        float hot = 0.0f;                               // 0 = resting on the active app, 1 = following the pointer
-        bool placed = false;
-        double ms = 0.0;                                // animation clock of the last step
-    };
-    FlowBlob flow_blob{};
-    struct FlowRipple {
-        int index = -1;
-        float x = 0.0f, y = 0.0f;
-        double start_ms = -10000.0;
-    };
-    FlowRipple flow_ripple{};
-    static constexpr double kFlowRippleMs = 460.0;
+    struct FlowFeedback {
+        int hot = -1;
+        float alpha = 0.f;
+        int released = -1;
+        double released_ms = -10000.;
+        bool Pending(int target) const noexcept {
+            return target >= 0 ? hot != target || alpha < 1.f : hot >= 0;
+        }
+        void Advance(int target, float dt, double now) noexcept {
+            if (released >= 0 && now - released_ms >= 100.) released = -1;
+            if (target >= 0) {
+                if (hot != target) { hot = target; alpha = 0.f; }
+                alpha = std::min(1.f, alpha + dt / .090f);
+            } else {
+                alpha = std::max(0.f, alpha - dt / .130f);
+                if (alpha <= .0001f) { hot = -1; alpha = 0.f; }
+            }
+        }
+        float PressScale(int index, bool pressed, double now) const noexcept {
+            if (pressed) return .96f;
+            if (released != index || now < released_ms) return 1.f;
+            const float t = std::clamp(static_cast<float>((now - released_ms) / 100.), 0.f, 1.f);
+            return 1.f - .04f * (1.f - t) * (1.f - t);
+        }
+    } flow_feedback{};
     // 流转栏 window capsules: hovering an app with two or more windows opens them inline right of its icon, pushing
     // the apps after it aside; each pops in kFlowPillStaggerMs after the one before (flow-bar.html). Hovering a
     // capsule previews that window big; clicking it brings the window forward.
@@ -302,10 +311,6 @@ struct LiquidDockBarState {
     int HitTestFlowPill(float x, float y) const noexcept;
     int FlowOpenItemIndex() const noexcept;
     bool HasActiveFlowMotion(double now_ms) const noexcept;
-    void UpdateFlowBlob(float cursor_x, float presence, float base, float bar_thick, double now_ms) noexcept;
-    void StartFlowRipple(int index, float x, float y, double now_ms) noexcept {
-        flow_ripple = FlowRipple{index, x, y, now_ms};
-    }
 
     bool IsVertical() const noexcept { return dock_position == 1 || dock_position == 2; }
     bool HasItems() const noexcept { return !items.empty(); }

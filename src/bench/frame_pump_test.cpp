@@ -1,5 +1,6 @@
 // frame_pump_test.cpp - app::FramePump paces to the display, coalesces, idles.
 #include "../app/frame_pump.h"
+#include "../app/background_idle.h"
 #include "../ui/glass_display_rate.h"
 #include "../app/ui_timer_pacer.h"
 #include "../ui/ui_motion.h"
@@ -50,6 +51,52 @@ int CountQueued(HWND hwnd) {
     return n;
 }
 // kTimerUi period policy: fast while active, slow once quiet, slower hidden.
+void TestIdleWindows() {
+    using pulse::app::IdleWindows;
+    IdleWindows windows;
+    windows.Observe(false, true, false, false);
+    Check(windows.Hidden() && windows.ShellDelay(1000, 500) == 8000, L"hidden iconic window is still in the tray");
+    Check(windows.ShellDue(9000, 8700, true) && !windows.ShellDue(18999, 9000, false) &&
+          windows.ShellDue(19000, 9000, false), L"failed or busy first tray attempt is retried without polling every tick");
+    windows.Observe(true, true, false, false);
+    Check(!windows.Hidden() && !windows.visible && windows.ShellDelay(19000, 1000) == 15000,
+          L"minimized window keeps the visible page but can release the shell host");
+    windows.Observe(true, false, false, false);
+    Check(windows.visible && windows.ShellDelay(31999, 2000) == 180000 && windows.ShellDelay(32000, 2000) == 60000 &&
+          windows.ShellDelay(63000, 62001) == 180000, L"active window protects other windows, quiet grace resets on input");
+    Check(!windows.ShellDue(19999, 5000, false) && windows.ShellDue(20000, 5000, false) &&
+          !windows.ShellDue(4999, 5000, false), L"foreground checks respect cadence and clock boundaries");
+    Check(windows.ShellDelay(90000, 0) == 180000 && windows.ShellDelay(90000, 90001) == 180000,
+          L"unknown or future activity is treated conservatively");
+    Check(!windows.GraphicsDue(30999, 1000, 1000, 0) && windows.GraphicsDue(31000, 1000, 1000, 0) &&
+          !windows.GraphicsDue(90000, 1000, 1000, 31000) && !windows.GraphicsDue(90000, 31000, 31000, 31000) &&
+          windows.GraphicsDue(90000, 31001, 31001, 31000), L"shared graphics trim happens once per quiet period");
+    Check(!windows.GraphicsDue(81000, 1000, 76001, 0) && windows.GraphicsDue(81000, 1000, 76000, 0) &&
+          !windows.GraphicsDue(81000, 1000, 81001, 0) && !windows.GraphicsDue(81000, 1000, 61000, 31000) &&
+          windows.GraphicsDue(81000, 1000, 61000, 0),
+          L"paint alone delays cleanup briefly without restarting or repeating the idle cycle");
+    for (unsigned mask = 0; mask < 256; ++mask) {
+        IdleWindows a, b;
+        auto add = [](IdleWindows& w, unsigned flags) {
+            w.Observe(flags & 1, flags & 2, flags & 4, flags & 8);
+        };
+        add(a, mask); add(a, mask >> 4);
+        add(b, mask >> 4); add(b, mask);
+        const bool any_menu = (mask & 0x88) != 0;
+        const bool any_preview = (mask & 0x44) != 0;
+        const bool any_shown = (mask & 0x11) != 0;
+        const bool visible = any_preview || (mask & 3) == 1 || (mask & 0x30) == 0x10;
+        if (a.Hidden() != (!any_preview && !any_shown) || a.visible != visible || a.visible != b.visible ||
+            a.minimized != b.minimized || a.menu_open != b.menu_open ||
+            a.ShellDue(50000, 1000, false) == any_menu || a.ShellDue(50000, 49999, true) == any_menu ||
+            a.GraphicsDue(50000, 1000, 1000, 0) != (visible && !any_menu)) {
+            Check(false, L"two-window idle policy");
+            return;
+        }
+    }
+    Check(true, L"all 256 pairs of window, minimized, preview and menu states are order independent");
+}
+
 void TestUiTimerPacer() {
     using pulse::app::UiTimerPacer;
     UiTimerPacer pacer;
@@ -95,6 +142,11 @@ void TestUiTimerPacer() {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && wcscmp(argv[1], L"--idle-memory") == 0) {
+        TestIdleWindows();
+        TestUiTimerPacer();
+        return failed ? 1 : 0;
+    }
     if (argc == 2 && (wcscmp(argv[1], L"--morph-text-warmup") == 0 || wcscmp(argv[1], L"--morph-readable-text") == 0)) {
         using VM = pulse::ui::motion::ViewMorphMotion;
         if (!pulse::ui::motion::SystemAnimationsEnabled()) {
@@ -138,6 +190,7 @@ int wmain(int argc, wchar_t** argv) {
         std::wprintf(L"== morph text warmup: %d passed, %d failed ==\n", passed, failed);
         return failed ? 1 : 0;
     }
+    TestIdleWindows();
     TestUiTimerPacer();
     HWND hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
     Check(hwnd != nullptr, L"message window");

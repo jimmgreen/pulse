@@ -7,6 +7,7 @@
 #include "ui_view_model.h"
 #include "address_search_layout.h"
 #include "ui_compositor.h"
+#include "caret_blink.h"
 #include "embedded_surface.h"
 #include "shell_icons.h"
 #include "open_with_icons.h"
@@ -629,6 +630,19 @@ public:
     // Owner-drawn text fields (Settings > 快捷键 search): milliseconds until
     // the caret should toggle, 0 when no drawn caret is showing.
     UINT CaretBlinkDueMs() const { return caret_due_ms_; }
+    CaretBlink& Blink() { return blink_; }
+    uint64_t SceneSerial() const { return motion_frame_; }
+    bool CanCacheCaret() const { return !frame_partial_ && !last_marquee_active_; }
+    bool CanBlinkInPlace() const {
+        return blink_.frame == motion_frame_ && !frame_partial_ && !last_marquee_active_ &&
+               !NonHoverMotionActive() && !hover_frame_ms_ && hover_card_rect_.right <= hover_card_rect_.left &&
+               !sidebar_peek_ && !window_overview_.IsOpen() && !window_switcher_.IsOpen() &&
+               !tab_mru_.IsOpen() && !ai_panel_.FloatingVisible();
+    }
+    void UseLocalCaretTimer() { caret_due_ms_ = 0; }
+    void PaintShortcutCaret() {
+        painter_.FillRoundedRect(blink_.shortcut.ink, 0, blink_.shortcut.color);
+    }
     uint64_t ThumbnailRetryDeadline() { return thumbnail_cache_.WindowRetryDeadline(notify_hwnd_); }
     // Input owns the final geometry; do not let a visual transition delay it.
     bool FinishContentMotion() {
@@ -1223,6 +1237,7 @@ private:
     std::vector<std::wstring> suspended_volumes_;
 
     UINT caret_due_ms_ = 0;
+    CaretBlink blink_;
     DWORD shortcut_caret_epoch_ = 0;
     bool shortcut_caret_focus_ = false;
     std::wstring shortcut_caret_query_;

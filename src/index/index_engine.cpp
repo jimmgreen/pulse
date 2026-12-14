@@ -7,6 +7,7 @@
 #include "index_parent_chain.h"
 #include "index_path_builder.h"
 #include "index_name_pool.h"
+#include "index_match_workers.h"
 #include "index_config.h"
 #include "index_query.h"
 #include "index_mft.h"
@@ -351,12 +352,14 @@ int RankSingleCharMatch(const wchar_t* name, uint32_t length, bool is_dir,
     return score;
 }
 
-std::wstring CachePath() {
+std::wstring CachePath(bool loading = false) {
     if (!MachineIndexScope()) return CacheFilePath();
     const ShardPaths paths = AggregateShardPaths();
     ShardManifest manifest;
     std::wstring active;
     if (ResolveActiveShard(paths, manifest, active, nullptr)) return active;
+    // A rejected manifest generation must not be retried as an unchecked A slot.
+    if (loading && GetFileAttributesW(paths.manifest.c_str()) != INVALID_FILE_ATTRIBUTES) return {};
     return paths.base_a;
 }
 
@@ -887,6 +890,7 @@ void Engine::Stop() {
     running_ = false;
     if (change_signal_) SetEvent(change_signal_);
     if (thread_.joinable()) thread_.join();
+    tracking_watch_mask_ = UINT32_MAX;
     UnregisterVolumeNotifications();
     journal_streams_.clear();
     if (change_signal_) { CloseHandle(change_signal_); change_signal_ = nullptr; }
@@ -955,6 +959,41 @@ void Engine::SetAttrLocked(int32_t i, Attr value) {
         const Attr original = map_->attrs ? map_->attrs[i] : Attr{};
         if (value.size == original.size && value.mtime == original.mtime) changed_attrs_.Erase(i);
         else changed_attrs_.Set(i, value);
+    }
+}
+
+// Only a mapped node needs a patch. A patch on a replayed addition would
+// shadow its next live rename, move or visibility update.
+void Engine::SetNodeMetaLocked(int32_t i, int32_t parent, uint8_t flags) {
+    const int32_t base = BaseCount();
+    if (i >= base) {
+        Node& n = live_.nodes[static_cast<size_t>(i - base)];
+        n.parent = parent;
+        n.flags = flags;
+    } else {
+        Patch& p = patches_[i];
+        p.parent = parent;
+        p.flags = flags;
+        p.has_meta = true;
+    }
+}
+
+void Engine::SetNodeNameLocked(int32_t i, std::wstring_view name) {
+    const auto off = static_cast<uint32_t>(live_.pool.size());
+    const auto len = static_cast<uint16_t>((std::min)(name.size(), size_t{UINT16_MAX}));
+    live_.pool.insert(live_.pool.end(), name.begin(), name.begin() + len);
+    const int32_t base = BaseCount();
+    if (i >= base) {
+        Node& n = live_.nodes[static_cast<size_t>(i - base)];
+        pool_waste_ += n.len;
+        n.off = off;
+        n.len = len;
+    } else {
+        Patch& p = patches_[i];
+        if (p.has_name) pool_waste_ += p.len;
+        p.has_name = true;
+        p.off = off;
+        p.len = len;
     }
 }
 
@@ -1329,25 +1368,7 @@ void Engine::RelocateVolumeLetterLocked(VolState& v, wchar_t new_letter) {
     ChildMapRemove(-1, NameOf(v.root_idx), v.root_idx);
     v.letter = upper;
     const std::wstring new_name = std::wstring(1, upper) + L":";
-    const int32_t base = BaseCount();
-    if (v.root_idx >= base) {
-        Node& n = live_.nodes[static_cast<size_t>(v.root_idx - base)];
-        pool_waste_ += n.len;
-        n.off = static_cast<uint32_t>(live_.pool.size());
-        n.len = static_cast<uint16_t>(new_name.size());
-        live_.pool.insert(live_.pool.end(), new_name.begin(), new_name.end());
-    } else {
-        const Node old = NodeAt(v.root_idx);
-        Patch& pt = patches_[v.root_idx];
-        pt.parent = -1;
-        pt.flags = old.flags;
-        pt.has_meta = true;
-        if (pt.has_name) pool_waste_ += pt.len;
-        pt.has_name = true;
-        pt.off = static_cast<uint32_t>(live_.pool.size());
-        pt.len = static_cast<uint16_t>(new_name.size());
-        live_.pool.insert(live_.pool.end(), new_name.begin(), new_name.end());
-    }
+    SetNodeNameLocked(v.root_idx, new_name);
     ChildMapAdd(-1, new_name, v.root_idx);
     DeltaLog* delta = DeltaForVolume(v.volume_id, old_letter ? old_letter : upper);
     if (delta) {
@@ -1667,20 +1688,12 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
     }
     if (!scoped) add_span(0, n);
 
-    auto consider = [&](int32_t i) {
-        if ((i & 0x3ff) == 0 && latest && latest->load() != expected) return false;
-        if (MatchNodeLocked(i, cq, prefix_node, folders_only, use_attrs))
-            ids.Add(i);
-        return true;
-    };
-
-    unsigned hw = std::thread::hardware_concurrency();
-    unsigned T = hw < 2 ? 1u : (std::min)(hw, 8u);
-    if (n < 250000) T = 1;
-    if (T == 1 || spans.size() != 1 || !ids.dense) {
+    if (spans.size() != 1 || !ids.dense) {
         for (auto [lo, hi] : spans) {
-            for (int32_t i = lo; i < hi; ++i)
-                if (!consider(i)) return;
+            for (int32_t i = lo; i < hi; ++i) {
+                if ((i & 0x3ff) == 0 && latest && latest->load() != expected) return;
+                if (MatchNodeLocked(i, cq, prefix_node, folders_only, use_attrs)) ids.Add(i);
+            }
         }
         return;
     }
@@ -1688,27 +1701,41 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
     // Partition whole words, including partially covered boundary words. No worker
     // touches another worker's storage or writes the shared count.
     const size_t first = static_cast<size_t>(lo) / 64;
-    const size_t words = (static_cast<size_t>(hi) + 63) / 64 - first;
-    std::vector<std::thread> threads;
-    threads.reserve(T);
-    for (unsigned t = 0; t < T; ++t) {
-        threads.emplace_back([&, t] {
-            const size_t a = first + words * t / T;
-            const size_t b = first + words * (t + 1) / T;
-            for (size_t w = a; w < b; ++w) {
-                if ((w & 15) == 0 && latest && latest->load() != expected) return;
-                uint64_t bits = 0;
-                const auto end = (std::min)(static_cast<size_t>(hi), w * 64 + 64);
-                for (size_t i = (std::max)(static_cast<size_t>(lo), w * 64); i < end; ++i)
-                    if (MatchNodeLocked(static_cast<int32_t>(i), cq, prefix_node, folders_only, use_attrs))
-                        bits |= uint64_t{1} << (i & 63);
-                ids.bits[w] = bits;
-            }
-        });
+    const size_t limit = (static_cast<size_t>(hi) + 63) / 64;
+    const auto scan = [&](size_t begin, size_t end, size_t& count) {
+        for (size_t w = begin; w < end; ++w) {
+            if ((w & 15) == 0 && latest && latest->load() != expected) return false;
+            uint64_t bits = 0;
+            const size_t stop = (std::min)(static_cast<size_t>(hi), w * 64 + 64);
+            for (size_t i = (std::max)(static_cast<size_t>(lo), w * 64); i < stop; ++i)
+                if (MatchNodeLocked(static_cast<int32_t>(i), cq, prefix_node, folders_only, use_attrs))
+                    bits |= uint64_t{1} << (i & 63);
+            ids.bits[w] = bits;
+            count += std::popcount(bits);
+        }
+        return true;
+    };
+    constexpr size_t words_per_block = 64;
+    static const unsigned lanes = (std::min)(std::thread::hardware_concurrency(), IndexMatchWorkers::kMaxLanes);
+    if (n < 250000 || lanes < 2 || limit - first <= words_per_block) {
+        scan(first, limit, ids.total);
+        return;
     }
-    for (auto& th : threads) th.join();
+    static IndexMatchWorkers workers;
+    std::array<size_t, IndexMatchWorkers::kMaxLanes> totals{};
+    // Share the remaining ranges dynamically: a large, expensive block of
+    // names or a slow core should not hold up all other helpers.
+    std::atomic<size_t> next{first};
+    workers.Run(lanes, [&](unsigned lane) {
+        size_t count = 0;
+        for (;;) {
+            const size_t a = next.fetch_add(words_per_block, std::memory_order_relaxed);
+            if (a >= limit || !scan(a, (std::min)(a + words_per_block, limit), count)) break;
+        }
+        totals[lane] = count;
+    });
     if (latest && latest->load() != expected) return;
-    for (size_t w = first; w < first + words; ++w) ids.total += std::popcount(ids.bits[w]);
+    ids.total = std::accumulate(totals.begin(), totals.end(), size_t{0});
 }
 
 void Engine::NarrowMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
@@ -2973,20 +3000,12 @@ bool Engine::ReplayDeltasLocked() {
             if (idx >= LiveCount()) return;
             if (which & static_cast<uint8_t>(PatchBits::Meta)) {
                 if (NodeAt(idx).parent != parent) subtree_intervals_valid_ = false;
-                Patch& p = patches_[idx];
-                p.parent = parent;
-                p.flags = flags;
-                p.has_meta = true;
+                SetNodeMetaLocked(idx, parent, flags);
             }
             if (which & static_cast<uint8_t>(PatchBits::Attr)) SetAttrLocked(idx, {mtime, size});
             if (which & static_cast<uint8_t>(PatchBits::Name)) {
                 if (!name.data() && !name.empty()) return;
-                Patch& p = patches_[idx];
-                if (p.has_name) pool_waste_ += p.len;
-                p.off = static_cast<uint32_t>(live_.pool.size());
-                p.len = static_cast<uint16_t>(name.size());
-                live_.pool.insert(live_.pool.end(), name.begin(), name.end());
-                p.has_name = true;
+                SetNodeNameLocked(idx, name);
                 if (vol && idx == vol->root_idx && !name.empty()) {
                     vol->letter = static_cast<wchar_t>(towupper(name[0]));
                 }
@@ -3071,7 +3090,10 @@ bool Engine::CompactNamePoolLocked(ULONGLONG now) {
 const char* Engine::MaintenanceMergeReason(ULONGLONG now, uint64_t delta_bytes) const {
     if (now < merge_retry_after_tick_) return nullptr;
     const auto count = static_cast<size_t>(LiveCount());
-    if (count && deleted_ > count / 10) return "deleted_ratio";
+    // A single move can exceed 10% in a small tree. Let its journal absorb
+    // short bursts instead of rewriting the entire snapshot on every move.
+    constexpr size_t kMinDeletedForRatioMerge = 1024;
+    if (count && deleted_ >= kMinDeletedForRatioMerge && deleted_ > count / 10) return "deleted_ratio";
     if (struct_changes_ >= kMergeStructChanges) return "structural_threshold";
     if (delta_bytes >= kMergeDeltaBytes) return "delta_threshold";
     if (struct_changes_ && last_struct_tick_ && now - last_struct_tick_ >= kIdleMergeQuietMs &&
@@ -3189,7 +3211,7 @@ void Engine::MergeBase(bool force, const char* reason) {
 
 bool Engine::TryLoadCache() {
     const auto load_started = GetTickCount64();
-    const std::wstring path = CachePath();
+    const std::wstring path = CachePath(true);
     if (path.empty()) return false;
     std::unique_ptr<MappedFile> mapped;
     if (!MapIndexFile(path, mapped)) {
@@ -3492,6 +3514,7 @@ Engine::UsnApply Engine::ApplyUsnLocked(VolState& v, const USN_RECORD_V2* rec) {
         if (kind == ChangeKind::Renamed && !previous_visible && !had_tracking_path) {
             event.old_path.clear(); event.kind = ChangeKind::Created;
         }
+        if (event.kind == ChangeKind::Renamed && event.old_path == event.path) return;
         RecordFeed(event); changes_.Record(std::move(event));
     };
     DeltaLog* delta = DeltaForVolume(v.volume_id, v.letter);
@@ -3600,26 +3623,8 @@ Engine::UsnApply Engine::ApplyUsnLocked(VolState& v, const USN_RECORD_V2* rec) {
         if (old.parent != parent) subtree_intervals_valid_ = false;
         ChildMapRemove(old.parent, NameOf(idx), idx);
         if (tombstones_.erase(idx)) --deleted_;
-        const int32_t base = BaseCount();
-        if (idx >= base) {
-            Node& n = live_.nodes[static_cast<size_t>(idx - base)];
-            pool_waste_ += n.len;
-            n.parent = parent;
-            n.off = static_cast<uint32_t>(live_.pool.size());
-            n.len = static_cast<uint16_t>((std::min)(name.size(), static_cast<size_t>(65535)));
-            n.flags = flags;
-            live_.pool.insert(live_.pool.end(), name.begin(), name.begin() + n.len);
-        } else {
-            Patch& p = patches_[idx];
-            p.parent = parent;
-            p.flags = flags;
-            p.has_meta = true;
-            if (p.has_name) pool_waste_ += p.len;
-            p.has_name = true;
-            p.off = static_cast<uint32_t>(live_.pool.size());
-            p.len = static_cast<uint16_t>((std::min)(name.size(), static_cast<size_t>(65535)));
-            live_.pool.insert(live_.pool.end(), name.begin(), name.begin() + p.len);
-        }
+        SetNodeMetaLocked(idx, parent, flags);
+        SetNodeNameLocked(idx, name);
         ChildMapAdd(parent, name, idx);
         if (is_dir && (old.parent != parent || old.flags != flags ||
                        (reason & USN_REASON_RENAME_NEW_NAME)))
@@ -4208,7 +4213,7 @@ bool Engine::IndexVolumeForBackend(const VolumeInfo& volume) {
     }
 }
 
-bool Engine::IndexVolumeWalk(const VolumeInfo& volume) {
+bool Engine::IndexVolumeWalk(const VolumeInfo& volume, bool verify) {
     if (volume.mount_point.size() < 2) {
         SetLastError(ERROR_INVALID_NAME);
         return false;
@@ -4271,16 +4276,44 @@ bool Engine::IndexVolumeWalk(const VolumeInfo& volume) {
     vol.volume_id = volume.id;
     vol.journal_id = 0;
     vol.next_usn = static_cast<int64_t>(volume.serial);
-    vol.root_idx = AddNodeLocked(build_, -1, root_name, kFlagDir | kFlagHidden);
-    vol.first_idx = vol.root_idx;
-    indexed_.store(build_.nodes.size());
-
-    SetStatus(L"正在扫描 " + root_path + L"…");
-    PingNotify();
+    std::vector<bool> matched;
+    bool mismatch = false;
+    if (verify) {
+        // Compare the actual directory tree, never a client-provided "clean"
+        // hint. Every row in this immutable span must be visited exactly once.
+        std::shared_lock lock(mutex_);
+        if (!map_ || !map_->child_order) return false;
+        const auto it = std::find_if(vols_.begin(), vols_.end(), [&](const VolState& v) {
+            return v.letter == letter && v.backend == VolumeBackend::DirectoryWalk &&
+                   SameVolumeEntry(volume, v.volume_id, v.backend, v.fs_tag, v.serial);
+        });
+        if (it == vols_.end()) return false;
+        const auto root = it->root_idx;
+        if (root < 0 || root >= BaseCount() || IsRootInactiveLocked(root) || IsTomb(root) ||
+            NameOf(root) != root_name || !it->item_count ||
+            it->item_count > static_cast<uint64_t>(BaseCount() - root)) return false;
+        const auto end = root + static_cast<int32_t>(it->item_count);
+        if (map_->nodes[root].unused != static_cast<uint32_t>(end) ||
+            (end < BaseCount() && map_->nodes[end].parent >= 0)) return false;
+        for (const auto& [key, id] : child_map_) {
+            if (id >= root && id < end) continue;
+            const auto parent = NodeAt(id).parent;
+            if (parent >= root && parent < end && !IsTomb(id)) return false;
+        }
+        vol.root_idx = root;
+        matched.resize(static_cast<size_t>(it->item_count));
+        matched[0] = true;
+    } else {
+        vol.root_idx = AddNodeLocked(build_, -1, root_name, kFlagDir | kFlagHidden);
+        vol.first_idx = vol.root_idx;
+        indexed_.store(build_.nodes.size());
+        SetStatus(L"正在扫描 " + root_path + L"…");
+        PingNotify();
+    }
 
     WalkCallbacks cb;
     cb.should_cancel = [&]() {
-        return !running_.load() || VolumePauseRequestedOrActive(volume.id, root_path);
+        return mismatch || !running_.load() || VolumePauseRequestedOrActive(volume.id, root_path);
     };
     cb.should_skip_name = [this](bool parent_is_root, std::wstring_view name) {
         return ShouldSkipChild(parent_is_root, name) || IsIndexArtifactName(name);
@@ -4290,11 +4323,24 @@ bool Engine::IndexVolumeWalk(const VolumeInfo& volume) {
     cb.emit_node = [&](int32_t parent_id, std::wstring_view name, bool is_dir,
                        bool hidden, uint64_t size, uint64_t mtime_ft) -> int32_t {
         const uint8_t flags = static_cast<uint8_t>((is_dir ? kFlagDir : 0) | (hidden ? kFlagHidden : 0));
+        if (verify) {
+            std::shared_lock lock(mutex_);
+            const int32_t id = FindChildLiveLocked(parent_id, name);
+            const auto offset = static_cast<size_t>(id) - static_cast<size_t>(vol.root_idx);
+            if (offset >= matched.size() || matched[offset] || NameOf(id) != name ||
+                NodeAt(id).flags != flags || AttrAt(id).size != size || AttrAt(id).mtime != FtToUnix(mtime_ft)) {
+                mismatch = true;
+                return -1;
+            }
+            matched[offset] = true;
+            return id;
+        }
         const int32_t idx = AddNodeLocked(build_, parent_id, name, flags, 0, size, mtime_ft);
         indexed_.store(build_.nodes.size());
         return idx;
     };
     cb.on_progress = [&](size_t count) {
+        if (verify) return;
         SetStatus(StatusDriveProgress(letter, count));
         PingNotify();
     };
@@ -4309,6 +4355,7 @@ bool Engine::IndexVolumeWalk(const VolumeInfo& volume) {
         }
     }
     const bool ok = WalkDirectoryTree(walk_root, vol.root_idx, true, cap, cb, &stats);
+    if (verify) return ok && !mismatch && !stats.skipped_dirs && stats.added + 1 == matched.size();
     if (!ok) {
         build_.nodes.resize(start_nodes);
         build_.attrs.resize(start_nodes);
@@ -4768,6 +4815,31 @@ void Engine::RecoverFailedVolumes(const std::vector<VolumeInfo>& volumes, ULONGL
     if (volume_retry_after_.empty()) folder_size_gap_ = false;
     filename_timing_.Flush();
 }
+// Worker only. Zero means every active volume has a replayable journal.
+// Each other bit needs a live watcher in the application before we can stop.
+uint32_t Engine::ComputeTrackingWatchMask(const std::vector<VolumeInfo>& online) {
+    if (!MachineIndexScope() || !map_ || online.empty() || !volume_retry_after_.empty() ||
+        !volume_pauses_.empty() || pending_pause_requests_) return UINT32_MAX;
+    uint32_t mask = 0;
+    for (const auto& drive : online) {
+        const auto v = std::find_if(vols_.begin(), vols_.end(), [&](const VolState& item) {
+            return SameVolumeEntry(drive, item.volume_id, item.backend, item.fs_tag, item.serial);
+        });
+        if (v == vols_.end() || IsVolumeReconcilePending(drive.id) ||
+            !DeltaForVolume(v->volume_id, v->letter)) return UINT32_MAX;
+        if (EffectiveBackend(drive) == VolumeBackend::DirectoryWalk) {
+            if (v->letter < L'A' || v->letter > L'Z') return UINT32_MAX;
+            mask |= 1u << (v->letter - L'A');
+        } else {
+            const auto stream = journal_streams_.find(v->volume_id);
+            if (EffectiveBackend(drive) != VolumeBackend::NtfsMftUsn || !v->journal_id ||
+                v->next_usn <= 0 || stream == journal_streams_.end() || stream->second->Error())
+                return UINT32_MAX;
+        }
+    }
+    return mask;
+}
+
 void Engine::Worker() {
     SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     ResolveIndexDirFrn();
@@ -4795,6 +4867,7 @@ void Engine::Worker() {
     PingNotify(true);
 
     bool fresh = false;
+    bool journal_gap = false;
     if (have_cache && !needs_search_rebuild && (IsAdmin() || MachineIndexScope())) {
         bool have_vols = false;
         {
@@ -4839,15 +4912,19 @@ void Engine::Worker() {
                     if (v.backend == VolumeBackend::DirectoryWalk ||
                         EffectiveBackend(*it) == VolumeBackend::DirectoryWalk) {
                         QueueVolumeReconcile(it->id);
-                        GapFeed();
+                        GapFeed(v.letter >= L'A' && v.letter <= L'Z' ? 1u << (v.letter - L'A') : 0);
                         continue;
                     }
                     if (!IsAdmin()) {
+                        journal_gap = true;
                         startup_failed.push_back(*it);
                         continue;
                     }
                     lock.unlock();
-                    if (!CatchUpVolume(v, nullptr)) startup_failed.push_back(*it);
+                    if (!CatchUpVolume(v, nullptr)) {
+                        journal_gap = true;
+                        startup_failed.push_back(*it);
+                    }
                     lock.lock();
                 }
                 for (const auto& drive : drives) {
@@ -4876,6 +4953,7 @@ void Engine::Worker() {
     }
     // Walk snapshots have no offline journal cursor. Replay provides a useful
     // initial view, but every startup reconciles DirectoryWalk / new volumes.
+    changes_.FinishReplay(fresh && !journal_gap);
 
     if (fresh) {
         if (notify_ && notify_msg_) PostMessageW(notify_, notify_msg_, 1, 0);
@@ -4914,6 +4992,7 @@ void Engine::Worker() {
     while (running_) {
         ApplyVolumePauses();
         SeedPendingChanges();
+        tracking_watch_mask_ = ComputeTrackingWatchMask(online);
         DWORD wait_ms = 15000;
         const ULONGLONG wait_now = GetTickCount64();
         if (topology_dirty_.load() || rebuild_requested_.load()) {
@@ -5125,6 +5204,15 @@ void Engine::Worker() {
                     QueueVolumeReconcile(norm_id);
                     continue;
                 }
+                // The watch is already armed. Avoid flattening and republishing
+                // every disk when the removable volume still matches its base.
+                if (EffectiveBackend(*it) == VolumeBackend::DirectoryWalk &&
+                    std::any_of(watches_.begin(), watches_.end(), [&](const WalkWatch& watch) {
+                        return watch.volume_id == it->id && watch.dir != INVALID_HANDLE_VALUE;
+                    }) && IndexVolumeWalk(*it, true)) {
+                    volume_retry_after_.erase(it->id);
+                    continue;
+                }
                 if (RebuildVolume(*it)) {
                     volume_retry_after_.erase(it->id);
                     SyncWalkWatches(online);
@@ -5165,6 +5253,7 @@ void Engine::Worker() {
         if (filename_timing_.Due()) CaptureMemoryState();
         filename_timing_.Flush();
     }
+    tracking_watch_mask_ = UINT32_MAX;
     journal_streams_.clear();
     FlushDeltas();
     StopWalkWatches();
@@ -5838,26 +5927,8 @@ uint64_t Engine::ApplyNotifyLocked(const std::wstring& root, const BYTE* buf, DW
                 if (hidden_parent || ShouldSkipChild(parent_is_root, new_name) || IsExcludedPath(full)) {
                     updated_flags |= kFlagHidden;
                 }
-                const int32_t base = BaseCount();
-                if (idx >= base) {
-                    Node& n = live_.nodes[static_cast<size_t>(idx - base)];
-                    n.parent = new_parent;
-                    n.flags = updated_flags;
-                    pool_waste_ += n.len;
-                    n.off = static_cast<uint32_t>(live_.pool.size());
-                    n.len = static_cast<uint16_t>((std::min)(new_name.size(), static_cast<size_t>(65535)));
-                    live_.pool.insert(live_.pool.end(), new_name.begin(), new_name.begin() + n.len);
-                } else {
-                    Patch& pt = patches_[idx];
-                    pt.parent = new_parent;
-                    pt.flags = updated_flags;
-                    pt.has_meta = true;
-                    if (pt.has_name) pool_waste_ += pt.len;
-                    pt.has_name = true;
-                    pt.off = static_cast<uint32_t>(live_.pool.size());
-                    pt.len = static_cast<uint16_t>((std::min)(new_name.size(), static_cast<size_t>(65535)));
-                    live_.pool.insert(live_.pool.end(), new_name.begin(), new_name.begin() + pt.len);
-                }
+                SetNodeMetaLocked(idx, new_parent, updated_flags);
+                SetNodeNameLocked(idx, new_name);
                 ChildMapAdd(new_parent, new_name, idx);
                 if (updated_flags & kFlagDir) {
                     RefreshSubtreeVisibilityLocked(idx, delta);

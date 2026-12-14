@@ -12,6 +12,24 @@ inline IntegrationBadgeInfo MakeIntegrationBadge(const WindowViewModel& vm) {
     if(!vm.settings_integration_enabled) return {l10n::Get(I::IntegrationOff),fluent::BadgeKind::Neutral};
     return {l10n::Get(I::IntegrationOn),fluent::BadgeKind::Success};
 }
+inline float DialogSectionTitleWidth(const Compositor& compositor) {
+    return MeasureTextWidth(compositor.DwriteFactory(), compositor.HeaderFormat(),
+                            l10n::Get(l10n::StringId::StartupDialogsTitle));
+}
+inline D2D1_RECT_F DialogSectionBadgeBounds(const SettingsLayout& layout, int index, float title_width,
+                                          float badge_width, float scale) {
+    const bool side = layout.section_side && layout.section_name[index].right > layout.section_name[index].left;
+    const auto& title = side ? layout.section_name[index] : layout.section[index];
+    float x = title.left + title_width + 12*scale;
+    float y = title.top + (side ? 1 : 7)*scale;
+    if (side && x + badge_width > title.right) {
+        // The description starts immediately below the title. Use the icon row instead.
+        const auto& tile = layout.section_tile[index];
+        x = tile.right + 8*scale;
+        y = tile.top + 5*scale;
+    }
+    return D2D1::RectF(x, y, x + badge_width, y + 22*scale);
+}
 inline std::wstring IntegrationProblemTitle(const WindowViewModel& vm) {
     using I=l10n::StringId;
     if(vm.settings_integration_state==3) return l10n::Get(I::IntegrationFailTitle);
@@ -36,9 +54,6 @@ inline std::wstring IntegrationGuidance(const WindowViewModel& vm) {
     if(vm.settings_integration_just_enabled) return l10n::Get(I::IntegrationJustOn);
     // Taking over works only while Pulse runs, and closing the window ends
     // Pulse unless it keeps running (AppPrefs::KeepsRunningInBackground).
-    // The compatibility fallback requires Pulse to remain running.
-    if(vm.settings_integration_folders_compat && !vm.settings_keep_running) return l10n::Get(I::IntegrationHintKeepCompat);
-    if(vm.settings_integration_folders_compat && !vm.settings_launch_on_startup) return l10n::Get(I::IntegrationHintLaunchCompat);
     if(vm.settings_integration_experimental && !vm.settings_keep_running) return l10n::Get(I::IntegrationHintKeep);
     if(vm.settings_integration_experimental && !vm.settings_launch_on_startup) return l10n::Get(I::IntegrationHintLaunch);
     return l10n::Get(I::IntegrationOnFoot);
@@ -551,7 +566,6 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
     };
     // Match the optional feature badge; stack it below the title on narrow pages.
     l.explorer_windows_row=item_row(l10n::StringId::IntegrationExperimentalDesc,item_text_right,right-left<600*scale ? 24.0f : 0.0f);
-    l.folders_compat_row=item_row(l10n::StringId::IntegrationCompatDesc,item_text_right);
     {
         // Footer: the try-it button (while on) and one sentence about what happens now.
         const auto hint=IntegrationHint(vm);
@@ -571,7 +585,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         const float text_h=caption_height(hint,item_text_right-text_left);
         l.integration_hint_text=D2D1::RectF(text_left,text_top,item_text_right,text_top+text_h);
         bottom=(std::max)(bottom,l.integration_hint_text.bottom);
-        if(vm.settings_integration_enabled && (vm.settings_integration_experimental || vm.settings_integration_folders_compat) && (!vm.settings_keep_running || !vm.settings_launch_on_startup)) {
+        if(vm.settings_integration_enabled && vm.settings_integration_experimental && (!vm.settings_keep_running || !vm.settings_launch_on_startup)) {
             const auto action=l10n::Get(vm.settings_keep_running ? I::IntegrationEnableLaunch : I::IntegrationEnableKeep);
             const float width=painter ? painter->MeasureButtonWidth(action) : 240*scale;
             l.integration_hint_action=D2D1::RectF(foot_left,bottom+10*scale,(std::min)(item_text_right,foot_left+width),bottom+42*scale);
@@ -980,9 +994,6 @@ inline const wchar_t* SearchSection() { return l10n::Get(l10n::StringId::PackSea
 inline const wchar_t* ContentTitle() { return l10n::Get(l10n::StringId::ContentPackTitle).c_str(); }
 inline const wchar_t* ContentDesc() { return l10n::Get(l10n::StringId::ContentPackDesc).c_str(); }
 inline const wchar_t* ContentMeta() { return l10n::Get(l10n::StringId::ContentPackMeta).c_str(); }
-inline const wchar_t* OcrTitle() { return l10n::Get(l10n::StringId::OcrPackTitle).c_str(); }
-inline const wchar_t* OcrDesc() { return l10n::Get(l10n::StringId::OcrPackDesc).c_str(); }
-inline const wchar_t* ComingSoon() { return l10n::Get(l10n::StringId::PackComingSoon).c_str(); }
 // app::ContentPackState: 0 bundled (dev build), 1 ready, 2 missing, 3 outdated, 4 damaged, 5 unavailable.
 inline bool ContentReady(const WindowViewModel& vm) {
     return vm.settings_content_pack_state == 0 || vm.settings_content_pack_state == 1;
@@ -1073,7 +1084,6 @@ inline Badge ContentBadge(const WindowViewModel& vm) {
     default: return {l10n::Get(l10n::StringId::NotInstalled).c_str(), fluent::BadgeKind::Neutral};
     }
 }
-inline Badge OcrBadge() { return {l10n::Get(l10n::StringId::PackPlanned).c_str(), fluent::BadgeKind::Neutral}; }
 inline const wchar_t* PrimaryLabel(bool available, bool installed, bool installing) {
     if (installing) return l10n::Get(l10n::StringId::Cancel).c_str();
     if (installed) return Remove();
@@ -1817,16 +1827,12 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
                 pack_text::RawPrimary(vm), pack_text::RawUpdate(vm), vm.settings_pack_raw_notice);
 
 
-    // 搜索: the 内容搜索 module (its index status as the notice) and OCR, planned.
+    // One package owns content, OCR and semantic search.
     y += 24*scale; l.pack_search_section = row(28);
     card_layout({&l.pack_content_card, &l.pack_content_badge, &l.pack_content_enable, &l.pack_content_primary,
                  &l.pack_content_update, &l.pack_content_notice, &l.pack_content_desc_h},
                 false, pack_text::ContentBadge(vm), pack_text::ContentDesc(), pack_text::ContentMeta(), pack_text::ContentPrimary(vm), {},
                 pack_text::ContentReady(vm) ? vm.settings_content_status : std::wstring{});
-    y += 12*scale;
-    card_layout({&l.pack_ocr_card, &l.pack_ocr_badge, &l.pack_ocr_enable, &l.pack_ocr_primary,
-                 &l.pack_ocr_update, &l.pack_ocr_notice, &l.pack_ocr_desc_h},
-                false, pack_text::OcrBadge(), pack_text::OcrDesc(), {}, pack_text::ComingSoon(), {}, std::wstring{});
 
     // AI: the AI pack (MCP server; the assistant comes later).
     y += 24*scale; l.pack_ai_section = row(28);

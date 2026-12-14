@@ -1,4 +1,5 @@
 #include "../app/sidebar_refresh_schedule.h"
+#include "../app/sidebar_visibility.h"
 #include <cstdio>
 
 int main() {
@@ -8,6 +9,30 @@ int main() {
         std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
         passed = passed && ok;
     };
+    {
+        using namespace pulse::app;
+        constexpr int tags = static_cast<int>(SidebarSectionId::Tags);
+        constexpr int work = static_cast<int>(SidebarSectionId::Workspaces);
+        constexpr int saved = static_cast<int>(SidebarSectionId::SavedSearches);
+        constexpr int drives = static_cast<int>(SidebarSectionId::Drives);
+        constexpr uint32_t omitted = (1u << tags) | (1u << work) | (1u << saved);
+        check(EffectiveSidebarHidden(0, true) == omitted && EffectiveSidebarHidden(0, false) == 0,
+              "old layouts: Lite menu and sidebar agree on all three omitted groups");
+        const uint32_t original = (1u << tags) | (1u << drives);
+        const auto shown = ToggleSidebarVisibility(original, true, tags);
+        check(EffectiveSidebarHidden(shown, true) == ((1u << work) | (1u << saved) | (1u << drives)) &&
+              EffectiveSidebarHidden(shown, false) == original,
+              "revealing tags in Lite preserves other hidden groups and full layout");
+        const auto saved_state = SidebarVisibilityState(shown, LiteShownSections(shown));
+        check(saved_state == shown && static_cast<int>(shown) > 0 &&
+              ToggleSidebarVisibility(saved_state, true, tags) == original,
+              "Lite additions round trip and can be hidden again");
+        const auto both = ToggleSidebarVisibility(ToggleSidebarVisibility(shown, true, work), true, saved);
+        check(EffectiveSidebarHidden(both, true) == (1u << drives) &&
+              EffectiveSidebarHidden(ToggleSidebarVisibility(both, true, drives), true) == 0 &&
+              ToggleSidebarVisibility(both, true, -1) == both,
+              "workspaces, saved searches and regular sections toggle independently");
+    }
     SidebarRefreshSchedule schedule;
     schedule.Request(true);
     check(schedule.Begin() == true, "initial request rebuilds sidebar");

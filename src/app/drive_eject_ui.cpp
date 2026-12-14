@@ -20,6 +20,7 @@ struct PreparedDriveEject {
     uint8_t type = 0;
     HWND notify = nullptr;
     app::DriveEjectPlan plan;
+    app::DriveEjectRetry retry;
     DWORD error = ERROR_SUCCESS;
     bool suspended = false;
     DWORD notified_letters = 0; // UI thread; never eject a new occupant on a late completion.
@@ -74,11 +75,11 @@ bool StageVolumeEjectCompletionForTest(AppState& state, const std::wstring& root
 }
 #endif
 namespace {
-void PostFailure(const std::shared_ptr<PreparedDriveEject>& task, DWORD error, bool own_resources = false) {
+void PostFailure(const std::shared_ptr<PreparedDriveEject>& task, DWORD error, app::EjectBlock block = app::EjectBlock::None) {
     auto result = std::make_unique<app::DriveVerbResult>();
     result->root = task->root;
     result->error = error;
-    if (own_resources) result->veto_name = L"Pulse";
+    result->block = block;
     if (PostMessageW(task->notify, WM_DRIVE_VERB, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
 }
 void Append(std::vector<std::shared_future<void>>& to, std::vector<std::shared_future<void>> from) {
@@ -86,17 +87,39 @@ void Append(std::vector<std::shared_future<void>>& to, std::vector<std::shared_f
 }
 }
 
-bool StartPreparedDriveEject(AppState& state, const std::wstring& root, uint8_t type) {
+bool StartPreparedDriveEject(AppState& state, const std::wstring& root, uint8_t type,
+                             const app::DriveVerbResult* previous, const ops::LockOwner* selected) {
     if (root.empty() || (state.core.drive_eject && state.core.drive_eject->prepared)) return false;
     auto task = std::make_shared<PreparedDriveEject>();
     task->root = root;
     task->type = type;
+    if (previous) {
+        task->retry.volume = previous->volume;
+        task->retry.device = previous->device;
+    }
+    if (selected && selected->closable && !task->retry.volume.empty() && !task->retry.device.empty()) {
+        task->retry.selected = *selected;
+        task->retry.end_owner = [](const ops::LockOwner& owner) -> DWORD {
+            DWORD error{};
+            switch (ops::CloseLockOwner(owner, 3000, &error)) {
+            case ops::CloseOwnerResult::Closed:
+            case ops::CloseOwnerResult::AlreadyGone: return ERROR_SUCCESS;
+            case ops::CloseOwnerResult::TimedOut: return ERROR_TIMEOUT;
+            default: return error ? error : ERROR_ACCESS_DENIED;
+            }
+        };
+    }
     task->notify = ServiceWindow(state);
     task->index_pipe = state.core.index.ReleasePipeName();
     EjectState(state).prepared = task;
     try {
         std::thread([task] {
-            try { task->error = app::PrepareDriveEject(task->root, task->plan); }
+            try {
+                task->error = app::PrepareDriveEject(task->root, task->plan);
+                if (!task->error && !task->retry.volume.empty() &&
+                    _wcsicmp(task->retry.volume.c_str(), task->plan.volume_name.c_str()) != 0)
+                    task->error = ERROR_MEDIA_CHANGED;
+            }
             catch (...) { task->error = ERROR_NOT_ENOUGH_MEMORY; }
             auto payload = std::make_unique<std::shared_ptr<PreparedDriveEject>>(task);
             if (PostMessageW(task->notify, WM_DRIVE_EJECT_READY, 0, reinterpret_cast<LPARAM>(payload.get())))
@@ -219,21 +242,21 @@ void ApplyDriveEjectReady(AppState* state, LPARAM raw) {
                 for (auto& release : releases) {
                     if (!release.valid()) continue;
                     if (release.wait_until(deadline) != std::future_status::ready) {
-                        PostFailure(task, ERROR_DEVICE_IN_USE, true);
+                        PostFailure(task, ERROR_DEVICE_IN_USE, app::EjectBlock::PulseReads);
                         return;
                     }
                     release.get();
                 }
-            } catch (...) { PostFailure(task, ERROR_DEVICE_IN_USE, true); return; }
+            } catch (...) { PostFailure(task, ERROR_DEVICE_IN_USE, app::EjectBlock::PulseReads); return; }
             DWORD index_error = ERROR_NOT_ENOUGH_MEMORY;
             try { index_error = task->index_release.Acquire(task->index_pipe, task->plan.roots); }
             catch (...) {}
             // Older index services cannot release proactively. The actual eject still
             // verifies identity and lets the system negotiate safe device removal.
             if (index_error != ERROR_SUCCESS && index_error != ERROR_NOT_SUPPORTED) {
-                PostFailure(task, index_error, true); return;
+                PostFailure(task, index_error, app::EjectBlock::PulseIndex); return;
             }
-            if (!app::StartDriveEject(task->notify, WM_DRIVE_VERB, task->root, task->type, task->plan.volume_name))
+            if (!app::StartDriveEject(task->notify, WM_DRIVE_VERB, task->root, task->type, task->plan.volume_name, task->retry))
                 PostFailure(task, ERROR_NOT_ENOUGH_MEMORY);
         }).detach();
     } catch (...) { PostFailure(task, ERROR_NOT_ENOUGH_MEMORY); }

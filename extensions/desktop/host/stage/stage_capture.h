@@ -20,7 +20,8 @@ namespace pulse::desktop::stage {
 // Windows.Graphics.Capture, one frame per window, all windows at once: what DWM composes for each window
 // even where other windows cover it, without the app repainting (PrintWindow makes apps such as AutoCAD
 // flicker). Waits at most `timeout_ms` in all; a window without a frame by then gets null. Only where the
-// capture can run without its yellow border (Windows 11, Windows Server 2022); elsewhere every entry is null.
+// host has an existing borderless capture grant. Otherwise Stage uses its
+// visible-window and Dock snapshot fallbacks without creating sessions.
 std::vector<std::shared_ptr<StageImage>> CaptureWindowPictures(const std::vector<HWND>& windows, int max_long_edge,
                                                                DWORD timeout_ms);
 bool BorderlessWindowCaptureAvailable() noexcept;

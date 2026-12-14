@@ -218,7 +218,7 @@ void StageManager::SetGlassWallpaper(std::shared_ptr<const StageImage> wallpaper
     view_.SetBarGlass(options_.glass, options_.glass_cfg, glass_wallpaper_, glass_covers_);
 }
 
-std::shared_ptr<const StageImage> StageManager::Capture(HWND w) {
+std::shared_ptr<StageImage> StageManager::Capture(HWND w) {
     render::DockWindowSnapshot snap;
     // A copy of what the compositor shows, never PrintWindow: that makes apps such as AutoCAD repaint and flicker.
     // Refused when another window covers part of it; the caller then asks Windows.Graphics.Capture.
@@ -619,6 +619,19 @@ void StageManager::AskBehind(uint64_t now_ms) {
     pictures_.RequestMonitor(MonitorFromRect(&monitor_, MONITOR_DEFAULTTOPRIMARY), crop);
 }
 
+void StageManager::CompactPictures(uint64_t now_ms) {
+    // Use the existing sync tick. Never queue a burst of compression jobs
+    // when a large group is stashed or a capture batch arrives.
+    if (view_.Animating(now_ms)) return;
+    for (const auto& [id, image] : shots_)
+        if (image && image->Packing()) return;
+    for (const auto& [id, image] : shots_) {
+        const auto t = shot_time_.find(id);
+        if (t != shot_time_.end() && now_ms < t->second + 2000) continue;
+        if (image && image->StoreWindowPixels()) break;
+    }
+}
+
 void StageManager::Sync(uint64_t now_ms) {
     event_posted_ = false;
     if (!enabled_) return;
@@ -627,6 +640,7 @@ void StageManager::Sync(uint64_t now_ms) {
         return;
     }
     const bool card_pictures = TakePictures(false);
+    CompactPictures(now_ms);
     if (now_ms - last_process_purge_ > 30000) {   // pids get reused
         last_process_purge_ = now_ms;
         catalog_.ForgetProcesses();
@@ -687,6 +701,8 @@ void StageManager::Pointer(uint64_t now_ms) {
         view_.SetFlightLayerReady(false);   // no card to click: nothing to wait for (and never over a fullscreen app)
         view_.TrackPush(false);
         near_edge_ = revealed_ = hotkey_revealed_ = false;
+        edge_since_ = leave_since_ = 0;
+        push_ = 0;
         return;
     }
     POINT c{};
@@ -694,10 +710,12 @@ void StageManager::Pointer(uint64_t now_ms) {
     const bool have_cursor = GetCursorPos(&c) != FALSE;
     const RECT work = IsRectEmpty(&options_.work) ? monitor_ : options_.work;
     const RECT band = Band();
-    const bool right = options_.right_side;
-    const bool in_rows = have_cursor && c.y >= work.top && c.y < work.bottom;
-    const bool at_edge = in_rows && (right ? c.x >= monitor_.right - 2 : c.x <= monitor_.left + 1);
-    near_edge_ = in_rows && (right ? c.x >= monitor_.right - 32 : c.x < monitor_.left + 32);
+    const SideHit side = have_cursor && PtInRect(&monitor_, c)
+        ? HitSide(c.x - monitor_.left, c.y - work.top, monitor_.right - monitor_.left,
+                  work.bottom - work.top, options_.right_side, options_.scale)
+        : SideHit::Away;
+    const bool at_edge = side == SideHit::Edge;
+    near_edge_ = side != SideHit::Away;
     if (at_edge) {
         if (!edge_since_) edge_since_ = now_ms;
     } else {
@@ -717,7 +735,8 @@ void StageManager::Pointer(uint64_t now_ms) {
     bool covered = false, behind_fullscreen = false;
     for (const WinId w : StageWindows()) {
         const HWND h = reinterpret_cast<HWND>(w);
-        if (!IsWindow(h) || IsIconic(h) || model_.Fullscreen(w)) continue;
+        // A fullscreen window on stage still covers the band while its menu takes focus.
+        if (!IsWindowVisible(h) || IsIconic(h)) continue;
         RECT f = FrameOf(h), x{};
         if (IntersectRect(&x, &f, &band)) covered = true;
     }

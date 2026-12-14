@@ -7049,17 +7049,18 @@ void TestIntegrationCompat() {
     settings.BindUi(prefs, context, index, network, {});
     AppPrefs fresh;
     fresh.FromJson(L"{}");
-    Check(!fresh.integration_folders_compat, L"compat: off by default");
+    Check(!fresh.take_over_explorer_windows, L"compat: off by default");
     settings.IntegrationAction(0);
     Check(prefs.integration_enabled && prefs.open_folders_in_pulse && settings.IntegrationState() == 1,
           L"compat: the master switch registers the folder verb by default");
-    settings.IntegrationAction(9);
-    Check(prefs.integration_folders_compat && prefs.open_folders_in_pulse && prefs.integration_folders &&
+    settings.IntegrationAction(4);
+    Check(prefs.take_over_explorer_windows && prefs.open_folders_in_pulse && prefs.integration_folders &&
               prefs.take_over_win_e && prefs.take_over_this_pc && settings.IntegrationState() == 1,
           L"compat: on preserves direct opening and reads healthy");
     AppPrefs loaded;
     loaded.FromJson(prefs.ToJson());
-    Check(loaded.integration_folders_compat && loaded.integration_folders,
+    Check(loaded.take_over_explorer_windows && loaded.integration_folders &&
+              prefs.ToJson().find(L"\"integration_folders_compat\"") == std::wstring::npos,
           L"compat: the choice round trips through app.json");
     prefs.open_folders_in_pulse = false;
     Check(settings.IntegrationState() == 2, L"compat: observer alone cannot report direct opening as healthy");
@@ -7079,12 +7080,12 @@ void TestIntegrationCompat() {
     settings.IntegrationAction(7);
     Check(prefs.open_folders_in_pulse && settings.IntegrationState() == 1,
           L"compat: re-applying another scope preserves direct opening");
-    settings.IntegrationAction(9);
-    Check(!prefs.integration_folders_compat && prefs.open_folders_in_pulse && settings.IntegrationState() == 1,
-          L"compat: off registers the folder verb again");
+    settings.IntegrationAction(4);
+    Check(!prefs.take_over_explorer_windows && prefs.open_folders_in_pulse && settings.IntegrationState() == 1,
+          L"observer: disabling the observer keeps the folder verb");
     settings.IntegrationAction(0);
-    settings.IntegrationAction(9);
-    Check(!prefs.integration_enabled && !prefs.open_folders_in_pulse && prefs.integration_folders_compat &&
+    settings.IntegrationAction(4);
+    Check(!prefs.integration_enabled && !prefs.open_folders_in_pulse && prefs.take_over_explorer_windows &&
               settings.IntegrationState() == 0,
           L"compat: with the master off it is only a saved choice");
 }

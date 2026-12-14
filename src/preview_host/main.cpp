@@ -35,6 +35,8 @@ using preview::ReadMediaDurationMs;
 
 namespace {
 
+constexpr DWORD kPipeBufferBytes = 128u * 1024u;
+
 bool WriteString(HANDLE pipe, const std::wstring& value) {
     const uint32_t chars = static_cast<uint32_t>(value.size());
     return ipc::WriteAll(pipe, &chars, sizeof(chars)) &&
@@ -44,13 +46,6 @@ bool WriteString(HANDLE pipe, const std::wstring& value) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
-#ifdef PULSE_PREVIEW_MAPPING_TEST
-    const std::wstring test_log_root = __argc > 3 ? __wargv[3] : L"";
-    crash::Initialize({crash::ProcessRole::Preview, false, test_log_root});
-#else
-    crash::Initialize({crash::ProcessRole::Preview, false, {}});
-#endif
-    struct DiagnosticsShutdown { ~DiagnosticsShutdown() { crash::Shutdown(); } } diagnostics_shutdown;
     // No system error boxes from this background process or the decoders it
     // starts (they inherit the mode): failures are reported in the preview.
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -72,14 +67,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     HANDLE pipe = CreateNamedPipeW(pipeName.c_str(),
         PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1, 128*1024, 128*1024, 0, pipeSecurity.get());
+        1, kPipeBufferBytes, kPipeBufferBytes, 0, pipeSecurity.get());
+    // Overlap client connection with diagnostic setup, before reading any requests.
+#ifdef PULSE_PREVIEW_MAPPING_TEST
+    const std::wstring test_log_root = __argc > 3 ? __wargv[3] : L"";
+    crash::Initialize({crash::ProcessRole::Preview, false, test_log_root});
+#else
+    crash::Initialize({crash::ProcessRole::Preview, false, {}});
+#endif
+    struct DiagnosticsShutdown { ~DiagnosticsShutdown() { crash::Shutdown(); } } diagnostics_shutdown;
     if (pipe == INVALID_HANDLE_VALUE) return 3;
     if (!ConnectNamedPipe(pipe, nullptr) && GetLastError()!=ERROR_PIPE_CONNECTED) { CloseHandle(pipe); return 4; }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     uint64_t request_count = 0;
     size_t peak_pixels = 0;
     std::vector<uint8_t> send_buffer;
-    std::vector<uint8_t> reusable_pixels;
+    std::vector<uint8_t> pixels;
     for (;;) {
         ipc::PreviewRequest req;
         if (!ipc::ReadAll(pipe, &req, sizeof(req)) || (req.magic!=ipc::kPreviewMagic && req.magic!=ipc::kPreviewBudgetRequestMagic) ||
@@ -107,7 +110,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 {"path_id", path_id}, {"pixels", req.pixel_size},
                 {"kind", static_cast<uint32_t>(req.kind)}}, level);
         };
-        std::vector<uint8_t> pixels = std::move(reusable_pixels);
         pixels.clear();
         std::wstring previewText;
         std::wstring errorText;
@@ -252,8 +254,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         response.source_width = source_w;
         response.source_height = source_h;
         HANDLE mapping=nullptr; void* view=nullptr; std::wstring mappingName;
-        bool use_inline_bitmap = false;
-        bool use_shared_slot_bitmap = false;
+        size_t inline_bytes = 0;
         if (made && response.kind == ipc::PreviewContentKind::Bitmap) {
             peak_pixels = (std::max)(peak_pixels, pixels.size());
 #ifdef PULSE_PREVIEW_MAPPING_TEST
@@ -264,22 +265,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
 #endif
             const uint64_t expected_bytes = static_cast<uint64_t>(stride) * h;
             const bool size_valid = !pixels.empty() && expected_bytes == pixels.size() && expected_bytes <= 0xFFFFFFFFull;
-            use_inline_bitmap = (req.flags & ipc::kPreviewRequestFlagInlineBitmap) != 0 &&
-                response.status == 0 && !fail_create && !fail_view &&
-                size_valid && pixels.size() <= ipc::kPreviewMaxInlineBitmapBytes;
+            const bool can_send = response.status == 0 && !fail_create && !fail_view;
+            const bool can_inline = can_send && (req.flags & ipc::kPreviewRequestFlagInlineBitmap) &&
+                pixels.size() <= ipc::kPreviewMaxInlineBitmapBytes;
+            // Avoid a second full copy and a blocked pipe write for large grid tiles.
+            const bool prefer_slot = !can_inline || ((req.flags & ipc::kPreviewRequestFlagGrid) &&
+                sizeof(response) + pixels.size() > kPipeBufferBytes);
             if (!size_valid) {
                 response.status = 2;
                 response.integrity.state = preview::IntegrityState::Failed;
                 response.integrity.reason = preview::IntegrityReason::Unavailable;
-            } else if (use_inline_bitmap) {
-                response.flags |= ipc::kPreviewFlagInlineBitmap;
-            } else if ((req.flags & ipc::kPreviewRequestFlagSharedSlot) != 0 &&
-                       shared_slot.IsOpen() && response.status == 0 && !fail_create && !fail_view &&
-                       pixels.size() <= shared_slot.Capacity() && shared_slot.EnsureCommitted(pixels.size())) {
+            } else if (prefer_slot && can_send && (req.flags & ipc::kPreviewRequestFlagSharedSlot) &&
+                       shared_slot.EnsureCommitted(pixels.size())) {
                 std::memcpy(shared_slot.Payload(), pixels.data(), pixels.size());
                 shared_slot.PublishPayload(req.request_id, static_cast<uint32_t>(pixels.size()));
-                use_shared_slot_bitmap = true;
                 response.flags |= ipc::kPreviewFlagSharedSlot;
+            } else if (can_inline) {
+                inline_bytes = pixels.size();
+                response.flags |= ipc::kPreviewFlagInlineBitmap;
             } else {
                 mappingName=L"Local\\PulsePreviewMap-"+std::to_wstring(GetCurrentProcessId())+L"-"+
                             std::to_wstring(req.request_id)+L"-"+std::to_wstring(GetTickCount64());
@@ -300,9 +303,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 else memcpy(view,pixels.data(),pixels.size());
             }
         }
-        (void)use_shared_slot_bitmap;
         response.mapping_chars=static_cast<uint32_t>(mappingName.size());
-        const size_t inline_bytes = use_inline_bitmap ? pixels.size() : 0;
         const size_t text_bytes = static_cast<size_t>(response.text_chars) * sizeof(wchar_t);
         const size_t error_bytes = static_cast<size_t>(response.error_chars) * sizeof(wchar_t);
         const size_t map_bytes = static_cast<size_t>(response.mapping_chars) * sizeof(wchar_t);
@@ -312,7 +313,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         }
         const size_t total_wire = sizeof(response) + map_bytes + text_bytes + error_bytes + props_bytes + inline_bytes;
         bool ok = false;
-        if (total_wire <= (512u * 1024u)) {
+        if (total_wire == sizeof(response)) {
+            ok = ipc::WriteAll(pipe, &response, sizeof(response));
+        } else if (total_wire <= (512u * 1024u)) {
             send_buffer.resize(total_wire);
             uint8_t* dst = send_buffer.data();
             auto append = [&](const void* src, size_t n) noexcept {
@@ -343,7 +346,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 if (!ok) break;
                 ok = WriteString(pipe, property.label) && WriteString(pipe, property.value);
             }
-            if (ok && use_inline_bitmap) ok = ipc::WriteAll(pipe, pixels.data(), static_cast<DWORD>(pixels.size()));
+            if (ok && inline_bytes) ok = ipc::WriteAll(pipe, pixels.data(), static_cast<DWORD>(inline_bytes));
         }
         DWORD response_error = ok ? ERROR_SUCCESS : GetLastError();
         uint32_t response_stage = 3; // Response bytes written; ACK is a separate terminal stage.
@@ -359,16 +362,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 response.status ? diagnostics::runtime::Level::Error : diagnostics::runtime::Level::Info);
         if (view) UnmapViewOfFile(view); if (mapping) CloseHandle(mapping);
         if (!ok) break;
-        if (pixels.capacity() <= (16u << 20)) {
-            reusable_pixels = std::move(pixels);
-            reusable_pixels.clear();
-        }
+        // Only the folder renderer fills an existing buffer. Other decoders
+        // replace it, so retaining the previous image doubles the next peak.
+        if (!(req.flags & ipc::kPreviewRequestFlagFolderThumbnail))
+            std::vector<uint8_t>().swap(pixels);
         ++request_count;
         if (peak_pixels >= (32u << 20) || (request_count % 64) == 0) {
             DWORD queued = 0;
             if (PeekNamedPipe(pipe, nullptr, 0, nullptr, &queued, nullptr) && queued == 0) {
-                reusable_pixels = {};
-                send_buffer = {};
+                std::vector<uint8_t>().swap(pixels);
+                std::vector<uint8_t>().swap(send_buffer);
                 _heapmin();
                 HeapCompact(GetProcessHeap(), 0);
                 peak_pixels = 0;

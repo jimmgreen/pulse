@@ -71,6 +71,8 @@ struct Host {
     // The package header above the page scrolls away with it, as on its store detail page:
     // the page's own scrolling hands the first header_scroll_max pixels to the header.
     float header_scroll = 0.0f, header_scroll_max = 0.0f;
+    // Retain fractional wheel input, but move header text and child HWNDs in whole pixels together.
+    float HeaderOffset() const { return (std::min)(header_scroll_max, std::round(header_scroll)); }
     RECT area{};
     bool chain_registered = false;
     bool in_chain_repaint = false;
@@ -311,22 +313,25 @@ void CloseSettingsPagesHost(HWND owner) {
 }
 float FocusedSettingsHeaderScroll(HWND owner) {
     const auto found = hosts.find(owner);
-    return found == hosts.end() ? 0.0f : found->second->header_scroll;
+    return found == hosts.end() ? 0.0f : found->second->HeaderOffset();
 }
-bool ForwardSettingsHeaderWheel(HWND owner, WPARAM wparam, float scale) {
+bool ForwardSettingsHeaderWheel(HWND owner, WPARAM wparam, float scale, std::wstring_view page) {
     const auto found = hosts.find(owner);
-    if (found == hosts.end() || !found->second->visible || !found->second->focused) return false;
-    const RECT area = found->second->area;
+    if (found == hosts.end()) return false;
+    const auto& host = *found->second;
+    if (!host.visible || !host.focused || host.hide_pending || host.parked ||
+        host.requested != SIZE_MAX || host.requested_mode >= 0 || host.requested_plugin_tab >= 0 ||
+        host.selected >= host.entries.size() || !host.layout_key.header_present) return false;
+    constexpr std::wstring_view prefix = L"native-extensions/";
+    if (page.starts_with(prefix) && page.substr(prefix.size()) != Wide(host.entries[host.selected].package_id))
+        return false;
+    const RECT area = host.area;
     if (area.right <= area.left || area.bottom <= area.top) return false;
     // Inside the page's tree, in its left inset (ExtensionPanel::TreeBounds: 24 DIP, 12 DIP; the
     // tree pads 8 px), so the wheel reaches the page itself rather than a nested scroll area.
     POINT point{area.left + static_cast<LONG>(24.0f * scale) + 3, area.top + static_cast<LONG>(12.0f * scale) + 3};
     if (point.x >= area.right || point.y >= area.bottom) return false;
-    ClientToScreen(owner, &point);
-    const HWND target = WindowFromPoint(point);
-    if (!target || target == owner || !IsChild(owner, target)) return false;
-    SendMessageW(target, WM_MOUSEWHEEL, wparam, MAKELPARAM(point.x, point.y));
-    return true;
+    return ui::ExtensionPanel::ForwardDockedWheel(owner, point, wparam);
 }
 void RequestSettingsPagesPackage(HWND owner, size_t package) {
     auto found = hosts.find(owner);
@@ -581,7 +586,9 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
             const float next = (std::clamp)(h.header_scroll + delta, 0.0f, h.header_scroll_max);
             const float taken = next - h.header_scroll;
             if (apply && taken != 0.0f) {
+                const float previous = h.HeaderOffset();
                 h.header_scroll = next;
+                if (h.HeaderOffset() == previous) return taken;
                 MarkOwnerUiDirty(window);
                 // Repaint the owner header and reposition the active docked panel synchronously
                 // so crossing scroll == 0 never splits header movement and inner scroll across
@@ -659,11 +666,11 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
     host.header_scroll_max = host.cached_header_scroll_max;
     if (host.header_scroll > host.header_scroll_max) host.header_scroll = host.header_scroll_max;
     D2D1_RECT_F area = host.cached_baseline_area;
-    if (vm.native_settings_header.present && host.header_scroll > 0.0f) {
+    if (vm.native_settings_header.present && host.HeaderOffset() > 0.0f) {
         if (host.cached_baseline_area.top >= host.cached_baseline_area.bottom) {
             area = owner.renderer.NativeSettingsRect(fw, fh, vm);
         } else {
-            area.top = (std::max)(host.cached_min_top, host.cached_baseline_area.top - host.header_scroll);
+            area.top = (std::max)(host.cached_min_top, host.cached_baseline_area.top - host.HeaderOffset());
         }
     }
     RECT bounds{static_cast<LONG>(area.left), static_cast<LONG>(area.top), static_cast<LONG>(area.right), static_cast<LONG>(area.bottom)};
@@ -678,25 +685,32 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
         host.parked_mount_valid = false;
         return;
     }
+    // The synchronous repaint is a geometry update for the already mounted page. Rebuilding
+    // every plugin's tabs and command summaries here would run on each header animation tick.
+    const bool moving_header = host.in_chain_repaint && host.visible && host.focused && was_focused &&
+        host.selected < host.entries.size() && host.selector.IsOpen() &&
+        host.requested == SIZE_MAX && host.requested_mode < 0 && host.requested_plugin_tab < 0;
     std::vector<Entry> entries;
-    for (size_t i = 0; i < PackageCount(); ++i) {
-        const auto* manifest = PackageManifest(i);
-        if (!manifest || !manifest->native || !PackageEnabled(i)) continue;
-        std::vector<SettingsTabDescriptor> tabs;
-        if (auto* pages = PackageSettings(owner.hwnd, i)) tabs = pages->Tabs();
-        const bool has_cmds = !KnownPackageCommands(owner, i).empty();
-        if (tabs.empty() && !has_cmds) continue;
-        Entry item;
-        item.package = i;
-        item.package_id = manifest->id;
-        item.has_page = !tabs.empty();
-        item.page = tabs.empty() ? 0 : tabs.front().id;
-        item.title = !tabs.empty() && !tabs.front().title.empty() ? tabs.front().title : Wide(manifest->name);
-        item.tabs = std::move(tabs);
-        item.has_commands = has_cmds;
-        entries.push_back(std::move(item));
+    if (!moving_header) {
+        for (size_t i = 0; i < PackageCount(); ++i) {
+            const auto* manifest = PackageManifest(i);
+            if (!manifest || !manifest->native || !PackageEnabled(i)) continue;
+            std::vector<SettingsTabDescriptor> tabs;
+            if (auto* pages = PackageSettings(owner.hwnd, i)) tabs = pages->Tabs();
+            const bool has_cmds = !KnownPackageCommands(owner, i).empty();
+            if (tabs.empty() && !has_cmds) continue;
+            Entry item;
+            item.package = i;
+            item.package_id = manifest->id;
+            item.has_page = !tabs.empty();
+            item.page = tabs.empty() ? 0 : tabs.front().id;
+            item.title = !tabs.empty() && !tabs.front().title.empty() ? tabs.front().title : Wide(manifest->name);
+            item.tabs = std::move(tabs);
+            item.has_commands = has_cmds;
+            entries.push_back(std::move(item));
+        }
     }
-    const bool changed = entries != host.entries;
+    const bool changed = !moving_header && entries != host.entries;
     const size_t requested = std::exchange(host.requested, SIZE_MAX);
     const int req_mode = std::exchange(host.requested_mode, -1);
     const int req_plugin_tab = std::exchange(host.requested_plugin_tab, -1);

@@ -28,6 +28,8 @@
 #endif
 #include "../common/picker_places_saved.h"
 #include "picker_places_ui.h"
+#include "picker_tag_browser.h"
+#include "lumatext_renderer.h"
 #include "picker_places_request.h"
 #include "picker_places_menu.h"
 #include "picker_ole_drop.h"
@@ -194,6 +196,8 @@ constexpr UINT kPickerFrameMessage = WM_APP + 9;
 constexpr UINT kHoverListingMessage = WM_APP + 10;
 constexpr DWORD kInitialFolderTimeoutMs = 5000;
 constexpr UINT_PTR kSharedPlacesTimer = 0x504c;
+constexpr UINT_PTR kPickerTagsTimer = 0x5065;
+constexpr UINT_PTR kPickerTagReloadTimer = 0x507A;
 constexpr UINT_PTR kSaveDraftTimer = 0x5051;
 constexpr UINT_PTR kMediaColumnsTimer = 0x5052;
 constexpr UINT_PTR kBandizipReloadTimer = 0x5054;
@@ -240,7 +244,7 @@ constexpr float kSidebarDip = 208.0f;
 
 // Sidebar sections. The ids only have to be distinct; they follow
 // app::SidebarSectionId so the shared renderer sees familiar values.
-constexpr int kGroupQuick = 1;
+constexpr int kGroupQuick = kPickerQuickSection;
 constexpr int kGroupDrives = 3;
 constexpr int kGroupCloud = 10;
 constexpr int kGroupPickerTray = 50;
@@ -250,7 +254,9 @@ constexpr int kGroupHiddenNotice = 60;  // header-less: 已隐藏 N 组 · 显�
 // The sections a header drag can move, in their built-in order, top to bottom.
 // The hidden-groups notice stays last; anything else keeps its built-in place.
 constexpr int kReorderableGroups[] = {kGroupAppCommon, kGroupPickerTray, kPickerFavoritesSection,
-                                      kPickerWorkspacesSection, kPickerNetworksSection, kGroupProgramPlaces, kGroupCloud, kGroupDrives};
+                                      kPickerWorkspacesSection, kGroupProgramPlaces, kGroupQuick, kGroupCloud, kGroupDrives,
+                                      kPickerNetworksSection,
+                                      PickerTagBrowser::kSection};
 constexpr UINT_PTR kCommonForgetTimer = 0x5053;
 
 std::wstring ToPickerExtendedPath(const std::wstring& path) {
@@ -328,62 +334,6 @@ std::wstring g_last_folder[4];
 ViewMode g_last_view[4] = {ViewMode::Details, ViewMode::LargeIcons, ViewMode::Details, ViewMode::Details};
 
 bool KeyDown(int key) { return (GetKeyState(key) & 0x8000) != 0; }
-
-std::vector<PickerPlace> KnownPlaces() {
-    struct Known {
-        const KNOWNFOLDERID* id;
-        l10n::StringId label;
-        const wchar_t* glyph;
-    };
-    const Known known[] = {
-        {&FOLDERID_Desktop, l10n::StringId::Desktop, L"\xE7F4"},
-        {&FOLDERID_Downloads, l10n::StringId::Downloads, L"\xE896"},
-        {&FOLDERID_Documents, l10n::StringId::PickerDocuments, L"\xE7C3"},
-        {&FOLDERID_Pictures, l10n::StringId::PickerPictures, L"\xE91B"},
-        {&FOLDERID_Profile, l10n::StringId::PickerHome, L"\xE8B7"},
-    };
-    std::vector<PickerPlace> places;
-    for (const Known& k : known) {
-        std::wstring path = known_folders::CurrentPath(*k.id);
-        if (!path.empty()) places.push_back({l10n::Get(k.label), std::move(path), k.glyph});
-    }
-    return places;
-}
-
-// 此电脑's four everyday folders (Home is reached from the address row).
-std::vector<PickerPlace> StandardPlaces() {
-    struct Known { const KNOWNFOLDERID* id; l10n::StringId label; const wchar_t* glyph; };
-    const Known known[] = {
-        {&FOLDERID_Desktop, l10n::StringId::Desktop, L"\xE7F4"},
-        {&FOLDERID_Downloads, l10n::StringId::Downloads, L"\xE896"},
-        {&FOLDERID_Documents, l10n::StringId::PickerDocuments, L"\xE7C3"},
-        {&FOLDERID_Pictures, l10n::StringId::PickerPictures, L"\xE91B"},
-    };
-    std::vector<PickerPlace> places;
-    for (const Known& k : known) {
-        std::wstring path = known_folders::CurrentPath(*k.id);
-        if (!path.empty()) places.push_back({l10n::Get(k.label), std::move(path), k.glyph});
-    }
-    return places;
-}
-
-// The main window's quick-access icons (BuildBuiltinQuickAccess in app_model.cpp),
-// so pinned library folders such as 音乐/视频 keep the same color icons here
-// instead of a plain folder. Glyphs map to Fluent SVGs (FluentSvgIdForGlyph).
-std::vector<PickerPlace> QuickAccessIconPlaces() {
-    struct Known { const KNOWNFOLDERID* id; const wchar_t* glyph; };
-    const Known known[] = {
-        {&FOLDERID_Desktop, L"\xE7F4"}, {&FOLDERID_Downloads, L"\xE896"},
-        {&FOLDERID_Documents, L"\xE7C3"}, {&FOLDERID_Pictures, L"\xE91B"},
-        {&FOLDERID_Music, L"\xE8D6"}, {&FOLDERID_Videos, L"\xE714"},
-    };
-    std::vector<PickerPlace> places;
-    for (const Known& k : known) {
-        std::wstring path = known_folders::CurrentPath(*k.id);
-        if (!path.empty()) places.push_back({std::wstring(), std::move(path), k.glyph});
-    }
-    return places;
-}
 
 // This worker has no HWND or dialog references. A slow drive cannot delay
 // the first frame or make cancellation wait for an outstanding volume query.
@@ -2205,6 +2155,8 @@ private:
         KillTimer(hwnd_, kSearchTimer);
         SetPickerMotionTimer(false);
         KillTimer(hwnd_, kSharedPlacesTimer);
+        KillTimer(hwnd_, kPickerTagsTimer);
+        KillTimer(hwnd_, kPickerTagReloadTimer);
         KillTimer(hwnd_, kJumpContextTimer);
         KillTimer(hwnd_, kSaveDraftTimer);
         KillTimer(hwnd_, kMediaColumnsTimer);
@@ -2306,6 +2258,7 @@ private:
             pulse_places_.endpoint = nullptr;
             pulse_places_.cloud.clear();
             pulse_places_.quick_access_available = false;
+            pulse_places_.sidebar_actions_available = false;
             pulse_places_.quick_access.clear();
             if (saved_places_.valid() && saved_places_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
                 try {
@@ -2366,10 +2319,17 @@ private:
     // Press on a section title: armed, not yet a drag. A release without
     // movement is the plain click it always was (fold, or open This PC).
     bool BeginGroupDrag(const HitTestResult& hit, float x, float y) {
-        if (hit.region != HitTestResult::SidebarHeader || navigation_root_.Active() ||
-            hit.index < 0 || hit.index >= static_cast<int>(vm_.sidebar.size())) return false;
-        const int id = vm_.sidebar[static_cast<size_t>(hit.index)].id;
-        if (!ReorderableGroup(id)) return false;
+        if (navigation_root_.Active()) return false;
+        const bool tag = hit.sidebar_section == PickerTagBrowser::kSection && hit.path.starts_with(L"pulse:tag:") &&
+            AllowTagBrowser() && tag_browser_.Catalog() && !tag_browser_.Catalog()->load_failed;
+        const bool link = (hit.sidebar_section == kGroupQuick || hit.sidebar_section == kPickerFavoritesSection) &&
+            picker_places::detail::DiskPath(hit.path);
+        const bool shortcut = hit.region == HitTestResult::SidebarItem && CanManageSidebar() &&
+            (link || tag) && !KeyDown(VK_CONTROL) && !KeyDown(VK_SHIFT) && !operating_;
+        if (!shortcut && (hit.region != HitTestResult::SidebarHeader ||
+            hit.index < 0 || hit.index >= static_cast<int>(vm_.sidebar.size()))) return false;
+        const int id = shortcut ? -1 : vm_.sidebar[static_cast<size_t>(hit.index)].id;
+        if (!shortcut && !ReorderableGroup(id)) return false;
         CancelGroupDrag();
         group_drag_.pending = true;
         group_drag_.id = id;
@@ -2379,15 +2339,48 @@ private:
         SetCapture(hwnd_);
         return true;
     }
+    void MoveSidebarShortcut(POINT point) {
+        auto& drag = group_drag_;
+        auto target = HitAt(static_cast<float>(point.x), static_cast<float>(point.y)).main;
+        if ((target.region == HitTestResult::SidebarHeader || target.region == HitTestResult::SidebarHeaderAction) &&
+            target.index >= 0 && target.index < static_cast<int>(vm_.sidebar.size()))
+            target.sidebar_section = vm_.sidebar[target.index].id;
+        D2D1_RECT_F rect{};
+        const bool row = target.sidebar_item >= 0 && renderer_.SidebarRowRect(vm_, RendererWidth(), Height(),
+            target.sidebar_section, target.sidebar_item, &rect);
+        const bool after = row && point.y >= (rect.top + rect.bottom) * 0.5f;
+        drag.shortcut = CanManageSidebar() && !operating_ ?
+            ResolvePickerShortcutDrop(pulse_places_, drag.hit, target, after) : PickerShortcutDrop{};
+        vm_.sidebar_pin_drag_index = drag.hit.index;
+        vm_.sidebar_pin_drag_dy = static_cast<float>(point.y - drag.start.y);
+        vm_.sidebar_pin_gap_line_y = row && drag.shortcut.reorder ? (after ? rect.bottom : rect.top) : 0.0f;
+        vm_.sidebar_drop_index = drag.shortcut && !drag.shortcut.reorder && row ? target.index : -1;
+        vm_.drag_badge = drag.shortcut && !drag.shortcut.reorder ?
+            l10n::Get(target.sidebar_section == kGroupQuick ? l10n::StringId::PinQuickAccess : l10n::StringId::FavoritesBarDropAdd)
+            : std::wstring();
+        vm_.drag_badge_x = static_cast<float>(point.x);
+        vm_.drag_badge_y = static_cast<float>(point.y);
+        vm_.drag_badge_move = false;
+        SetCursor(LoadCursorW(nullptr, drag.shortcut ? IDC_ARROW : IDC_NO));
+        Invalidate();
+    }
+    void ClearShortcutDrag() {
+        vm_.sidebar_pin_drag_index = -1;
+        vm_.sidebar_pin_drag_dy = vm_.sidebar_pin_gap_line_y = 0.0f;
+        vm_.sidebar_drop_index = -1;
+        vm_.drag_badge.clear();
+    }
     void MoveGroupDrag(POINT point, DWORD keys) {
         auto& drag = group_drag_;
         if (!(keys & MK_LBUTTON)) { CancelGroupDrag(); Invalidate(); return; }
-        if (drag.pending && std::abs(point.y - drag.start.y) >= (std::max)(GetSystemMetrics(SM_CYDRAG), static_cast<int>(4 * scale_))) {
+        if (drag.pending && (std::abs(point.y - drag.start.y) >= (std::max)(GetSystemMetrics(SM_CYDRAG), static_cast<int>(4 * scale_)) ||
+            (drag.id < 0 && std::abs(point.x - drag.start.x) >= GetSystemMetrics(SM_CXDRAG)))) {
             drag.pending = false;
             drag.active = true;
             DismissHover();
         }
         if (!drag.active) return;
+        if (drag.id < 0) { MoveSidebarShortcut(point); return; }
         // Insertion slot among the sections, with the line drawn for it.
         // Sections not on screen (empty, hidden) keep their place in the order.
         std::vector<SidebarGroupBand> bands;
@@ -2426,12 +2419,21 @@ private:
     }
     void FinishGroupDrag(POINT point, DWORD keys) {
         if (group_drag_.active) MoveGroupDrag(point, keys | MK_LBUTTON);
-        const auto drag = std::exchange(group_drag_, {});
+        auto drag = std::exchange(group_drag_, {});
+        if (drag.id < 0) ClearShortcutDrag();
         vm_.sidebar_group_drag_id = -1;
         vm_.sidebar_group_gap_line_y = 0.0f;
         if (GetCapture() == hwnd_) ReleaseCapture();
         if (drag.pending) {
             PressMain(drag.hit, drag.x, drag.y, false);
+            if (!done_) Invalidate();
+            return;
+        }
+        if (drag.active && drag.id < 0) {
+            if (drag.shortcut && CanManageSidebar()) {
+                if (drag.shortcut.add_favorite) AddFavorites({{drag.hit.path, 2, {}}}, drag.shortcut.change.group);
+                else ManagePlaces(std::move(drag.shortcut.change));
+            }
             if (!done_) Invalidate();
             return;
         }
@@ -2448,6 +2450,7 @@ private:
     }
     void CancelGroupDrag() {
         const bool captured = group_drag_.pending || group_drag_.active;
+        if (captured && group_drag_.id < 0) ClearShortcutDrag();
         group_drag_ = {};
         vm_.sidebar_group_drag_id = -1;
         vm_.sidebar_group_gap_line_y = 0.0f;
@@ -2608,7 +2611,7 @@ private:
             // External sources have no trusted folder kind; never guess that
             // metadata or perform filesystem reads on OLE's DragOver thread,
             // and never allow temp/placeholder sources to pin or favorite.
-            if (target.favorite || target.pin) return {};
+            if (target.favorite || target.pin || target.quick || target.tag) return {};
         }
         if (target.destination.empty() || !IsPickerDiskPath(target.destination) ||
             DropIntoOwnFolder(sources, target.destination)) return {};
@@ -3109,7 +3112,11 @@ private:
         const auto hit = HitAt(static_cast<float>(point.x), static_cast<float>(point.y));
         drag.target = ResolvePickerPlacesDrop(vm_, pulse_places_, hit.main, drag.items, keys);
         if (drag.target.pin && spec_.host_app_name.empty()) drag.target = {};
-        if (!drag.target.favorite && !drag.target.tray && !drag.target.pin) {
+        const auto* tags = tag_browser_.Catalog();
+        if ((drag.target.quick && !CanManageSidebar()) || (drag.target.tag && (!AllowTagBrowser() || !CanManageSidebar() ||
+            !tags || tags->load_failed || !tags->FindTag(drag.target.group))))
+            drag.target.effect = DROPEFFECT_NONE;
+        if (!drag.target.favorite && !drag.target.tray && !drag.target.pin && !drag.target.quick && !drag.target.tag) {
             std::vector<std::wstring> sources;
             for (const auto& item : drag.items) sources.push_back(item.path);
             drag.target = ResolveFilesystemDrop(sources, point, keys, DROPEFFECT_COPY | DROPEFFECT_MOVE);
@@ -3117,7 +3124,9 @@ private:
             drag.target.effect = DROPEFFECT_NONE;
         }
         vm_.sidebar_drop_index = drag.target.effect != DROPEFFECT_NONE && hit.main.region == HitTestResult::SidebarItem ? hit.main.index : -1;
-        vm_.drag_badge = drag.target.pin && drag.target.effect != DROPEFFECT_NONE ? l10n::Get(l10n::StringId::PickerPinToApp) :
+        vm_.drag_badge = drag.target.quick && drag.target.effect != DROPEFFECT_NONE ? l10n::Get(l10n::StringId::PinQuickAccess) :
+            drag.target.tag && drag.target.effect != DROPEFFECT_NONE ? L"#" + hit.main.label :
+            drag.target.pin && drag.target.effect != DROPEFFECT_NONE ? l10n::Get(l10n::StringId::PickerPinToApp) :
             drag.target.tray && drag.target.effect != DROPEFFECT_NONE ? l10n::Get(l10n::StringId::PickerTrayDropBadge) :
             drag.target.favorite && drag.target.effect != DROPEFFECT_NONE ? std::wstring(l10n::Get(l10n::StringId::FavoritesBarDropAdd)) :
             drag.target.effect != DROPEFFECT_NONE ? std::wstring(l10n::Get(drag.target.effect == DROPEFFECT_MOVE ?
@@ -3158,7 +3167,13 @@ private:
         if (drag.pending) {
             if (drag.deferred_click) Select(drag.row, drag.shift, drag.ctrl);
         } else if (drag.active && drag.target.effect != DROPEFFECT_NONE) {
-            if (drag.target.pin) {
+            if (drag.target.quick || drag.target.tag) {
+                std::vector<std::wstring> paths;
+                for (const auto& item : drag.items) paths.push_back(item.path);
+                using Action = picker_places::ManagePlacesAction;
+                ManagePlaces({drag.target.tag ? Action::TagItems : Action::PinQuickAccess,
+                    std::move(paths), drag.target.group, {}});
+            } else if (drag.target.pin) {
                 for (const auto& item : drag.items)
                     if (item.kind == 2 && !IsPathPinnedToApp(item.path)) TogglePinPathToApp(item.path);
                 Relayout();
@@ -3190,7 +3205,50 @@ private:
         Invalidate();
     }
 
+    void ScheduleTagReload() {
+        // The owner queues both tags.json and the debounced group layout.
+        // Retry the read off-thread after the second save, never on hover.
+        tag_reload_ = 2;
+        SetTimer(hwnd_, kPickerTagReloadTimer, 220, nullptr);
+    }
+    void PollTags() {
+        if (tag_browser_.Poll()) {
+            vm_.pane.tag_catalog = AllowTagBrowser() ? tag_browser_.Catalog() : nullptr;
+            if (tag_browser_.Active()) UpdateJump();
+            Invalidate();
+        }
+        if (!tag_browser_.Pending()) KillTimer(hwnd_, kPickerTagsTimer);
+    }
+
+    bool CanManageSidebar() const {
+        return pulse_places_.shared_available && pulse_places_.sidebar_actions_available &&
+            !(spec_.native_options & FOS_HIDEPINNEDPLACES) && !navigation_root_.Active() && spec_.navigation_root.empty();
+    }
+    bool AllowTagBrowser() const {
+        return !(spec_.native_options & FOS_HIDEPINNEDPLACES) && !navigation_root_.Active() &&
+            spec_.navigation_root.empty() && !spec_.shell_item_filter;
+    }
+
     void OpenSharedPlace(const std::wstring& path) {
+        if (path == app::MakeTagManagerPath()) {
+            if (AllowTagBrowser()) ManagePlaces({picker_places::ManagePlacesAction::ManageTags, {}, {}, {}});
+            return;
+        }
+        if (app::IsTagGroupPath(path)) {
+            if (AllowTagBrowser()) tag_browser_.ToggleGroup(path);
+            Invalidate();
+            return;
+        }
+        if (path.starts_with(L"pulse:tag:")) {
+            if (!AllowTagBrowser() || !path_edit_) return;
+            const auto id = path.substr(std::wstring_view(L"pulse:tag:").size());
+            if (!tag_browser_.Begin(id, mode_, options_, ToPickerExtendedPath, PickerLeafName)) return;
+            SetTimer(hwnd_, kPickerTagsTimer, 35, nullptr);
+            const auto prefix = tag_browser_.Prefix();
+            BeginAddressEdit(prefix);
+            SendMessageW(path_edit_, EM_SETSEL, prefix.size(), static_cast<LPARAM>(prefix.size()));
+            return;
+        }
         if (path.starts_with(kPickerGroupPrefix)) {
             const auto group = path.substr(std::size(kPickerGroupPrefix) - 1);
             if (!folded_favorite_groups_.erase(group)) folded_favorite_groups_.insert(group);
@@ -3231,16 +3289,14 @@ private:
         Invalidate();
     }
     void RefreshKnownPlaces() {
-        places_ = spec_.places;
-        for (PickerPlace& place : KnownPlaces()) {
-            const bool duplicate = std::any_of(places_.begin(), places_.end(),
-                [&](const PickerPlace& p) { return SamePickerPath(p.path, place.path); });
-            if (!duplicate) places_.push_back(std::move(place));
+        known_folders_.clear();
+        fallback_.clear();
+        const auto fallback = mode_ == PickerMode::Image ? app::BuiltinQuickAccess::Pictures : app::BuiltinQuickAccess::Desktop;
+        for (const auto& folder : kBrowserFolders) {
+            auto path = known_folders::CurrentPath(*folder.id);
+            if (folder.builtin == fallback) fallback_ = path;
+            if (!path.empty()) known_folders_.push_back({std::move(path), &folder});
         }
-        places_.insert(places_.end(), spec_.bottom_places.begin(), spec_.bottom_places.end());
-        standard_places_ = StandardPlaces();
-        quick_access_icons_ = QuickAccessIconPlaces();
-        fallback_ = known_folders::CurrentPath(mode_ == PickerMode::Image ? FOLDERID_Pictures : FOLDERID_Desktop);
     }
     std::wstring TrayToken(uint64_t id) const {
         return std::wstring(kPickerTrayPrefix) + std::to_wstring(spec_.pulse_tray_publisher_pid) + L":" +
@@ -3566,7 +3622,8 @@ private:
         if (!common_forget_.path.empty()) input.forgotten.push_back(common_forget_.path);
         // A same-name hint names the parent the way the sidebar does (桌面, not Desktop).
         const auto parent_label = [this](const std::wstring& parent) {
-            for (const auto& place : standard_places_) if (SamePickerPath(place.path, parent)) return place.label;
+            for (const auto& place : known_folders_)
+                if (SamePickerPath(place.path, parent)) return l10n::Get(place.folder->label);
             return PickerLeafName(parent);
         };
         return BuildPickerCommonRows(input, [](const std::wstring& path) { return PickerLeafName(path); }, parent_label);
@@ -3642,6 +3699,7 @@ private:
             }
             for (const auto& row : common_rows_) {
                 auto item = PlaceItem({row.label, row.path, L"\xE8B7"});
+                ApplyPickerFolderIcon(item, known_folders_);
                 item.ellipsize = true;
                 if (!row.hint.empty()) { item.detail = row.hint; item.detail_hint = true; }
                 if (row.last) {
@@ -3671,7 +3729,7 @@ private:
         AppendPickerTray();
         for (auto& group : vm_.sidebar) if (group.id == kGroupPickerTray) group.rail_header = l10n::Get(l10n::StringId::PickerRailTray);
         if (!(spec_.native_options & FOS_HIDEPINNEDPLACES)) {
-            AppendPickerFavoritesMerged(vm_, pulse_places_, collapsed_[CollapseSlot(kPickerFavoritesSection)],
+            AppendPickerFavorites(vm_, pulse_places_, collapsed_[CollapseSlot(kPickerFavoritesSection)],
                 folded_favorite_groups_, PickerLeafName, [this](const std::wstring& path) {
                     return std::any_of(common_rows_.begin(), common_rows_.end(), [&](const auto& row) { return SamePickerPath(row.path, path); });
                 });
@@ -3686,26 +3744,21 @@ private:
                     caller.items.push_back(PlaceItem(place));
             vm_.sidebar.push_back(std::move(caller));
         }
-        AppendCloudPlaces();
-        // The compact picker combines accessible locations and its local
-        // drives in This PC. Older/offline publishers keep the legacy fallback.
-        SidebarGroup pc;
-        pc.id = kGroupDrives;
-        pc.header = l10n::Get(l10n::StringId::ThisPc);
-        pc.rail_header = l10n::Get(l10n::StringId::PickerRailThisPc);
-        pc.collapsed = collapsed_[CollapseSlot(kGroupDrives)];
-        pc.navigable = true;
-        pc.navigation_path = L"";
         if (!(spec_.native_options & FOS_HIDEPINNEDPLACES)) {
+            SidebarGroup quick;
+            quick.id = kGroupQuick;
+            quick.header = l10n::Get(l10n::StringId::SidebarQuickAccess);
+            quick.rail_header = l10n::Get(l10n::StringId::SidebarRailQuickAccess);
+            quick.collapsed = collapsed_[CollapseSlot(kGroupQuick)];
+            if (CanManageSidebar()) quick.add_action = SidebarAddAction::AddQuickAccess;
             const auto add = [&](PickerPlace place) {
-                if (place.path.empty() || std::any_of(pc.items.begin(), pc.items.end(),
+                if (place.path.empty() || std::any_of(quick.items.begin(), quick.items.end(),
                     [&](const auto& item) { return SamePickerPath(item.path, place.path); })) return;
-                for (const auto& known : quick_access_icons_)
-                    if (SamePickerPath(known.path, place.path)) place.glyph = known.glyph;
-                for (const auto& known : standard_places_)
-                    if (SamePickerPath(known.path, place.path)) { place.glyph = known.glyph; if (place.label.empty()) place.label = known.label; }
-                if (place.label.empty()) place.label = PickerLeafName(place.path);
-                pc.items.push_back(PlaceItem(place));
+                auto item = PlaceItem(place);
+                ApplyPickerFolderIcon(item, known_folders_);
+                if (item.label.empty()) item.label = PickerLeafName(item.path);
+                item.ellipsize = true;
+                quick.items.push_back(std::move(item));
             };
             const auto& pins = pulse_places_.quick_access_available ? pulse_places_.quick_access : pulse_places_.folders;
             for (const auto& entry : pins) {
@@ -3713,26 +3766,25 @@ private:
                 picker_user_storage::Path parsed;
                 if (picker_user_storage::Parse(entry.path, parsed)) add({entry.label, parsed.value, L"\xE8B7"});
             }
-            if (!pulse_places_.quick_access_available) for (const auto& place : standard_places_) add(place);
-        }
-        const size_t before_drives = pc.items.size();
-        for (const auto& drive : drives_) pc.items.push_back(drive);
-        if (before_drives && pc.items.size() > before_drives) pc.items[before_drives].divider_above = true;
-        if (!(spec_.native_options & FOS_HIDEPINNEDPLACES)) {
-            bool first = true;
-            for (const auto& entry : pulse_places_.networks) {
-                if (!picker_places::detail::DiskPath(entry.path) ||
-                    std::any_of(pc.items.begin(), pc.items.end(), [&](const auto& item) { return SamePickerPath(item.path, entry.path); })) continue;
-                SidebarItem item;
-                item.path = entry.path;
-                item.label = entry.label.empty() ? PickerLeafName(entry.path) : entry.label;
-                item.icon_glyph = L"\xE968";
-                item.divider_above = first && !pc.items.empty();
-                first = false;
-                pc.items.push_back(std::move(item));
+            if (!pulse_places_.quick_access_available) {
+                for (const auto& place : known_folders_)
+                    if (place.folder->picker_default) add({{}, place.path, place.folder->glyph});
             }
+            if (!quick.items.empty() || CanManageSidebar()) vm_.sidebar.push_back(std::move(quick));
         }
+        AppendCloudPlaces();
+        SidebarGroup pc;
+        pc.id = kGroupDrives;
+        pc.header = l10n::Get(l10n::StringId::ThisPc);
+        pc.rail_header = l10n::Get(l10n::StringId::PickerRailThisPc);
+        pc.collapsed = collapsed_[CollapseSlot(kGroupDrives)];
+        pc.navigable = true;
+        pc.navigation_path = L"";
+        pc.items = drives_;
         vm_.sidebar.push_back(std::move(pc));
+        if (!(spec_.native_options & FOS_HIDEPINNEDPLACES) && (!pulse_places_.networks.empty() || CanManageSidebar()))
+            AppendPickerNetworkPlaces(vm_, pulse_places_, collapsed_[CollapseSlot(kPickerNetworksSection)], PickerLeafName);
+        if (AllowTagBrowser()) tag_browser_.Append(vm_, collapsed_[CollapseSlot(PickerTagBrowser::kSection)], CanManageSidebar());
         ApplyGroupOrder();
         FilterPickerHiddenPlaces(vm_, HiddenPlacesOnly());
         std::erase_if(vm_.sidebar, [](const auto& group) { return group.id == kGroupCloud && group.items.empty(); });
@@ -3798,11 +3850,110 @@ private:
     }
 
     // Right click on a group title: fold it, hide it, or pick the groups shown.
+    void PinNetworkPlace(POINT point) {
+        if (!CanManageSidebar()) return;
+        const auto path = AskPlaceName(point, picker_places::NetworkPath(current_) ? current_ : L"\\\\",
+                                       l10n::StringId::PinNetwork);
+        if (path.empty() || done_) return;
+        if (!picker_places::NetworkPath(path)) {
+            chrome_.notice = l10n::Get(l10n::StringId::PickerPlacesUpdateFailed);
+            Invalidate();
+            return;
+        }
+        ManagePlaces({picker_places::ManagePlacesAction::PinNetwork, {path}, {}, {}});
+    }
+    void NewSidebarTag(POINT point, bool group) {
+        if (!CanManageSidebar() || !AllowTagBrowser()) return;
+        using Action = picker_places::ManagePlacesAction;
+        const auto name = AskPlaceName(point, {}, group ? l10n::StringId::TagGroupNameHint : l10n::StringId::TagNameHint);
+        if (!name.empty()) ManagePlaces({group ? Action::CreateTagGroup : Action::CreateTag, {}, {}, name});
+    }
+    void ShowTagRowMenu(const std::wstring& path, POINT point) {
+        if (!AllowTagBrowser()) return;
+        const auto catalog = tag_browser_.Snapshot();
+        if (!catalog) return;
+        using Id = l10n::StringId;
+        using Action = picker_places::ManagePlacesAction;
+        const bool group_row = app::IsTagGroupPath(path);
+        const auto id = group_row ? app::TagGroupIdFromPath(path) : path.substr(std::wstring_view(L"pulse:tag:").size());
+        const auto* group = group_row ? catalog->FindTagGroup(id) : nullptr;
+        const auto* tag = group_row ? nullptr : catalog->FindTag(id);
+        if (!tag && !group) return;
+        const bool edit = CanManageSidebar() && !catalog->load_failed;
+        std::vector<FluentMenuItem> rows;
+        if (tag) rows.push_back(Item(1, l10n::Get(Id::Open)));
+        if (group) {
+            const bool closed = tag_browser_.GroupCollapsed(*group);
+            rows.push_back(Item(1, l10n::Get(closed ? Id::PickerGroupExpand : Id::PickerGroupCollapse)));
+        }
+        if (edit) {
+            rows.push_back(Item(2, l10n::Get(group ? Id::TagGroupRename : Id::TagRename)));
+            if (tag) {
+                const bool room = tag->favorite || std::count_if(catalog->tags.begin(), catalog->tags.end(),
+                    [](const auto& item) { return item.favorite > 0; }) < app::kMaxFavoriteTags;
+                rows.push_back(Item(3, l10n::Get(tag->favorite ? Id::TagFavoriteRemove : Id::TagFavoriteAdd), L"", room));
+                rows.back().mnemonic = L'F';
+                auto move = Item(0, l10n::Get(Id::TagMoveToGroup));
+                const auto current = catalog->TagGroupOf(*tag);
+                move.children.push_back(Item(4, l10n::Get(Id::TagNoGroup), L"", !current.empty()));
+                move.children.back().checked = current.empty();
+                int next = 100;
+                for (const auto& target : catalog->tag_groups) {
+                    const bool same = target.id == current;
+                    move.children.push_back(Item(next++, target.name, L"", !same));
+                    move.children.back().checked = same;
+                }
+                if (move.children.size() > 1) rows.push_back(std::move(move));
+            }
+            rows.back().separator_after = true;
+            rows.push_back(Item(5, l10n::Get(Id::TagNewHint)));
+            rows.push_back(Item(6, l10n::Get(Id::TagNewGroup)));
+        }
+        const int command = TrackAt(point, std::move(rows));
+        if (done_ || command <= 0) return;
+        if (command == 1) { OpenSharedPlace(path); return; }
+        if (!edit || !CanManageSidebar()) return;
+        if (command == 2) {
+            const auto name = AskPlaceName(point, tag ? tag->name : group->name, tag ? Id::TagNameHint : Id::TagGroupNameHint);
+            if (!name.empty()) ManagePlaces({tag ? Action::RenameTag : Action::RenameTagGroup, {}, id, name});
+        } else if (command == 3 && tag) {
+            ManagePlaces({tag->favorite ? Action::UnfavoriteTag : Action::FavoriteTag, {}, id, {}});
+        } else if (command == 4 && tag) ManagePlaces({Action::MoveTag, {}, id, {}});
+        else if (command == 5 || command == 6) NewSidebarTag(point, command == 6);
+        else if (tag && command >= 100 && static_cast<size_t>(command - 100) < catalog->tag_groups.size())
+            ManagePlaces({Action::MoveTag, {}, id, catalog->tag_groups[command - 100].id});
+    }
     void ShowSidebarGroupMenu(int index, POINT point) {
         if (index < 0 || index >= static_cast<int>(vm_.sidebar.size())) return;
         const SidebarGroup group = vm_.sidebar[static_cast<size_t>(index)];
         std::vector<FluentMenuItem> items;
         items.push_back(Item(1, l10n::Get(group.collapsed ? l10n::StringId::PickerGroupExpand : l10n::StringId::PickerGroupCollapse)));
+        items.push_back(Item(4, l10n::Get(l10n::StringId::SidebarExpandAll)));
+        items.push_back(Item(5, l10n::Get(l10n::StringId::SidebarCollapseAll)));
+        if (group.id == PickerTagBrowser::kSection && CanManageSidebar()) {
+            items.push_back(Item(6, l10n::Get(l10n::StringId::TagNewHint)));
+            items.push_back(Item(7, l10n::Get(l10n::StringId::TagNewGroup)));
+            items.push_back(Item(8, l10n::Get(l10n::StringId::TagManagerTitle)));
+            items.push_back(Item(33, l10n::Get(l10n::StringId::TagLibraryImport), L"\xE8B5"));
+            items.push_back(Item(34, l10n::Get(l10n::StringId::TagLibraryExport), L"\xEDE1",
+                tag_browser_.Catalog() && !tag_browser_.Catalog()->tags.empty()));
+            if (const auto* tags = tag_browser_.Catalog()) {
+                const auto mode = tags->tag_sidebar_mode;
+                auto display = Item(0, l10n::Get(l10n::StringId::TagSidebarMode));
+                const auto add = [&](int id, l10n::StringId label, app::TagSidebarMode choice) {
+                    display.children.push_back(Item(id, l10n::Get(label)));
+                    display.children.back().checked = mode == choice;
+                };
+                add(30, l10n::StringId::TagModeFavoritesGroups, app::TagSidebarMode::FavoritesAndGroups);
+                add(31, l10n::StringId::TagModeAllGroups, app::TagSidebarMode::AllByGroup);
+                add(32, l10n::StringId::TagModeFavorites, app::TagSidebarMode::FavoritesOnly);
+                items.push_back(std::move(display));
+            }
+        }
+        if (group.id == kPickerNetworksSection && CanManageSidebar())
+            items.push_back(Item(kPickerPinNetwork, l10n::Get(l10n::StringId::PinNetwork)));
+        if (group.id == kGroupQuick && CanManageSidebar())
+            items.push_back(Item(kPickerEditQuick, l10n::Get(l10n::StringId::QuickAccessEdit)));
         items.push_back(Item(3, l10n::Get(l10n::StringId::PickerGroupHide), L"\xED1A"));
         items.back().separator_after = true;
         const auto places = HiddenPlacesOnly();
@@ -3818,7 +3969,8 @@ private:
         std::vector<int> ids;
         for (const auto& g : vm_.sidebar) {
             // Empty groups are not drawn, so offering them would only confuse.
-            if (g.id == kGroupHiddenNotice || g.header.empty() || (g.items.empty() && !g.hidden)) continue;
+            if (g.id == kGroupHiddenNotice || g.header.empty() ||
+                (g.items.empty() && g.add_action == SidebarAddAction::None && !g.hidden)) continue;
             FluentMenuItem row = Item(10 + static_cast<int>(ids.size()), g.header);
             row.toggle = true;
             row.checked = !g.hidden;
@@ -3835,6 +3987,31 @@ private:
         };
         if (command == 1) { bool& c = group.id == kGroupPickerTray ? tray_collapsed_ : collapsed_[CollapseSlot(group.id)]; c = !c; }
         else if (command == 3) set_hidden(group.id, true);
+        else if (command == kPickerEditQuick) {
+            ManagePlaces({picker_places::ManagePlacesAction::EditQuickAccess, {}, {}, {}});
+            return;
+        }
+        else if (command == 6 || command == 7) { NewSidebarTag(point, command == 7); return; }
+        else if (command == 8) { OpenSharedPlace(app::MakeTagManagerPath()); return; }
+        else if (command == kPickerPinNetwork) { PinNetworkPlace(point); return; }
+        else if (command == 33 || command == 34) {
+            using Action = picker_places::ManagePlacesAction;
+            ManagePlaces({command == 33 ? Action::ImportTags : Action::ExportTags, {}, {}, {}});
+            return;
+        }
+        else if (command >= 30 && command <= 32) {
+            using Action = picker_places::ManagePlacesAction;
+            ManagePlaces({command == 30 ? Action::TagsByFavorite : command == 31 ?
+                Action::TagsByGroup : Action::TagsOnlyFavorites, {}, {}, {}});
+            return;
+        }
+        else if (command == 4 || command == 5) {
+            for (const auto& g : vm_.sidebar) {
+                if (g.hidden || !ReorderableGroup(g.id)) continue;
+                if (g.id == kGroupPickerTray) tray_collapsed_ = command == 5;
+                else collapsed_[CollapseSlot(g.id)] = command == 5;
+            }
+        }
         else if (RestoreHiddenPlace(command, places)) { Relayout(); Invalidate(); return; }
         else if (command >= 10 && command < 10 + static_cast<int>(ids.size())) {
             const int id = ids[static_cast<size_t>(command - 10)];
@@ -4030,7 +4207,7 @@ private:
         renderer_.SetSearchSpansAddress(unified_box);
         vm_.address_searching = unified_box;
         vm_.address_editing = unified_box;
-        vm_.address_search_current = true;
+        vm_.address_search_current = !tag_browser_.Active();
         vm_.address_search_content = false;
         vm_.address_search_text = address_editing_ && path_edit_ ? ReadEdit(path_edit_) : search_text_;
         vm_.address_search_placeholder = l10n::Get(l10n::StringId::PickerSearchOrJump);
@@ -4039,9 +4216,11 @@ private:
             std::wstring scope = current_.empty() ? l10n::Get(l10n::StringId::ThisPc)
                 : picker_shell::IsParsingName(current_) ? std::wstring() : PickerLeafName(current_);
             if (scope.empty()) scope = l10n::Get(l10n::StringId::ThisFolder);
-            vm_.address_search_scope_label = scope.c_str();
+            vm_.address_search_scope_label = tag_browser_.Active()
+                ? l10n::Get(l10n::StringId::SidebarTags) : scope;
         }
         BuildSidebar();
+        vm_.pane.tag_catalog = AllowTagBrowser() ? tag_browser_.Catalog() : nullptr;
 
         PaneViewModel& pane = vm_.pane;
         pane.cut_names.clear();
@@ -4675,6 +4854,18 @@ private:
         if (painted_frame_ == previous) { FailPaintedEdit(ERROR_FUNCTION_FAILED, "flush-no-present"); return false; }
         return true;
     }
+#ifdef PULSE_WITH_TEST_HOOKS
+    // Only compare the filename frame. PaintEdit counts a DirectWrite layout
+    // for both renderers, so that counter alone cannot prove LumaText ink.
+    bool filename_luma_drawn_ = false;
+    void CheckFilenameInk(const LumaTextStats& before) {
+        const auto* after = compositor_.GetLumaTextStats();
+        if (after && after->edit_directwrite_draws > before.edit_directwrite_draws)
+            filename_luma_drawn_ = after->draw_calls > before.draw_calls &&
+                after->freetype_glyphs > before.freetype_glyphs && after->fail_backend == before.fail_backend;
+    }
+#endif
+
     void DrawPaintedEdits() {
         if (basic_picker_rendering_) return;
         const bool optical = OpticalEditSurface();
@@ -4696,9 +4887,16 @@ private:
                 static_cast<float>(rect.right), static_cast<float>(rect.bottom));
             const auto foreground = EditForegroundFor(edit);
             const auto background = optical ? D2D1::ColorF(0, 0, 0, 0) : EditBackground();
+#ifdef PULSE_WITH_TEST_HOOKS
+            const auto* counters = edit == filename_edit_ ? compositor_.GetLumaTextStats() : nullptr;
+            const auto before_ink = counters ? *counters : LumaTextStats{};
+#endif
             if (!DrawPulsePaintedChildEdit(compositor_, EditFormat(edit), foreground, background, edit, bounds)) {
                 FailPaintedEdit(PulsePaintedChildEditError(edit), "present-edit"); return;
             }
+#ifdef PULSE_WITH_TEST_HOOKS
+            if (counters) CheckFilenameInk(before_ink);
+#endif
         }
     }
 
@@ -4983,6 +5181,7 @@ private:
             }
             self->DismissHover();
             if (hwnd == self->path_edit_ && wparam == VK_ESCAPE && self->address_editing_) {
+                if (self->tag_browser_.Active()) { self->EndAddressEdit(true); return 0; }
                 // HTML: Esc clears the box first (the panel and the name filter follow
                 // EN_CHANGE), then leaves it for the breadcrumb.
                 if (GetWindowTextLengthW(hwnd) > 0) SetWindowTextW(hwnd, L"");
@@ -5767,6 +5966,7 @@ private:
         return picker_user_storage::Parse(pulse_places_.current, parsed) ? parsed.value : std::wstring();
     }
     void CloseJump() {
+        tag_browser_.Close();
         if (!jump_.open) return;
         jump_.open = false;
         jump_.rows.clear();
@@ -5805,6 +6005,17 @@ private:
             ? l10n::Get(I::DialogJumpFillOpen) : l10n::Get(I::DialogJumpGoHere);
         for (auto& detail : jump_.group_details) detail.clear();
         jump_.index_notice.clear(); jump_.index_action_text.clear();
+        if (tag_browser_.Fill(jump_, text, [&](const auto& row, const auto& query) {
+                return JumpMatchesFolder(row.name, row.path, query);
+            })) {
+            if (keep_selection)
+                for (size_t i = 0; i < jump_.rows.size(); ++i)
+                    if (SamePickerPath(jump_.rows[i].path, selected_path)) {
+                        jump_.selected = static_cast<int>(i); break;
+                    }
+            Invalidate();
+            return;
+        }
         const auto add = [this](PickerJumpRow row) {
             if (row.path.empty() || JumpForgotten(row.path)) return;
             for (const auto& shown : jump_.rows) if (SamePickerPath(shown.path, row.path)) return;
@@ -6151,11 +6362,19 @@ private:
     void ActivateJumpRow(int index, bool ctrl) {
         if (index < 0 || static_cast<size_t>(index) >= jump_.rows.size()) return;
         const PickerJumpRow row = jump_.rows[static_cast<size_t>(index)];
+        const bool tagged_save_file = tag_browser_.Active() && row.file && mode_ == PickerMode::Save;
         const auto create_name = jump_create_name_;
         CancelPendingNameFilter();
         if (row.group == kJumpDirect) { SubmitPath(); return; }
         CloseJump();
         EndAddressEdit(true);
+        if (tagged_save_file) {
+            // A tagged file is a location hint in Save, never a new overwrite target.
+            const auto parent = PickerParent(row.path);
+            if (!parent.empty()) Navigate(parent, true);
+            FocusFilename();
+            return;
+        }
         if (row.group == kJumpCreate) {
             if (!create_name.empty()) NewNamedFolder(create_name);
             return;
@@ -6210,6 +6429,7 @@ private:
                 index = -1;
                 for (int i = 0; i < count; ++i) if (jump_.rows[static_cast<size_t>(i)].group == kJumpCreate) index = i;
             }
+            if (index < 0 && tag_browser_.Active()) return true;
             if (index < 0) {
                 // A plain name nothing answers: keep the list filtered and go to it, as the
                 // search box did. Paths (anything with a separator) still submit as typed.
@@ -6818,8 +7038,9 @@ private:
         DrawPaintedEdits();
         PULSE_PICKER_TRACE_POINT("painted-edits-after");
         if (jump_.open) {
-            jump_.hover = chrome_.hover >= kPickJumpRowBase && chrome_.hover < kPickJumpRowEnd ? chrome_.hover - kPickJumpRowBase
-                : chrome_.hover >= kPickJumpForgetBase && chrome_.hover < kPickJumpForgetEnd ? chrome_.hover - kPickJumpForgetBase : -1;
+            if (chrome_.hover < kPickJumpRowBase || chrome_.hover >= kPickJumpRowEnd)
+                jump_.hover = chrome_.hover >= kPickJumpForgetBase && chrome_.hover < kPickJumpForgetEnd
+                    ? chrome_.hover - kPickJumpForgetBase : -1;
             jump_.forget_hover = chrome_.hover >= kPickJumpForgetBase && chrome_.hover < kPickJumpForgetEnd ? chrome_.hover - kPickJumpForgetBase : -1;
             jump_layout_ = LayoutPickerJump(jump_, address_editing_ ? renderer_.SearchBarRect(Width()) : renderer_.AddressBarRect(Width()), Width(),
                                             chrome_layout_.footer.top - 8.0f * scale_, scale_);
@@ -7111,6 +7332,7 @@ private:
     struct Hit {
         int chrome = kPickNone;
         int custom_sub = -1;
+        int jump_row = -1;
         HitTestResult main;
     };
 
@@ -7120,7 +7342,12 @@ private:
             const int forget = HitTestPickerJumpForget(jump_.rows, jump_layout_, x, y);
             if (forget >= 0 && forget < kPickJumpForgetEnd - kPickJumpForgetBase) { hit.chrome = kPickJumpForgetBase + forget; return hit; }
             const int row = HitTestPickerJump(jump_layout_, x, y);
-            if (row >= 0) { hit.chrome = kPickJumpRowBase + row; return hit; }
+            if (row >= 0) {
+                // Tag sets have no result cap. Keep chrome IDs out of the remove-button range.
+                hit.chrome = kPickJumpRowBase + std::min(row, kPickJumpRowEnd - kPickJumpRowBase - 1);
+                hit.jump_row = row;
+                return hit;
+            }
             if (row == kPickerJumpIndexInfoHit) { hit.chrome = kPickJumpIndexInfo; return hit; }
             if (row == -1) { hit.chrome = kPickJumpPanel; return hit; }
         }
@@ -7255,11 +7482,13 @@ private:
             hit.main.pane_index == vm_.hover_pane_index && !hover_preview_.view.visible &&
             !hover_preview_.view.slow && vm_.tooltip_text.empty();
         const bool changed = chrome_.hover != hit.chrome || custom_hover_sub_ != hit.custom_sub ||
+                             (hit.jump_row >= 0 && jump_.hover != hit.jump_row) ||
                              vm_.hover_region != region ||
                              vm_.hover_pane_index != hit.main.pane_index ||
                              vm_.hover_control_index != hit.main.index ||
                              vm_.hover_sub_index != hit.main.sub_index;
         chrome_.hover = hit.chrome;
+        jump_.hover = hit.jump_row;
         custom_hover_sub_ = hit.custom_sub;
         vm_.hover_region = region;
         vm_.hover_pane_index = hit.main.pane_index;
@@ -7356,6 +7585,15 @@ private:
         } else if (hit.main.region == HitTestResult::DetailsSaveAfterShow || hit.main.region == HitTestResult::DetailsSaveAfterCopy) {
             vm_.tooltip_text = l10n::Get(pulse_places_.save_followup_available ?
                 l10n::StringId::PickerSaveAfterHint : l10n::StringId::PickerSaveAfterUnavailable);
+            vm_.tooltip_x = static_cast<float>(hover_point_.x); vm_.tooltip_y = static_cast<float>(hover_point_.y);
+        } else if (hit.main.region == HitTestResult::SidebarHeaderAction && hit.main.sidebar_action == SidebarAddAction::AddNetwork) {
+            vm_.tooltip_text = l10n::Get(l10n::StringId::PinNetwork);
+            vm_.tooltip_x = static_cast<float>(hover_point_.x); vm_.tooltip_y = static_cast<float>(hover_point_.y);
+        } else if (hit.main.region == HitTestResult::SidebarHeaderAction && hit.main.sidebar_action == SidebarAddAction::CreateTag) {
+            vm_.tooltip_text = l10n::Get(l10n::StringId::TagNewHint);
+            vm_.tooltip_x = static_cast<float>(hover_point_.x); vm_.tooltip_y = static_cast<float>(hover_point_.y);
+        } else if (hit.main.region == HitTestResult::SidebarHeaderAction && hit.main.sidebar_action == SidebarAddAction::AddQuickAccess) {
+            vm_.tooltip_text = l10n::Get(l10n::StringId::QuickAccessEdit);
             vm_.tooltip_x = static_cast<float>(hover_point_.x); vm_.tooltip_y = static_cast<float>(hover_point_.y);
         } else if (hit.main.region == HitTestResult::SidebarHeaderAction && hit.main.sidebar_action == SidebarAddAction::PinToApp && !spec_.host_app_name.empty()) {
             vm_.tooltip_text = FillPickerText(l10n::Get(IsPathPinnedToApp(current_) ? l10n::StringId::PickerUnpinFromApp : l10n::StringId::PickerPinToApp), spec_.host_app_name);
@@ -7748,6 +7986,10 @@ private:
             order_.descending = options_.descending;
             order_.group_by = default_group_by_;
         }
+        if (AllowTagBrowser()) {
+            tag_browser_.Load(order_.tags);
+            if (tag_browser_.Pending()) SetTimer(hwnd_, kPickerTagsTimer, 35, nullptr);
+        }
         order_.group_by = app::PickerSupportedGroup(order_.group_by);
         options_.order_entries = PickerRowOrder(order_, path, columns_.media_columns);
         ++list_groups_rev_;
@@ -7948,7 +8190,18 @@ private:
     }
 
     void ManagePlaces(picker_places::ManagePlacesRequest request) {
+        using Action = picker_places::ManagePlacesAction;
         if (operating_ || done_) return;
+        if (!picker_places::ValidManagePlaces(request)) {
+            chrome_.notice = l10n::Get(l10n::StringId::PickerPlacesUpdateFailed);
+            Invalidate();
+            return;
+        }
+        if (request.action >= Action::PinQuickAccess && !CanManageSidebar()) return;
+        const bool tag_manager = request.action == Action::ManageTags || request.action == Action::ImportTags;
+        if (request.action == Action::ExportTags && !AllowTagBrowser()) return;
+        const bool tag_edit = request.action >= Action::TagItems && request.action <= Action::TagsOnlyFavorites;
+        if ((tag_edit || tag_manager) && !AllowTagBrowser()) return;
         operating_ = true;
         const bool okay = RunPickerPlacesRequest(hwnd_, [snapshot = pulse_places_, request = std::move(request), mutate = spec_.manage_shared_places] {
             return mutate ? mutate(request) : picker_places::RequestManagePlaces(snapshot, request);
@@ -7956,13 +8209,15 @@ private:
         operating_ = false;
         if (done_) return;
         chrome_.notice = okay ? std::wstring() : l10n::Get(l10n::StringId::PickerPlacesUpdateFailed);
+        if (okay && tag_edit) ScheduleTagReload();
+        if (okay && tag_manager) tag_editor_opened_ = true;
         RefreshSharedPlaces();
     }
 
-    void AddFavorites(std::vector<picker_places::StarredItem> items) {
+    void AddFavorites(std::vector<picker_places::StarredItem> items, const std::wstring& group = {}) {
         if (operating_ || done_ || items.empty()) return;
         operating_ = true;
-        const bool okay = RunPickerFavoriteRequest(hwnd_, pulse_places_, std::move(items), {}, spec_.add_shared_favorites);
+        const bool okay = RunPickerFavoriteRequest(hwnd_, pulse_places_, std::move(items), group, spec_.add_shared_favorites);
         operating_ = false;
         if (done_) return;
         chrome_.notice = okay ? std::wstring() : l10n::Get(l10n::StringId::PickerPlacesUpdateFailed);
@@ -7993,15 +8248,86 @@ private:
         return !done_ && (command == 1 || menu_.LastFilterCommitted()) ? menu_.LastFilterQuery() : std::wstring();
     }
 
-    void ShowSidebarMenu(const std::wstring& path, POINT point) {
+    bool RunQuickCommand(int command, const std::vector<picker_places::StarredItem>& targets) {
+        if (command != kPickerQuickPin && command != kPickerQuickUnpin) return false;
+        if (!CanManageSidebar() || targets.empty()) return true;
+        std::vector<std::wstring> paths;
+        for (const auto& item : targets) {
+            if (item.kind != 2 || !picker_places::detail::DiskPath(item.path)) return true;
+            paths.push_back(item.path);
+        }
+        using Action = picker_places::ManagePlacesAction;
+        ManagePlaces({command == kPickerQuickPin ? Action::PinQuickAccess : Action::UnpinQuickAccess,
+                      std::move(paths), {}, {}});
+        return true;
+    }
+    void ShowQuickMenu(POINT point) {
+        if (!CanManageSidebar()) return;
+        using Id = l10n::StringId;
+        const auto current = current_;
+        const bool eligible = !InArchive() && current_verified_ && picker_places::detail::DiskPath(current);
+        std::vector<FluentMenuItem> items;
+        items.push_back(Item(1, l10n::Get(Id::QuickAccessAddCurrent), L"\xE718",
+                             eligible && !PickerQuickPinned(pulse_places_, current)));
+        items.back().separator_after = true;
+        items.push_back(Item(kPickerEditQuick, l10n::Get(Id::QuickAccessEdit)));
+        const int command = TrackAt(point, std::move(items));
+        if (done_) return;
+        if (command == 1 && eligible) RunQuickCommand(kPickerQuickPin, {{current, 2, {}}});
+        else if (command == kPickerEditQuick)
+            ManagePlaces({picker_places::ManagePlacesAction::EditQuickAccess, {}, {}, {}});
+    }
+    bool SharedPlaceIsFile(const std::wstring& path) const {
+        return std::any_of(pulse_places_.starred_items.begin(), pulse_places_.starred_items.end(),
+            [&](const auto& item) { return item.kind == 1 && SamePickerPath(item.path, path); });
+    }
+    void ShowSidebarMenu(const std::wstring& path, POINT point, int section) {
         if (path.starts_with(kPickerTrayPrefix)) return;
+        if (path == app::MakeTagManagerPath()) { OpenSharedPlace(path); return; }
+        if (path.starts_with(L"pulse:tag:") || app::IsTagGroupPath(path)) { ShowTagRowMenu(path, point); return; }
         using Action = picker_places::ManagePlacesAction;
         const auto snapshot = pulse_places_;
         const auto hidden = HiddenPlacesOnly();
-        const bool removable = IsRemovableCommon(path);
-        const int command = TrackAt(point, BuildPickerPlacesMenu(snapshot, path, hidden, snapshot.shared_available, true, spec_.host_app_name,
-            IsPathPinnedToApp(path), removable));
+        const bool removable = section == kGroupAppCommon && IsRemovableCommon(path);
+        auto items = BuildPickerPlacesMenu(snapshot, path, hidden, snapshot.shared_available, true, spec_.host_app_name,
+            IsPathPinnedToApp(path), removable, CanManageSidebar());
+        if (section == kGroupQuick && CanManageSidebar()) {
+            items.push_back(Item(kPickerEditQuick, l10n::Get(l10n::StringId::QuickAccessEdit)));
+            items.back().mnemonic = L'E';
+        }
+        const int command = TrackAt(point, std::move(items));
         if (done_ || command <= 0) return;
+        if (command == kPickerEditQuick) {
+            ManagePlaces({picker_places::ManagePlacesAction::EditQuickAccess, {}, {}, {}});
+            return;
+        }
+        if (command == kPickerPinNetwork || command == kPickerUnpinNetwork) {
+            ManagePlaces({command == kPickerPinNetwork ? Action::PinNetwork : Action::UnpinNetwork, {path}, {}, {}});
+            return;
+        }
+        if (command == kPickerRenameNetwork) {
+            for (const auto& entry : snapshot.networks) if (entry.pinned && SamePickerPath(entry.path, path)) {
+                const auto name = AskPlaceName(point, entry.label, l10n::StringId::NetworkRenameLabel);
+                if (!name.empty() && name != entry.label) ManagePlaces({Action::RenameNetwork, {path}, {}, name});
+                break;
+            }
+            return;
+        }
+        if (command == kPickerOpenInPulse) { OpenPathInPulse(path, SharedPlaceIsFile(path)); return; }
+        if (command == kPickerPlaceProperties) {
+            operating_ = true;
+            const bool shown = RunPickerPlacesRequest(hwnd_, [owner = hwnd_, path] {
+                const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                if (FAILED(initialized)) return false;
+                const bool okay = SHObjectProperties(owner, SHOP_FILEPATH, path.c_str(), nullptr) != FALSE;
+                CoUninitialize();
+                return okay;
+            });
+            operating_ = false;
+            if (!shown && !done_) MessageBeep(MB_ICONWARNING);
+            return;
+        }
+        if (RunQuickCommand(command, {{path, 2, {}}})) return;
         if (command == 16 || command == 17) { TogglePinPathToApp(path); return; }
         if (command == 18) { ForgetCommon(path); return; }
         const auto group = path.starts_with(kPickerGroupPrefix) ? path.substr(std::size(kPickerGroupPrefix) - 1) : std::wstring();
@@ -8202,6 +8528,11 @@ private:
         items.push_back(Item(3, l10n::Get(l10n::StringId::CopyPath).c_str(), L"\xE8C8"));
         items.back().shortcut = L"Ctrl+Shift+C";
         items.push_back(Item(20, l10n::Get(all_starred ? l10n::StringId::Unstar : l10n::StringId::Star).c_str(), L"\xE734", pulse_places_.shared_available));
+        if (CanManageSidebar()) AppendPickerQuickCommand(items, pulse_places_, chosen_places);
+        if (CanManageSidebar() && container && chosen_places.size() == 1 && picker_places::NetworkPath(entry.path) &&
+            std::none_of(pulse_places_.networks.begin(), pulse_places_.networks.end(),
+                [&](const auto& place) { return SamePickerPath(entry.path, place.path); }))
+            items.push_back(Item(kPickerPinNetwork, l10n::Get(l10n::StringId::PinNetwork)));
         if (container && chosen_places.size() == 1)
             items.push_back(Item(21, l10n::Get(l10n::StringId::PinWorkspace).c_str(), L"\xE8F1", pulse_places_.shared_available));
         if (entry.kind != PickerEntryKind::Drive)
@@ -8211,6 +8542,9 @@ private:
         const int command = TrackAt(client, std::move(items));
         if (done_ || command <= 0) return;
         switch (command) {
+        case kPickerPinNetwork: ManagePlaces({picker_places::ManagePlacesAction::PinNetwork, {entry.path}, {}, {}}); break;
+        case kPickerQuickPin:
+        case kPickerQuickUnpin: RunQuickCommand(command, chosen_places); break;
         case 1: OpenEntry(index); break;
         case 22: OpenEntry(index, true); break;
         case 2: {
@@ -8252,6 +8586,8 @@ private:
         items.push_back(GroupMenu());
         items.push_back(HiddenItem(3));
         AppendDisplayItems(items);
+        if (CanManageSidebar() && !InArchive() && current_verified_)
+            AppendPickerQuickCommand(items, pulse_places_, {{current_, 2, {}}});
         items.push_back(Item(20, l10n::Get(l10n::StringId::FavoritesStarHere).c_str(), L"\xE734", pulse_places_.shared_available && !InArchive() && !current_.empty()));
         items.push_back(Item(21, l10n::Get(l10n::StringId::PinWorkspace).c_str(), L"\xE8F1", pulse_places_.shared_available && !InArchive() && !current_.empty()));
         items.push_back(Item(22, l10n::Get(l10n::StringId::CopyPath).c_str(), L"\xE8C8", !current_.empty()));
@@ -8265,6 +8601,7 @@ private:
         else if (command == 3) ToggleHidden();
         else if (HandleDisplayCommand(command)) {}
         else if (command == 4) Paste();
+        else if (RunQuickCommand(command, {{current_, 2, {}}})) return;
         else if (command == 20) AddFavorites({{current_, 2, {}}});
         else if (command == 21) ManagePlaces({picker_places::ManagePlacesAction::PinWorkspace, {current_}, {}, {}});
         else if (command == 22) CopyTextToClipboard(hwnd_, path::FriendlyPathText(current_));
@@ -9395,13 +9732,22 @@ private:
                 std::erase_if(layout_settings_.hidden_places, [](const auto& item) { return item.starts_with(kHiddenGroupPrefix); });
                 Relayout(); Invalidate(); return;
             }
+            if (KeyDown(VK_CONTROL) && !navigation_root_.Active() && picker_places::detail::DiskPath(hit.path)) {
+                OpenPathInPulse(hit.path, SharedPlaceIsFile(hit.path)); return;
+            }
             OpenSharedPlace(hit.path);
             return;
         case R::SidebarItemAction:
             if (IsRemovableCommon(hit.path)) ForgetCommon(hit.path);
             return;
         case R::SidebarHeaderAction:
-            if (hit.sidebar_action == SidebarAddAction::PinToApp) TogglePinPathToApp(current_);
+            if (hit.sidebar_action == SidebarAddAction::AddQuickAccess)
+                ShowQuickMenu({static_cast<LONG>(x), static_cast<LONG>(y)});
+            else if (hit.sidebar_action == SidebarAddAction::AddNetwork)
+                PinNetworkPlace({static_cast<LONG>(x), static_cast<LONG>(y)});
+            else if (hit.sidebar_action == SidebarAddAction::CreateTag)
+                NewSidebarTag({static_cast<LONG>(x), static_cast<LONG>(y)}, false);
+            else if (hit.sidebar_action == SidebarAddAction::PinToApp) TogglePinPathToApp(current_);
             return;
         case R::SidebarHeader:
             if (hit.index >= 0 && hit.index < static_cast<int>(vm_.sidebar.size())) {
@@ -9973,6 +10319,35 @@ private:
             auto* query = reinterpret_cast<PickerPlacesTestPoint*>(lparam);
             if (!query || waiting_ || !initial_show_allowed_) return FALSE;
             SyncVm();
+            if (query->kind == PickerPlacesTestPoint::Kind::TaggedPath) {
+                const auto* catalog = vm_.pane.tag_catalog;
+                return query->path && catalog && catalog->TagIndicesForPath(query->path) != nullptr;
+            }
+            if (query->kind == PickerPlacesTestPoint::Kind::TagResult) {
+                if (!tag_browser_.Active() || tag_browser_.Pending() || !jump_.open) return FALSE;
+                for (size_t i = 0; i < jump_.rows.size() && i < jump_layout_.rows.size(); ++i) {
+                    if (!query->path || !SamePickerPath(jump_.rows[i].path, query->path)) continue;
+                    const auto& r = jump_layout_.rows[i];
+                    query->point = {static_cast<LONG>((r.left + r.right) / 2),
+                                    static_cast<LONG>((r.top + r.bottom) / 2)};
+                    return r.bottom > r.top && HitTestPickerJump(jump_layout_,
+                        static_cast<float>(query->point.x), static_cast<float>(query->point.y)) == static_cast<int>(i);
+                }
+                return FALSE;
+            }
+            if (query->kind == PickerPlacesTestPoint::Kind::FilenameInk) {
+                if (!filename_edit_ || !IsWindowVisible(filename_edit_) || !GetWindowTextLengthW(filename_edit_)) return FALSE;
+                filename_luma_drawn_ = false;
+                if (spec_.pulse_painted_plain_child) {
+                    Invalidate();
+                    UpdateWindow(hwnd_);
+                } else if (const auto* stats = compositor_.GetLumaTextStats()) {
+                    const auto before = *stats;
+                    RedrawWindow(filename_edit_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+                    CheckFilenameInk(before);
+                }
+                return filename_luma_drawn_;
+            }
             if (query->kind == PickerPlacesTestPoint::Kind::Media) {
                 const auto& pane = vm_.pane;
                 query->profile = pane.media_columns;
@@ -10018,18 +10393,26 @@ private:
             }
             const auto sidebar = renderer_.SidebarRect(RendererWidth(), Height());
             const float maximum = renderer_.SidebarMaxScroll(vm_, RendererWidth(), Height());
+            const float original_scroll = vm_.sidebar_scroll;
             for (float scroll = 0;; scroll = std::min(maximum, scroll + 80 * scale_)) {
                 vm_.sidebar_scroll = scroll;
                 for (float y = sidebar.top; y < std::min(sidebar.bottom, chrome_layout_.footer.top); y += 3) {
                     const float x = (sidebar.left + sidebar.right) / 2;
                     const auto hit = renderer_.HitTest(vm_, RendererRect(), x, y);
-                    const bool matched = query->kind == PickerPlacesTestPoint::Kind::FavoriteHeader
-                        ? hit.region == HitTestResult::SidebarHeader && hit.index >= 0 && hit.index < static_cast<int>(vm_.sidebar.size()) && vm_.sidebar[hit.index].id == kPickerFavoritesSection
-                        : hit.region == HitTestResult::SidebarItem && query->path && SamePickerPath(hit.path, query->path);
+                    using PointKind = PickerPlacesTestPoint::Kind;
+                    const int group = query->kind == PointKind::FavoriteHeader ? kPickerFavoritesSection :
+                        query->kind == PointKind::QuickHeader ? kGroupQuick :
+                        query->kind == PointKind::NetworkHeader ? kPickerNetworksSection : -1;
+                    const bool matched = group >= 0 ?
+                        hit.region == HitTestResult::SidebarHeader && hit.index >= 0 &&
+                            hit.index < static_cast<int>(vm_.sidebar.size()) && vm_.sidebar[hit.index].id == group :
+                        hit.region == HitTestResult::SidebarItem && query->path && SamePickerPath(hit.path, query->path) &&
+                            (query->kind != PointKind::QuickRow || hit.sidebar_section == kGroupQuick);
                     if (matched) { query->point = {static_cast<LONG>(x), static_cast<LONG>(y + 2)}; Invalidate(); return TRUE; }
                 }
                 if (scroll >= maximum) break;
             }
+            vm_.sidebar_scroll = original_scroll;
             return FALSE;
         }
 #endif
@@ -10206,7 +10589,10 @@ private:
         }
         case WM_ACTIVATE:
             if (LOWORD(wparam) == WA_INACTIVE) DismissHover();
-            else if (bandizip_reload_pending_) ConsumeBandizipReload(false);
+            else {
+                if (std::exchange(tag_editor_opened_, false)) ScheduleTagReload();
+                if (bandizip_reload_pending_) ConsumeBandizipReload(false);
+            }
             Invalidate();
             break;
         case WM_CTLCOLORSTATIC:
@@ -10475,6 +10861,15 @@ private:
             if (wparam == kHoverTimer) { HoverTick(); return 0; }
             if (wparam == kSidebarTipTimer) { ShowSidebarTip(); return 0; }
             if (wparam == kCommonForgetTimer) { CommitCommonForget(); Relayout(); Invalidate(); return 0; }
+            if (wparam == kPickerTagsTimer) { PollTags(); return 0; }
+            if (wparam == kPickerTagReloadTimer) {
+                KillTimer(hwnd_, kPickerTagReloadTimer);
+                if (tag_reload_ <= 0 || !AllowTagBrowser()) return 0;
+                tag_browser_.Reload();
+                SetTimer(hwnd_, kPickerTagsTimer, 35, nullptr);
+                if (--tag_reload_ > 0) SetTimer(hwnd_, kPickerTagReloadTimer, 1300, nullptr);
+                return 0;
+            }
             if (wparam == kSharedPlacesTimer) { RefreshSharedPlaces(); return 0; }
             if (wparam == kSaveDraftTimer) { PollSaveDraft(); return 0; }
             if (wparam == kJumpContextTimer) { RefreshJumpContext(); return 0; }
@@ -10607,6 +11002,15 @@ private:
         case WM_MOUSEWHEEL: {
             POINT card_point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ScreenToClient(hwnd_, &card_point);
+            if (tag_browser_.Active() && jump_.open &&
+                ContainsRect(jump_layout_.panel, static_cast<float>(card_point.x), static_cast<float>(card_point.y))) {
+                if (!jump_.rows.empty()) {
+                    const int step = GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? -1 : 1;
+                    jump_.selected = std::clamp(jump_.selected + step, 0, static_cast<int>(jump_.rows.size()) - 1);
+                    Invalidate();
+                }
+                return 0;
+            }
             if (!(GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL) && hover_preview_.view.visible && hover_preview_.view.folder &&
                 ContainsRect(renderer_.HoverCardRect(), static_cast<float>(card_point.x), static_cast<float>(card_point.y))) {
                 hover_preview_.view.folder_scroll = std::clamp(hover_preview_.view.folder_scroll -
@@ -10668,7 +11072,11 @@ private:
             chrome_.show_focus = false;
             if (hit.chrome == kPickJumpPanel) return 0;
             if (jump_.open && hit.chrome >= kPickJumpForgetBase && hit.chrome < kPickJumpForgetEnd) { ForgetJumpRow(hit.chrome - kPickJumpForgetBase); return 0; }
-            if (jump_.open && hit.chrome >= kPickJumpRowBase && hit.chrome < kPickJumpRowEnd) { ActivateJumpRow(hit.chrome - kPickJumpRowBase, KeyDown(VK_CONTROL)); return 0; }
+            if (jump_.open && hit.jump_row >= 0) { ActivateJumpRow(hit.jump_row, KeyDown(VK_CONTROL)); return 0; }
+            if (tag_browser_.Active() && hit.main.region == HitTestResult::AddressSearchScope) {
+                EndAddressEdit(true);
+                return 0;
+            }
             CloseJump();
             if (hit.chrome == kPickFilename) { FocusFilename(); return 0; }
             if (hit.chrome != kPickNone) {
@@ -10789,7 +11197,10 @@ private:
                 const size_t index = static_cast<size_t>(hit.chrome - kPickOpenFolderBase);
                 if (index < folders.size()) path = folders[index].path;
             } else if (hit.chrome == kPickLastLocation) path = spec_.last_location.path;
-            else if (hit.chrome == kPickNone && hit.main.region == HitTestResult::SidebarItem && !hit.main.path.starts_with(L"pulse:")) path = hit.main.path;
+            else if (hit.chrome == kPickNone && hit.main.region == HitTestResult::SidebarItem && !hit.main.path.starts_with(L"pulse:")) {
+                path = hit.main.path;
+                file = SharedPlaceIsFile(path);
+            }
             else if (hit.chrome == kPickNone && hit.main.region == HitTestResult::Row && hit.main.index >= 0 &&
                      static_cast<size_t>(hit.main.index) < entries_.size()) {
                 const auto& entry = entries_[static_cast<size_t>(hit.main.index)];
@@ -10813,7 +11224,7 @@ private:
                 hit.main.region == HitTestResult::SidebarBlank) {
                 if (hit.main.region == HitTestResult::SidebarHeader) ShowSidebarGroupMenu(hit.main.index, point);
                 else if (hit.main.path.starts_with(kCommonUndoToken) || hit.main.path.starts_with(kShowHiddenGroupsToken)) {}
-                else ShowSidebarMenu(hit.main.region==HitTestResult::SidebarItem || hit.main.region==HitTestResult::SidebarItemExpand ? hit.main.path : std::wstring(),point);
+                else ShowSidebarMenu(hit.main.region==HitTestResult::SidebarItem || hit.main.region==HitTestResult::SidebarItemExpand ? hit.main.path : std::wstring(), point, hit.main.sidebar_section);
             } else if (hit.main.region == HitTestResult::ColumnHeader || hit.main.region == HitTestResult::ColumnDivider) {
                 ShowColumnMenu(point, hit.main.region == HitTestResult::ColumnHeader ? hit.main.sub_index : -1);
             } else if (hit.main.region == HitTestResult::BreadcrumbSegment || hit.main.region == HitTestResult::AddressBar) {
@@ -10865,7 +11276,7 @@ private:
             if (wparam == VK_ESCAPE && (places_drag_.pending || places_drag_.active)) {
                 CancelPlacesDrag(); Invalidate(); return 0;
             }
-            if (wparam == VK_ESCAPE && group_drag_.active) {
+            if (wparam == VK_ESCAPE && (group_drag_.active || group_drag_.pending)) {
                 CancelGroupDrag(); Invalidate(); return 0;
             }
             if (HandleKey(wparam)) return 0;
@@ -10920,6 +11331,7 @@ private:
         case WM_PAINT: {
             // While an edit repaints continuously no WM_TIMER is generated; a posted
             // tick outranks paint, so the typed-name filter still follows the box.
+            if (tag_browser_.Pending()) PollTags();
             if (search_due_ && GetTickCount64() >= search_due_) {
                 search_due_ = 0;
                 PostMessageW(hwnd_, WM_TIMER, kSearchTimer, 0);
@@ -11112,12 +11524,11 @@ private:
     std::deque<std::wstring> tree_pending_;
     std::wstring tree_active_path_;
     uint64_t tree_serial_ = 0, tree_active_ = 0;
-    std::vector<PickerPlace> places_;
-    std::vector<PickerPlace> standard_places_;     // 此电脑's everyday folders (RefreshKnownPlaces)
-    std::vector<PickerPlace> quick_access_icons_;  // main-window icons of pinned known folders
+    std::vector<PickerKnownFolder> known_folders_;
     std::vector<SidebarItem> drives_;
     std::future<std::vector<SidebarItem>> pending_drives_;
-    bool collapsed_[kGroupCloud] = {};
+    static_assert(kGroupCloud == picker_layout::kCollapseSlots);
+    bool collapsed_[picker_layout::kCollapseSlots] = {};
     std::unordered_set<std::wstring> folded_favorite_groups_;
     std::future<picker_places::Snapshot> saved_places_;
     PickerPlacesDrag places_drag_;
@@ -11128,6 +11539,7 @@ private:
         POINT start{};
         float x = 0.0f, y = 0.0f, gap_y = 0.0f;
         HitTestResult hit;
+        PickerShortcutDrop shortcut;
     } group_drag_;
     std::vector<int> group_order_;  // section ids top to bottom (picker_layout::LoadGroupOrder); empty: built-in
     PickerOleDrop ole_drop_;
@@ -11208,6 +11620,9 @@ private:
     std::wstring normal_primary_text_;
     bool legacy_browse_ok_ = true;
     ComPtr<ID2D1Bitmap> app_icon_bitmap_;
+    PickerTagBrowser tag_browser_;
+    int tag_reload_ = 0;
+    bool tag_editor_opened_ = false;
     PickerJumpPanel jump_;
     PickerJumpLayout jump_layout_;
     const void* app_icon_device_ = nullptr;

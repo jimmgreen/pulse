@@ -18,8 +18,9 @@ int wmain(int argc, wchar_t** argv) {
     const auto& release = ContentPackRelease();
     std::set<std::wstring_view> names;
     for (size_t i = 0; i < release.file_count; ++i) names.emplace(release.files[i].name);
-    for (auto name : {L"Pulse.Content.exe", L"Pulse.Document.exe",
-                      L"dictionary.txt", L"rec.onnx", L"det.onnx", L"onnxruntime.dll"}) {
+    for (auto name : {L"Pulse.Content.exe", L"Pulse.Document.exe", L"vocab.txt", L"bge-zh-int8.onnx",
+                      L"dictionary.txt", L"rec.onnx", L"det.onnx", L"onnxruntime.dll",
+                      L"Pulse.Drawing.dll", L"ACadSharp.dll", L"ACadSharp-LICENSE.txt", L"Drawing-Notices.txt"}) {
         if (!names.contains(name)) return 3;
     }
     const UpdateResponseReader read = [&](std::wstring_view url, uint64_t maximum, const std::atomic<bool>& cancelled,

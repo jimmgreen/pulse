@@ -12,6 +12,18 @@
 
 namespace pulse::desktop::model {
 
+// Proposal geometry only. Grid snapping, collisions and merge dwell belong to drop policy.
+inline constexpr RectI DragFrameAt(PointI pointer, PointI grab, RectI frame, RectI work) noexcept {
+    frame.x = pointer.x - grab.x;
+    frame.y = pointer.y - grab.y;
+    if (!work.empty()) {
+        frame.x = std::clamp(frame.x, work.x, std::max(work.x, work.right() - frame.w));
+        frame.y = std::clamp(frame.y, work.y, std::max(work.y, work.bottom() - frame.h));
+    }
+    return frame;
+}
+
+
 // Exact macOS SwiftUI spring & VSync ghost-glide parameters aligned 1:1 with widget_demo.cpp.
 inline constexpr float kSpringResponseSec = 0.40f;
 inline constexpr float kSpringDampingRatio = 0.86f;

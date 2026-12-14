@@ -2,6 +2,9 @@
 #include "document_office_phases.h"
 #include "../fs/cloud_state.h"
 #include "document_filter.h"
+#include "document_formats.h"
+#include "document_packages.h"
+#include "document_design.h"
 #include "office_ooxml.h"
 #include "pdfium_text.h"
 #ifdef PULSE_SEARCH_ENHANCED
@@ -50,7 +53,7 @@ DWORD Extract(const std::wstring& path, uint64_t maximum_bytes, std::wstring& bo
     // access itself is inside the parent's cancellation and timeout boundary.
     office_phase::Mark(office_phase::Phase::Open);
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) return GetLastError();
     struct File { HANDLE value; ~File() { CloseHandle(value); } } owner{file};
     BY_HANDLE_FILE_INFORMATION info{};
@@ -68,7 +71,13 @@ DWORD Extract(const std::wstring& path, uint64_t maximum_bytes, std::wstring& bo
     std::wstring ext = dot == std::wstring::npos ? L"" : path.substr(dot);
     std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
     HRESULT hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-    if (ext == L".docx" || ext == L".xlsx" || ext == L".pptx") {
+    using pulse::index::document::Format;
+    const auto format = pulse::index::document::FormatFor(ext);
+    if (format == Format::Package) {
+        hr = pulse::index::packages::Extract(file, path, ext, body);
+    } else if (format == Format::Design) {
+        hr = pulse::index::design::Extract(file, path, ext, body, request.expected_config);
+    } else if (format == Format::OpenXml || format == Format::Wps) {
         using namespace pulse::index::document;
         const bool digest_requested = request.expected_config == kRequestDigestProof && file_bytes <= kMaximumDigestBytes;
         const bool requested = !(request.flags & 2) && (begin.flags & 1) &&
@@ -76,11 +85,17 @@ DWORD Extract(const std::wstring& path, uint64_t maximum_bytes, std::wstring& bo
         bool complete = false;
         hr = pulse::index::ExtractOfficeOpenXml(path, body, stop_needle, case_sensitive, &metrics,
             requested ? &complete : nullptr, digest_requested);
-        if (SUCCEEDED(hr) && complete) {
+        // WPS also writes OPC packages with its own suffixes. Older binary
+        // files require the filter registered by the installed office suite.
+        if (format == Format::Wps && FAILED(hr) && hr != E_OUTOFMEMORY && hr != E_ACCESSDENIED) {
+            body.clear();
+            pulse::index::DocumentMetricScope timing(metrics.filter_us);
+            hr = pulse::index::ExtractOfficeFilter(path, body, stop_needle, case_sensitive);
+        } else if (SUCCEEDED(hr) && complete) {
             if (!digest_requested) flags = kResponseCompleteBody;
             else if (DigestSource(file, file_bytes, digest)) flags = kResponseCompleteBody | kResponseSourceDigest;
         }
-    } else if (ext == L".doc" || ext == L".xls" || ext == L".ppt" || ext == L".rtf") {
+    } else if (format == Format::Filter) {
         pulse::index::DocumentMetricScope timing(metrics.filter_us);
         hr = pulse::index::ExtractOfficeFilter(path, body, stop_needle, case_sensitive);
 #ifdef PULSE_SEARCH_ENHANCED

@@ -1064,8 +1064,12 @@ struct ThumbnailCacheTestAccess {
         other.path = L"R:\\other.png"; other.key = L"other";
         cache.queue_.push_back(target); cache.queue_.push_back(other);
         cache.pending_.insert(target.key); cache.pending_.insert(other.key);
+        auto& misses = cache.interests_[reinterpret_cast<HWND>(1)].glide_misses;
+        misses.emplace(1, target);
+        misses.emplace(2, other);
         auto ready = cache.SuspendVolume(L"q:\\");
         bool ok = ready.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready &&
+            !misses.contains(1) && misses.contains(2) &&
             cache.queue_.size() == 1 && cache.queue_.front().path == other.path &&
             !cache.pending_.contains(target.key) && cache.pending_.contains(other.key) &&
             !cache.FolderRequestCurrent(target) && cache.FolderRequestCurrent(other);
@@ -1074,6 +1078,7 @@ struct ThumbnailCacheTestAccess {
         ok = ok && !cache.FolderRequestCurrent(stale);
         auto other_ready = cache.SuspendVolume(L"r:/");
         ok = ok && other_ready.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready &&
+            misses.empty() &&
             !cache.FolderRequestCurrent(target) && !cache.FolderRequestCurrent(other);
         cache.ResumeVolume(L"q:\\");
         ok = ok && cache.FolderRequestCurrent(target);
@@ -1188,10 +1193,60 @@ struct ThumbnailCacheTestAccess {
             ok &= paint(false) == PreviewDrawResult::Bitmap && store.loads == 1 && grid.next_id_ == 2;
             grid.RemoveNotifyWindow(hwnd);
         }
+        std::printf("[%s] settling during micro lookup promotes one request to a full bitmap\n", ok ? "PASS" : "FAIL");
+        {
+            ThumbnailCache grid;
+            grid.SetParallelism(1);
+            grid.SetDeviceContext(dc);
+            const auto name = [](int i) { return L"C:\\photos\\" + std::to_wstring(i) + L".jpg"; };
+            constexpr uint64_t size = 2u << 20;
+            const auto page = [&](int first, bool glide, uint64_t generation = 1) {
+                grid.AdvanceFrame(hwnd);
+                grid.SetFastScrollGlide(glide);
+                dc->BeginDraw();
+                for (int i = first; i < first + 8; ++i)
+                    grid.DrawGridThumbnail(dc, D2D1::RectF(0, 0, 64, 64), name(i), 0,
+                                           64, generation, 2, size, 1.0f, false, nullptr);
+                grid.SetFastScrollGlide(false);
+                grid.EndInterestFrame();
+                if (FAILED(dc->EndDraw())) return false;
+                const auto until = GetTickCount64() + 5000;
+                do {
+                    { std::lock_guard lock(grid.mutex_); if (grid.pending_.empty()) return true; }
+                    Sleep(1);
+                } while (GetTickCount64() < until);
+                return false;
+            };
+            const auto ready = [&](int i) {
+                std::lock_guard lock(grid.mutex_);
+                return grid.items_.contains(grid.Key(name(i), 64, 2, size));
+            };
+            const auto check = [&](bool result, const char* message) {
+                std::printf("[%s] %s\n", result ? "PASS" : "FAIL", message);
+                ok &= result;
+            };
+            check(page(0, true) && page(8, true) && page(16, true) && !ready(15) &&
+                  page(16, false) && ready(15) && ready(23) && !ready(7),
+                  "settling fills only the adjacent cold screen");
+            check(page(24, true) && page(32, true) && !ready(31) && page(24, true) && ready(31),
+                  "a quick reversal promotes missed images while still gliding");
+            check(page(40, true) && page(48, true) && page(48, false, 2) && !ready(47),
+                  "a new view generation discards prior return requests");
+            const auto deferred = [&] {
+                std::lock_guard lock(grid.mutex_);
+                return !grid.interests_.at(hwnd).glide_misses.empty();
+            };
+            const bool waiting = page(56, true) && deferred();
+            grid.TrimGridWorkingSet(GetTickCount64(), true);
+            check(waiting && !deferred(), "memory pressure releases deferred return work");
+            const bool again = page(64, true) && deferred();
+            grid.TrimToBytes(4u << 20);
+            check(again && !deferred(), "tray trim drops return work before the next cache epoch");
+            grid.RemoveNotifyWindow(hwnd);
+        }
         ThumbnailCache::SetGridStore(nullptr);
         dc->SetTarget(nullptr);
         DestroyWindow(hwnd);
-        std::printf("[%s] settling during micro lookup promotes one request to a full bitmap\n", ok ? "PASS" : "FAIL");
         return ok;
     }
 

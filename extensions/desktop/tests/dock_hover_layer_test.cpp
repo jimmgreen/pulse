@@ -413,14 +413,17 @@ struct DesktopPreviewHostTestPeer {
             settle();
             check(index > 0 && sd.m.hovered == index && sd.m.tip_alpha == 1.f && !host.screen_clock_armed_,
                   "secondary app finishes its hover and disarms the fast timer");
+            const auto hovered_x = bar.items[static_cast<size_t>(index)].draw_cx;
             const auto painted = sd.m.frames;
             step();
             check(sd.m.frames == painted, "a late timer does not repaint a resting secondary overlay");
             now = sd.next_draw + 1;
             host.SyncScreenDocks(now);
             check(bar.app_page == 1 && sd.m.hovered == index && sd.m.tip_alpha == 1.f &&
-                  !host.screen_clock_armed_ && (!flow || bar.flow_blob.alpha > .95f),
-                  "clock and badge refresh preserves page, label and flow position");
+                  !host.screen_clock_armed_ && index > 0 && static_cast<size_t>(index) < bar.items.size() &&
+                  bar.items[static_cast<size_t>(index)].draw_cx == hovered_x &&
+                  (!flow || !bar.HasActiveFlowMotion(now)),
+                  "clock and badge refresh preserves page, label and icon position without restarting hover motion");
             qa_cursor = {a.x, a.y};
             SendMessageW(layer, WM_MOUSELEAVE, 0, 0);
             check(host.screen_clock_armed_, "leaving a sleeping secondary overlay wakes the fade");

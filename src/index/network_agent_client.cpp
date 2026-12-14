@@ -1,53 +1,44 @@
 #include "network_agent_client.h"
+#include "network_crawl_schedule.h"
+#include "mounted_scope.h"
+#include "../common/config_json.h"
+#include "../common/utf8_file.h"
+#include "../fs/wsl_path.h"
 #include "../ipc/protocol.h"
 #include <algorithm>
 #include <chrono>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <string_view>
 
 namespace pulse::index {
-namespace {
 
+bool NetworkAgentClient::ConfigMayHaveRoots(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
+        const DWORD error = GetLastError();
+        return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+    }
+    // Only a known empty configuration can skip the agent. It handles
+    // validation and diagnostics for malformed or unreadable configurations.
+    if (info.nFileSizeHigh || info.nFileSizeLow > 65536) return true;
+    std::wstring json;
+    std::vector<std::wstring> roots;
+    if (!pulse::ReadUtf8File(path, json) ||
+        !pulse::json::ConfigSyntax(json, false).StringArrayMember(L"roots", roots)) return true;
+    return std::any_of(roots.begin(), roots.end(), [](const auto& root) {
+        const auto text = network_share::FolderText(root);
+        if (pulse::fs::IsWslPath(text) || !mounted::Resolve(root).empty()) return false;
+        return !network_share::AbsoluteDrive(text) || !mounted::Target(text, QueryDosDeviceW).empty();
+    });
+}
+
+namespace {
 using pulse::ipc::MsgHeader;
 using pulse::ipc::PayloadReader;
 using pulse::ipc::PayloadWriter;
 using pulse::ipc::PipeRead;
 using pulse::ipc::PipeWrite;
-
-bool LocalNetworkConfigHasPossibleRoots() {
-    wchar_t local_app[MAX_PATH]{};
-    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local_app, ARRAYSIZE(local_app));
-    if (n == 0 || n >= ARRAYSIZE(local_app)) return false;
-    std::wstring path(local_app, n);
-    if (!path.empty() && path.back() != L'\\') path.push_back(L'\\');
-    path += L"Pulse\\network-index.json";
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0) {
-        CloseHandle(file);
-        return false;
-    }
-    if (size.QuadPart > 65536) {
-        CloseHandle(file);
-        return true;
-    }
-    std::string bytes(static_cast<size_t>(size.QuadPart), '\0');
-    DWORD read = 0;
-    const BOOL ok = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr);
-    CloseHandle(file);
-    if (!ok) return true;
-    bytes.resize(read);
-    return bytes.find("\"path\"") != std::string::npos;
-}
-
-bool AgentPipePresent(const std::wstring& pipe_name) {
-    if (pipe_name.empty()) return false;
-    if (WaitNamedPipeW(pipe_name.c_str(), 1) != FALSE) return true;
-    return GetLastError() == ERROR_PIPE_BUSY;
-}
 
 std::vector<uint8_t> QueryPayload(const Query& query) {
     PayloadWriter writer;
@@ -275,23 +266,25 @@ void NetworkAgentClient::SearchAsync(const Query& query, uint32_t id) {
     search_cv_.notify_one();
 }
 
-// Serves searches and refreshes the roots once a second. Requests share
-// request_mu_ either way, so one thread delays neither.
+// Searches wake this thread immediately. Poll status more often during a crawl.
 void NetworkAgentClient::SearchLoop() {
     auto roots_due = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> lock(search_mu_);
     while (running_) {
         if (std::chrono::steady_clock::now() >= roots_due) {
             lock.unlock();
-            RefreshRoots();
-            bool empty_roots = false;
+            // Gate only background polling. A just-added in-memory snapshot
+            // can be the user's only root, with no config file on disk.
+            if (MayHaveRoots()) RefreshRoots();
+            std::chrono::seconds interval{};
             {
                 std::lock_guard<std::mutex> rlock(mu_);
-                empty_roots = roots_.empty();
+                const bool building = std::any_of(roots_.begin(), roots_.end(),
+                    [](const auto& root) { return root.building; });
+                interval = crawl_schedule::StatusPollInterval(roots_.empty(), building);
             }
             lock.lock();
-            roots_due = std::chrono::steady_clock::now() +
-                (empty_roots ? std::chrono::seconds(5) : std::chrono::seconds(1));
+            roots_due = std::chrono::steady_clock::now() + interval;
             continue;
         }
         search_cv_.wait_until(lock, roots_due, [this] { return !running_ || have_pending_search_; });
@@ -312,7 +305,8 @@ void NetworkAgentClient::SearchRequest(Query query, uint32_t id) {
     uint32_t response_type = 0;
     std::vector<uint8_t> payload;
     SearchResult result;
-    const bool received = Request(agent::REQ_SEARCH, id, QueryPayload(query), response_type, payload);
+    const bool needed = MayHaveRoots();
+    const bool received = needed && Request(agent::REQ_SEARCH, id, QueryPayload(query), response_type, payload);
     {std::lock_guard lock(search_mu_);auto current=session_requests_.find(query.session_id);if(current==session_requests_.end()||current->second!=id) return;}
     auto decode = [&] {
         if (!received || response_type != agent::RSP_SEARCH) return false;
@@ -334,7 +328,7 @@ void NetworkAgentClient::SearchRequest(Query query, uint32_t id) {
         }
         return true;
     };
-    if (!decode()) { result = {}; result.error = received ? ERROR_INVALID_DATA : ERROR_CONNECTION_ABORTED; }
+    if (needed && !decode()) { result = {}; result.error = received ? ERROR_INVALID_DATA : ERROR_CONNECTION_ABORTED; }
     {
         std::lock_guard<std::mutex> lock(mu_);
         results_[id] = std::move(result);
@@ -349,17 +343,19 @@ bool NetworkAgentClient::TakeResult(uint32_t id, SearchResult& result) {
     return true;
 }
 
-void NetworkAgentClient::RefreshRoots() {
-    if (pipe_name_ == agent::PipeName()) {
-        bool currently_empty = false;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            currently_empty = roots_.empty();
-        }
-        if (currently_empty && !LocalNetworkConfigHasPossibleRoots() && !AgentPipePresent(pipe_name_)) {
-            return;
-        }
+bool NetworkAgentClient::MayHaveRoots() const {
+    if (pipe_name_ != agent::PipeName()) return true;
+    {
+        std::lock_guard lock(mu_);
+        if (!roots_.empty()) return true;
     }
+    wchar_t local_app[MAX_PATH]{};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local_app)))
+        return true;
+    return ConfigMayHaveRoots(std::wstring(local_app) + L"\\Pulse\\network-index.json");
+}
+
+void NetworkAgentClient::RefreshRoots() {
     uint32_t response_type = 0;
     std::vector<uint8_t> payload;
     if (!Request(agent::REQ_ROOTS, 1, {}, response_type, payload) || response_type != agent::RSP_ROOTS)
@@ -393,7 +389,7 @@ void NetworkAgentClient::RefreshRoots() {
         changed = !std::equal(roots.begin(), roots.end(), roots_.begin(), roots_.end(), same);
         roots_ = std::move(roots);
     }
-    // Polled every second: wake the window only when something changed.
+    // Wake the window only when something changed.
     if (changed && notify_ && status_msg_) PostMessageW(notify_, status_msg_, 0, 0);
 }
 

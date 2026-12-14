@@ -895,6 +895,44 @@ static int CheckTreeCheckboxGui(AppState& s, FILE* log) {
           "an inherited checkbox cannot be removed from the selected parent");
     check(click(parent) && !tab->IsSelected(0) && tab->IsSelected(2), "cancel parent restores child explicit check");
     check(click(outside) && tab->IsSelected(1) && tab->IsSelected(2), "outside sibling also remains independently checkable");
+    // Compare the same two selected gutters with and without drawable boxes.
+    // Keep the layout, selection fill and hover plate identical in both draws.
+    const auto check_gutters = [&](int hovered) {
+        if (child.x < 0 || outside.x < 0) return false;
+        auto current = BuildVm(s);
+        auto* pane = &current.pane;
+        for (auto& slot : current.pane_slots) if (slot.focused) pane = &slot.pane;
+        pane->hover_index = hovered;
+        const auto draw = [&] {
+            auto* dc = s.compositor.Dc();
+            dc->BeginDraw();
+            dc->Clear(D2D1::ColorF(0, 0.0f));
+            s.renderer.Render(current, frame, ui::MakeTheme(current.dark, s.accentColor));
+            return SUCCEEDED(dc->EndDraw());
+        };
+        const auto read = [&](POINT start, int source, std::vector<uint32_t>& pixels) {
+            const auto row = s.renderer.ItemRectInPane(*pane, rc, pane->ViewIndex(source));
+            const LONG y = static_cast<LONG>((row.top + row.bottom) * 0.5f);
+            const LONG side = static_cast<LONG>(10 * s.scale);
+            RECT region{start.x, y - side, start.x + 2 * side, y + side};
+            return s.compositor.ReadPixels(region, pixels);
+        };
+        if (!draw()) return false;
+        // The freshly expanded tree can still be revealing the child rows.
+        const auto deadline = GetTickCount64() + 1500;
+        while (s.renderer.TickMotion(GetTickCount64()) && GetTickCount64() < deadline) {
+            Sleep(10);
+            if (!draw()) return false;
+        }
+        std::vector<uint32_t> a, b, blank_a, blank_b;
+        if (!draw() || !read(child, 2, a) || !read(outside, 1, b)) return false;
+        pane->row_checkable = [](int) { return false; };
+        return draw() && read(child, 2, blank_a) && read(outside, 1, blank_b) &&
+               (a != blank_a) == (hovered == 2) && (b != blank_b) == (hovered == 1);
+    };
+    check(check_gutters(2), "only the hovered selected child shows a check box");
+    check(check_gutters(1), "moving to the sibling clears the previous check box");
+    check(check_gutters(-1), "leaving a multi-selection hides both check boxes");
     std::fprintf(log,"renderer scale=%.2f\n",s.scale);
     return failed ? 1 : 0;
 }

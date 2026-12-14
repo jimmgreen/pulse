@@ -331,7 +331,9 @@ WorkResult WorkerPool::Process(const WorkItem& item) {
         res.listed_at = fs::WatchClock();
         const auto hr = item.authorized_listing(*entries, cancelled);
         if (FAILED(hr)) {
-            if (cancelled() || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            // Dismissing authorization completes a live request. Only an obsolete
+            // generation can be dropped without notifying the waiting tab.
+            if (cancelled()) {
                 res.cancelled = true;
                 return res;
             }

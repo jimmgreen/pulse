@@ -47,9 +47,11 @@ $expected = @($executables + $x86Names | Sort-Object)
 if ($Key -eq 'content') {
     # Only Pulse binaries go through release signing. Hash-pin the vendor DLLs,
     # weights, dictionaries and notices from the same build in this catalog.
-    $resources = @('det.onnx','rec.onnx',
+    $resources = @('bge-zh-int8.onnx','vocab.txt','BGE-LICENSE.txt','det.onnx','rec.onnx',
         'dictionary.txt','LICENSE-PaddleOCR.txt','onnxruntime.dll','onnxruntime_providers_shared.dll',
-        'ort-LICENSE.txt','ort-ThirdPartyNotices.txt')
+        'ort-LICENSE.txt','ort-ThirdPartyNotices.txt','Pulse.Drawing.dll','ACadSharp.dll',
+        'System.Memory.dll','System.Buffers.dll','System.Numerics.Vectors.dll',
+        'System.Runtime.CompilerServices.Unsafe.dll','ACadSharp-LICENSE.txt','Drawing-Notices.txt')
     $expected = @($expected + $resources | Sort-Object)
 }
 if (($names -join '|') -ne ($expected -join '|')) { throw "$label files differ: $($names -join ', ')" }

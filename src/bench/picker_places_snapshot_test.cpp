@@ -28,6 +28,11 @@ int wmain(int argc, wchar_t** argv) {
         bool available = false;
         const auto loaded = detail::ReadMapping(name, GetCurrentProcessId(), &available);
         check(available && loaded.folders == pins, "ordered quick access round trips independently of open tabs");
+        check(loaded.current.empty(), "older pin publishers advertise no sidebar writes");
+        detail::PublishRows(writer, detail::kSidebarActions, pins);
+        const auto enabled = detail::ReadMapping(name, GetCurrentProcessId(), &available);
+        check(available && enabled.current == detail::kSidebarActions && enabled.folders == pins,
+            "sidebar actions preserve the pin payload and display order");
         const auto wrong = detail::ReadMapping(name, GetCurrentProcessId() + 1, &available);
         check(!available && wrong.folders.empty(), "another publisher cannot supply quick access");
         detail::PublishRows(writer, {}, {});
@@ -164,6 +169,20 @@ int wmain(int argc, wchar_t** argv) {
     check(ParseSaved(LR"({"starred":["C:\\old"]})").starred_items.size() == 1, "saved catalog legacy favorites");
     check(ParseSaved(L"{broken").workspaces.empty(), "saved catalog rejects malformed JSON");
     using Action = ManagePlacesAction;
+    check(ValidManagePlaces({Action::QuickBefore, {L"C:\\one", L"D:\\two"}, {}, {}}) &&
+        !ValidManagePlaces({Action::QuickAfter, {L"C:\\one"}, {}, {}}) &&
+        !ValidManagePlaces({Action::FavoriteBefore, {L"C:\\ONE", L"c:\\one"}, {}, {}}),
+        "shortcut moves require two distinct paths");
+    check(ValidManagePlaces({Action::PinQuickAccess, {L"C:\\one", LR"(\\nas\files)"}, {}, {}}) &&
+        !ValidManagePlaces({Action::PinQuickAccess, {L"pulse:tag:1"}, {}, {}}) &&
+        !ValidManagePlaces({Action::UnpinQuickAccess, {}, {}, {}}),
+        "quick access accepts only concrete pin batches");
+    check(ValidManagePlaces({Action::TagItems, {L"C:\\one"}, L"tag-a", {}}) &&
+        !ValidManagePlaces({Action::TagItems, {L"C:\\one"}, {}, {}}) &&
+        !ValidManagePlaces({Action::TagItems, {}, L"tag-a", {}}) &&
+        !ValidManagePlaces({Action::RenameTag, {}, L"tag-a", L" "}) &&
+        !ValidManagePlaces({Action::CreateTag, {}, L"ignored", L"New"}),
+        "tag operations reject missing paths, missing ids and ambiguous names");
     check(ValidManagePlaces({Action::Remove, {L"C:\\one", L"\\\\server\\share\\two"}, {}, {}}), "management accepts bounded removal paths");
     check(ValidManagePlaces({Action::SetGroup, {L"C:\\one"}, {}, {}}), "management accepts leave group");
     check(!ValidManagePlaces({Action::Remove, {L"pulse:starred"}, {}, {}}), "management rejects virtual removal");
@@ -199,6 +218,28 @@ int wmain(int argc, wchar_t** argv) {
     ReadSharedVersion(loaded, true, network_name);
     check(loaded.shared_available && loaded.networks.size() == 1 && loaded.workspaces.size() == 1,
         "v3 isolated network and workspace mapping roundtrip");
+    check(!loaded.networks[0].pinned, "legacy network locations never acquire edit actions");
+    published.networks[0].pinned = true;
+    PublishSharedVersion(published, network_writer, true);
+    Snapshot editable;
+    ReadSharedVersion(editable, true, network_name);
+    check(editable.networks.size() == 1 && editable.networks.front().pinned,
+        "the host distinguishes its own network pins from Windows locations");
+    check(ValidManagePlaces({Action::PinNetwork, {LR"(\\server\share)"}, {}, {}}) &&
+        !ValidManagePlaces({Action::PinNetwork, {LR"(C:\folder)"}, {}, {}}) &&
+        !ValidManagePlaces({Action::RenameNetwork, {LR"(\\x\share\..\other)"}, {}, L"Alias"}) &&
+        !ValidManagePlaces({Action::RenameNetwork, {LR"(\\server\share)"}, {}, L" "}),
+        "network management requires a valid UNC target and a real label");
+    check(ValidManagePlaces({Action::ManageTags, {}, {}, {}}) && ValidManagePlaces({Action::EditQuickAccess, {}, {}, {}}) &&
+        ValidManagePlaces({Action::ImportTags, {}, {}, {}}) && ValidManagePlaces({Action::ExportTags, {}, {}, {}}) &&
+        !ValidManagePlaces({Action::ImportTags, {L"C:\\tags.json"}, {}, {}}) &&
+        !ValidManagePlaces({Action::ExportTags, {}, {}, L"file"}) &&
+        !ValidManagePlaces({Action::EditQuickAccess, {}, L"other", {}}),
+        "editor requests cannot specify files or bypass the user selection");
+    check(ValidManagePlaces({Action::TagBefore, {}, L"review", L"pulse:tag:other"}) &&
+        !ValidManagePlaces({Action::TagAfter, {}, L"review", LR"(C:\folder)"}) &&
+        !ValidManagePlaces({Action::TagsByGroup, {LR"(C:\folder)"}, {}, {}}),
+        "tag reorder and layout commands reject unrelated file paths");
     const auto cloud_name = isolated_name + L".cloud";
     detail::Writer cloud_writer(cloud_name);
     detail::PublishRows(cloud_writer, {}, {{L"C:\\OneDrive", L"OneDrive"}, {L"D:\\同步空间", L"百度网盘"}});

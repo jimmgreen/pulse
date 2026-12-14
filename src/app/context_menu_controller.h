@@ -281,6 +281,14 @@ private:
         uint64_t since = 0;
     };
     Draining draining_;
+    // The click owns its original query even if another menu opens. Keep
+    // only the requested leaf, never the popup or its callbacks.
+    struct ArchiveClick {
+        ops::ShellMenuItem leaf;
+        std::wstring parent;
+        uint64_t since;
+    };
+    std::unordered_map<uint32_t, ArchiveClick> archive_clicks_;
     void StoreLayout(const std::wstring& key, const std::vector<ops::ShellMenuItem>& items,
                      const CtxNames& names,
                      const std::vector<ops::ShellMenuHandlerStatus>& handlers = {});

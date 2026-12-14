@@ -56,6 +56,7 @@
 #include "saved_search.h"
 #include "search_history.h"
 #include "settings_controller.h"
+#include "settings_discovery_state.h"
 #include "sidebar_scrollbar_fade.h"
 #include "single_instance_coordinator.h"
 #include "tray_controller.h"
@@ -480,6 +481,7 @@ struct AppState : AppCoreOwner {
     app::ScrollbarFade sidebarScrollbarFade;
     // Settings and file-list scrollbars: always thin, expanded while hovered
     // or dragged (the same control and fade as the sidebar's).
+    app::SettingsDiscoveryState settingsDiscovery;
     std::wstring settingsSearchQuery;
     int settingsSearchSelected = 0;
     int settingsSearchTarget = 0;

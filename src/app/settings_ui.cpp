@@ -1,5 +1,10 @@
 #include "../ui/window_glass_controls.h"
 #include "app_internal.h"
+#include "actions/action_settings.h"
+#include "settings_discovery_store.h"
+#include "../index/filename_pinyin.h"
+#include <ctime>
+#include <sstream>
 #include "extension_store_ui.h"
 #include "dialog_management_ui.h"
 #include "dialog_management_controller.h"
@@ -68,204 +73,7 @@ int Dropdown(AppState& s, int index, std::vector<ui::FluentMenuItem> items) {
     return s.menu->TrackDropdown(
         {corners[0].x,corners[0].y,corners[1].x,corners[1].y},std::move(items));
 }
-struct SettingDestination { I title;int page;unsigned expanded; };
-constexpr SettingDestination destinations[]={
-    // 0 外观
-    {I::SettingsTheme,0,0},{I::SettingsThemePack,0,0},{I::SettingsIconTheme,0,0},{I::SettingsThemeColor,0,0},{I::AccentCustomTitle,0,32},{I::SettingsWindowEffect,0,0},{I::SettingsFrameLook,0,0},{I::MenuAcrylic,0,0},
-    {I::SettingsWallpaper,0,0},{I::SettingsWallpaperLook,0,0},{I::SettingsWallpaperBlur,0,0},
-    {I::SettingsLanguage,0,0},{I::SettingsTextRender,0,0},{I::SettingsUiFontSize,0,0},
-    {I::NativeExtensionSettingsTitle,ui::kSettingsPageNativeExtensions,0},
-    // 16 界面布局
-    {I::SettingsPageUiLayout,ui::kSettingsPageUiLayout,0},{I::UilSecStart,ui::kSettingsPageUiLayout,0},{I::LayoutRowSidebar,ui::kSettingsPageUiLayout,0},
-    {I::LayoutTglTabs,ui::kSettingsPageUiLayout,0},{I::LayoutRowAddress,ui::kSettingsPageUiLayout,0},{I::LayoutRowCommands,ui::kSettingsPageUiLayout,0},
-    {I::UilToolbarLabels,ui::kSettingsPageUiLayout,0},{I::LayoutTglStatus,ui::kSettingsPageUiLayout,0},{I::UilView,ui::kSettingsPageUiLayout,0},
-    {I::UilSecTitle,ui::kSettingsPageUiLayout,0},
-    {I::UilSizeSidebar,ui::kSettingsPageUiLayout,0},{I::UilSizeSearch,ui::kSettingsPageUiLayout,0},
-    // 9 文件列表
-    {I::SettingsDoubleClickInterval,9,0},{I::SettingsClickOpen,9,0},{I::SettingsItemCheckboxes,9,0},{I::SettingsBlankClickBack,9,0},
-    {I::SettingsShowHidden,9,0},{I::SettingsShowProtected,9,0},{I::SettingsFolderSort,9,0},
-    {I::SettingsRowHeight,9,0},{I::ListZebraRows,9,0},{I::ListSmartDate,9,0},{I::ListSizeBar,9,0},{I::ListTagNameColor,9,0},
-    {I::ListSelectionOutline,9,0},{I::ListThumbnailBadges,9,0},{I::MediaColumnsTitle,9,0},{I::FolderCardStyle,9,0},{I::FolderCardLook,9,0},{I::FolderCardPhotos,9,0},{I::FolderCardGlass,9,0},{I::FolderCardTags,9,0},{I::FolderCardFan,9,0},{I::ThumbCache,9,0},{I::AliasMark,9,0},{I::SettingsTreeSticky,9,0},{I::SettingsScrollPastEnd,9,0},
-    {I::ListMtimeHint,9,0},{I::ListMtimeRange,9,0},{I::ListMtimePalette,9,0},{I::SyncOneDrive,9,0},{I::SyncSvn,9,0},
-    // 10 标签页与窗口
-    {I::SettingsOpenPulseIcon,10,0},
-    {I::SettingsNewWindowShows,10,0},
-    {I::SettingsArrangeMinimized,10,0},
-    {I::SettingsArrangeGap,10,0},
-    {I::SettingsTabActiveStyle,10,0},{I::SettingsTabLayout,10,0},{I::SettingsTabRows,10,0},
-    {I::SettingsHomeFolder,10,0},{I::SettingsStartupOpen,10,0},{I::SettingsNewTabOpen,10,0},{I::SettingsExternalOpen,10,0},
-    {I::SettingsVerticalTabs,10,0},{I::PinnedNames,10,0},{I::SettingsCloseTabDoubleClick,10,0},{I::SettingsSidebarNewTab,10,0},{I::SettingsCloseLastTab,10,0},{I::SettingsDimInactivePanes,10,0},
-    // 11 启动与集成
-    {I::StartupDialogsTitle,11,0},{I::SettingsIntegration,11,0},{I::SettingsDefaultManager,11,0},{I::SettingsOpenFolders,11,0},{I::SettingsWinE,11,0},{I::SettingsThisPc,11,0},
-    {I::SettingsRecycleBin,11,0},{I::SettingsExplorerWindows,11,0},
-    {I::SettingsLaunch,11,0},{I::SettingsStartInTray,11,0},{I::SettingsKeepRunning,11,0},{I::SettingsNotifyIcon,11,0},{I::SettingsShellTags,11,0},
-    // 12 文件操作
-    {I::SettingsConfirmDelete,12,0},{I::SettingsShelfShake,12,0},{I::SettingsShelfSensitivity,12,0},{I::SettingsShelfPosition,12,0},{I::SettingsShelfAutoHide,12,0},{I::SettingsTrayIcon,12,0},{I::TrayHideWhenEmpty,12,0},
-    {I::SettingsLanDiscovery,12,0},{I::SettingsLanCache,12,0},{I::SettingsNetworkRecent,12,0},{I::SettingsRecentItems,12,0},{I::NetworkShowHiddenShares,12,0},
-    {I::SettingsClearNetwork,12,0},{I::SettingsChangeTracking,12,0},
-    {I::GlobalSearch,1,0},{I::GlobalSearchHotkey,1,0},{I::GlobalSearchDoubleCtrl,1,0},{I::GlobalSearchDoubleCtrlGap,1,0},{I::GlobalSearchApps,1,0},{I::GlobalSearchAppsFirst,1,0},{I::DialogJumpBar,11,0},{I::DialogJumpAuto,11,0},{I::SearchPinyin,1,0},{I::JumpHistory,1,0},{I::ContentIndexManage,1,0},{I::IndexLocation,1,2},{I::LocalDrives,1,2},
-    {I::Exclusions,1,2},{I::ServerFolders,1,2},{I::SettingsContextMenu,2,0},{I::SettingsContextLargeIcons,2,0},{I::SettingsOpenWithMru,2,0},{I::SettingsDuplicates,4,0},{I::QuickPreview,5,4},{I::PreviewPacks,8,0},{I::DownloadSourceTitle,8,0},
-    {I::SettingsAboutDiagnostics,3,0},{I::SettingsShowPerformance,3,0},{I::SettingsHints,3,0},{I::SettingsHintsReset,3,0},{I::SettingsTransfer,3,0},{I::SettingsAutoUpdate,3,0},
-};
-std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
-    std::wstring needle=query;std::transform(needle.begin(),needle.end(),needle.begin(),towlower);
-    std::vector<std::wstring> tokens;
-    for (size_t start = 0; start < needle.size();) {
-        while (start < needle.size() && iswspace(needle[start])) ++start;
-        size_t end = start;
-        while (end < needle.size() && !iswspace(needle[end])) ++end;
-        if (end > start) tokens.push_back(needle.substr(start, end - start));
-        start = end;
-    }
-    std::vector<ui::FluentMenuItem> items;
-    const I pages[]={I::SettingsAppearance,I::SettingsSearchIndex,I::SettingsContextMenu,I::SettingsAboutDiagnostics,I::SettingsDuplicates,I::QuickPreview,
-                     I::SettingsContextMenu,I::KeyboardShortcuts,I::PreviewPacks,I::SettingsFileList,I::SettingsPageTabs,
-                     I::SettingsPageSystem,I::SettingsPageFileOps};
-    for(size_t i=0;i<std::size(destinations);++i) {
-        auto item=Item(static_cast<int>(i)+1,destinations[i].title);
-        item.shortcut=l10n::Get(destinations[i].page == ui::kSettingsPageNativeExtensions ? I::PreviewPacks
-            : destinations[i].page == ui::kSettingsPageUiLayout ? I::SettingsPageUiLayout : pages[destinations[i].page]);
-        std::wstring haystack=item.text+L" "+item.shortcut;
-        switch (destinations[i].title) {
-        case I::SettingsTheme: haystack += L" " + l10n::Get(I::SettingsThemeDesc); break;
-        case I::SettingsThemeColor: haystack += L" " + l10n::Get(I::SettingsThemeColorDesc); break;
-        case I::SettingsThemePack: haystack += L" " + l10n::Get(I::SettingsThemePackDesc); break;
-        case I::SettingsIconTheme: haystack += L" " + l10n::Get(I::SettingsIconThemeDesc); break;
-        case I::SettingsWindowEffect: haystack += L" " + l10n::Get(I::SettingsWindowEffectDesc); break;
-        case I::SettingsFrameLook: haystack += L" " + l10n::Get(I::SettingsFrameLookDesc); break;
-        case I::MenuAcrylic: haystack += L" " + l10n::Get(I::MenuAcrylicDesc); break;
-        case I::SettingsWallpaper: haystack += L" " + l10n::Get(I::SettingsWallpaperDesc); break;
-        case I::SettingsWallpaperLook: haystack += L" " + l10n::Get(I::SettingsWallpaperLookDesc); break;
-        case I::SettingsWallpaperBlur: haystack += L" " + l10n::Get(I::SettingsWallpaperBlurDesc); break;
-        case I::SettingsLanguage: haystack += L" " + l10n::Get(I::SettingsLanguageDesc); break;
-        case I::SettingsTextRender: haystack += L" " + l10n::Get(I::SettingsTextRenderDesc); break;
-        case I::SettingsUiFontSize: haystack += L" " + l10n::Get(I::SettingsUiFontSizeDesc); break;
-        case I::SettingsClickOpen: haystack += L" " + l10n::Get(I::SettingsClickOpenDesc); break;
-        case I::SettingsItemCheckboxes: haystack += L" " + l10n::Get(I::SettingsItemCheckboxesDesc); break;
-        case I::SettingsDoubleClickInterval: haystack += L" " + l10n::Get(I::SettingsDoubleClickIntervalDesc); break;
-        case I::SettingsBlankClickBack: haystack += L" " + l10n::Get(I::SettingsBlankClickBackDesc); break;
-        case I::SettingsShowHidden: haystack += L" " + l10n::Get(I::SettingsShowHiddenDesc); break;
-        case I::SettingsShowProtected: haystack += L" " + l10n::Get(I::SettingsShowProtectedDesc); break;
-        case I::SettingsFolderSort: haystack += L" " + l10n::Get(I::SettingsFolderSortDesc); break;
-        case I::SettingsRowHeight: haystack += L" " + l10n::Get(I::SettingsRowHeightDesc); break;
-        case I::ListZebraRows: haystack += L" " + l10n::Get(I::ListZebraRowsDesc); break;
-        case I::ListSmartDate: haystack += L" " + l10n::Get(I::ListSmartDateDesc); break;
-        case I::ListSizeBar: haystack += L" " + l10n::Get(I::ListSizeBarDesc); break;
-        case I::ListTagNameColor: haystack += L" " + l10n::Get(I::ListTagNameColorDesc); break;
-        case I::ListSelectionOutline: haystack += L" " + l10n::Get(I::ListSelectionOutlineDesc); break;
-        case I::ListThumbnailBadges: haystack += L" " + l10n::Get(I::ListThumbnailBadgesDesc); break;
-        case I::FolderCardStyle: haystack += L" " + l10n::Get(I::FolderCardStyleDesc); break;
-        case I::FolderCardLook:
-            haystack += L" " + l10n::Get(I::FolderCardLookDesc);
-            for (const I name : {I::FolderCardMix, I::FolderCardSilver, I::FolderCardChampagne, I::FolderCardViolet,
-                                 I::FolderCardCrimson, I::FolderCardJade, I::FolderCardMist, I::FolderCardPlum})
-                haystack += L" " + l10n::Get(name);
-            break;
-        case I::FolderCardPhotos: haystack += L" " + l10n::Get(I::FolderCardPhotosDesc); break;
-        case I::FolderCardTags: haystack += L" " + l10n::Get(I::FolderCardTagsDesc); break;
-        case I::FolderCardFan: haystack += L" " + l10n::Get(I::FolderCardFanDesc); break;
-        case I::FolderCardGlass: haystack += L" " + l10n::Get(I::FolderCardGlassDesc); break;
-        case I::ThumbCache: haystack += L" " + l10n::Get(I::ThumbCacheDesc); break;
-        case I::AliasMark: haystack += L" " + l10n::Get(I::AliasMarkDesc); break;
-        case I::SettingsTreeSticky: haystack += L" " + l10n::Get(I::SettingsTreeStickyDesc); break;
-        case I::SettingsScrollPastEnd: haystack += L" " + l10n::Get(I::SettingsScrollPastEndDesc); break;
-        case I::ListMtimeHint: haystack += L" " + l10n::Get(I::ListMtimeHintDesc); break;
-        case I::ListMtimeRange: haystack += L" " + l10n::Get(I::ListMtimeRangeDesc); break;
-        case I::ListMtimePalette: haystack += L" " + l10n::Get(I::ListMtimePaletteDesc); break;
-        case I::SyncOneDrive: haystack += L" " + l10n::Get(I::SyncOneDriveDesc); break;
-        case I::SyncSvn: haystack += L" " + l10n::Get(I::SyncSvnDesc); break;
-        case I::SettingsOpenPulseIcon: haystack += L" " + l10n::Get(I::SettingsOpenPulseIconDesc); break;
-        case I::SettingsNewWindowShows: haystack += L" " + l10n::Get(I::SettingsNewWindowShowsDesc); break;
-        case I::SettingsArrangeMinimized: haystack += L" " + l10n::Get(I::SettingsArrangeMinimizedDesc); break;
-        case I::SettingsArrangeGap: haystack += L" " + l10n::Get(I::SettingsArrangeGapDesc); break;
-        case I::SettingsStartupOpen: haystack += L" " + l10n::Get(I::SettingsStartupOpenDesc); break;
-        case I::SettingsTabActiveStyle: haystack += L" " + l10n::Get(I::SettingsTabActiveStyleDesc) + L" " + l10n::Get(I::TabActiveStyleLift) + L" " + l10n::Get(I::TabActiveStyleGradient) + L" 渐变 托起 active tab style gradient"; break;
-        case I::SettingsTabLayout: haystack += L" " + l10n::Get(I::SettingsTabLayoutDesc) + L" 多排 多行 换行 两排 wrap multi row tab"; break;
-        case I::SettingsTabRows: haystack += L" " + l10n::Get(I::SettingsTabRowsDesc) + L" 多排 多行 rows"; break;
-        case I::SettingsNewTabOpen: haystack += L" " + l10n::Get(I::SettingsNewTabOpenDesc); break;
-        case I::SettingsExternalOpen: haystack += L" " + l10n::Get(I::SettingsExternalOpenDesc); break;
-        case I::SettingsVerticalTabs: haystack += L" " + l10n::Get(I::SettingsVerticalTabsDesc); break;
-        case I::PinnedNames: haystack += L" " + l10n::Get(I::PinnedNamesDesc); break;
-        case I::SettingsCloseTabDoubleClick: haystack += L" " + l10n::Get(I::SettingsCloseTabDoubleClickDesc); break;
-        case I::SettingsSidebarNewTab: haystack += L" " + l10n::Get(I::SettingsSidebarNewTabDesc); break;
-        case I::SettingsDimInactivePanes: haystack += L" " + l10n::Get(I::SettingsDimInactivePanesDesc); break;
-        case I::SettingsContextLargeIcons: haystack += L" " + l10n::Get(I::SettingsContextLargeIconsDesc); break;
-        case I::SettingsOpenWithMru: haystack += L" " + l10n::Get(I::SettingsOpenWithMruDesc); break;
-        case I::SettingsCloseLastTab: haystack += L" " + l10n::Get(I::SettingsCloseLastTabDesc); break;
-        case I::SettingsDefaultManager: haystack += L" " + l10n::Get(I::SettingsDefaultManagerDesc); break;
-        case I::SettingsOpenFolders: haystack += L" " + l10n::Get(I::SettingsOpenFoldersDesc); break;
-        case I::SettingsWinE: haystack += L" " + l10n::Get(I::SettingsWinEDesc); break;
-        case I::SettingsThisPc: haystack += L" " + l10n::Get(I::SettingsThisPcDesc); break;
-        case I::SettingsRecycleBin: haystack += L" " + l10n::Get(I::SettingsRecycleBinDesc); break;
-        case I::SettingsExplorerWindows: haystack += L" " + l10n::Get(I::SettingsExplorerWindowsDesc); break;
-        case I::SettingsLaunch: haystack += L" " + l10n::Get(I::SettingsLaunchDesc); break;
-        case I::SettingsStartInTray: haystack += L" " + l10n::Get(I::SettingsStartInTrayDesc); break;
-        case I::SettingsKeepRunning: haystack += L" " + l10n::Get(I::SettingsKeepRunningDesc); break;
-        case I::SettingsNotifyIcon: haystack += L" " + l10n::Get(I::SettingsNotifyIconDesc); break;
-        case I::SettingsShellTags: haystack += L" " + l10n::Get(I::SettingsShellTagsDesc); break;
-        case I::SettingsConfirmDelete: haystack += L" " + l10n::Get(I::SettingsConfirmDeleteDesc); break;
-        case I::SettingsTrayIcon: haystack += L" " + l10n::Get(I::SettingsTrayIconDesc); break;
-        case I::TrayHideWhenEmpty: haystack += L" " + l10n::Get(I::TrayHideWhenEmptyDesc); break;
-        case I::SettingsShelfShake: haystack += L" " + l10n::Get(I::SettingsShelfShakeDesc) + L" dropshelf shake 浮动架 晃一晃"; break;
-        case I::SettingsShelfSensitivity: haystack += L" " + l10n::Get(I::SettingsShelfSensitivityDesc); break;
-        case I::SettingsShelfPosition: haystack += L" " + l10n::Get(I::SettingsShelfPositionDesc); break;
-        case I::SettingsShelfAutoHide: haystack += L" " + l10n::Get(I::SettingsShelfAutoHideDesc); break;
-        case I::SettingsLanDiscovery: haystack += L" " + l10n::Get(I::SettingsLanDiscoveryDesc); break;
-        case I::SettingsLanCache: haystack += L" " + l10n::Get(I::SettingsLanCacheDesc); break;
-        case I::SettingsNetworkRecent: haystack += L" " + l10n::Get(I::SettingsNetworkRecentDesc); break;
-        case I::SettingsRecentItems: haystack += L" " + l10n::Get(I::SettingsRecentItemsDesc); break;
-        case I::SettingsClearNetwork: haystack += L" " + l10n::Get(I::SettingsClearNetworkDesc); break;
-        case I::SettingsChangeTracking: haystack += L" " + l10n::Get(I::SettingsChangeTrackingDesc); break;
-        case I::GlobalSearch: haystack += L" " + l10n::Get(I::GlobalSearchDesc); break;
-        case I::GlobalSearchHotkey: haystack += L" " + l10n::Get(I::GlobalSearchHotkeyDesc); break;
-        case I::GlobalSearchDoubleCtrl: haystack += L" " + l10n::Get(I::GlobalSearchDoubleCtrlDesc); break;
-        case I::GlobalSearchDoubleCtrlGap: haystack += L" " + l10n::Get(I::GlobalSearchDoubleCtrlGapDesc); break;
-        case I::GlobalSearchApps: haystack += L" " + l10n::Get(I::GlobalSearchAppsDesc); break;
-        case I::GlobalSearchAppsFirst: haystack += L" " + l10n::Get(I::GlobalSearchAppsFirstDesc); break;
-        case I::DialogJumpBar: haystack += L" " + l10n::Get(I::DialogJumpBarDesc); break;
-        case I::DialogJumpAuto: haystack += L" " + l10n::Get(I::DialogJumpAutoDesc); break;
-        case I::SearchPinyin: haystack += L" " + l10n::Get(I::SearchPinyinDesc); break;
-        case I::JumpHistory: haystack += L" " + l10n::Get(I::JumpHistoryDesc); break;
-        case I::SettingsShowPerformance: haystack += L" " + l10n::Get(I::SettingsShowPerformanceDesc); break;
-        case I::SettingsHints: haystack += L" " + l10n::Get(I::SettingsHintsDesc); break;
-        case I::SettingsHintsReset: haystack += L" " + l10n::Get(I::SettingsHintsResetDesc); break;
-        case I::SettingsTransfer: haystack += L" " + l10n::Get(I::SettingsTransferDesc); break;
-        case I::SettingsAutoUpdate: haystack += L" " + l10n::Get(I::SettingsAutoUpdateDesc); break;
-        default: break;
-        }
-        // Search aliases are accepted input tokens, not additional UI labels.
-        if ((needle == L"多开" || needle == L"多開" || needle == L"multiwindow" || needle == L"multi window") &&
-            (destinations[i].title == I::SettingsOpenPulseIcon || destinations[i].title == I::SettingsNewWindowShows))
-            haystack += L" " + needle;
-        if ((needle == L"win+e" || needle == L"win + e") && destinations[i].title == I::SettingsWinE)
-            haystack += L" " + needle;
-        if (destinations[i].page == 10) {
-            for (I alias : {I::SettingsSecOpenWindows, I::SettingsSecArrangeWindows,
-                    I::ExternalOpenWindow, I::ExternalOpenTab, I::OpenWindowActivate,
-                    I::SettingsArrangeMinimized, I::SettingsArrangeGap})
-                haystack += L" " + l10n::Get(alias);
-        }
-
-        if (destinations[i].page == 5 || destinations[i].page == 8) {
-            // Translate each visible heading separately: the Traditional Chinese
-            // phrase table deliberately does not translate unknown concatenations.
-            const std::wstring aliases[] = {
-                l10n::Get(l10n::StringId::SupportedFormats).c_str(),
-                l10n::Get(l10n::StringId::PreviewPacks).c_str(),
-                l10n::Get(l10n::StringId::SystemExtensions).c_str(),
-                l10n::Get(l10n::StringId::ModernImageFormats).c_str(),
-                l10n::Get(l10n::StringId::RAWCameraPhotos).c_str(),
-                l10n::Get(l10n::StringId::ArcFamArchive).c_str()};
-            for (const auto& alias : aliases) haystack += L" " + alias;
-        }
-        std::transform(haystack.begin(),haystack.end(),haystack.begin(),towlower);
-        if (std::all_of(tokens.begin(), tokens.end(), [&](const std::wstring& token) {
-            return haystack.find(token) != std::wstring::npos;
-        })) items.push_back(std::move(item));
-    }
-    if(items.empty()) {auto item=Item(0,I::SettingsNoMatches);item.enabled=false;items.push_back(std::move(item));}
-    return items;
-}
+#include "settings_catalog.inc"
 void FindSetting(AppState& s) {
     StartSettingsSearch(s);
 }
@@ -481,20 +289,21 @@ void SysCtxAction(AppState& s,int index) {
 }
 }
 
+#include "settings_discovery.inc"
+
 void FillSettingsSearchVm(AppState& s, ui::WindowViewModel& vm) {
     vm.settings_search_query = s.settingsSearchQuery;
-    vm.settings_search_edit_visible = s.hwndSettingsSearchEdit && IsWindowVisible(s.hwndSettingsSearchEdit);
+    // Query the hosted edit itself. Its parent may be offscreen or in the
+    // middle of a transition when layout and hit testing run.
+    vm.settings_search_edit_visible = s.hwndSettingsSearchEdit &&
+        (GetWindowLongPtrW(s.hwndSettingsSearchEdit, GWL_STYLE) & WS_VISIBLE) != 0;
     vm.settings_search_selected = s.settingsSearchSelected;
     const auto now = GetTickCount64();
     if (now < s.settingsSearchTargetUntil) {
         vm.settings_search_target = s.settingsSearchTarget;
         vm.settings_search_target_alpha = static_cast<float>(s.settingsSearchTargetUntil-now) / 1500.0f;
     }
-    if (s.settingsSearchQuery.empty()) return;
-    for (const auto& item : FilterSettings(s.settingsSearchQuery)) {
-        if (item.command <= 0) continue;
-        vm.settings_search_results.push_back({item.text, item.shortcut, destinations[item.command-1].page, item.command});
-    }
+    if (vm.settings_open || !s.settingsSearchQuery.empty()) FillDiscovery(s, vm);
 }
 namespace {
 // Opens the page a destination is on, scrolled to it, and flashes its row (as a search result does).
@@ -517,23 +326,23 @@ void RevealSettingsDestination(AppState& s, const SettingDestination& target) {
 } // namespace
 
 void OpenSettingsSearchResult(AppState& s, int index) {
+    if (s.settingsDiscovery.editing) return;
     const auto items = FilterSettings(s.settingsSearchQuery);
     if (index < 0 || index >= static_cast<int>(items.size()) || items[index].command <= 0) return;
-    const auto target = destinations[items[index].command-1];
-    if (s.hwndSettingsSearchEdit) {
-        SetWindowTextW(s.hwndSettingsSearchEdit, L"");
-        ShowWindow(s.hwndSettingsSearchEdit, SW_HIDE);
-    }
-    SetFocus(s.hwnd);
-    s.settingsSearchQuery.clear();
-    s.settingsSearchSelected = 0;
-    RevealSettingsDestination(s, target);
+    const auto title = destinations[items[index].command-1].title;
+    const auto entry = app::discovery::Read(s, title);
+    OpenSettingsDestination(s, entry && entry->prerequisite != I{} ? entry->prerequisite : title);
 }
 
 bool OpenSettingsDestination(AppState& s, l10n::StringId title) {
     for (const auto& target : destinations) {
         if (target.title != title) continue;
+        if (IsSettingsTab(ActiveTab(s))) RememberPlace(s);
+        else app::ResetSettingsPlace(s);
+        LeaveDiscovery(s);
+        s.settingsDiscovery.navigating = true;
         RevealSettingsDestination(s, target);
+        s.settingsDiscovery.navigating = false;
         return true;
     }
     return false;
@@ -596,10 +405,11 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsExternalOpen: s.settings.ExternalOpen(hit.index);break;
     case H::SettingsDensity: s.settings.RowHeight(hit.index);break;
     case H::SettingsTextRender: s.settings.TextRendering(hit.index);break;
+    case H::SettingsHub: return HandleDiscovery(s, hit.index);
     case H::SettingsSearchResult: OpenSettingsSearchResult(s, hit.index); break;
     case H::SettingsSearchClear:
         if (s.hwndSettingsSearchEdit) SetWindowTextW(s.hwndSettingsSearchEdit, L"");
-        s.settingsSearchQuery.clear(); s.settingsSearchSelected = 0; s.settings.SetScroll(0,0);
+        s.settingsSearchQuery.clear(); s.settingsSearchSelected = 0;
         StartSettingsSearch(s);
         InvalidateRect(s.hwnd,nullptr,FALSE); break;
     case H::SettingsFind: FindSetting(s);break;

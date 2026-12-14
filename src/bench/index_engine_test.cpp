@@ -1736,7 +1736,18 @@ struct EngineTestAccess {
             engine.changes_.Open(dir.wstring());
             engine.changes_.Lease(L"feed-fixture", true);
             engine.changes_.Record(event);
+            const auto sample_feed = [&](const char* phase) {
+                PROCESS_MEMORY_COUNTERS_EX mem{};
+                if (!K32GetProcessMemoryInfo(GetCurrentProcess(),
+                        reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem), sizeof(mem))) return false;
+                std::cout << "feed=" << phase << " records=" << engine.feed_changes_.Size()
+                          << " capacity=" << engine.feed_changes_.PageCapacityBytes()
+                          << " private=" << mem.PrivateUsage << " ws=" << mem.WorkingSetSize << '\n';
+                return true;
+            };
+            check(sample_feed("empty"), "sample process before retaining changes");
             for (unsigned i = 0; i < 100020; ++i) engine.RecordFeed(event);
+            check(sample_feed("filled"), "sample process after retaining changes");
             check(engine.ReadFeed(true, L"", arm.epoch, 0).gap, "slow consumer detects count-retention gap");
             const auto page = engine.ReadFeed(true, L"", arm.epoch, 20);
             check(!page.gap && !page.done && page.records.size() == 512 && page.next == 532 &&
@@ -1751,7 +1762,9 @@ struct EngineTestAccess {
                 check(Load(engine, path), "replace mapped snapshot under engine lock");
             }
             check(engine.ReadFeed(true, L"", arm.epoch, 100020).gap, "old generation still requires resynchronization");
-            check(engine.feed_changes_.Size() == 0, "snapshot replacement releases unreachable old-generation feed");
+            check(engine.feed_changes_.Size() == 0 && engine.feed_changes_.PageCapacityBytes() == 0,
+                "snapshot replacement releases unreachable old-generation feed");
+            check(sample_feed("replaced"), "sample process after retiring changes");
             arm = engine.ReadFeed(true, L"", 0, 0);
             check(arm.ready && arm.done && arm.records.empty() && arm.next == 100020,
                 "new subscription keeps monotonic sequence after generation change");

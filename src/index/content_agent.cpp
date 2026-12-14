@@ -2,6 +2,9 @@
 #include "content_search.h"
 #include "content_search_protocol.h"
 #include "content_instant_session.h"
+#ifdef PULSE_SEARCH_ENHANCED
+#include "search_pack/semantic.h"
+#endif
 #include "content_session_office_cache.h"
 #include "content_change_tracker.h"
 #include "content_folders.h"
@@ -63,6 +66,8 @@ bool ParseRequest(const std::vector<uint8_t>& payload, ContentSearchRequest& req
     request.whole_word = (flags & 8) != 0;
     const bool roots_only = (flags & 16) != 0 && request.mode == ContentSearchMode::Content;
     request.allow_uncovered_root = (flags & 32) != 0;
+    request.progressive_hits = (flags & 64) != 0;
+    request.related_hits = (flags & 128) != 0;
     request.maximum_hits = maximum_hits;
     if (reader.remaining() >= 12) {
         uint32_t extra_roots = 0;
@@ -226,7 +231,8 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
     if (!parent) return static_cast<int>(GetLastError());
     CurrentUserSecurityAttributes security;
     if (!security) { CloseHandle(parent); return ERROR_ACCESS_DENIED; }
-    ContentIndex index({}, mode);
+    const auto database_path = mode == ContentAgentMode::Instant ? config_storage::DatabasePath() : std::wstring{};
+    ContentIndex index(database_path, mode);
     std::atomic<bool> stopping{false};
     HANDLE accept_thread = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
@@ -263,6 +269,9 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
     // One bounded cache for the most recently searched tab, never one per handler.
     uint64_t office_session = 0, office_generation = 0;
     std::shared_ptr<ContentSessionOfficeCache> office_cache;
+#ifdef PULSE_SEARCH_ENHANCED
+    std::shared_ptr<enhanced::Session> semantic_cache;
+#endif
     std::shared_ptr<ContentChangeTracker> changes;
     // A folder writer belongs to this on-demand agent, never the file-name
     // service. Client shutdown or loss of the parent tears it down too.
@@ -290,8 +299,31 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
             if (valid && (header.type == content::REQ_SEARCH || header.type == content::REQ_SUBSCRIBE)) {
                 ContentSearchRequest request;
                 if (ParseRequest(payload, request) && request.mode == ContentSearchMode::Content) {
+                    if (mode == ContentAgentMode::Instant) {
+                        const auto normalize = [](auto& path) { return content_remote::Normalize(path); };
+                        if (!normalize(request.root) || !std::all_of(request.roots.begin(), request.roots.end(), normalize) ||
+                            !std::all_of(request.candidate_paths.begin(), request.candidate_paths.end(), normalize)) {
+                            ContentSearchProgress invalid;
+                            invalid.generation = request.generation;
+                            invalid.done = true;
+                            invalid.error = ERROR_INVALID_PARAMETER;
+                            SendBatch(pipe, invalid, {});
+                            FlushFileBuffers(pipe);
+                            DisconnectNamedPipe(pipe);
+                            CloseHandle(pipe);
+                            *done = true;
+                            return;
+                        }
+                        if (content_remote::Unc(request.root) || mounted::IsExplicit(request.root))
+                            request.allow_uncovered_root = false;
+                    }
                     auto cancel = std::make_shared<std::atomic<bool>>(false);
                     request.subscribe = header.type == content::REQ_SUBSCRIBE;
+#ifdef PULSE_SEARCH_ENHANCED
+                    const bool semantic = !enhanced::SemanticText(request).empty();
+                    if (semantic && request.task_scan) request.subscribe = false;
+                    std::shared_ptr<enhanced::Session> embeddings;
+#endif
                     std::shared_ptr<ContentSessionOfficeCache> memo;
                     std::shared_ptr<ContentChangeTracker> tracker;
                     {
@@ -300,6 +332,9 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                         sessions[request.generation] = cancel;
                         if (mode == ContentAgentMode::Instant && !*cancel && request.session_id) {
                             if (office_session != request.session_id) {
+#ifdef PULSE_SEARCH_ENHANCED
+                                semantic_cache.reset();
+#endif
                                 if (office_cache) office_cache->Retire();
                                 office_cache.reset();
                                 changes.reset();
@@ -313,6 +348,13 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                             office_generation = (std::max)(office_generation, request.generation);
                             if (office_cache) office_cache->BeginGeneration(request.generation);
                             memo = office_cache;
+#ifdef PULSE_SEARCH_ENHANCED
+                            if (!semantic) semantic_cache.reset();
+                            else {
+                                if (!semantic_cache) semantic_cache = enhanced::NewSession();
+                                embeddings = semantic_cache;
+                            }
+#endif
                             if (!changes) {
                                 try { changes = std::make_shared<ContentChangeTracker>(); }
                                 catch (const std::bad_alloc&) {}
@@ -351,24 +393,54 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                             return sent;
                         };
                         if (mode == ContentAgentMode::Instant) {
-                            ContentIndex query({}, ContentAgentMode::Instant);
+                            ContentIndex query(database_path, ContentAgentMode::Instant);
                             query.BindSessionOfficeCache(memo);
-                            query.BindChangeTracker(tracker);
-                            const auto selected = ReadContentFolders();
+#ifdef PULSE_SEARCH_ENHANCED
+                            query.BindSemanticSession(embeddings);
+#endif
+                            const auto selected = ReadContentFolders(folder_db);
+                            bool local_feed = false;
+                            const auto external = [](const auto& path) {
+                                return content_remote::Unc(path) || mounted::IsExplicit(path);
+                            };
+                            bool remote = external(request.root) ||
+                                std::any_of(request.roots.begin(), request.roots.end(), external);
                             if (!selected.roots.empty()) {
-                                const auto live = query.Configuration();
-                                const auto allowed = SelectedContentFolders(live, selected);
-                                if (config_storage::SameConfig(selected, allowed)) {
+                                auto live = query.Configuration();
+                                auto scoped = selected;
+                                std::erase_if(scoped.roots, [&](const auto& root) {
+                                    return !SelectedForQuery(root, request.root);
+                                });
+                                auto allowed = SelectedContentFolders(live, scoped);
+                                if (!allowed.roots.empty() && config_storage::SameConfig(scoped, allowed)) {
+                                    IncludeNetworkFolders(live, allowed);
                                     const auto roots = ContentTaskRoots(live, request);
-                                    for (const auto& root : allowed.roots) {
+                                    local_feed = live.shared_scope && std::any_of(roots.begin(), roots.end(),
+                                        [&](const auto& path) { return !external(path); });
+                                    std::erase_if(allowed.roots, [&](const auto& root) {
                                         const auto key = ContentScopeKey(root.path);
-                                        if (std::any_of(roots.begin(), roots.end(), [&](const auto& path) {
+                                        return std::none_of(roots.begin(), roots.end(), [&](const auto& path) {
                                             return ContentPathUnder(key, path) || ContentPathUnder(path, key);
-                                        })) elected.push_back(root.path);
+                                        });
+                                    });
+                                    for (const auto& root : allowed.roots) {
+                                        remote |= external(root.path);
+                                        // A narrowed search must not schedule a second walk of
+                                        // siblings outside the user's current provider scope.
+                                        if (OnDemandRoot(root) && (!request.recursive || !request.candidate_paths.empty() ||
+                                            !request.filename_query.empty() || request.minimum_file_bytes ||
+                                            ContentScopeKey(request.root) != ContentScopeKey(root.path))) continue;
+                                        elected.push_back(root.path);
                                     }
-                                    query.UseFolderCache(folder_db, refresh);
+                                    if (!allowed.roots.empty()) query.UseFolderCache(folder_db, refresh, allowed);
                                 }
                             }
+                            // The local file feed cannot prove continuity on SMB.
+                            // Each remote request must check the live directory.
+                            if (remote) {
+                                request.subscribe = request.subscribe && local_feed;
+                                request.after_revision = 0;
+                            } else query.BindChangeTracker(tracker);
                             RunInstantContentSession(query, request, *cancel, send);
                             break;
                         }
@@ -395,7 +467,26 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                     if (header.type == content::REQ_FOLDERS) {
                         ContentIndexConfig input;
                         if (!content::GetConfig(reader, input) || reader.remaining()) { error = ERROR_INVALID_PARAMETER; break; }
-                        const auto live = ContentIndex({}, ContentAgentMode::Instant).Configuration();
+                        const auto live = ContentIndex(database_path, ContentAgentMode::Instant).Configuration();
+                        const auto previous = ReadContentFolders(folder_db);
+                        std::vector<std::wstring> added;
+                        for (auto& root : input.roots) {
+                            const auto old = std::find_if(previous.roots.begin(), previous.roots.end(), [&](const auto& item) {
+                                return mounted::PathEqual(item.path, root.path);
+                            });
+                            // Do not reinterpret an existing cloud binding as a new
+                            // SMB/WebDAV selection while editing a different folder.
+                            if (old != previous.roots.end() && !old->mount_device.empty()) {
+                                root = *old;
+                                continue;
+                            }
+                            if (!content_remote::Normalize(root.path)) { error = ERROR_INVALID_PARAMETER; break; }
+                            if (old == previous.roots.end()) {
+                                root.mount_device = mounted::DeviceKey(root.path);
+                                if (OnDemandRoot(root)) added.push_back(root.path);
+                            }
+                        }
+                        if (error) break;
                         const auto next = SelectedContentFolders(live, input);
                         // Validate the canonical path, including exclusions and
                         // reparse points, before authorizing a writer.
@@ -405,11 +496,13 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                                 const auto key = ContentScopeKey(root.path) + L"\\";
                                 return IsInternalContentPath(root.path) || key.find(L"\\..\\") != std::wstring::npos ||
                                     key.find(L"\\.\\") != std::wstring::npos || key.find(L'\0') != std::wstring::npos;
-                            }) || !setup.Configure(next)) {
+                            }) || !(folders ? *folders : setup).Configure(next)) {
                             error = ERROR_INVALID_PARAMETER;
-                        } else if (!folders) folders = std::make_unique<ContentIndex>(folder_db);
+                        } else if (!folders) {
+                            folders = std::make_unique<ContentIndex>(folder_db, ContentAgentMode::LegacyWriter, added);
+                        } else if (!added.empty()) folders->RefreshRoots(added);
                     }
-                    selected = ReadContentFolders();
+                    selected = ReadContentFolders(folder_db);
                     if (folders) {
                         folder_status = folders->Status();
                         if (!folder_status.error && (!config_storage::SameConfig(folders->Configuration(), selected) ||
@@ -432,6 +525,9 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                         if (office_cache) office_cache->Retire();
                         office_cache.reset();
                         changes.reset();
+#ifdef PULSE_SEARCH_ENHANCED
+                        semantic_cache.reset();
+#endif
                         office_session = office_generation = 0;
                     }
                     break;

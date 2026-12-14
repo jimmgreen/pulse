@@ -534,7 +534,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                vm.settings_pack_raw_notice, lay.pack_raw_update, pack_text::RawUpdate(vm), PackAction::RawUpdate});
 
 
-    // 搜索: 内容搜索 (index status in the notice box once installed) and OCR.
+    // 搜索增强包
     text(pack_text::SearchSection(), lay.pack_search_section);
     {
         static const std::wstring kNone;
@@ -545,12 +545,6 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                    false, false, ready, false, pack_text::ContentAvailable(vm), 0.0f, pack_text::ContentPrimary(vm),
                    PackAction::ContentInstall, PackAction::ContentInstall, PackAction::ContentManage,
                    ready ? vm.settings_content_status : kNone, lay.pack_content_update, std::wstring{}, PackAction::ContentInstall});
-        draw_card({lay.pack_ocr_card, lay.pack_ocr_badge, lay.pack_ocr_enable, lay.pack_ocr_primary,
-                   lay.pack_ocr_notice, StoreIcon::TextSearch,
-                   pack_text::OcrTitle(), pack_text::OcrDesc(), {}, pack_text::OcrBadge(),
-                   false, false, false, false, false, 0.0f, pack_text::ComingSoon(),
-                   PackAction::ContentInstall, PackAction::ContentInstall, PackAction::ContentInstall,
-                   kNone, lay.pack_ocr_update, std::wstring{}, PackAction::ContentInstall});
     }
 
     // AI: the AI pack; its download shows here (progress bar), not in a toast.

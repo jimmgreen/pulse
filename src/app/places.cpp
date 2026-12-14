@@ -1,5 +1,7 @@
 // places.cpp — Persist workspaces / tags / network pins + NTFS ADS.
 #include "places.h"
+#include "browser_favorites.h"
+#include "entry_group.h"
 #include "tag_ads_sync.h"
 #include "../common/config_json.h"
 #include "session.h"
@@ -382,50 +384,34 @@ bool PlacesCatalog::Load() {
     StopPlacesWriter();
     StopTagWriter();
     pending_tag_save_.reset();
-    const std::wstring dir = GetPulseDataDir();
-    std::wstring json, tag_json;
-    auto read = [&](const wchar_t* name, std::wstring& text) {
-        const std::wstring file = dir + name;
-        if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            const DWORD error = GetLastError();
-            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return true;
-        }
-        return ReadUtf8File(file, text) && pulse::json::ValidConfigObject(text, true);
-    };
-    if (dir.empty() || !read(L"\\places.json", json) || !read(L"\\tags.json", tag_json)) {
-        load_failed = true;
-        return false;
-    }
-    uint64_t places_generation = 0, tag_generation = 0;
-    if (!ReadTagsGeneration(json, places_generation) || !ReadTagsGeneration(tag_json, tag_generation)) {
-        load_failed = true;
-        return false;
-    }
-    load_failed = false;
-    const auto generation = [](const std::wstring& document) {
-        const auto text = pulse::json::ExtractString(document, L"save_generation");
-        return text.empty() ? uint64_t{0} : _wcstoui64(text.c_str(), nullptr, 10);
-    };
-    std::wstring recovery;
-    const bool recovery_valid = read(L"\\tags.pending.json", recovery) && !recovery.empty();
-    const bool recovered = recovery_valid && generation(recovery) > generation(tag_json);
-    if (recovered) tag_json = std::move(recovery);
-    if (!ReadTagsGeneration(tag_json, tag_generation)) { load_failed = true; return false; }
-    workspaces.clear();
-    tags.clear();
-    tag_groups.clear();
-    tag_sidebar_mode = TagSidebarMode::FavoritesAndGroups;
-    networks.clear();
-    quick_access_paths.clear();
-    quick_access_order.clear();
-    starred_items.clear();
-    starred_groups.clear();
-    quick_access_badges.clear();
-    recent_items.clear();
-    starred_index_.clear();
-    active_workspace = -1;
-    const bool places_loaded = !json.empty();
+    return LoadImpl(GetPulseDataDir(), false);
+}
 
+std::shared_ptr<const PlacesCatalog> PlacesCatalog::ReadOnlyTags(
+    const std::wstring& dir, const TagCatalogSnapshot* fallback) {
+    auto result = std::make_shared<PlacesCatalog>();
+    if (!result->LoadImpl(dir, true)) {
+        if (!fallback || fallback->tags.empty()) return {};
+        // Older / memory-only hosts may expose just the primary grouping.
+        result->tags.clear();
+        result->tag_groups.clear();
+        for (const auto& src : fallback->tags) {
+            ColorTag tag;
+            tag.id = std::to_wstring(result->tags.size());
+            tag.name = src.name;
+            tag.rgb = src.rgb;
+            result->tags.push_back(std::move(tag));
+        }
+        for (const auto& [path, rank] : fallback->paths) {
+            if (rank >= 0 && static_cast<size_t>(rank) < result->tags.size())
+                result->tags[static_cast<size_t>(rank)].paths.push_back(path);
+        }
+        result->RebuildTagIndex();
+    }
+    return result;
+}
+
+void PlacesCatalog::LoadOtherPlaces(const std::wstring& json) {
     active_workspace = pulse::json::ExtractInt(json, L"active_workspace");
     if (json.find(L"\"active_workspace\"") == std::wstring::npos) active_workspace = -1;
 
@@ -456,32 +442,6 @@ bool PlacesCatalog::Load() {
             if (!hit.first.empty()) w.frequent.push_back(std::move(hit));
         }
         if (!w.root.empty()) workspaces.push_back(std::move(w));
-    }
-
-    for (const auto& block : ExtractObjectArray(json, L"tags")) {
-        ColorTag t;
-        t.id = pulse::json::ExtractString(block, L"id");
-        if (t.id.empty()) t.id = NewTagId();
-        t.name = pulse::json::ExtractString(block, L"name");
-        t.rgb = ExtractRgb(block);
-        t.paths = pulse::json::ExtractStringArray(block, L"paths");
-        t.favorite = pulse::json::ExtractInt(block, L"fav");
-        t.group = pulse::json::ExtractString(block, L"group");
-        if (!t.name.empty()) tags.push_back(std::move(t));
-    }
-
-    for (const auto& block : ExtractObjectArray(json, L"tag_groups")) {
-        TagGroup group;
-        group.id = pulse::json::ExtractString(block, L"id");
-        group.name = TrimTagName(pulse::json::ExtractString(block, L"name"));
-        group.collapsed = pulse::json::ExtractBool(block, L"collapsed", false);
-        if (!group.id.empty() && !group.name.empty() && !FindTagGroup(group.id))
-            tag_groups.push_back(std::move(group));
-    }
-    {
-        const int mode = pulse::json::ExtractInt(json, L"tag_sidebar_mode");
-        tag_sidebar_mode = mode >= 0 && mode <= 2 ? static_cast<TagSidebarMode>(mode)
-                                                  : TagSidebarMode::FavoritesAndGroups;
     }
 
     for (const auto& block : ExtractObjectArray(json, L"networks")) {
@@ -569,6 +529,79 @@ bool PlacesCatalog::Load() {
     if (recent_items.size() > 100) recent_items.resize(100);
     std::stable_partition(starred_items.begin(), starred_items.end(),
         [](const StarredItem& item) { return item.kind == PlaceItemKind::Folder; });
+}
+
+bool PlacesCatalog::LoadImpl(const std::wstring& dir, bool tags_only) {
+    std::wstring json, tag_json;
+    auto read = [&](const wchar_t* name, std::wstring& text) {
+        const std::wstring file = dir + name;
+        if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return true;
+        }
+        return ReadUtf8File(file, text) && pulse::json::ValidConfigObject(text, true);
+    };
+    if (dir.empty() || !read(L"\\places.json", json) || !read(L"\\tags.json", tag_json)) {
+        load_failed = true;
+        return false;
+    }
+    uint64_t places_generation = 0, tag_generation = 0;
+    if (!ReadTagsGeneration(json, places_generation) || !ReadTagsGeneration(tag_json, tag_generation)) {
+        load_failed = true;
+        return false;
+    }
+    load_failed = false;
+    const auto generation = [](const std::wstring& document) {
+        const auto text = pulse::json::ExtractString(document, L"save_generation");
+        return text.empty() ? uint64_t{0} : _wcstoui64(text.c_str(), nullptr, 10);
+    };
+    std::wstring recovery;
+    const bool recovery_valid = read(L"\\tags.pending.json", recovery) && !recovery.empty();
+    const bool recovered = recovery_valid && generation(recovery) > generation(tag_json);
+    if (recovered) tag_json = std::move(recovery);
+    if (!ReadTagsGeneration(tag_json, tag_generation)) { load_failed = true; return false; }
+    workspaces.clear();
+    tags.clear();
+    tag_groups.clear();
+    tag_sidebar_mode = TagSidebarMode::FavoritesAndGroups;
+    networks.clear();
+    quick_access_paths.clear();
+    quick_access_order.clear();
+    starred_items.clear();
+    starred_groups.clear();
+    quick_access_badges.clear();
+    recent_items.clear();
+    starred_index_.clear();
+    active_workspace = -1;
+    const bool places_loaded = !json.empty();
+
+    if (!tags_only) LoadOtherPlaces(json);
+
+    for (const auto& block : ExtractObjectArray(json, L"tags")) {
+        ColorTag t;
+        t.id = pulse::json::ExtractString(block, L"id");
+        if (t.id.empty()) t.id = NewTagId();
+        t.name = pulse::json::ExtractString(block, L"name");
+        t.rgb = ExtractRgb(block);
+        t.paths = pulse::json::ExtractStringArray(block, L"paths");
+        t.favorite = pulse::json::ExtractInt(block, L"fav");
+        t.group = pulse::json::ExtractString(block, L"group");
+        if (!t.name.empty()) tags.push_back(std::move(t));
+    }
+
+    for (const auto& block : ExtractObjectArray(json, L"tag_groups")) {
+        TagGroup group;
+        group.id = pulse::json::ExtractString(block, L"id");
+        group.name = TrimTagName(pulse::json::ExtractString(block, L"name"));
+        group.collapsed = pulse::json::ExtractBool(block, L"collapsed", false);
+        if (!group.id.empty() && !group.name.empty() && !FindTagGroup(group.id))
+            tag_groups.push_back(std::move(group));
+    }
+    {
+        const int mode = pulse::json::ExtractInt(json, L"tag_sidebar_mode");
+        tag_sidebar_mode = mode >= 0 && mode <= 2 ? static_cast<TagSidebarMode>(mode)
+                                                  : TagSidebarMode::FavoritesAndGroups;
+    }
 
     bool tags_loaded = false;
     if (!tag_json.empty()) {
@@ -603,7 +636,7 @@ bool PlacesCatalog::Load() {
     }
     // Defaults only seed a catalog that has no saved tags yet: a saved empty
     // list means the user deleted them, and they stay deleted.
-    if (!tags_loaded) EnsureDefaults();
+    if (!tags_loaded && !tags_only) EnsureDefaults();
     // Before tags file v3 Alt+N meant "the Nth tag": the first seven become
     // the favorites, so the keys keep doing what they did.
     const bool favorites_migrated = tags_loaded
@@ -616,6 +649,7 @@ bool PlacesCatalog::Load() {
     }
     NormalizeFavoriteSlots();
     RebuildTagIndex();
+    if (tags_only) return tags_loaded || !tags.empty();
     RebuildStarIndex();
     if (recovered || favorites_migrated || (places_loaded && !tags_loaded)) QueueTagSave();
     return places_loaded || tags_loaded;
@@ -1469,45 +1503,7 @@ bool PlacesCatalog::ReorderStarred(const std::vector<size_t>& order) {
 std::vector<StarredRow> MakeStarredRows(const std::vector<StarredItem>& items,
                                         const std::vector<StarredGroup>& groups,
                                         bool folders_only) {
-    std::vector<StarredRow> rows;
-    rows.reserve(items.size());
-    const auto group_of = [&](const StarredItem& item) -> const StarredGroup* {
-        if (item.group.empty() || item.kind == PlaceItemKind::File) return nullptr;
-        const auto it = std::find_if(groups.begin(), groups.end(),
-                                     [&](const StarredGroup& group) { return group.id == item.group; });
-        return it == groups.end() ? nullptr : &*it;
-    };
-    std::vector<std::wstring> placed;
-    for (size_t i = 0; i < items.size(); ++i) {
-        const StarredItem& item = items[i];
-        if (folders_only && item.kind == PlaceItemKind::File) continue;
-        bool separator = item.separator_after;
-        if (const StarredGroup* group = group_of(item)) {
-            if (std::find(placed.begin(), placed.end(), group->id) != placed.end()) continue;
-            placed.push_back(group->id);
-            StarredRow row;
-            row.kind = StarredRow::Kind::Group;
-            row.index = i;
-            row.group = group->id;
-            for (size_t j = i; j < items.size(); ++j)
-                if (group_of(items[j]) == group) row.members.push_back(j);
-            rows.push_back(std::move(row));
-            separator = group->separator_after;
-        } else {
-            StarredRow row;
-            row.index = i;
-            rows.push_back(std::move(row));
-        }
-        if (separator) {
-            StarredRow line;
-            line.kind = StarredRow::Kind::Separator;
-            line.index = i;
-            rows.push_back(std::move(line));
-        }
-    }
-    // A trailing line separates nothing.
-    if (!rows.empty() && rows.back().kind == StarredRow::Kind::Separator) rows.pop_back();
-    return rows;
+    return BrowserStarredRows(items, groups, folders_only);
 }
 
 std::vector<std::wstring> PlacesCatalog::StarredFolderPaths() const {

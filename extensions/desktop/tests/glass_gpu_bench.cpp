@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -214,7 +215,10 @@ int wmain(int argc, wchar_t** argv) {
             glass.EndFrame();
         }
         const auto b = std::chrono::steady_clock::now();
-        gpu.dc->EndDraw();
+        if (const auto hr = gpu.dc->EndDraw(); FAILED(hr)) {
+            std::fprintf(stderr, "glass frame failed: 0x%08lX\n", static_cast<unsigned long>(hr));
+            std::exit(4);
+        }
         const auto c = std::chrono::steady_clock::now();
         gpu.ctx->End(t1.Get());
         gpu.ctx->End(disjoint.Get());
@@ -229,23 +233,24 @@ int wmain(int argc, wchar_t** argv) {
     };
 
     // --soak N: N frames whose cards keep moving and resizing (drag, Dock magnification, hover light),
-    // reported per 1000 frames so growth over time shows as a trend.
+    // reported in fixed windows so growth over time shows as a trend.
     // --shadow-cost: how long making one new shadow takes, split into texels and the bitmap upload.
     if (shadow_cost) {
         uint32_t rng = 7;
         std::vector<double> tex_us, up_us;
-        std::vector<uint32_t> px;
+        std::vector<uint8_t> px;
         for (int i = 0; i < 400; ++i) {
             rng = rng * 1664525u + 1013904223u;
             const int w = 220 + static_cast<int>((rng >> 8) % 300), h = 160 + static_cast<int>((rng >> 16) % 200);
             int tw = 0, th = 0;
             const auto a = std::chrono::steady_clock::now();
-            render::BuildAmbientShadowTexels(w, h, 36, 80, 56, tw, th, px);
+            if (!render::BuildAmbientShadowAlpha(w, h, 36, 80, 56, tw, th, px)) return 4;
             const auto b = std::chrono::steady_clock::now();
             ComPtr<ID2D1Bitmap1> bmp;
             const auto bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-                                                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-            gpu.dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(tw), static_cast<UINT32>(th)), px.data(), static_cast<UINT32>(tw) * 4u, &bp, &bmp);
+                                                    D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            if (FAILED(gpu.dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(tw), static_cast<UINT32>(th)),
+                                             px.data(), static_cast<UINT32>(tw), &bp, &bmp))) return 4;
             const auto c = std::chrono::steady_clock::now();
             tex_us.push_back(std::chrono::duration<double, std::micro>(b - a).count());
             up_us.push_back(std::chrono::duration<double, std::micro>(c - b).count());
@@ -296,7 +301,8 @@ int wmain(int argc, wchar_t** argv) {
             rng = rng * 1664525u + 1013904223u;
             return lo + (hi - lo) * static_cast<float>(rng >> 8) / 16777216.0f;
         };
-        std::printf("soak frames=%d (window = 1000 frames)\n", soak);
+        const int window = realistic ? 5000 : 1000;
+        std::printf("soak frames=%d (window = %d frames)\n", soak, window);
         std::printf("%8s %9s %9s %9s %9s %10s %10s %8s %6s\n", "frame", "gpu_p50", "gpu_p95", "cpu_p50", "cpu_p95", "private_MB",
                     "vram_MB", "handles", "slots");
         std::vector<double> gw, cw;
@@ -317,7 +323,7 @@ int wmain(int argc, wchar_t** argv) {
                 frame(true, g, r, s);
                 if (g >= 0) gw.push_back(g);
                 cw.push_back(r + s);
-                if (f % 5000 == 0) {
+                if (f % window == 0) {
                     PROCESS_MEMORY_COUNTERS_EX pm{};
                     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof(pm));
                     DWORD handles = 0;
@@ -346,7 +352,7 @@ int wmain(int argc, wchar_t** argv) {
             frame(true, g, r, s);
             if (g >= 0) gw.push_back(g);
             cw.push_back(r + s);
-            if (f % 1000 == 0) {
+            if (f % window == 0) {
                 PROCESS_MEMORY_COUNTERS_EX pm{};
                 GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof(pm));
                 DWORD handles = 0;

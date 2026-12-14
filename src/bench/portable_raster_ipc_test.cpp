@@ -69,6 +69,60 @@ struct Suite {
         Check(Read(name, bytes, 512) && r.response.kind != pulse::ipc::PreviewContentKind::Bitmap && r.pixels.empty(), name);
     }
 };
+void CheckPam(Suite& s) {
+    auto gray = Text("P7\r\n# gray\r\nHEIGHT 1\r\nWIDTH 3\r\nMAXVAL 255\r\nDEPTH 1\r\nTUPLTYPE GRAYSCALE\r\nENDHDR\r\n");
+    Append(gray, {35, 10, 32});
+    s.Good("gray-payload.pam", gray, 3, 1, Gray({35, 10, 32}));
+    auto mono = Text("P7\nWIDTH 2\nHEIGHT 1\nDEPTH 1\nMAXVAL 1\nTUPLTYPE BLACKANDWHITE\nENDHDR\n");
+    Append(mono, {0, 1});
+    s.Good("mono-polarity.pam", mono, 2, 1, Gray({0, 255}));
+    auto ga = Text("P7\nWIDTH 2\nHEIGHT 1\nDEPTH 2\nMAXVAL 15\nTUPLTYPE GRAYSCALE_ALPHA\nENDHDR\n");
+    Append(ga, {9, 5, 15, 0});
+    s.Good("gray-alpha.pam", ga, 2, 1, {51, 51, 51, 85, 0, 0, 0, 0});
+    auto rgb = Text("P7\nWIDTH 2\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n");
+    Append(rgb, {255, 0, 0, 0, 0, 255});
+    s.Good("rgb.pam", rgb, 2, 1, rb);
+    auto rgba = Text("P7\nWIDTH 2\nHEIGHT 1\nDEPTH 4\nMAXVAL 65535\nTUPLTYPE RGB_ALPHA\nENDHDR\n");
+    Append(rgba, {255, 255, 128, 0, 0, 0, 128, 0, 255, 255, 255, 255, 255, 255, 0, 0});
+    s.Good("be16-alpha.pam", rgba, 2, 1, {0, 64, 128, 128, 0, 0, 0, 0});
+    rgba.pop_back();
+    s.Bad("truncated-alpha.pam", rgba);
+    auto untyped = Text("P7\nWIDTH 1\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nENDHDR\n");
+    Append(untyped, {255, 128, 0, 128});
+    s.Good("optional-tuple.pam", untyped, 1, 1, {0, 64, 128, 128});
+    s.Bad("missing-end.pam", Text("P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\nMAXVAL 255\nA"));
+    s.Bad("wrong-depth.pam", Text("P7\nWIDTH 1\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\nabcd"));
+    s.Bad("wrong-tuple.pam", Text("P7\nWIDTH 1\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE CMYK\nENDHDR\nabcd"));
+    s.Bad("duplicate.pam", Text("P7\nWIDTH 1\nHEIGHT 1\nWIDTH 1\nDEPTH 1\nMAXVAL 255\nENDHDR\nA"));
+    s.Bad("invalid-alpha.pam", Text("P7\nWIDTH 1\nHEIGHT 1\nDEPTH 2\nMAXVAL 100\nENDHDR\nAf"));
+}
+void CheckScaledRows(Suite& s, bool pam) {
+    // Leave unselected pixels black so even a one-pixel shift changes the expected output.
+    const UINT width = pam ? 1024 : 4096, height = pam ? 512 : 3072;
+    const UINT step = pam ? 2 : 32, channels = pam ? 4 : 3;
+    auto input = Text(pam ? "P7\nWIDTH 1024\nHEIGHT 512\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n" :
+        "P6\n4096 3072\n255\n");
+    const size_t start = input.size();
+    input.resize(start + size_t(width) * height * channels);
+    Bytes expected;
+    for (UINT y = step / 2; y < height; y += step) {
+        for (UINT x = step / 2; x < width; x += step) {
+            auto* pixel = input.data() + start + (size_t(y) * width + x) * channels;
+            pixel[0] = 255;
+            pixel[1] = static_cast<uint8_t>(x / step);
+            pixel[2] = static_cast<uint8_t>(y / step);
+            if (pam) pixel[3] = 85;
+            const auto color = [pam](uint8_t v) { return pam ? static_cast<uint8_t>((v + 1) / 3) : v; };
+            Append(expected, {color(pixel[2]), color(pixel[1]), color(255), static_cast<uint8_t>(pam ? 85 : 255)});
+        }
+    }
+    s.Good(pam ? "dense-alpha.pam" : "sparse-budget.ppm", input, width / step, height / step, expected, width / step);
+    Check(s.r.response.source_width == width && s.r.response.source_height == height, "preserved full raster dimensions");
+    if (pam) {
+        input.pop_back();
+        s.Bad("short-last-row.pam", input);
+    }
+}
 }
 int main(int argc, char** argv) {
     const auto dir = fs::absolute(fs::path("bench_data") / ("portable-raster-" + std::to_string(GetCurrentProcessId())));
@@ -88,6 +142,12 @@ int main(int argc, char** argv) {
     s.Good("be16.pgm", p5, 3, 1, Gray({0,128,255}));
     auto p6 = Text("P6\n2 1\n255\n"); Append(p6, {0x23,10,32,0,0,255});
     s.Good("binary-delimiter.ppm", p6, 2, 1, {32,10,35,255,255,0,0,255});
+    auto split = Text("P6\n#");
+    split.resize((1u << 20) - 9, 'x');
+    Append(split, {'\n', '1', ' ', '1', '\n', '2', '5', '5', '\r', '\n', 35, 10, 32});
+    s.Good("split-crlf.ppm", split, 1, 1, {32, 10, 35, 255});
+    CheckPam(s);
+    CheckScaledRows(s, true);
     for (bool be : {false,true}) {
         auto pf = Text(be ? "PF\n1 2\n+2\n" : "PF\n1 2\n-2\n");
         for (float v : {0.f,0.f,.5f,.5f,0.f,0.f}) Float(pf, v, be);
@@ -148,6 +208,7 @@ int main(int argc, char** argv) {
     auto& budget = pulse::preview::SharedDecodeMemoryBudget();
     pulse::preview::DecodeMemoryBudget::Lease held;
     const bool held_room = budget.Limit() >= (36ull << 20) && budget.Reserve(held, budget.Limit() - (36ull << 20), false);
+    CheckScaledRows(s, false);
     Bytes big = {0,0,0x97,0x38,0x97,0x38};
     big.resize(big.size() + 375u * 3000u, 0xff);
     const int before = grants;

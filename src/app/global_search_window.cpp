@@ -90,6 +90,8 @@ constexpr uint64_t kSession = 0x50554c534547534full;
 constexpr float kHeader = 72, kFooter = 42, kRow = 52, kContentRow = 78, kGroupRow = 30;
 constexpr float kSide = 216, kPreview = 318, kResizeBorder = 6;
 constexpr float kFieldLeft = 62, kFieldTop = 14, kFieldHeight = 44, kFieldRight = 70;
+constexpr float kBarRadius = 20, kSearchChipRadius = 10;
+constexpr uint64_t kPanelRevealMs = 120;
 constexpr float kMinWidth = app::kSearchMinWidth, kMinHeight = app::kSearchMinHeight;
 constexpr float kDefaultWidth = app::kSearchDefaultWidth, kDefaultHeight = app::kSearchDefaultHeight;
 constexpr size_t kMaximumResults = 200;
@@ -168,6 +170,10 @@ struct GlobalSearchWindow::Impl {
     // Extra header height (DIP) when the interface font size makes the query
     // line taller than the default field; everything below moves down by it.
     float grow = 0;
+    bool bar_only = false, setting_query = false;
+    uint64_t reveal_started = 0;
+    std::wstring bar_notice;
+    float notice_width = 0;
     std::wstring current_folder, current_folder_tip, query, error;
     std::wstring raw_query, last_search_query;
     app::GlobalSearchParsedQuery parsed_query;
@@ -182,6 +188,7 @@ struct GlobalSearchWindow::Impl {
         std::wstring alias;  // a folder found by its alias, shown as 「alias · name」
         std::wstring recycle_path;
         app::GlobalSearchRowClass cls = app::GlobalSearchRowClass::File;
+        bool related = false;
     };
     std::vector<Row> rows;
     // Search results as merged (relevance order). `rows` is their shown order:
@@ -480,6 +487,10 @@ struct GlobalSearchWindow::Impl {
     }
     const std::vector<Row>& AllRows() const { return arranged ? merged_rows : rows; }
     bool FileFilters() const { return kind_filter != 0 || size_filter != 0 || !ext_filter.empty(); }
+    bool Filtered() const {
+        return scope != 0 || !parsed_query.tokens.empty() ||
+            (!content_mode && (FileFilters() || date_filter != 0 || timeline_first >= 0));
+    }
     float ListBottom() const { return height - kFooter; }
     float SideWidth() const {
         // At compact widths use the space for the requested preview, keeping
@@ -550,14 +561,32 @@ struct GlobalSearchWindow::Impl {
         const auto spans = app::ArrangeGlobalSearch(items, ArrangeOptions(), &clock);
         rows.clear(); groups.clear();
         rows.reserve(merged_rows.size());
+        std::vector<size_t> suggestions;
         for (const auto& span : spans) {
             Group group;
             group.title = span.title; group.label = span.label; group.detail = span.detail; group.key = span.key;
             group.dot = span.kind != index::SearchKind::Any ? KindColor(span.kind) : 0;
             group.header = span.header; group.foldable = span.foldable; group.app = span.app;
-            group.start = rows.size(); group.total = span.items.size();
-            if (!(span.foldable && Collapsed(span.key)))
-                for (const size_t i : span.items) rows.push_back(merged_rows[i]);
+            group.start = rows.size();
+            const bool folded = span.foldable && Collapsed(span.key);
+            for (const size_t i : span.items) {
+                if (merged_rows[i].related) { suggestions.push_back(i); continue; }
+                ++group.total;
+                if (!folded) rows.push_back(merged_rows[i]);
+            }
+            if (!group.total) continue;
+            group.count = rows.size() - group.start;
+            groups.push_back(std::move(group));
+        }
+        if (!suggestions.empty()) {
+            Group group;
+            group.title = StringId::ContentRelated;
+            group.key = L"semantic-related";
+            group.foldable = true;
+            group.start = rows.size();
+            group.total = suggestions.size();
+            if (!Collapsed(group.key))
+                for (size_t i : suggestions) rows.push_back(merged_rows[i]);
             group.count = rows.size() - group.start;
             groups.push_back(std::move(group));
         }
@@ -580,6 +609,12 @@ struct GlobalSearchWindow::Impl {
         Invalidate();
     }
     void BuildLayout() {
+        LayoutRows();
+        UpdateResultPanel();
+    }
+    // The native resize triggered by a result change only needs to reflow
+    // rows. Never request another resize from WM_SIZE or the paint pass.
+    void LayoutRows() {
         if (!arranged) groups = LegacyGroups();
         row_top.assign(rows.size(), 0);
         row_col.assign(rows.size(), 0);
@@ -697,13 +732,23 @@ struct GlobalSearchWindow::Impl {
         arranged = false; merged_rows.clear();
     }
     void Changed(bool reopening = false) {
+        const bool was_command = command_mode;
+        const bool had_text = !raw_query.empty();
         if (!command_mode) last_search_query = raw_query;
         const int count = GetWindowTextLengthW(edit);
         query.resize(static_cast<size_t>(count) + 1);
         GetWindowTextW(edit, query.data(), count + 1);
         query.resize(static_cast<size_t>(count));
         raw_query = query;
-        parsed_query = content_mode ? app::GlobalSearchParsedQuery{raw_query, {}} : app::ParseGlobalSearchQuery(raw_query);
+        if (query.find_first_not_of(L" \t\r\n") == std::wstring::npos) {
+            query.clear();
+            if ((had_text || reopening) && browse_folder.empty()) {
+                kind_filter = date_filter = size_filter = 0;
+                timeline_first = timeline_last = -1;
+                ext_filter.clear();
+            }
+        }
+        parsed_query = content_mode ? app::GlobalSearchParsedQuery{query, {}} : app::ParseGlobalSearchQuery(query);
         command_mode = !raw_query.empty() && raw_query.front() == L'>';
         Cancel(!reopening && content_mode && !command_mode && !raw_query.empty());
         calculation = !content_mode && !command_mode ? app::EvaluateGlobalSearchCalculation(raw_query, previous_answer) : std::nullopt;
@@ -713,6 +758,7 @@ struct GlobalSearchWindow::Impl {
         commands = command_mode ? app::MatchGlobalSearchCommands(raw_query) : std::vector<app::GlobalSearchCommand>{};
         if (command_mode) {
             rows.clear(); showing_recent = stale = busy = false; selected = commands.empty() ? -1 : 0;
+            error.clear();
             for (const auto command : commands) { Row row; row.name = CommandLabel(command); rows.push_back(std::move(row)); }
             best_count = folder_count = jump_count = app_count = 0;
             arranged = false; merged_rows.clear();
@@ -721,7 +767,8 @@ struct GlobalSearchWindow::Impl {
         if (!browse_folder.empty() && !content_mode) { SearchDirectory(); return; }
         // Refining a search keeps the previous rows (dimmed) until the new
         // results land, so the list does not blank out on every keystroke.
-        const bool keep = !reopening && !query.empty() && !showing_recent && !rows.empty() && content_mode == stale_content_mode;
+        const bool keep = !reopening && !was_command && !query.empty() && !showing_recent &&
+            !rows.empty() && content_mode == stale_content_mode;
         stale = keep;
         stale_content_mode = content_mode;
         if (!keep) {
@@ -744,8 +791,7 @@ struct GlobalSearchWindow::Impl {
         showing_recent = !HasSearchQuery();
         if (showing_recent) {
             FillRecent(); selected = rows.empty() ? -1 : 0;
-            // A summon presents the refreshed recent list in its first frame.
-            appear_start = reopening ? 0 : ui::motion::NowMs();
+            appear_start = 0;
         }
         else {
             // Known folders and apps match in memory, so they show at once; the
@@ -754,13 +800,12 @@ struct GlobalSearchWindow::Impl {
             total = jump_count + app_count;
         }
         ++layout_epoch;
-        BuildLayout();
         if (HasSearchQuery() && !composing) {
             busy = true;
             SetTimer(hwnd, kDebounce, app::SearchInputDelay(content_mode, query.size(),
                 content_mode && contents.HasContentFolder(ScopePath())), nullptr);
         }
-        SyncPreview();
+        BuildLayout();
         Invalidate();
     }
     std::wstring FilterTokens() const {
@@ -822,6 +867,8 @@ struct GlobalSearchWindow::Impl {
             request.session_id = kSession; request.generation = generation;
             request.needle = query; request.maximum_hits = kMaximumResults;
             request.indexed = true; request.task_scan = true;
+            request.progressive_hits = true;
+            if (!Collapsed(L"semantic-related")) collapsed.push_back(L"semantic-related");
             request.skip_system_locations = true;
             const auto config = contents.GetConfig();
             request.maximum_file_bytes = config.maximum_file_bytes;
@@ -854,6 +901,9 @@ struct GlobalSearchWindow::Impl {
             recycle_result = {};
             index::Query request;
             request.session_id = kSession; request.needle = query + FilterTokens(); request.limit = kMaximumResults;
+            // A cold host can deliver the saved snapshot before its journal
+            // catch-up finishes. Keep this generation live until Cancel().
+            request.subscribe = true;
             if (!search_pinyin) request.needle = L"nopinyin: " + request.needle;
             ApplyIndexOrder(request);
             request.path_prefix = folder;
@@ -1113,7 +1163,6 @@ struct GlobalSearchWindow::Impl {
         if (restored < 0) selected = rows.empty() ? -1 : 0;
         UpdateCounts();
         UpdateFacets();
-        SyncPreview();
         Invalidate();
     }
     void TimeoutFilenames() {
@@ -1230,7 +1279,7 @@ struct GlobalSearchWindow::Impl {
         switch (commands[static_cast<size_t>(selected)]) {
         case app::GlobalSearchCommand::ToggleTheme: if (events.toggle_theme) events.toggle_theme(); break;
         case app::GlobalSearchCommand::ToggleView: grid_view = !grid_view; break;
-        case app::GlobalSearchCommand::OpenStaging: tray_open = true; break;
+        case app::GlobalSearchCommand::OpenStaging: tray_open = true; Invalidate(); return;
         case app::GlobalSearchCommand::ClearStaging: if (events.clear_staging) events.clear_staging(); break;
         case app::GlobalSearchCommand::ContinueSearch:
             if (handoff) {
@@ -1627,6 +1676,12 @@ struct GlobalSearchWindow::Impl {
     bool Key(WPARAM key) {
         if (composing) return false;
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        // No selection or recent file is actionable behind the collapsed bar.
+        if (bar_only && key != VK_TAB && !(ctrl && key >= '1' && key <= '9')) {
+            if (key == VK_ESCAPE) { Hide(); return true; }
+            if (key == VK_RETURN && shift && HasSearchQuery()) Handoff();
+            return key == VK_RETURN || key == VK_UP || key == VK_DOWN || key == VK_PRIOR || key == VK_NEXT;
+        }
         const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
         if (ctrl && key == 'A' && keyboard_nav && !command_mode) { MarkRange(0, static_cast<int>(rows.size()) - 1); swallow_char = 1; Invalidate(); return true; }
         if (ctrl && key == 'K') { swallow_char = 11; POINT point{Px(ListLeft() + 90), Px(ListTop() + 45)}; ClientToScreen(hwnd, &point); ResultMenu(point); return true; }
@@ -1719,8 +1774,99 @@ struct GlobalSearchWindow::Impl {
     }
     // The same active search field layout used beside the main address bar.
     D2D1_RECT_F FieldRect() const { return {kFieldLeft, kFieldTop, width - kFieldRight, kFieldTop + kFieldHeight + grow}; }
-    ui::AddressSearchLayout SearchFieldLayout() const { return ui::LayoutAddressSearchControl(FieldRect(), 1, false); }
+    ui::AddressSearchLayout SearchFieldLayout() const {
+        auto layout = ui::LayoutAddressSearchControl(FieldRect(), 1, false);
+        layout.input.right -= std::min(notice_width, std::max(0.0f, layout.input.right - layout.input.left - 96));
+        return layout;
+    }
     D2D1_RECT_F ModeRect() const { return SearchFieldLayout().mode; }
+    void PositionEdit() {
+        // One line plus 4 DIP, with extra header space for larger UI fonts.
+        const float line = static_cast<float>(ui::EditLineHeight(edit, edit_font, 1 << 16)) / scale;
+        grow = std::max(0.0f, std::ceil(line + 14.0f - kFieldHeight));
+        notice_width = bar_notice.empty() ? 0 : TextWidth(bar_notice) + 18;
+        const auto field = FieldRect();
+        const auto input = SearchFieldLayout().input;
+        const float h = std::ceil(line + 4);
+        MoveWindow(edit, Px(input.left), Px((field.top + field.bottom - h) / 2),
+                   Px(std::max(40.0f, input.right - input.left)), Px(h), TRUE);
+    }
+    bool OfferClearFilters() const {
+        return !command_mode && error.empty() && !(content_mode && content_skipped_oversize) && Filtered();
+    }
+    bool ClipPanel(int w, int h, float radius) const {
+        const int diameter = Px(2 * radius);
+        HRGN region = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+        if (!region) return false;
+        if (SetWindowRgn(hwnd, region, FALSE)) return true; // The window owns the region.
+        DeleteObject(region);
+        return false;
+    }
+    void FinishReveal() {
+        if (!reveal_started) return;
+        reveal_started = 0;
+        SetWindowRgn(hwnd, nullptr, TRUE);
+    }
+    void AdvanceReveal(uint64_t now) {
+        if (!reveal_started) return;
+        const auto elapsed = now - reveal_started;
+        if (elapsed < kPanelRevealMs) {
+            const float progress = ui::motion::EaseOutCubic(static_cast<float>(elapsed) / kPanelRevealMs);
+            const int bottom = Px(std::lerp(Header(), height, progress));
+            // Avoid spending a final timer tick on a one-pixel rounding gap.
+            if (Px(height) - bottom > 1 && ClipPanel(Px(width), bottom, std::lerp(kBarRadius, 8.0f, progress))) return;
+        }
+        FinishReveal();
+    }
+    void UpdateResultPanel() {
+        if (!hwnd || !edit) return;
+        // Folded groups still have results. Browsing a folder also needs its
+        // breadcrumb, even when the folder itself is empty.
+        const bool browsing = !browse_folder.empty() && !content_mode && !command_mode;
+        const bool collapse = !browsing && (showing_recent ||
+            (!calculation && rows.empty() && merged_rows.empty()));
+        std::wstring notice;
+        if (collapse && HasSearchQuery() && !busy && !composing) {
+            if (!error.empty()) notice = error;
+            else if (content_mode && content_skipped_oversize) notice = Text(StringId::ContentSizeLimitTitle);
+            else if (OfferClearFilters()) notice = Text(StringId::MenuNoMatch) + L" · " + Text(StringId::EmptyActClearFilters);
+            else notice = Text(StringId::GlobalSearchNoResults);
+        }
+        const bool changed = notice != bar_notice;
+        bar_notice = std::move(notice);
+        if (bar_only == collapse && (!collapse || Px(height) == Px(Header()))) {
+            if (changed) PositionEdit();
+            return;
+        }
+        RECT window{};
+        if (!GetWindowRect(hwnd, &window)) return;
+        bar_only = collapse;
+        reveal_started = 0;
+        hot.clear();
+        if (bar_only) {
+            tray_open = preview_open = false;
+            handoff_rect = {};
+            HideScopeTooltip();
+        } else if (animations && IsWindowVisible(hwnd) && !IsIconic(hwnd) && !ui::IsHighContrast()) {
+            // Resize the swap chain and lay out results only once. Reveal the
+            // final surface below the fixed edit, including the glass backdrop.
+            reveal_started = ui::motion::NowMs();
+        } else {
+            SetWindowRgn(hwnd, nullptr, FALSE);
+        }
+        int h = Px(Header());
+        if (!bar_only) {
+            HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            const RECT work = app::SearchMonitorWorkArea(monitor);
+            const RECT expanded = Placement(work);
+            h = expanded.bottom - expanded.top;
+            // Keep the text caret fixed unless the user dragged the bar
+            // too near the bottom of the monitor for the panel to fit.
+            window.top = std::clamp(window.top, work.top, work.bottom - h);
+        }
+        SetWindowPos(hwnd, nullptr, window.left, window.top, window.right - window.left, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     void Layout() {
         RECT rect{}; GetClientRect(hwnd, &rect);
         width = static_cast<float>(rect.right) / scale; height = static_cast<float>(rect.bottom) / scale;
@@ -1747,21 +1893,11 @@ struct GlobalSearchWindow::Impl {
         // Use the main address-search editor's typography for input and hint.
         SetPropW(edit, L"Pulse.EditCueSize",
             reinterpret_cast<HANDLE>(static_cast<INT_PTR>(ui::typography::EditFontPixels(scale))));
-        // One text line plus 4 DIP inside the 44 DIP field; taller fonts grow the header.
-        const float line_dip = static_cast<float>(ui::EditLineHeight(edit, edit_font, 1 << 16)) / scale;
-        grow = std::max(0.0f, std::ceil(line_dip + 14.0f - kFieldHeight));
-        const float field_h = std::ceil(line_dip + 4.0f);
-        const auto field = FieldRect();
-        const auto input = SearchFieldLayout().input;
-        const float edit_left = input.left;
-        const float edit_right = input.right;
-        const float edit_width = std::max(40.0f, edit_right - edit_left);
-        const float edit_top = (field.top + field.bottom - field_h) / 2;
-        MoveWindow(edit, Px(edit_left), Px(edit_top), Px(edit_width), Px(field_h), TRUE);
+        PositionEdit();
         SetWindowRgn(edit, nullptr, TRUE);
         if (edit_format)
             ui::PresentChildEdit(compositor, edit_format.Get(), EditInkColor(), EditBackground(), edit);
-        BuildLayout();
+        LayoutRows();
         ClampSelection(false); Invalidate();
     }
     bool EnsureTarget() {
@@ -2066,7 +2202,7 @@ struct GlobalSearchWindow::Impl {
             top + 16 + std::max(ListBottom() - top - 280, 70.0f)};
     }
     void SyncPreview() {
-        if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || PreviewWidth() <= 0 ||
+        if (bar_only || !hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || PreviewWidth() <= 0 ||
             command_mode || stale || selected < 0 || selected >= static_cast<int>(rows.size())) {
             ClosePreview();
             return;
@@ -2202,6 +2338,7 @@ struct GlobalSearchWindow::Impl {
         AddHot(field, HotSearchField);
         AddHot(layout.scope, HotSearchScope); AddHot(layout.mode, HotMode); AddHot(layout.close, HotSearchClear);
         ui::AddressSearchControlState control;
+        control.chip_radius = kSearchChipRadius;
         control.clear_glass = glass_edit;
         control.focused = GetFocus() == edit; control.content = content_mode;
         control.current = !ScopePath().empty();
@@ -2239,6 +2376,13 @@ struct GlobalSearchWindow::Impl {
                     [&](const std::wstring& text, D2D1_RECT_F bounds, D2D1_COLOR_F color) { LabelC(text, bounds, 12, color); },
                     [&](const std::wstring& text) { return TextWidth(text, 12); });
             }
+            if (!bar_notice.empty()) {
+                const D2D1_RECT_F notice{layout.input.right + 6, field.top, layout.mode.left - 10, field.bottom};
+                const bool clear_filters = OfferClearFilters();
+                if (clear_filters) AddHot(notice, HotClearFilters);
+                LabelC(bar_notice, notice, 12, clear_filters ? p.accent_text : field_theme.text_secondary,
+                    false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            }
         }
         // Esc
         const D2D1_RECT_F esc{width - 56, mid - 11, width - 20, mid + 11};
@@ -2260,9 +2404,10 @@ struct GlobalSearchWindow::Impl {
             // Thin sweep under the header while providers work.
             const float t = static_cast<float>(ui::motion::NowMs() % 1100) / 1100.0f;
             const float w = width * 0.28f, x = -w + (width + w) * t;
-            FillC({std::max(0.0f, x), Header() - 1, std::min(width, x + w), Header() + 1}, WithAlpha(p.accent_text, 0.9f));
+            const float y = bar_only ? Header() - 5 : Header();
+            FillC({std::max(0.0f, x), y - 1, std::min(width, x + w), y + 1}, WithAlpha(p.accent_text, 0.9f));
         }
-        FillC({0, Header(), width, Header() + 1}, p.line);
+        if (!bar_only) FillC({0, Header(), width, Header() + 1}, p.line);
     }
     void DrawChip(D2D1_RECT_F rect, const std::wstring& text, bool on, bool hovered, bool enabled, UINT32 dot, const Palette& p,
                   const std::wstring& count = {}, bool dim = false) {
@@ -2530,7 +2675,7 @@ struct GlobalSearchWindow::Impl {
             LabelC(Text(StringId::GlobalSearchEmpty), {left, y + 36, right, y + 62}, 14, p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
             return;
         }
-        const bool filtered = scope != 0 || !parsed_query.tokens.empty() || (!content_mode && (FileFilters() || date_filter != 0 || timeline_first >= 0));
+        const bool filtered = Filtered();
         const bool compact = calculation && bottom - top < 130;
         if (compact) y = top + 6;
         LabelC(Text(StringId::GlobalSearchNoResults), {left, y, right, y + 26}, 15, p.text, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -3027,7 +3172,7 @@ struct GlobalSearchWindow::Impl {
             return;
         }
         if (calculation) DrawCalculation(p);
-        if (row_top.size() != rows.size() || (!rows.empty() && groups.empty())) BuildLayout();
+        if (row_top.size() != rows.size() || (!rows.empty() && groups.empty())) LayoutRows();
         if (IsGrid()) { DrawGrid(p); return; }
         const float left = ListLeft(), right = ListRight(), top = ListTop(), bottom = ListBottom();
         target->PushAxisAlignedClip({left, top, right, bottom}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -3321,8 +3466,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             auto tint = theme.bg;
             if (live && policy != ui::dialog_glass::Policy::Solid && !ui::IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
             if (!optical) {
-                brush->SetColor(tint); target->FillRectangle({0, 0, width, height}, brush.Get());
-            } else if (adaptive_glass_active && !ui::IsHighContrast()) {
+                FillC({0, 0, width, height}, tint, bar_only ? kBarRadius : 0);
+            } else if (!bar_only && adaptive_glass_active && !ui::IsHighContrast()) {
                 const float side = SideWidth();
                 if (side > 0.0f) {
                     const auto side_surf = adaptive_ink.ResolveSurface(
@@ -3352,18 +3497,20 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("header-done");
 #endif
-            DrawSide(p);
+            if (!bar_only) DrawSide(p);
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("side-done");
 #endif
-            DrawList(p, now);
+            if (!bar_only) DrawList(p, now);
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("list-done");
 #endif
-            DrawPreview(p);
-            DrawFooter(p);
-            DrawTray(p);
-            DrawScopeTooltip(theme);
+            if (!bar_only) {
+                DrawPreview(p);
+                DrawFooter(p);
+                DrawTray(p);
+                DrawScopeTooltip(theme);
+            }
             const HRESULT rendered = target->EndDraw();
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("enddraw-done");
@@ -3382,7 +3529,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("enddraw-done");
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
 #endif
-            const bool moving = plate_motion.Active(now) || scope_motion.Active(now) ||
+            if (reveal_started) AdvanceReveal(ui::motion::NowMs());
+            const bool moving = reveal_started || plate_motion.Active(now) || scope_motion.Active(now) ||
                 std::fabs(scroll_target - scroll) >= 0.5f || busy || (!toast.empty() && now < toast_until + 20);
             if (moving && IsWindowVisible(hwnd) && !IsIconic(hwnd)) SetTimer(hwnd, kAnimationTimer, 10, nullptr);
             else KillTimer(hwnd, kAnimationTimer);
@@ -3514,7 +3662,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         ScreenToClient(hwnd, &pt);
         RECT rc{}; GetClientRect(hwnd, &rc);
         const int b = Px(kResizeBorder);
-        const bool left = pt.x < b, right = pt.x >= rc.right - b, top = pt.y < b, bottom = pt.y >= rc.bottom - b;
+        const bool left = pt.x < b, right = pt.x >= rc.right - b;
+        const bool top = !bar_only && pt.y < b, bottom = !bar_only && pt.y >= rc.bottom - b;
         if (top && left) return HTTOPLEFT;
         if (top && right) return HTTOPRIGHT;
         if (bottom && left) return HTBOTTOMLEFT;
@@ -3543,7 +3692,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             return DefWindowProcW(hwnd, message, TRUE, -1);
         case WM_GETMINMAXINFO: {
             auto* info = reinterpret_cast<MINMAXINFO*>(lp);
-            info->ptMinTrackSize = {Px(kMinWidth), Px(kMinHeight)};
+            info->ptMinTrackSize = {Px(kMinWidth), Px(bar_only ? Header() : kMinHeight)};
+            if (bar_only) info->ptMaxTrackSize.y = Px(Header());
             return 0;
         }
         case WM_EXITSIZEMOVE: {
@@ -3552,7 +3702,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
                 context.positioned = true;
                 context.x = rect.left; context.y = rect.top;
                 context.width = static_cast<int>(std::lround(width));
-                context.height = static_cast<int>(std::lround(height));
+                if (!bar_only) context.height = static_cast<int>(std::lround(height));
+                else if (context.height <= 0) context.height = static_cast<int>(kDefaultHeight);
                 if (events.placement_changed)
                     events.placement_changed(rect.left, rect.top, context.width, context.height);
             }
@@ -3574,16 +3725,23 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         case WM_DWMCOLORIZATIONCOLORCHANGED:
             ApplyAppearance(); return 0;
         case WM_SIZE:
+            if (wp == SIZE_MINIMIZED) FinishReveal();
+            else if (bar_only) ClipPanel(LOWORD(lp), HIWORD(lp), kBarRadius);
             if (edit) Layout();
             if (wp != SIZE_MINIMIZED && IsWindowVisible(hwnd) && !IsIconic(hwnd) && !rendering) {
                 RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
             }
             return 0;
+        case WM_ENTERSIZEMOVE:
+            FinishReveal();
+            break;
         case WM_DPICHANGED: {
+            FinishReveal();
             scale = static_cast<float>(HIWORD(wp)) / 96.0f;
             icons.SetScale(scale);
             const auto* rect = reinterpret_cast<RECT*>(lp);
-            SetWindowPos(hwnd, nullptr, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(hwnd, nullptr, rect->left, rect->top, rect->right - rect->left,
+                         bar_only ? Px(Header()) : rect->bottom - rect->top, SWP_NOZORDER | SWP_NOACTIVATE);
             Layout(); return 0;
         }
         case WM_CLOSE: Hide(); return 0;
@@ -3628,7 +3786,9 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         case WM_SETFOCUS: SetFocus(edit); return 0;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: if (Key(wp)) return 0; break;
-        case WM_COMMAND: if (reinterpret_cast<HWND>(lp) == edit && HIWORD(wp) == EN_CHANGE) Changed(); return 0;
+        case WM_COMMAND:
+            if (!setting_query && reinterpret_cast<HWND>(lp) == edit && HIWORD(wp) == EN_CHANGE) Changed();
+            return 0;
         case WM_CTLCOLOREDIT: {
             const auto dc = reinterpret_cast<HDC>(wp);
             if (glass_edit && reinterpret_cast<HWND>(lp) == edit) {
@@ -3728,6 +3888,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             tile_size_dragging = false; timeline_anchor = -1;
             break;
         case WM_CONTEXTMENU: {
+            if (bar_only) return 0;
             POINT screen{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             if (screen.x == -1 && screen.y == -1) { screen = {Px(ListLeft() + 80), Px(ListTop() + 40)}; ClientToScreen(hwnd, &screen); }
             else {
@@ -3744,6 +3905,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            if (bar_only) return 0;
             POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(hwnd, &point);
             if (tray_open && Contains(tray_bounds, point.x / scale, point.y / scale)) {
                 const int steps = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
@@ -3790,7 +3952,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             return 0;
         }
         case WM_SHOWWINDOW:
-            if (!wp) { KillTimer(hwnd, kAnimationTimer); ClosePreview(); }
+            if (!wp) { FinishReveal(); KillTimer(hwnd, kAnimationTimer); ClosePreview(); }
             else Invalidate();
             break;
         case kAppsReady:
@@ -3845,8 +4007,14 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
                 std::wstring selected_path;
                 if (selected >= 0 && selected < static_cast<int>(rows.size())) selected_path = rows[static_cast<size_t>(selected)].path;
                 for (auto& hit : update.hits) {
+                    if (hit.removed) {
+                        std::erase_if(merged_rows, [&](const Row& row) { return row.path == hit.path; });
+                        if (selected_path == hit.path) selected_path.clear();
+                        continue;
+                    }
                     if (merged_rows.size() >= kMaximumResults) break;
                     Row row{std::move(hit.name), std::move(hit.path), std::move(hit.snippet), false};
+                    row.related = hit.group == index::kRelatedContentGroup;
                     const auto lead = row.snippet.find_first_not_of(L" \t\r\n");
                     row.snippet.erase(0, lead == std::wstring::npos ? row.snippet.size() : lead);
                     row.network = IsNetworkPath(row.path);
@@ -3872,7 +4040,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
                 else if (update.progress.error && update.progress.error != ERROR_CANCELLED) error = Text(StringId::GlobalSearchFailed);
                 if (!had_rows && !rows.empty()) { selected = 0; appear_start = ui::motion::NowMs(); }
                 BuildLayout();
-                ClampSelection(false); SyncPreview(); Invalidate();
+                ClampSelection(false); Invalidate();
             }
             return 0;
         }
@@ -3978,21 +4146,31 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             return false;
         }
         phase(1); // window and preview/search clients
+        // Start the asynchronous handshake on summon, never during UI pre-warm.
+        if (!filenames.Connected()) filenames.RefreshVolumesAsync();
         if (folder_changed && scope > 0 && scope < static_cast<int>(scopes.size()) && scopes[static_cast<size_t>(scope)].kind == ScopeKind::Current) scope = 0;
         Prepare();
-        if (!initial_query.empty()) SetWindowTextW(edit, initial_query.c_str());
+        browse_folder.clear();
+        browse_history.clear();
+        // Refresh once after placement. A normal summon starts empty, while
+        // input forwarded by another window keeps the supplied query.
+        setting_query = true;
+        SetWindowTextW(edit, initial_query.c_str());
+        setting_query = false;
         phase(2); // context, application catalogue and appearance
         BOOL is_dark = dark; DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
         const int corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
         SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(Text(content_mode ? StringId::SearchContentHint : StringId::SearchNameHint).c_str()));
         const RECT place = PlacementForMonitor(active_monitor, work_area);
-        SetWindowPos(hwnd, HWND_NOTOPMOST, place.left, place.top, place.right - place.left, place.bottom - place.top,
+        reveal_started = 0;
+        bar_only = true;
+        SetWindowPos(hwnd, HWND_NOTOPMOST, place.left, place.top, place.right - place.left, Px(Header()),
                      SWP_FRAMECHANGED | SWP_NOACTIVATE);
         Layout();
         phase(3); // monitor placement and control layout
         Changed(true);
-        phase(4); // recent items or query refresh
+        phase(4); // initial query
         Render();
         phase(5); // first frame
         if (activation.Generation() != opening_generation) return true;
@@ -4030,9 +4208,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
                 {"accepted", activated != FALSE}, {"attached", false}, {"foreground_thread", active_thread},
                 {"elapsed_ms", GetTickCount64() - show_started}}, diagnostics::runtime::Level::Warning);
         }
-        // Text carried in from elsewhere keeps being typed; a fresh summon selects the old query.
-        if (initial_query.empty()) SendMessageW(edit, EM_SETSEL, 0, -1);
-        else SendMessageW(edit, EM_SETSEL, initial_query.size(), initial_query.size());
+        SendMessageW(edit, EM_SETSEL, initial_query.size(), initial_query.size());
         diagnostic_until = diagnostics::runtime::Enabled() ? GetTickCount64() + 10000 : 0;
         activation.CompleteOpening(opening_generation);
         PostMessageW(hwnd, kActivationReconcile, opening_generation, 0);
@@ -4145,10 +4321,11 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         // is not activated, so focus stays where it is.
         BOOL cloak = TRUE;
         const bool cloaked = SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak)));
-        SetWindowPos(hwnd, HWND_NOTOPMOST, place.left, place.top, place.right - place.left, place.bottom - place.top,
+        bar_only = true;
+        SetWindowPos(hwnd, HWND_NOTOPMOST, place.left, place.top, place.right - place.left, Px(Header()),
                      SWP_NOACTIVATE | SWP_FRAMECHANGED | (cloaked ? SWP_SHOWWINDOW : 0));
         Layout();
-        Changed();  // the empty-query list, as on a summon
+        Changed();
         Render();
         KillTimer(hwnd, kAnimationTimer);
         if (cloaked) {

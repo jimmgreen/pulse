@@ -44,9 +44,12 @@ public:
     static uint64_t Now();
     void Open(const std::wstring& directory);
     bool Lease(const std::wstring& owner, bool enabled);
-    void Record(ChangeRecord record);
+    uint64_t ActiveSince(const std::wstring& owner);
+    bool Resume(const std::wstring& owner, uint64_t start, uint32_t watched = 0);
+    void FinishReplay(bool complete);
+    void Record(ChangeRecord record, const std::wstring& only_owner = {});
     void Seed(const std::wstring& owner, std::vector<ChangeRecord> records);
-    void Gap();
+    void Gap(const std::wstring& only_owner = {}, uint32_t volume = 0);
     void Flush(bool force = true, IndexMemoryProbe* memory = nullptr);
     ChangeResponse Summaries(const std::wstring& owner, const std::vector<std::wstring>& paths, uint64_t since = 0);
     ChangeResponse Details(const std::wstring& owner, const std::wstring& path,
@@ -63,6 +66,8 @@ private:
     struct Journal {
         uint64_t start = 0, expiry = 0, tracking_since = 0, paused_at = 0, gap_end = 0, gap_until = 0;
         bool gap = false, loaded = false, seeded = false, dirty = false, active = false;
+        bool replaying = false;
+        uint32_t watched = 0;
         uint64_t last_summary_read = 0, revision = 0, cache_revision = UINT64_MAX, cache_since = 0, cache_expires = 0, cache_oldest = UINT64_MAX;
         std::unordered_map<std::wstring, ChangeSummary> summaries;
         std::vector<ChangeRecord> records;

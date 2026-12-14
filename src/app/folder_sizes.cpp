@@ -126,9 +126,14 @@ struct FolderSizes::Impl {
     mutable std::mutex mutex;
     std::condition_variable wake;
     folder_size::Store store;
-    std::map<std::wstring, bool> wanted;
+    // The map owns each requested path. Its iterators stay valid on insertion
+    // and follow their nodes when Sync swaps the map and order under mutex.
+    using Demand = std::map<std::wstring, bool>;
+    using Order = std::vector<Demand::const_iterator>;
+    Demand wanted;
+    Order order;
     std::set<std::wstring> protected_paths, manual, blocked_auto, overview_index_only;
-    std::vector<std::wstring> order, roots;
+    std::vector<std::wstring> roots;
     std::wstring active_scan_path;
     struct Suspension {
         std::promise<void> ready;
@@ -448,28 +453,33 @@ struct FolderSizes::Impl {
                     wake.wait_for(lock, std::chrono::milliseconds(std::min<uint64_t>(next_poll - now, 250)));
                     continue;
                 }
-                for (const auto& path : order) {
-                    const auto demand = wanted.find(path);
+                Order eligible;
+                for (const auto& demand : order) {
+                    if (!demand->second) continue;
+                    const auto& path = demand->first;
                     const auto entry = store.entries.find(path);
-                    if (demand == wanted.end() || !demand->second || entry == store.entries.end() ||
+                    if (entry == store.entries.end() ||
                         manual.contains(path) || NetworkPath(path) || now < entry->second.next_index_at ||
                         (entry->second.value.source == FolderSizeSource::Scan && entry->second.value.has_value &&
                          entry->second.value.state != FolderSizeState::Calculating)) continue;
-                    paths.push_back(path);
+                    eligible.push_back(demand);
                 }
-                if (paths.empty()) { next_poll = now + 1000; continue; }
-                cursor %= paths.size();
-                std::rotate(paths.begin(), paths.begin() + cursor, paths.end());
-                cursor = (cursor + index::kFolderSizeBatch) % paths.size();
+                if (eligible.empty()) { next_poll = now + 1000; continue; }
+                // Copy only the batch that outlives the lock for IPC.
+                const auto count = (std::min<size_t>)(eligible.size(), index::kFolderSizeBatch);
+                paths.reserve(count);
+                versions.reserve(count);
+                for (size_t i = 0; i < count; ++i) {
+                    const auto& path = eligible[(cursor + i) % eligible.size()]->first;
+                    paths.push_back(path);
+                    auto& entry = store.entries.at(path);
+                    versions.emplace_back(entry.revision, entry.request_epoch);
+                    entry.next_index_at = now + 30000;
+                }
+                cursor = (cursor + index::kFolderSizeBatch) % eligible.size();
                 // Remaining paths follow at once: automatic scans only wait
                 // 150 ms for an index answer before starting.
-                more = paths.size() > index::kFolderSizeBatch;
-                if (more) paths.resize(index::kFolderSizeBatch);
-                for (const auto& path : paths) {
-                    const auto& entry = store.entries.at(path);
-                    versions.emplace_back(entry.revision, entry.request_epoch);
-                    store.entries.at(path).next_index_at = now + 30000;
-                }
+                more = eligible.size() > count;
                 if (!stopping && index_cancel) ResetEvent(index_cancel);
                 request_scope = scope; ++stats.index_queries;
             }
@@ -596,10 +606,11 @@ struct FolderSizes::Impl {
         const auto at = [&](uint64_t when) { if (when > now && when < due) due = when; };
         // The next pass always acts on these once expired, so overdue is due now.
         const auto by = [&](uint64_t when) { due = (std::min)(due, (std::max)(when, now)); };
-        for (const auto& path : order) {
-            const auto demand = wanted.find(path);
+        for (const auto& demand : order) {
+            if (!demand->second) continue;
+            const auto& path = demand->first;
             const auto found = store.entries.find(path);
-            if (demand == wanted.end() || !demand->second || found == store.entries.end()) continue;
+            if (found == store.entries.end()) continue;
             at(found->second.not_before);
             at(found->second.index_wait_until);
             if (IndexCurrent(found->second) && found->second.visible_since)
@@ -625,8 +636,8 @@ struct FolderSizes::Impl {
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         const auto file = cache_path ? cache_path() : std::wstring();
         const auto cache_key = file.empty() ? std::wstring() : Key(file);
-        const auto restored = folder_size::ReadValues(file);
         {
+            const auto restored = folder_size::ReadValues(file);
             std::lock_guard lock(mutex);
             for (const auto& [path, value] : restored) {
                 auto* entry = store.Ensure(path, protected_paths);
@@ -677,8 +688,10 @@ struct FolderSizes::Impl {
             std::vector<std::wstring> classify;
             {
                 std::lock_guard lock(mutex);
-                for (const auto& path : order)
-                    if (wanted.at(path) && !manual.contains(path) && !Suspended(path)) classify.push_back(path);
+                for (const auto& demand : order) {
+                    const auto& path = demand->first;
+                    if (demand->second && !manual.contains(path) && !Suspended(path)) classify.push_back(path);
+                }
             }
             for (const auto& path : classify) {
                 const auto type = DriveType(path);
@@ -725,17 +738,21 @@ struct FolderSizes::Impl {
                 std::erase_if(parked, obsolete);
                 const auto now = GetTickCount64();
                 const bool reprioritize = schedule_scope != scope;
-                std::map<std::wstring, size_t> priority;
+                std::map<std::wstring_view, size_t> priority;
                 if (reprioritize || !parked.empty())
-                    for (size_t i = 0; i < order.size(); ++i) priority.emplace(order[i], manual.contains(order[i]) ? i : order.size() + i);
+                    for (size_t i = 0; i < order.size(); ++i) {
+                        const auto& path = order[i]->first;
+                        priority.emplace(path, manual.contains(path) ? i : order.size() + i);
+                    }
                 const auto rank = [&](const std::wstring& path) {
                     const auto found = priority.find(path);
                     return found == priority.end() ? (std::numeric_limits<size_t>::max)() : found->second;
                 };
                 waiting_starts = false;
-                for (const auto& path : order) {
+                for (const auto& demand : order) {
                     if (jobs.size() == kScanConcurrency && !reprioritize && waiting_starts) break;
-                    if (!wanted.at(path) || Suspended(path)) continue;
+                    const auto& path = demand->first;
+                    if (!demand->second || Suspended(path)) continue;
                     auto& entry = store.entries.at(path);
                     const bool explicit_request = manual.contains(path);
                     if (!explicit_request && overview_index_only.contains(path)) continue;
@@ -996,15 +1013,17 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
     remember = remember && std::all_of(visible.begin(), visible.end(), [&](const auto& r) { return fits(r.path); }) &&
                std::all_of(requested_roots.begin(), requested_roots.end(), fits);
     std::vector<FolderSizeRequest> normalized;
-    std::map<std::wstring, size_t> positions;
+    // Keep path views stable, including strings stored inside the row itself.
+    normalized.reserve((std::min)(visible.size(), folder_size::kCacheLimit));
+    std::map<std::wstring_view, size_t> positions;
     for (const bool priority : {true, false}) for (const auto& request : visible) {
         if (request.visible != priority || request.path.empty() || fs::IsVirtualPath(request.path)) continue;
-        const auto key = Key(request.path);
+        auto key = Key(request.path);
         const auto found = positions.find(key);
         if (found != positions.end()) { normalized[found->second].automatic |= request.automatic; continue; }
         if (normalized.size() == folder_size::kCacheLimit) continue;
-        positions.emplace(key, normalized.size());
-        normalized.push_back({key, request.automatic, priority});
+        normalized.push_back({std::move(key), request.automatic, priority});
+        positions.emplace(normalized.back().path, normalized.size() - 1);
     }
     std::optional<Impl::Submission> submission;
     if (remember) submission.emplace(Impl::Submission{std::move(visible), requested_roots});
@@ -1017,11 +1036,12 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
     state.last_input.swap(submission);
     if (requested_roots == state.last_roots &&
         std::equal(normalized.begin(), normalized.end(), state.last_visible.begin(), state.last_visible.end(), same)) return;
-    state.last_visible = normalized; state.last_roots = requested_roots;
+    state.last_visible.swap(normalized);
+    state.last_roots.swap(requested_roots);
     // Bounded recent watches survive transient loading/Up/Back subscriptions.
     // Never recursively watch a whole volume just because its overview is visible.
     const auto now = GetTickCount64();
-    for (const auto& root : requested_roots) {
+    for (const auto& root : state.last_roots) {
         if (state.Suspended(root) || VolumeRoot(root) || NetworkPath(root)) continue;
         const auto covering = std::find_if(state.roots.begin(), state.roots.end(), [&](const auto& r) { return Within(root, r); });
         if (covering != state.roots.end()) { state.watch_used[*covering] = now; continue; }
@@ -1035,7 +1055,7 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
         state.roots.push_back(root); state.watch_used[root] = now;
     }
     std::set<std::wstring> protected_paths;
-    for (const auto& request : normalized) protected_paths.insert(request.path);
+    for (const auto& request : state.last_visible) protected_paths.insert(request.path);
     // Explicit tasks finish in the background even if their row scrolls away.
     for (const auto& path : state.manual) protected_paths.insert(path);
     bool cancelled = false;
@@ -1048,10 +1068,11 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
         cancelled |= automatic;
     }
     std::erase_if(state.blocked_auto, [&](const auto& path) { return !protected_paths.contains(path); });
-    std::map<std::wstring, bool> wanted;
-    std::vector<std::wstring> order;
+    Impl::Demand wanted;
+    Impl::Order order;
+    order.reserve(protected_paths.size());
     std::set<std::wstring> overview_index_only;
-    for (const auto& request : normalized) {
+    for (const auto& request : state.last_visible) {
         auto* entry = state.store.Ensure(request.path, protected_paths);
         if (!entry) continue;
         const auto previous = state.wanted.find(request.path);
@@ -1081,16 +1102,16 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
             entry->auto_deferred = true;
             if (!entry->work.Running()) entry->work.activity = FolderSizeActivity::Deferred;
         }
-        wanted[request.path] = !state.Suspended(request.path) && ((request.automatic && !NetworkPath(request.path) &&
+        const bool automatic = !state.Suspended(request.path) && ((request.automatic && !NetworkPath(request.path) &&
             !state.blocked_auto.contains(request.path)) || state.manual.contains(request.path));
-        order.push_back(request.path);
+        order.push_back(wanted.emplace(request.path, automatic).first);
     }
     for (const auto& path : state.manual) if (!wanted.contains(path)) {
-        wanted[path] = true; order.insert(order.begin(), path);
+        order.insert(order.begin(), wanted.emplace(path, true).first);
     }
     state.overview_index_only = std::move(overview_index_only);
     state.protected_paths = std::move(protected_paths);
-    state.wanted = std::move(wanted); state.order = std::move(order); ++state.scope;
+    state.wanted.swap(wanted); state.order.swap(order); ++state.scope;
     // Visibility changes do not cancel a useful in-flight metadata read.
     // The worker may already run for emptiness probes; the index starts with size work.
     if (!state.wanted.empty()) {

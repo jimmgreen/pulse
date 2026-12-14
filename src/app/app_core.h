@@ -274,6 +274,7 @@ struct AppCore {
     ULONGLONG all_windows_hidden_since_tick = 0;
     bool tray_hibernated = false;
     ULONGLONG last_shell_idle_check_tick = 0;
+    ULONGLONG last_idle_graphics_tick = 0;
     ULONGLONG last_thumb_working_set_trim_tick = 0;
     // Session v8 (M4d): the windows of the last session other than the focused
     // one (which the first window restores), most recent first. The first

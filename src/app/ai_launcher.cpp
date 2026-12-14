@@ -1,10 +1,10 @@
 #include "ai_launcher.h"
 #include "ai_pack.h"
+#include "../common/child_job.h"
 #include "../common/localization.h"
 #include <cwchar>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace pulse::app::ai {
 namespace {
@@ -120,22 +120,6 @@ int RunMcpStdioLauncher(HINSTANCE instance) {
         return kLauncherStartFailed;
     }
     HANDLE inherit[] = {child_in.get(), child_out.get(), child_err.get()};
-    SIZE_T list_size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
-    std::vector<unsigned char> list_buffer(list_size);
-    auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list_buffer.data());
-    if (!InitializeProcThreadAttributeList(list, 1, 0, &list_size)) {
-        Report(instance, err, L"无法启动 Pulse.AI.exe", GetLastError());
-        return kLauncherStartFailed;
-    }
-    struct ListGuard {
-        LPPROC_THREAD_ATTRIBUTE_LIST list;
-        ~ListGuard() { DeleteProcThreadAttributeList(list); }
-    } list_guard{list};
-    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof(inherit), nullptr, nullptr)) {
-        Report(instance, err, L"无法启动 Pulse.AI.exe", GetLastError());
-        return kLauncherStartFailed;
-    }
 
     // Kill-on-close: when the client kills this launcher, Pulse.AI.exe goes too.
     Handle job{CreateJobObjectW(nullptr, nullptr)};
@@ -148,30 +132,19 @@ int RunMcpStdioLauncher(HINSTANCE instance) {
 
     std::wstring command = Quote(host) + L" --mcp --server " + Quote(self);
     if (!pipe.empty()) command += L" --pipe " + Quote(pipe);
-    STARTUPINFOEXW startup{};
-    startup.StartupInfo.cb = sizeof(startup);
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = child_in.get();
-    startup.StartupInfo.hStdOutput = child_out.get();
-    startup.StartupInfo.hStdError = child_err.get();
-    startup.lpAttributeList = list;
+    STARTUPINFOW startup{};
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = child_in.get();
+    startup.hStdOutput = child_out.get();
+    startup.hStdError = child_err.get();
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE,
-                        CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr,
-                        directory.empty() ? nullptr : directory.c_str(), &startup.StartupInfo, &process)) {
+    if (!pulse::process::CreateJobChild(job.get(), host.c_str(), command.data(), CREATE_NO_WINDOW,
+                                       directory.empty() ? nullptr : directory.c_str(), startup, inherit, process)) {
         Report(instance, err, L"无法启动 Pulse.AI.exe", GetLastError());
         return kLauncherStartFailed;
     }
     Handle child{process.hProcess};
-    Handle thread{process.hThread};
-    if (!AssignProcessToJobObject(job.get(), child.get())) {
-        const DWORD error = GetLastError();
-        TerminateProcess(child.get(), kLauncherStartFailed);
-        Report(instance, err, L"无法启动 Pulse.AI.exe", error);
-        return kLauncherStartFailed;
-    }
-    ResumeThread(thread.get());
-    thread.reset();
+    CloseHandle(process.hThread);
     // The child has its own copies now.
     child_in.reset();
     child_out.reset();

@@ -2051,6 +2051,7 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
         const auto group_box = D2D1::RectF(r.left, cy - Dip(scale, 6.0f), r.left + Dip(scale, 12.0f), cy + Dip(scale, 6.0f));
         if (group == kJumpOpen) DrawCommandShape(dc, command_icons::Icon::Bolt, group_box, faint, 1.2f);
         else if (group == kJumpRecent) DrawCommandShape(dc, command_icons::Icon::History, group_box, faint, 1.2f);
+        else if (group == kJumpTag) DrawCommandShape(dc, command_icons::Icon::Tag, group_box, faint, 1.2f);
         else DrawStoreIcon(dc, group_icons[group], group_box, faint, 1.2f);
         const float detail_w = p.group_details[group].empty() ? 0.0f :
             std::min((r.right - r.left) * 0.55f, painter.MeasureBadgeWidth(p.group_details[group]));

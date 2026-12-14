@@ -19,6 +19,111 @@ namespace pulse::index { std::wstring OverlapTestUserIndexRoot() { return fixtur
 
 namespace pulse::index {
 struct NetworkIndexTestAccess {
+    static bool SnapshotHistory() {
+        NetworkIndex index;
+        NetworkIndex::RootState root;
+        root.overlay = std::make_shared<NetworkIndex::Overlay>();
+        auto& changes = *root.overlay;
+        const auto now = std::chrono::steady_clock::now();
+        const auto step = std::chrono::steady_clock::duration(1);
+        const auto parent = parent_path + L"\\资料\\" + std::wstring(400, L'x');
+        const auto removed = parent + L"\\Gone";
+        const auto live = removed + L"\\new.txt";
+        const auto tied = removed + L"\\tied.txt";
+        const auto stale = removed + L"\\old.txt";
+        const auto neighbor = parent + L"\\Goner";
+        changes.removed.emplace(removed, now);
+        changes.removed.emplace(live, now);
+        changes.entries[stale].seen = now - step;
+        changes.entries[tied].seen = now;
+        changes.entries[live].seen = now + step;
+        changes.entries[neighbor].seen = now;
+        const auto old = index.OverlayViewLocked(root);
+        if (!old || old != index.OverlayViewLocked(root) || old->added->count != 3) return false;
+        std::set<std::wstring> names;
+        for (const auto& record : old->added->owned_records)
+            names.emplace(old->added->pool + record.path_off, record.path_len);
+        if (names != std::set<std::wstring>{live, tied, neighbor}) return false;
+        if (!changes.Removed(tied, {0, SIZE_MAX}, [&](auto t) { return t >= now; })) return false;
+        changes.Prune(now + step);
+        const auto current = index.OverlayViewLocked(root);
+        if (!current || current == old || current->added->count != 1 || current->Hides(stale) ||
+            !current->Hides(live) || current->Hides(live + L"\\child")) return false;
+        changes.Prune(now + step + step);
+        if (index.OverlayViewLocked(root)) return false;
+        root.overlay.reset();
+        return old->Hides(parent + L"\\gOnE\\unknown.txt") && old->Hides(stale) &&
+               old->Hides(neighbor) && !old->Hides(neighbor + L"\\unknown.txt") &&
+               !old->Hides(parent) && current->Hides(live);
+    }
+    static bool PrefixProperties() {
+        NetworkIndex index;
+        NetworkIndex::RootState root;
+        root.overlay = std::make_shared<NetworkIndex::Overlay>();
+        const auto now = std::chrono::steady_clock::now();
+        auto& overlay = *root.overlay;
+        std::vector<std::wstring> probes;
+        for (int i = 0; i < 256; ++i) {
+            auto path = parent_path + L"\\项目\\team" + std::to_wstring(i);
+            for (int j = 0; j < i % 17; ++j) path += L"\\sub";
+            if (i % 3 == 0) overlay.removed.emplace(path, now);
+            if (i % 5 == 0) overlay.entries[path].seen = now;
+            path.replace(2, 6, L"SERVER");
+            probes.insert(probes.end(), {path, path + L"\\inner\\item", path + L"x", path + L"\\", path + L"/item"});
+        }
+        const auto view = index.OverlayViewLocked(root);
+        if (!view) return false;
+        for (const auto& path : probes) {
+            // Reference the original separate maps and scan backwards.
+            bool expected = overlay.entries.contains(path) || overlay.removed.contains(path);
+            for (size_t pos = path.rfind(L'\\'); !expected && pos != std::wstring::npos && pos > 2;
+                 pos = path.rfind(L'\\', pos - 1)) {
+                expected = overlay.removed.contains(path.substr(0, pos));
+            }
+            if (view->Hides(path) != expected) return false;
+        }
+        return true;
+    }
+    static bool LargePrune() {
+        NetworkIndex index;
+        NetworkIndex::RootState root;
+        root.overlay = std::make_shared<NetworkIndex::Overlay>();
+        auto& overlay = *root.overlay;
+        const auto now = std::chrono::steady_clock::now();
+        const auto prefix = child_path + L"\\deleted";
+        overlay.removed.emplace(prefix, now);
+        for (size_t i = 1; i < kOverlayLimit; ++i) {
+            auto path = prefix + L"\\" + std::to_wstring(i);
+            if (i % 2) overlay.entries[path].seen = now - std::chrono::seconds(1);
+            else overlay.removed.emplace(path, now);
+        }
+        const auto held = index.OverlayViewLocked(root);
+        if (!held || held->added->count || !held->added->owned_records.empty()) return false;
+        overlay.Prune(now + std::chrono::seconds(1));
+        return held->hidden.size() == 1 && !overlay.Size() && !overlay.view && overlay.entries.bucket_count() < 4096 &&
+               overlay.removed.bucket_count() < 4096 && held->Hides(prefix + L"\\later") &&
+               !held->Hides(prefix + L"Sibling");
+    }
+    static bool DeletionOrder() {
+        NetworkIndex index;
+        NetworkIndex::RootState root;
+        root.overlay = std::make_shared<NetworkIndex::Overlay>();
+        auto& changes = *root.overlay;
+        const auto now = std::chrono::steady_clock::now();
+        const auto step = std::chrono::seconds(1);
+        const auto file = child_path + L"\\changed.txt";
+        const auto too_long = parent_path + L"\\" + std::wstring(65536, L'z');
+        changes.removed.emplace(child_path, now - step);
+        changes.removed.emplace(file, now + step);
+        changes.entries[file].seen = now;
+        changes.entries[too_long].seen = now;
+        const auto both = index.OverlayViewLocked(root);
+        if (!both || both->added->count || !both->Hides(too_long) || both->Hides(too_long + L"\\x")) return false;
+        changes.Prune(now);
+        const auto later = index.OverlayViewLocked(root);
+        return later && !later->added->count && later->Hides(file) &&
+               !later->Hides(child_path + L"\\sibling") && both->Hides(child_path + L"\\sibling");
+    }
     static bool Add(NetworkIndex& index, const std::wstring& path, const std::vector<Item>& items) {
         static unsigned next = 0;
         const auto file = fixture_directory + L"\\shard-" + std::to_wstring(++next) + L".bin";
@@ -108,6 +213,10 @@ int main() {
     std::error_code ec;
     if (!std::filesystem::create_directory(fixture, ec)) return 1;
     fixture_directory = fixture.wstring();
+    check(Access::SnapshotHistory(), "old and new snapshots survive equal timestamps, recreation and watch retirement");
+    check(Access::PrefixProperties(), "1280 case and boundary probes agree with full-key ancestor checks");
+    check(Access::LargePrune(), "full change capacity releases drained maps without invalidating readers");
+    check(Access::DeletionOrder(), "nested removal timestamps survive parent retirement and skipped names still mask old records");
     {
         NetworkIndex index;
         const bool created = Access::Add(index, parent_path, {

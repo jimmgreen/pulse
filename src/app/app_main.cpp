@@ -59,6 +59,7 @@ namespace pulse { void RegisterDialogGlassOwner(AppState&); }
 #include "volume_change_event.h"
 #include "../fs/drive_kind.h"
 #include "app_diagnostics.h"
+#include "background_idle.h"
 #include "app_vfs_ops.h"
 #include "partial_redraw.h"
 #include "git_ui.h"
@@ -976,7 +977,7 @@ void Render(AppState& s) {
     s.renderer.SetWindowDragging(dragging_window);
     const bool nonblocking_present =
         dragging_window || interactive_drag || recent_pointer_move ||
-        AppMotion(s) || t_pump_paint ||
+        AppMotion(s) || t_pump_paint || extensions::native::NativeSettingsPageScrolling(s.hwnd) ||
         HIWORD(GetQueueStatus(QS_INPUT)) != 0;
     s.compositor.SetSyncInterval(nonblocking_present ? 0u : 1u);
 
@@ -1639,7 +1640,9 @@ static void StartExitWatchdog() {
     });
     try {
         std::thread([] {
-            Sleep(kExitWatchdogMs);
+            // A caller may still be using an Open or Save As dialog hosted by
+            // this process. Give normal teardown its full budget once it closes.
+            do { Sleep(kExitWatchdogMs); } while (app::PickerStandbyWindowVisible());
             AcquireSRWLockExclusive(&g_exitLogLock);  // held until the process ends
             if (g_exitLogAlive) {
                 diagnostics::runtime::Event("exit_watchdog", {{"ms", kExitWatchdogMs},
@@ -1691,6 +1694,7 @@ static void HandOffAtExit(AppState& s, HWND hwnd) {
     // Sweeps every stage, so it must finish before another Pulse can make one.
     app::SweepDropStages(app::DropStageRoot(), true);
     const uint64_t sweep_ms = timer.Lap();
+    app::RequestPickerStandbyStop();
     s.single_instance.Release();
     StartExitWatchdog();
     diagnostics::runtime::Event("exit_handoff", {{"tray", tray_ms}, {"search", search_ms},
@@ -1828,29 +1832,48 @@ static void NoteUiActivity(AppState& s, HWND hwnd, bool visible) {
     SyncUiTimerRate(s, hwnd, visible);
 }
 
+#ifdef PULSE_WITH_TEST_HOOKS
+#include "../bench/app_idle_probe.inl"
+#endif
+
 // A search window not summoned for a few minutes gives back its window,
 // graphics and agents (~10 MB, 10 threads); the next summon builds it again.
 constexpr uint64_t kSearchIdleReleaseMs = 3ull * 60ull * 1000ull;
+// Hover and restore can rebuild text caches without a click or key press.
+// Rearm their idle trim without starting a Shell host or extending its lifetime.
+static thread_local ULONGLONG t_graphics_input_tick = 0;
 
 static void MaintainTrayHibernation(AppState& s) {
-    if (HiddenFrameBaselineForTest() || s.isolatedTest) return;
-    bool any_visible = s.globalSearchWindow.Visible() || HasVisiblePinnedPreview(s.core);
-    bool any_menu_open = false;
+    if (HiddenFrameBaselineForTest()) return;
+#ifdef PULSE_WITH_TEST_HOOKS
+    if (s.isolatedTest && !idle_probe::running) return;
+#else
+    if (s.isolatedTest) return;
+#endif
+    // A background repaint may rebuild text, but isn't user input and must
+    // not restart the shared Shell host's grace period.
+    static thread_local ULONGLONG last_interaction = GetTickCount64();
+    bool auxiliary = s.globalSearchWindow.Visible() || HasVisiblePinnedPreview(s.core);
+    app::IdleWindows windows{auxiliary};
     s.core.windows.ForEach([&](HWND h, AppState& w) {
-        if (IsWindowVisible(h)) any_visible = true;
-        if (w.context_menu.menu_open()) any_menu_open = true;
+        const bool preview = w.quickPreview && w.quickPreview->visible();
+        windows.Observe(IsWindowVisible(h) != FALSE, IsIconic(h) != FALSE, preview, w.context_menu.menu_open());
+        last_interaction = (std::max)(last_interaction, w.last_input_tick);
+        auxiliary |= preview || w.windowSizeMoving || w.detailsPreview.visible();
     });
 
     const ULONGLONG now = GetTickCount64();
-    s.globalSearchWindow.ReleaseWhenIdle(kSearchIdleReleaseMs);
-    if (!any_visible) {
+    const bool released_search = s.globalSearchWindow.ReleaseWhenIdle(kSearchIdleReleaseMs);
+    bool entering_tray = false;
+    if (windows.Hidden()) {
         if (s.core.all_windows_hidden_since_tick == 0) {
             s.core.all_windows_hidden_since_tick = now;
         }
         if (!s.core.tray_hibernated &&
             now - s.core.all_windows_hidden_since_tick >= 8000 &&
             !s.ops.HasPendingOperations() &&
-            !any_menu_open) {
+            !windows.menu_open) {
+            entering_tray = true;
             s.core.tray_hibernated = true;
             ui::TrimRenderCachesForTray(s.core.render_caches);
             s.core.windows.ForEach([](HWND h, AppState& w) {
@@ -1860,14 +1883,42 @@ static void MaintainTrayHibernation(AppState& s) {
                 SyncUiTimerRate(w, h, false);
             });
             ui::Compositor::TrimThreadGraphicsForBackground();
-            ipc::ShellClient::Instance().SuspendIfIdle(8000);
-            _heapmin();
         }
-        return;
+    } else {
+        s.core.all_windows_hidden_since_tick = 0;
+        s.core.tray_hibernated = false;
     }
 
-    s.core.all_windows_hidden_since_tick = 0;
-    s.core.tray_hibernated = false;
+    // A late reply or a new request can keep the host alive after the
+    // one-time tray trim. Retry on the existing timer, once per process.
+    bool released_shell = false;
+    auto& last_check = s.core.last_shell_idle_check_tick;
+    if (!last_check) last_check = now;
+    if ((!windows.Hidden() || s.core.tray_hibernated) && windows.ShellDue(now, last_check, entering_tray)) {
+        last_check = now;
+        if (!s.ops.HasPendingOperations() &&
+            ipc::ShellClient::Instance().SuspendIfIdle(windows.ShellDelay(now, last_interaction))) {
+            released_shell = true;
+            s.core.windows.ForEach([](HWND, AppState& w) { w.ctxHoverPrefetched.clear(); });
+        }
+    }
+    // Drop text surfaces before trimming their shared device. Keep the
+    // displayed frame, swap chain, flyout copies and thumbnail interests.
+    const auto graphics_input = (std::max)(last_interaction, t_graphics_input_tick);
+    const bool trim_graphics = windows.GraphicsDue(now, graphics_input, s.core.sessionActivity,
+        s.core.last_idle_graphics_tick) && !auxiliary && !t_render_depth && !GetCapture() &&
+        !s.ops.HasPendingOperations();
+    if (trim_graphics) {
+        s.core.last_idle_graphics_tick = now;
+        s.core.windows.ForEach([](HWND h, AppState& w) {
+            if (IsWindowVisible(h) && !IsIconic(h)) w.compositor.TrimIdleTextCaches();
+        });
+        ui::Compositor::TrimThreadGraphicsForBackground();
+    }
+    if (entering_tray || released_shell || released_search || trim_graphics)
+        s.worker.EnqueueIo([] { _heapmin(); });
+    if (windows.Hidden()) return;
+
     if (s.core.last_thumb_working_set_trim_tick == 0) {
         s.core.last_thumb_working_set_trim_tick = now;
     } else if (now - s.core.last_thumb_working_set_trim_tick >= 5000) {
@@ -1881,17 +1932,6 @@ static void MaintainTrayHibernation(AppState& s) {
         });
         if (ui::TrimRenderCachesActiveWorkingSet(s.core.render_caches, details_active, hover_active) >= (1u << 20))
             _heapmin();
-    }
-    if (s.core.last_shell_idle_check_tick == 0) {
-        s.core.last_shell_idle_check_tick = now;
-    } else if (now - s.core.last_shell_idle_check_tick >= 30000) {
-        s.core.last_shell_idle_check_tick = now;
-        if (!any_menu_open && !s.ops.HasPendingOperations() &&
-            ipc::ShellClient::Instance().SuspendIfIdle(180000)) {
-            s.core.windows.ForEach([](HWND, AppState& w) {
-                w.ctxHoverPrefetched.clear();
-            });
-        }
     }
 }
 
@@ -2099,8 +2139,19 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
     if (s && msg != 0 && msg == app::UpdateShutdownMessage())
         return CloseForUpdate(*s);
-    if (s && IsUiActivityMessage(msg) && !(msg == WM_PAINT && t_pump_paint))
-        NoteUiActivity(*s, hwnd, IsWindowVisible(hwnd) && !IsIconic(hwnd));
+    if (s && IsUiActivityMessage(msg) && !(msg == WM_PAINT && t_pump_paint)) {
+        const bool visible = IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        NoteUiActivity(*s, hwnd, visible);
+        if (visible && (msg == WM_MOUSEMOVE || msg == WM_KEYDOWN || msg == WM_SETFOCUS ||
+                        (msg == WM_SIZE && wParam != SIZE_MINIMIZED)))
+            t_graphics_input_tick = s->core.sessionActivity;
+        // Start connecting while a menu gesture is in progress. Plain input
+        // and window restores should not recreate an idle Shell host.
+        if (visible && (msg == WM_RBUTTONDOWN ||
+                        (msg == WM_KEYDOWN && (wParam == VK_APPS ||
+                         (wParam == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000))))))
+            ipc::ShellClient::Instance().WakeIfIdle();
+    }
     if (s && s->notification_toast.HandleMessage(hwnd, msg, wParam, lParam)) return 0;
     if (s && extensions::native::HandleWorkbenchActionMessage(hwnd, msg, wParam)) return 0;
     if (s && HoverPreviewMessage(*s, hwnd, msg, wParam, lParam)) return 0;
@@ -4891,8 +4942,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             default:
                 EnsureOperationWindow(*s);
                 StartTagRules(hwnd);   // 自动规则 watch while Pulse runs
+                if (!s->shot.active && (!s->isolatedTest || GetEnvironmentVariableW(L"PULSE_WARM_REMOTE_PIPE_OVERRIDE", nullptr, 0))) {
+                    s->worker.EnqueueIo([isolated = s->isolatedTest] { app::SeedPickerStandby(isolated); });
+                }
                 if (!s->isolatedTest && !s->shot.active) {
-                    s->worker.EnqueueIo([] { app::SeedPickerStandby(); });
                     app::watch_legacy_delivery.store(true);
                     s->worker.EnqueueIo([] { app::watch_legacy_delivery.store(app::RetryLegacyDeliveryMaintenance(false)); });
                     SetTimer(hwnd, app::kLegacyDeliveryTimer, app::kLegacyDeliveryIntervalMs, nullptr);
@@ -7125,6 +7178,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
 
 
 #ifdef PULSE_WITH_TEST_HOOKS
+    wchar_t idle_mode[32]{};
+    const auto idle_length = state.isolatedTest ?
+        GetEnvironmentVariableW(L"PULSE_TEST_IDLE_MEMORY", idle_mode, ARRAYSIZE(idle_mode)) : 0;
+    if (idle_length && idle_length < ARRAYSIZE(idle_mode)) {
+        const int result = idle_probe::Run(state, {idle_mode, idle_length});
+        DestroyWindow(hwnd);
+        ReleaseWindowStatesAtExit();
+        OleUninitialize();
+        return result;
+    }
     std::vector<wchar_t> native_probe_path(32768);
     if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
         GetEnvironmentVariableW(L"PULSE_TEST_NATIVE_CASE", nullptr, 0) &&
@@ -7820,6 +7883,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     }
     // Later windows' states hold references into the core `state` owns.
     ExitTimer tail;
+    app::JoinPickerStandby();
     StopPickerSaveWatch(state);
     CleanupWindowArrange();
     ReleaseWindowStatesAtExit();

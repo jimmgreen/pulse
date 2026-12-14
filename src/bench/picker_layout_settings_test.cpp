@@ -118,6 +118,15 @@ int wmain(int argc, wchar_t** argv) {
     check(SaveForIdentity(root,L"C:\\host-a.exe",0,original) &&
         LoadForIdentity(root,L"C:\\host-a.exe",0,read) && read.collapsed_mask == 448,
         "shared favorites and workspace collapse state persists");
+    original.collapsed_mask |= (1u << 9) | 1u;
+    check(SaveForIdentity(root,L"C:\\host-a.exe",0,original) &&
+        LoadForIdentity(root,L"C:\\host-a.exe",0,read) && read.collapsed_mask == 961,
+        "cloud and quick access collapse state coexist with previous sections");
+    State unknown = original;
+    unknown.collapsed_mask |= 1u << 10;
+    check(!SaveForIdentity(root,L"C:\\host-a.exe",0,unknown) &&
+        LoadForIdentity(root,L"C:\\host-a.exe",0,read) && read.collapsed_mask == 961,
+        "unknown section rejects the write without erasing valid layout");
     check(LoadForIdentity(root,L"C:\\host-a.exe",0,read) && read.view_mode==4 && read.descending && read.column_widths[0]==240 && read.hidden_places==original.hidden_places && read.icon_dip==112 && read.has_placement && read.x==120 && read.width==940,"round trip including custom icon size and placement");
     check(!LoadForIdentity(root,L"C:\\host-b.exe",0,read) && !LoadForIdentity(root,L"C:\\host-a.exe",1,read),"host and mode isolation");
     State invalid=original; invalid.view_mode=8;

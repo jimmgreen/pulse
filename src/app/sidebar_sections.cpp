@@ -10,6 +10,7 @@
 #include "tag_manager.h"
 #include "tag_library.h"
 #include "favorites_bar.h"
+#include "sidebar_visibility.h"
 #include "../common/localization.h"
 #include "../ui/fluent_menu.h"
 
@@ -69,7 +70,7 @@ bool IsQuickAccessSection(int section) {
 
 void ToggleSidebarSection(AppState& s, int group) {
     if (group < 0 || group >= kSectionCount) return;
-    s.sidebarHiddenMask ^= 1u << group;
+    s.sidebarHiddenMask = app::ToggleSidebarVisibility(s.sidebarHiddenMask, s.appPrefs.ui_sidebar_lite, group);
     // Bringing Quick access back with every built-in link switched off would
     // leave nothing to right-click, so unhiding it also restores the links.
     if (group == static_cast<int>(app::SidebarSectionId::QuickAccess) &&
@@ -264,7 +265,8 @@ void ShowSidebarSectionMenu(AppState& s, int section, POINT screen_pt) {
     } else if (command == kExpandSection) {
         s.sidebarCollapsedMask &= ~(1u << section);
     } else if (command == kHideSection) {
-        s.sidebarHiddenMask |= 1u << section;
+        if ((SidebarHiddenMaskWithBar(s) & (1u << section)) == 0)
+            ToggleSidebarSection(s, section);
     } else if (command >= kToggleBase && command < kToggleBase + kSectionCount) {
         if (((hidden >> (command - kToggleBase)) & 1u) != 0)
             ToggleSidebarSectionShown(s, command - kToggleBase);

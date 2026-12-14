@@ -32,7 +32,7 @@ inline VolumeBackend SelectVolumeBackend(std::wstring_view file_system) {
         return true;
     };
     if (ascii_eq(file_system, L"NTFS")) return VolumeBackend::NtfsMftUsn;
-    if (ascii_eq(file_system, L"FAT32") || ascii_eq(file_system, L"EXFAT") ||
+    if (ascii_eq(file_system, L"REFS") || ascii_eq(file_system, L"FAT32") || ascii_eq(file_system, L"EXFAT") ||
         ascii_eq(file_system, L"FAT") || ascii_eq(file_system, L"FAT16") ||
         ascii_eq(file_system, L"FAT12")) {
         return VolumeBackend::DirectoryWalk;

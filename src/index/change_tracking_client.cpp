@@ -1,4 +1,5 @@
 #include "change_tracking_client.h"
+#include "change_volume_watch.h"
 #include "index_protocol.h"
 #include "network_agent_protocol.h"
 #include <algorithm>
@@ -70,11 +71,15 @@ bool Exchange(HANDLE pipe, uint32_t type, const std::vector<uint8_t>& input,
     SetLastError(ERROR_TIMEOUT); return finish(false, "broadcast-deadline");
 }
 }
-void ChangeTrackingClient::Start(HWND notify, UINT message) {
+void ChangeTrackingClient::Start(HWND notify, UINT message, std::function<void()> wake,
+                                 std::wstring test_pipe, std::wstring test_root) {
     std::lock_guard lock(mutex_);
     if (running_) return;
     cancel_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!cancel_) return;
+    wake_ = std::move(wake);
+    test_pipe_ = std::move(test_pipe);
+    test_root_ = std::move(test_root);
     notify_ = notify; message_ = message; running_ = true;
     worker_ = std::thread(&ChangeTrackingClient::Worker, this);
 }
@@ -182,31 +187,115 @@ bool NetworkExchange(uint32_t type, const std::vector<uint8_t>& payload, std::ve
 }
 void ChangeTrackingClient::Worker() {
     HANDLE pipe = INVALID_HANDLE_VALUE;
+    const auto* pipe_name = test_pipe_.empty() ? kPipeName : test_pipe_.c_str();
+    std::shared_ptr<ChangeSession> session;
+    ChangeVolumeWatch watches;
+    uint32_t requested = UINT32_MAX;
     bool leased = false, network_leased = false;
     ULONGLONG renew_at = 0, network_renew_at = 0;
     auto disconnect = [&] { if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
         pipe = INVALID_HANDLE_VALUE; leased = false; };
     std::vector<uint8_t> reply;
+    auto flush = [&] {
+        return watches.Send(pipe, [&](HANDLE handle, uint32_t type, const auto& payload) {
+            return Exchange(handle, type, payload, reply);
+        });
+    };
     auto lease = [&](bool enabled) {
         ipc::PayloadWriter writer; writer.PutU32(enabled ? 1u : 0u);
+        const bool renew = enabled && leased && session;
+        if (renew) { writer.PutU32(kChangeSleepCapability); writer.PutU32(watches.Armed()); }
+        if (!Exchange(pipe, REQ_IDX_CHANGE_LEASE, writer.data(), reply)) return false;
+        if (!enabled) return true;
+        ipc::PayloadReader reader(reply.data(), reply.size());
+        if (!renew) {
+            uint32_t capability = 0;
+            std::wstring name;
+            if (!reader.GetU32(capability) || capability != kChangeSleepCapability ||
+                !reader.GetString(name)) {
+                session.reset();
+                watches.Configure(0, {}, {});
+                return true;
+            }
+            if (!session) {
+                auto ticket = std::make_shared<ChangeSession>();
+                if (!ticket->Hold(name)) return true;
+                session = std::move(ticket);
+            }
+        }
+        if (!reader.GetU32(requested) || reader.remaining()) return false;
+        if (requested != UINT32_MAX && !test_pipe_.empty() && requested && test_root_.empty()) return false;
+        watches.Configure(requested, session, test_root_);
+        if (renew) return true;
+        writer.PutU32(kChangeSleepCapability);
+        writer.PutU32(watches.Armed());
         return Exchange(pipe, REQ_IDX_CHANGE_LEASE, writer.data(), reply);
     };
+    auto open = [&](bool wake, DWORD timeout, HANDLE cancel) {
+        const auto until = GetTickCount64() + timeout;
+        bool started = false;
+        for (;;) {
+            pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+            if (pipe != INVALID_HANDLE_VALUE) return true;
+            if (!wake || !wake_) return false;
+            if (!started) { wake_(); started = true; }
+            if (GetTickCount64() >= until) return false;
+            if (cancel) {
+                if (WaitForSingleObject(cancel, 40) != WAIT_TIMEOUT) return false;
+            } else Sleep(40);
+        }
+    };
+    auto connect = [&](bool demand) {
+        if (pipe == INVALID_HANDLE_VALUE && !open(demand, 3000, cancel_)) return false;
+        if (lease(true) && flush()) {
+            leased = true;
+            renew_at = GetTickCount64() + (session && watches.Armed() != requested ? 1000 : 10000);
+            return true;
+        }
+        disconnect();
+        return false;
+    };
+    auto release = [&] {
+        const bool ended = leased && flush() && lease(false);
+        disconnect();
+        if (!ended && session && open(true, 1500, nullptr)) {
+            // Hand off the closing cutoff while the ticket is still alive.
+            if (lease(true)) flush();
+            lease(false);
+            disconnect();
+        }
+        watches.Configure(0, {}, {});
+        session.reset();
+    };
     auto network_lease = [&](bool enabled) {
+        if (!test_pipe_.empty()) return false;
         ipc::PayloadWriter writer; writer.PutU32(enabled ? 1u : 0u);
         return NetworkExchange(7, writer.data(), reply);
     };
     auto query = [&](bool network, bool detail, const std::vector<uint8_t>& payload) {
         ChangeResponse result;
         { std::lock_guard lock(mutex_); if (!running_ || !enabled_) return result; }
-        const bool ok = network
-            ? network_leased && NetworkExchange(detail ? 9u : 8u, payload, reply, cancel_, 10000)
-            : leased && Exchange(pipe, detail ? REQ_IDX_CHANGE_DETAILS : REQ_IDX_CHANGE_SUMMARIES, payload, reply, kIndexMagic, nullptr, 10000, cancel_);
+        auto local = [&] {
+            return flush() && Exchange(pipe, detail ? REQ_IDX_CHANGE_DETAILS : REQ_IDX_CHANGE_SUMMARIES,
+                            payload, reply, kIndexMagic, nullptr, 10000, cancel_);
+        };
+        bool ok = false;
+        if (network) ok = network_leased && NetworkExchange(detail ? 9u : 8u, payload, reply, cancel_, 10000);
+        else {
+            if (leased) {
+                ok = local();
+                if (!ok) disconnect();
+            }
+            if (!ok && WaitForSingleObject(cancel_, 0) == WAIT_TIMEOUT && connect(true)) ok = local();
+        }
         if (!ok || !Decode(reply, detail, result)) {
             result = {};
             if (!network) disconnect();
         }
         return result;
     };
+    DWORD drives = test_pipe_.empty() ? GetLogicalDrives() : 0;
     for (;;) {
         Request request;
         bool detail = false, enabled = false, changed = false;
@@ -221,24 +310,25 @@ void ChangeTrackingClient::Worker() {
             else if (enabled && summary_.pending) { request = summary_; summary_.pending = false; }
         }
         if (!enabled) {
-            if (leased) lease(false);
+            release();
             if (network_leased) network_lease(false);
             network_leased = false;
-            disconnect(); continue;
+            continue;
         }
         if (changed || GetTickCount64() >= network_renew_at) {
             network_leased = network_lease(true);
             network_renew_at = GetTickCount64() + 10000;
         }
-        if (pipe == INVALID_HANDLE_VALUE && (request.pending || changed || GetTickCount64() >= renew_at)) {
-            pipe = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-            renew_at = GetTickCount64() + 10000;
-        }
-        if (pipe != INVALID_HANDLE_VALUE && (!leased || GetTickCount64() >= renew_at)) {
-            leased = lease(true);
-            renew_at = GetTickCount64() + 10000;
-            if (!leased) disconnect();
+        const bool flush_due = watches.NeedsFlush();
+        if (changed || flush_due || GetTickCount64() >= renew_at) {
+            const auto current = test_pipe_.empty() ? GetLogicalDrives() : 0;
+            const bool topology = current != drives || (session && session->Relay() && watches.Armed() == UINT32_MAX);
+            drives = current;
+            // While parked, renew only if someone else has started the host.
+            if (!connect(!session || flush_due || topology)) {
+                if (topology) connect(true);
+                renew_at = GetTickCount64() + (session ? 10000 : 1000);
+            }
         }
         if (!request.pending) continue;
         ChangeResponse result;
@@ -286,7 +376,7 @@ void ChangeTrackingClient::Worker() {
         else { summary_id_ = request.id; summary_result_ = std::move(result); have_summary_ = true; }
         if (notify_ && message_) PostMessageW(notify_, message_, request.id, detail ? 1 : 0);
     }
-    if (leased) lease(false);
+    release();
     if (network_leased) network_lease(false);
     disconnect();
 }

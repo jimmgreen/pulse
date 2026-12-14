@@ -1274,9 +1274,7 @@ bool DesktopOverlayController::OpenDockAppDrawer(const RECT& work_area,
     RefreshAppDrawerQuery(true, false);
     EnsureAppDrawerCategoryVisible(app_drawer_.active_category);
 
-    const model::CardMaterial eff_mat = (beautify_settings_.default_material == model::CardMaterial::FollowHost)
-                                            ? host_material_
-                                            : beautify_settings_.default_material;
+    const model::CardMaterial eff_mat = EffectivePopupMaterial();
     if (eff_mat == model::CardMaterial::LiquidGlass && callbacks_.on_prepare_menu_underlay) {
         const POINT center_px{
             static_cast<LONG>(std::lround((static_cast<float>(x) + static_cast<float>(w) * 0.5f) * scale_)),
@@ -1479,7 +1477,8 @@ void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float o
     const uint32_t mut = dark_mode_ ? 0x72CBD5E1u : 0x7A566173u;
     const uint32_t divider = dark_mode_ ? 0x1CFFFFFFu : 0x15000000u;
 
-    const uint32_t input_bg = dark_mode_ ? 0x18FFFFFFu : 0xD4FFFFFFu;
+    const bool glass_fields = dock_panel_drew_live_glass_ && EffectivePopupMaterial() == model::CardMaterial::LiquidGlass;
+    const uint32_t input_bg = dark_mode_ ? 0x18FFFFFFu : (glass_fields ? 0x44FFFFFFu : 0xD4FFFFFFu);
     const uint32_t input_border = dark_mode_ ? 0x28FFFFFFu : 0x1E000000u;
     const uint32_t ctrl_bg = dark_mode_ ? 0x14FFFFFFu : 0xB8FFFFFFu;
     const uint32_t ctrl_hot = dark_mode_ ? 0x24FFFFFFu : 0xE6FFFFFFu;
@@ -1575,7 +1574,7 @@ void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float o
                   app_drawer_.fmt_pill_bold.Get(), pri);
 
         const D2D1_RECT_F er = off_rect(lo.inline_edit_rect);
-        fill_rr(er, 8.0f, dark_mode_ ? 0x260F141Eu : 0xF2FFFFFFu);
+        fill_rr(er, 8.0f, glass_fields ? input_bg : (dark_mode_ ? 0x260F141Eu : 0xF2FFFFFFu));
         StrokeCrispRR(dc, er, 8.0f, Brush(dc, accent_fill, 0.82f), 1.25f);
 
         const bool hosted_inline_live =

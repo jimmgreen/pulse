@@ -796,7 +796,7 @@ private:
         if (items & 1) { std::swprintf(buf, 64, L"%d%%", static_cast<int>(std::lround(cpu))); rows.push_back({L"CPU", buf, cpu}); }
         if (items & 2) { std::swprintf(buf, 64, L"%.1f / %.1f GB", gb(S.mem_used), gb(S.mem_total)); rows.push_back({L"内存", buf, mem}); }
         if ((items & 4) && S.has_vram) { std::swprintf(buf, 64, L"%.1f / %.0f GB", S.vram_used_gb, S.vram_total_gb); rows.push_back({L"显存", buf, S.vram_pct}); }
-        if (items & 8) { std::swprintf(buf, 64, L"剩 %.0f GB", gb(S.disk_free)); rows.push_back({L"C 盘", buf, static_cast<float>(S.disk_used_pct)}); }
+        if (items & 8) rows.push_back({L"C 盘", L"剩 " + Gb(S.disk_free), static_cast<float>(S.disk_used_pct)});
         if (items & 16) rows.push_back({L"网络", L"↓ " + FormatSpeedPerSec(S.net_down_bps), -1.0f, true});
         auto row_at = [&](const Row& r, float x, float y, float width) {
             Label(r.label, x, y + 12.0f, width * 0.5f);
@@ -1356,7 +1356,10 @@ private:
     }
     void Disk() {
         std::vector<mount::DriveSpaceStats> drives = live_.drives;
-        if (drives.empty()) drives.push_back(mount::QueryDriveSpaceStats(tile_.target_path.empty() ? L"C:\\" : tile_.target_path));
+        if (drives.empty()) {
+            Body(L"—", (rc_.left + rc_.right) * 0.5f, (rc_.top + rc_.bottom) * 0.5f, w_, Align::Center);
+            return;
+        }
         // A tile pinned to one drive shows that one first.
         if (!tile_.target_path.empty())
             std::stable_partition(drives.begin(), drives.end(), [&](const auto& d) { return _wcsnicmp(d.root_path.c_str(), tile_.target_path.c_str(), 2) == 0; });

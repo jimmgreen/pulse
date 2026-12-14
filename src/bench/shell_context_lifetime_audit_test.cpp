@@ -24,9 +24,13 @@ static BOOL WINAPI TestClose(HANDLE handle){
     {std::lock_guard lock(handles_mutex);events.erase(handle);}return CloseHandle(handle);
 }
 namespace pulse::shell {
+static bool archive_fixture = false;
+static HRESULT ArchiveQuery(const CtxHandlerDesc&, const CtxBind&, HWND, UINT, UINT, UINT,
+                            CtxHandlerSlot&, std::atomic<int>*);
 static std::vector<CtxHandlerDesc> TestHandlers(bool,const std::wstring&,const std::vector<std::wstring>&){CtxHandlerDesc desc;desc.clsid_text=L"isolated-test-handler";return {desc};}
-static bool TestBind(const std::vector<std::wstring>&,bool,CtxBind&){if(block_query){SetEvent(entered);WaitForSingleObject(release_query,10000);}return false;}
+static bool TestBind(const std::vector<std::wstring>&,bool,CtxBind&){if(block_query){SetEvent(entered);WaitForSingleObject(release_query,10000);}return archive_fixture;}
 }
+#define QueryOneHandler ArchiveQuery
 #define CreateEventW TestEvent
 #define CreateThread TestThread
 #define CloseHandle TestClose
@@ -34,6 +38,7 @@ static bool TestBind(const std::vector<std::wstring>&,bool,CtxBind&){if(block_qu
 #define BindCtxSelection TestBind
 #define wWinMain AuditShellMain
 #include "../shell_host/main.cpp"
+#undef QueryOneHandler
 #undef wWinMain
 #undef BindCtxSelection
 #undef EnumerateCtxHandlers
@@ -144,7 +149,11 @@ static DWORD WINAPI MultiRouteSession(LPVOID data) {
     return CtxSessionThreadImpl(data, api);
 }
 
-int wmain(){
+#include "shell_archive_invoke_test.inc"
+
+int wmain(int argc, wchar_t** argv){
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--archive-invoke") return ArchiveInvokeTest();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--archive-production-timing") return ArchiveInvokeTest(true);
     int failures=0;
     auto check=[&](bool ok,const char* label){printf("[%s] %s\n",ok?"PASS":"FAIL",label);fflush(stdout);failures+=!ok;};
     auto empty=[](){std::lock_guard lock(handles_mutex);return events.empty();};

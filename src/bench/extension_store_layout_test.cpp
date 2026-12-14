@@ -37,6 +37,31 @@ int main(int argc, char** argv) {
     using namespace pulse;
     using S=ExtensionStoreView::State;
     l10n::Initialize(GetModuleHandleW(nullptr),L"en-US");
+    if (argc == 2 && std::strcmp(argv[1], "--search-pack") == 0) {
+        for (float width : {440.f, 680.f, 1040.f}) for (float scale : {1.f, 1.5f, 2.f}) {
+            for (int state : {0, 1, 2, 3, 4, 5}) {
+                WindowViewModel vm;
+                vm.settings_page = 8;
+                vm.settings_ui_font_scale = 125;
+                vm.settings_store_browse = vm.settings_store_installed = false;
+                vm.settings_content_pack_state = state;
+                SettingsLayout l;
+                l.content = D2D1::RectF(0, 0, width * scale, 8000 * scale);
+                LayoutSettingsPacks(l, vm, scale, 60 * scale, nullptr);
+                Check(Has(l.pack_content_card) && Has(l.pack_content_primary) &&
+                      Inside(l.pack_content_primary, l.pack_content_card) &&
+                      Inside(l.pack_content_card, l.content) && l.pack_content_desc_h > 0 &&
+                      l.pack_content_card.top >= l.pack_search_section.bottom &&
+                      l.pack_ai_section.top > l.pack_content_card.bottom,
+                      "search pack and primary action fit between search and AI headings");
+                Check(pack_text::ContentReady(vm) == (state <= 1) &&
+                      pack_text::ContentAvailable(vm) == (state != 5),
+                      "only a verified search pack shows index management");
+            }
+        }
+        std::printf("%d cases, %d failures\n", cases, failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--status-notices") == 0) {
         using K = fluent::InfoBarKind;
         ExtensionStoreView notices;
@@ -629,7 +654,9 @@ int main(int argc, char** argv) {
             auto manage=layout();
             Check(manage.pack_native_settings.top>manage.store_tabs[2].bottom && Has(manage.pack_ai_card) &&
                 Has(manage.pack_dl_choice) && Has(manage.pack_card) && Has(manage.pack_images_card) && Has(manage.pack_raw_card) &&
-                Has(manage.pack_content_card) && Has(manage.pack_ocr_card) && Has(manage.pack_source_group) &&
+                Has(manage.pack_content_card) && Has(manage.pack_content_primary) && Has(manage.pack_source_group) &&
+                manage.pack_content_primary.bottom <= manage.pack_content_card.bottom &&
+                manage.pack_content_card.bottom < manage.pack_ai_section.top &&
                 Has(manage.pack_auto_update_row) && Has(manage.pack_remove_row) && Has(manage.pack_open) &&
                 manage.store_items.empty() && manage.installed_items.empty(),"management keeps full preview native AI source and advanced download layout below all tabs");
             Check(Hit(manage,vm,manage.store_tabs[0])==static_cast<int>(PackAction::StoreBrowse) &&

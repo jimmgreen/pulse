@@ -70,7 +70,6 @@ void AppPrefs::ResetToDefaults() {
     integration_residual = false;
     integration_incomplete = false;
     take_over_explorer_windows = false;
-    integration_folders_compat = false;
     shell_tag_menu = false;
     verify_copies = false;
     show_status_performance = false;
@@ -246,6 +245,7 @@ void AppPrefs::ResetToDefaults() {
     accent_follow_system = false;
     custom_tag_colors.clear();
     recent_tags.clear();
+    settings_discovery.clear();
     extension_publish_trusted.clear();
     extension_columns_hidden.clear();
     extension_column_widths.clear();
@@ -285,8 +285,6 @@ std::wstring AppPrefs::ToJson() const {
     out += integration_recycle_bin ? L"true" : L"false";
     out += L",\n  \"take_over_explorer_windows\":";
     out += take_over_explorer_windows ? L"true" : L"false";
-    out += L",\n  \"integration_folders_compat\":";
-    out += integration_folders_compat ? L"true" : L"false";
     out += L",\n  \"shell_tag_menu\":";
     out += shell_tag_menu ? L"true" : L"false";
     out += L",\n  \"verify_copies\":";
@@ -719,6 +717,13 @@ std::wstring AppPrefs::ToJson() const {
         out += hex;
         out += L"\"";
     }
+    out += L"],\n  \"settings_discovery\":[";
+    for (size_t i = 0; i < settings_discovery.size(); ++i) {
+        std::wstring escaped;
+        pulse::json::Escape(settings_discovery[i], escaped);
+        if (i > 0) out += L",";
+        out += L"\"" + escaped + L"\"";
+    }
     out += L"],\n  \"recent_tags\":[";
     for (size_t i = 0; i < recent_tags.size(); ++i) {
         std::wstring escaped;
@@ -801,8 +806,9 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     notify_icon_mode = pulse::json::ExtractInt(json, L"notify_icon_mode", 0);
     if (notify_icon_mode < 0 || notify_icon_mode > 2) notify_icon_mode = 0;
     open_folders_in_pulse = pulse::json::ExtractBool(json, L"open_folders_in_pulse", false);
-    take_over_explorer_windows = pulse::json::ExtractBool(json, L"take_over_explorer_windows", false);
-    integration_folders_compat = pulse::json::ExtractBool(json, L"integration_folders_compat", false);
+    // Both old switches controlled the same observer. Only write the surviving key.
+    take_over_explorer_windows = pulse::json::ExtractBool(json, L"take_over_explorer_windows", false) ||
+        pulse::json::ExtractBool(json, L"integration_folders_compat", false);
     integration_configured = json.find(L"\"integration_enabled\"") != std::wstring::npos;
     integration_enabled = pulse::json::ExtractBool(json, L"integration_enabled", false);
     integration_folders = pulse::json::ExtractBool(json, L"integration_folders", true);
@@ -1141,6 +1147,11 @@ bool AppPrefs::FromJson(const std::wstring& json) {
         if (end && *end == L'\0' && v <= 0xFFFFFFul && wcslen(text) == 6)
             custom_tag_colors.push_back(static_cast<uint32_t>(v));
     }
+    settings_discovery.clear();
+    for (auto& entry : pulse::json::ExtractStringArray(json, L"settings_discovery")) {
+        if (settings_discovery.size() >= 31) break;
+        if (entry.size() <= 4096) settings_discovery.push_back(std::move(entry));
+    }
     recent_tags = pulse::json::ExtractStringArray(json, L"recent_tags");
     if (recent_tags.size() > 5) recent_tags.resize(5);
     extension_publish_trusted = pulse::json::ExtractStringArray(json, L"extension_publish_trusted");
@@ -1364,7 +1375,7 @@ void AppPrefs::MigrateIntegration() {
 bool AppPrefs::UpgradeCompatibleFolderOpen() {
     // Restore the direct verb removed by older compatibility mode, preserving
     // explicit scope choices and the normal snapshot/restore mechanism.
-    if (!integration_enabled || !integration_folders || !integration_folders_compat || open_folders_in_pulse)
+    if (!integration_enabled || !integration_folders || !take_over_explorer_windows || open_folders_in_pulse)
         return true;
     const bool applied = ApplyFolderOpen(true, true);
     pulse::diagnostics::runtime::Event("shell_integration_compat_upgrade", {{"success", applied ? 1u : 0u},
@@ -1374,6 +1385,36 @@ bool AppPrefs::UpgradeCompatibleFolderOpen() {
 }
 
 bool AppPrefs::Load() {
+    const auto load_integration = [this] {
+        const auto exe = ExePath();
+        take_over_this_pc = ReadThisPcOpen(exe);
+        take_over_recycle_bin = ReadRecycleBinOpen(exe);
+        integration_residual = ReadIntegrationResidual();
+        const bool configured = integration_configured;
+        MigrateIntegration();
+        const auto reconcile = [&](ShellIntegrationKind kind, bool requested, bool& active) {
+            if (!persist || !integration_enabled || !requested || active) return false;
+            active = ReconcileLegacyNamespaceOpen(kind, exe);
+            const auto failure = LastShellIntegrationFailure();
+            if (failure.kind != ShellIntegrationFailureKind::None)
+                diagnostics::runtime::TextEvent("shell_integration_failure",
+                    {{"item", kind == ShellIntegrationKind::ThisPc ? L"this-pc" : L"recycle-bin"},
+                     {"reason", ShellIntegrationFailureName(failure.kind)}, {"value", failure.name}},
+                    {{"startup", 1}, {"requested", 1}, {"status", static_cast<uint64_t>(failure.status)}},
+                    diagnostics::runtime::Level::Error);
+            return active;
+        };
+        const bool pc_repaired = reconcile(ShellIntegrationKind::ThisPc, integration_this_pc, take_over_this_pc);
+        const bool bin_repaired = reconcile(ShellIntegrationKind::RecycleBin, integration_recycle_bin, take_over_recycle_bin);
+        if (pc_repaired || bin_repaired) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+        integration_incomplete = ReadIntegrationIncomplete();
+        integration_other_exe = ReadIntegrationOtherExe();
+        if (persist) diagnostics::runtime::Event("shell_integration_load", {
+            {"configured", configured}, {"integration", integration_enabled},
+            {"this_pc", integration_this_pc}, {"this_pc_active", take_over_this_pc}, {"this_pc_repaired", pc_repaired},
+            {"recycle_bin", integration_recycle_bin}, {"recycle_bin_active", take_over_recycle_bin},
+            {"recycle_bin_repaired", bin_repaired}});
+    };
     if (persist && HasLegacyShellIntegrationResidue()) {
         const bool repaired = RepairLegacyShellIntegrationResidue();
         pulse::diagnostics::runtime::Event("shell_integration_legacy_repair", {{"success", repaired ? 1u : 0u}});
@@ -1385,13 +1426,7 @@ bool AppPrefs::Load() {
         launch_on_startup = ReadLaunchOnStartup();
         open_folders_in_pulse = ReadFolderOpen();
         take_over_win_e = ReadWinE();
-        take_over_this_pc = ReadThisPcOpen(ExePath());
-        take_over_recycle_bin = ReadRecycleBinOpen(ExePath());
-        integration_residual = ReadIntegrationResidual();
-        integration_incomplete = ReadIntegrationIncomplete();
-        integration_other_exe = ReadIntegrationOtherExe();
-        MigrateIntegration();
-        UpgradeCompatibleFolderOpen();
+        load_integration();
         if (persist && integration_enabled && integration_folders && open_folders_in_pulse &&
             ReconcileFolderExploreOnce(ExePath()))
             SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
@@ -1429,13 +1464,11 @@ bool AppPrefs::Load() {
     // Older builds registered the Run command without --startup.
     if (persist && launch_on_startup && StartupCommandNeedsRepair(ReadRunCommand(), ExePath()))
         ApplyLaunchOnStartup(true);
-    take_over_this_pc = ReadThisPcOpen(ExePath());
-    take_over_recycle_bin = ReadRecycleBinOpen(ExePath());
-    integration_residual = ReadIntegrationResidual();
-    integration_incomplete = ReadIntegrationIncomplete();
-    integration_other_exe = ReadIntegrationOtherExe();
-    MigrateIntegration();
-    UpgradeCompatibleFolderOpen();
+    load_integration();
+    // Only historical compatibility mode removed the direct verb. A normal
+    // observer preference must never trigger a registry repair on startup.
+    if (pulse::json::ExtractBool(json, L"integration_folders_compat", false))
+        UpgradeCompatibleFolderOpen();
     if (persist && integration_enabled && integration_folders && open_folders_in_pulse &&
         ReconcileFolderExploreOnce(ExePath()))
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);

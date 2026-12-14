@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cstring>
 #include <deque>
-#include <limits>
+#include <memory>
 #include <stdexcept>
 
 namespace pulse::index {
@@ -17,7 +17,7 @@ public:
     size_t Size() const { return count_; }
     size_t PageCapacityBytes() const {
         size_t bytes = 0;
-        for (const auto& page : pages_) bytes += page.data.capacity();
+        for (const auto& page : pages_) bytes += page.capacity * sizeof(wchar_t);
         return bytes;
     }
     bool Empty() const { return count_ == 0; }
@@ -29,24 +29,24 @@ public:
         assert(pages_.empty() || id > pages_.back().last_id);
         if (record.path.size() > UINT32_MAX || record.old_path.size() > UINT32_MAX)
             throw std::length_error("change feed path too long");
-        const Header h{id, record.time, record.file_id, static_cast<uint32_t>(record.kind),
-            static_cast<uint32_t>(record.source), record.is_dir ? 1u : 0u,
-            static_cast<uint32_t>(record.path.size()), static_cast<uint32_t>(record.old_path.size())};
-        const size_t bytes = Bytes(h);
-        if (pages_.empty() || bytes > pages_.back().data.capacity() - pages_.back().data.size()) {
-            Page page;
-            page.data.reserve((std::max)(kPageBytes, bytes));
-            Write(page, h, record);
-            pages_.push_back(std::move(page));
-        } else {
-            Write(pages_.back(), h, record);
+        Header h{id, record.time, record.file_id, record.kind, record.source,
+            static_cast<uint32_t>(record.path.size()), static_cast<uint32_t>(record.old_path.size()),
+            0, 0, record.is_dir};
+        if (!record.old_path.empty()) h.old_prefix = Shared(record.path, record.old_path);
+        Page* tail = pages_.empty() ? nullptr : &pages_.back();
+        // For a tiny path the prefix search costs more than copying it.
+        if (tail && record.path.size() >= 8) h.prefix = Shared(tail->Base(), record.path);
+        if (!tail || Units(h) > tail->capacity - tail->used) {
+            h.prefix = 0; // No reference may cross a page boundary.
+            tail = &pages_.emplace_back((std::max)(kPageUnits, Units(h)), h.path_chars);
         }
+        Write(*tail, h, record);
         ++count_;
         if (count_ > limit_) {
             auto& page = pages_.front();
-            page.begin += Bytes(HeaderAt(page, page.begin));
+            page.begin += Units(HeaderAt(page, page.begin));
             --count_;
-            if (page.begin == page.data.size()) pages_.pop_front();
+            if (page.begin == page.used) pages_.pop_front();
         }
     }
 
@@ -55,18 +55,18 @@ public:
         auto page = std::lower_bound(pages_.begin(), pages_.end(), cursor,
             [](const Page& p, uint64_t value) { return p.last_id <= value; });
         for (; page != pages_.end() && limit; ++page) {
-            for (size_t offset = page->begin; offset < page->data.size() && limit;) {
+            for (size_t offset = page->begin; offset < page->used && limit;) {
                 const auto h = HeaderAt(*page, offset);
-                const auto* strings = page->data.data() + offset + sizeof(Header);
-                offset += Bytes(h);
+                const auto* strings = page->data.get() + offset + kHeaderUnits;
+                offset += Units(h);
                 if (h.id <= cursor) continue;
                 ChangeRecord record;
                 record.id = h.id; record.time = h.time; record.file_id = h.file_id;
-                record.kind = static_cast<ChangeKind>(h.kind);
-                record.source = static_cast<ChangeSource>(h.source); record.is_dir = h.is_dir != 0;
-                record.path.resize(h.path_chars); record.old_path.resize(h.old_chars);
-                std::memcpy(record.path.data(), strings, h.path_chars * sizeof(wchar_t));
-                std::memcpy(record.old_path.data(), strings + h.path_chars * sizeof(wchar_t), h.old_chars * sizeof(wchar_t));
+                record.kind = h.kind; record.source = h.source; record.is_dir = h.is_dir;
+                Decode(record.path, page->Base().data(), h.prefix, strings, h.path_chars);
+                if (h.old_chars)
+                    Decode(record.old_path, record.path.data(), h.old_prefix,
+                           strings + (h.path_chars - h.prefix), h.old_chars);
                 out.push_back(std::move(record));
                 --limit;
             }
@@ -75,30 +75,56 @@ public:
 private:
     struct Header {
         uint64_t id, time, file_id;
-        uint32_t kind, source, is_dir, path_chars, old_chars;
+        ChangeKind kind;
+        ChangeSource source;
+        uint32_t path_chars, old_chars;
+        uint16_t prefix, old_prefix;
+        bool is_dir;
     };
+    static_assert(sizeof(Header) == 48);
+    static constexpr size_t kHeaderUnits = sizeof(Header) / sizeof(wchar_t);
+    static constexpr size_t kPageUnits = 64 * 1024 / sizeof(wchar_t);
     struct Page {
-        std::vector<uint8_t> data;
-        size_t begin = 0;
+        Page(size_t units, uint32_t chars)
+            : data(std::make_unique_for_overwrite<wchar_t[]>(units)), capacity(units), base_chars(chars) {}
+        std::unique_ptr<wchar_t[]> data;
+        size_t capacity, used = 0, begin = 0;
         uint64_t last_id = 0;
+        uint32_t base_chars;
+        // The first path stays literal even when its event has rolled off.
+        // Readers need neither earlier pages nor a chain of decoded records.
+        std::wstring_view Base() const { return {data.get() + kHeaderUnits, base_chars}; }
     };
-    static constexpr size_t kPageBytes = 64 * 1024;
-    static size_t Bytes(const Header& h) {
-        return sizeof(Header) + (size_t(h.path_chars) + h.old_chars) * sizeof(wchar_t);
+    static uint16_t Shared(std::wstring_view a, std::wstring_view b) {
+        const auto n = (std::min)((std::min)(a.size(), b.size()), size_t{UINT16_MAX});
+        return static_cast<uint16_t>(std::mismatch(a.data(), a.data() + n, b.data()).first - a.data());
+    }
+    static void Decode(std::wstring& path, const wchar_t* base, uint16_t prefix,
+                       const wchar_t* suffix, uint32_t chars) {
+        if (prefix) {
+            path.reserve(chars);
+            path.assign(base, prefix);
+        }
+        path.append(suffix, chars - prefix);
+    }
+    static size_t Units(const Header& h) {
+        return kHeaderUnits + size_t(h.path_chars - h.prefix) + (h.old_chars - h.old_prefix);
     }
     static Header HeaderAt(const Page& page, size_t offset) {
         Header h;
-        std::memcpy(&h, page.data.data() + offset, sizeof(h));
+        std::memcpy(&h, page.data.get() + offset, sizeof(h));
         return h;
     }
     static void Write(Page& page, const Header& h, const ChangeRecord& record) {
-        const auto offset = page.data.size();
-        page.data.resize(offset + Bytes(h));
-        auto* dest = page.data.data() + offset;
+        assert(Units(h) <= page.capacity - page.used);
+        auto* dest = page.data.get() + page.used;
         std::memcpy(dest, &h, sizeof(h));
-        std::memcpy(dest + sizeof(h), record.path.data(), record.path.size() * sizeof(wchar_t));
-        std::memcpy(dest + sizeof(h) + record.path.size() * sizeof(wchar_t),
-            record.old_path.data(), record.old_path.size() * sizeof(wchar_t));
+        const size_t suffix = h.path_chars - h.prefix;
+        std::memcpy(dest + kHeaderUnits, record.path.data() + h.prefix, suffix * sizeof(wchar_t));
+        if (h.old_chars > h.old_prefix)
+            std::memcpy(dest + kHeaderUnits + suffix, record.old_path.data() + h.old_prefix,
+                        (h.old_chars - h.old_prefix) * sizeof(wchar_t));
+        page.used += Units(h);
         page.last_id = h.id;
     }
     size_t limit_, count_ = 0;

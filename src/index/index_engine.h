@@ -193,6 +193,16 @@ public:
                         const DirVisibility* visibility = nullptr) const;
     size_t Count() const { return indexed_.load(); }
     bool Ready() const { return ready_.load(); }
+    uint32_t TrackingWatchMask() const {
+        return topology_dirty_ || rebuild_requested_ || building_ || merging_ ? UINT32_MAX : tracking_watch_mask_.load();
+    }
+    bool CanIdleExit() {
+        // A cold build makes an empty snapshot queryable before it is durable.
+        if (!running_ || (thread_.joinable() && WaitForSingleObject(thread_.native_handle(), 0) == WAIT_OBJECT_0))
+            return true;
+        return ready_ && !building_ && !merging_ && !rebuild_requested_ &&
+               pinyin_completed_.load() == pinyin_request_.load();
+    }
     bool PinyinReady() const { return pinyin_ready_.load(); }
     uint64_t Revision() const { return revision_.load(); }
     uint64_t LayoutEpoch() const { return layout_epoch_.load(); }
@@ -397,7 +407,7 @@ private:
     void RecordFeed(const ChangeRecord& record);
     void CaptureMemoryState();
     void TrimIdleMemory();
-    void GapFeed() { changes_.Gap(); ++feed_epoch_; folder_size_gap_ = true; }
+    void GapFeed(uint32_t volume = 0) { changes_.Gap({}, volume); ++feed_epoch_; folder_size_gap_ = true; }
     void PinyinWorker();
     void RequestPinyinBuildLocked();
     void StopPinyinWorker();
@@ -418,7 +428,7 @@ private:
     void PreserveOfflineVolumesLocked(const std::vector<VolumeInfo>& active,
                                       const IndexConfig& config);
     bool IndexVolumeMft(const VolumeInfo& volume);
-    bool IndexVolumeWalk(const VolumeInfo& volume);
+    bool IndexVolumeWalk(const VolumeInfo& volume, bool verify = false);
     bool IndexVolumeForBackend(const VolumeInfo& volume);
     bool RebuildVolume(const VolumeInfo& volume);
     bool RebuildVolumeMft(const VolumeInfo& volume);
@@ -534,6 +544,8 @@ private:
     Node NodeAt(int32_t i) const;
     Attr AttrAt(int32_t i) const;
     void SetAttrLocked(int32_t i, Attr value);
+    void SetNodeMetaLocked(int32_t i, int32_t parent, uint8_t flags);
+    void SetNodeNameLocked(int32_t i, std::wstring_view name);
     std::wstring_view NameOf(int32_t i) const;
     void ChildMapAdd(int32_t parent, std::wstring_view name, int32_t idx);
     void ChildMapRemove(int32_t parent, std::wstring_view name, int32_t idx);
@@ -565,6 +577,8 @@ private:
     std::unordered_multimap<uint64_t, int32_t> child_map_;
     std::unordered_map<std::wstring, std::unique_ptr<DeltaLog>> delta_logs_;
     std::atomic<bool> topology_dirty_{false};
+    std::atomic<uint32_t> tracking_watch_mask_{UINT32_MAX};
+    uint32_t ComputeTrackingWatchMask(const std::vector<VolumeInfo>& online);
     HCMNOTIFICATION volume_interface_notify_ = nullptr;
     mutable std::mutex reconcile_mu_;
     std::unordered_set<std::wstring> pending_reconcile_volumes_;
@@ -613,6 +627,7 @@ private:
     std::mutex pinyin_build_mutex_;
     std::condition_variable pinyin_build_cv_;
     std::atomic<uint64_t> pinyin_request_{0};
+    std::atomic<uint64_t> pinyin_completed_{0};
     std::atomic<bool> pinyin_stopping_{false};
     std::atomic<bool> pinyin_ready_{false};
     mutable const MappedFile* pinyin_snapshot_ = nullptr;

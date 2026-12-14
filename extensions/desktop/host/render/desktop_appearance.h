@@ -72,16 +72,22 @@ inline CardMaterialProfile CardAcrylicProfile(bool dark, uint8_t opacity_percent
 // Desktop Acrylic cards sit on the wallpaper all day and remain visibly translucent, while
 // locking enough luminosity (Win11 WUC Luminosity Blend) that theme text stays readable across
 // black/white wallpapers without per-card black/white ink flipping.
-inline CardMaterialProfile CardSurfaceProfile(bool dark, uint8_t opacity_percent) noexcept {
+inline CardMaterialProfile CardSurfaceProfile(bool dark, uint8_t opacity_percent, bool flow_bar = false) noexcept {
     const float surface = std::clamp(static_cast<float>(opacity_percent) / 100.0f, 0.30f, 1.0f);
     const float op_norm = (surface - 0.30f) / 0.70f;
+    // A full-width rail needs less white/black wash than a text-heavy card.
+    // Keep the same thickness control and let the blurred backdrop supply the colour.
+    if (flow_bar) {
+        return {0.10f + 0.14f * op_norm, (dark ? 0.34f : 0.28f) + 0.32f * op_norm};
+    }
     return dark ? CardMaterialProfile{0.16f + 0.22f * op_norm,
                                       0.70f + 0.18f * op_norm}
                 : CardMaterialProfile{0.12f + 0.22f * op_norm,
                                       0.66f + 0.20f * op_norm};
 }
 
-inline D2D1_COLOR_F CardMaterialTint(bool dark) noexcept {
+inline D2D1_COLOR_F CardMaterialTint(bool dark, bool flow_bar = false) noexcept {
+    if (flow_bar) return ui::HexColor(dark ? 0x19202Bu : 0xE6ECF4u);
     return ui::HexColor(dark ? 0x202226u : 0xFFFFFFu);
 }
 

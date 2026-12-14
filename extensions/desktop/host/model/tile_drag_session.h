@@ -1,5 +1,6 @@
 #pragma once
 #include "tile_reorder.h"
+#include "drag_motion.h"
 #include <algorithm>
 #include <cstdlib>
 #include <optional>
@@ -37,13 +38,7 @@ public:
         const auto prior_proposal = proposal_rect_;
         const bool prior_valid = valid_;
 
-        proposal_rect_ = origin_rect_;
-        proposal_rect_.x = proposed.x;
-        proposal_rect_.y = proposed.y;
-        if (!work_.empty()) {
-            proposal_rect_.x = std::clamp(proposal_rect_.x, work_.x, std::max(work_.x, work_.right() - proposal_rect_.w));
-            proposal_rect_.y = std::clamp(proposal_rect_.y, work_.y, std::max(work_.y, work_.bottom() - proposal_rect_.h));
-        }
+        proposal_rect_ = DragFrameAt(proposed, {}, origin_rect_, work_);
 
         const bool planned = PlanNearestFree({proposal_rect_.x, proposal_rect_.y});
         const auto candidate = FindCandidate({proposal_rect_.x, proposal_rect_.y}, pointer);

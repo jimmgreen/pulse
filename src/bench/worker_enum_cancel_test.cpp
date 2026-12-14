@@ -77,6 +77,49 @@ int main(int argc, char** argv) {
     blocked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     release_io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     delivered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (argc == 2 && std::string_view(argv[1]) == "--folder-permission") {
+        using Action = app::FolderPermission::Action;
+        app::FolderPermission permission;
+        Check(permission.OnDenied(1, true, false) == Action::ShowBanner, "restore cannot request authorization");
+        permission.interactive = 2;
+        Check(permission.OnDenied(2, true, false) == Action::PromptIfNeeded, "explicit foreground retry may request authorization");
+        Check(permission.OnDenied(2, false, false) == Action::ShowBanner &&
+              permission.OnDenied(3, true, false) == Action::ShowBanner, "inactive pane and later refresh cannot prompt");
+        permission.authorizing = 4;
+        Check(permission.InFlight(4) && !permission.InFlight(0) && !permission.InFlight(5),
+              "only the pending authorized generation is protected from refresh");
+        permission.authorized_snapshot = true;
+        Check(permission.OnDenied(5, false, true) == Action::ReuseOnly &&
+              permission.OnDenied(5, true, false) == Action::ShowBanner, "passive reuse is limited to the same snapshot");
+
+        for (const bool obsolete : {false, true}) {
+            ResetEvent(blocked); ResetEvent(release_io); ResetEvent(delivered);
+            app::WorkResult result{};
+            app::WorkerPool worker;
+            worker.Start([&](app::WorkResult done) {
+                result = std::move(done);
+                SetEvent(delivered);
+            });
+            const auto gen = worker.Refresh(L"C:\\fixture", ui::SortColumn::Name, ui::SortDirection::Asc,
+                0, nullptr, app::FolderSortMode::FoldersFirst, [](auto&, const auto&) {
+                    SetEvent(blocked);
+                    WaitForSingleObject(release_io, 4000);
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                });
+            Check(WaitForSingleObject(blocked, 2000) == WAIT_OBJECT_0, "worker reached the authorization callback");
+            if (obsolete) worker.CancelGeneration(gen);
+            SetEvent(release_io);
+            if (!obsolete) WaitForSingleObject(delivered, 2000);
+            worker.Stop();
+            if (obsolete)
+                Check(WaitForSingleObject(delivered, 0) == WAIT_TIMEOUT, "navigation away suppresses the obsolete result");
+            else
+                Check(result.generation == gen && result.authorized_listing && result.error && !result.cancelled &&
+                      result.listing_error == ERROR_CANCELLED && !result.snapshot, "dismissing authorization completes the live listing");
+        }
+        CloseHandle(blocked); CloseHandle(release_io); CloseHandle(delivered);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--portable") {
         for (bool cancel_first : {false, true}) {
             ResetEvent(blocked); ResetEvent(release_io); ResetEvent(delivered);

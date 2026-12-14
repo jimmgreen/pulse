@@ -65,7 +65,25 @@ bool DesktopPreviewHostTestPeer::FrameChecks(DesktopHostSession& host, const mod
     if (!draw()) return false;
     host.StartVsyncClockThread();
     if (!host.vsync_wake_event_) return false;
-    host.SyncFlowPills(static_cast<int>(first), static_cast<int>(dock.items[0].draw_cy));
+    const bool saved_preview = cfg.dock_window_preview;
+    for (bool enabled : {false, true}) {
+        cfg.dock_window_preview = enabled;
+        const auto rc = host.DockItemClientRect(0);
+        bool handled = false;
+        host.OnSurfaceMessage(host.mount_.Hwnd(), WM_MOUSEMOVE, 0,
+                              MAKELPARAM(static_cast<int>(first), static_cast<int>(dock.items[0].draw_cy)), handled);
+        if (!check(!dock.flow_open_target && dock.flow_pills.empty() && rc == host.DockItemClientRect(0),
+                   "Flow hover keeps icon geometry stable with either preview preference")) return false;
+    }
+    host.DismissDockPreview();
+    // The rendering fixture exercises animation batching independently of live hover.
+    const auto queue_frame = [&] {
+        host.dock_bar_finish_frame_ = true;
+        host.StartDockInputClock(true);
+        host.QueueAnimationFrame(host.mount_.Hwnd());
+    };
+    dock.OpenFlowPills(dock.items[0].key, std::vector<render::LiquidDockBarState::FlowPill>(6), NowAnimMs());
+    queue_frame();
     host.SyncHoverGlassTimer();
     const double start = host.last_motion_ms_;
     const bool watched = host.hover_glass_timer_active_ && host.dock_response_pending_ &&
@@ -93,8 +111,8 @@ bool DesktopPreviewHostTestPeer::FrameChecks(DesktopHostSession& host, const mod
     if (!host.vsync_wake_event_) return false;
     const auto point_at = [&](size_t index) {
         const auto box = dock.flow_pills[index].rect;
-        host.SyncFlowPills(static_cast<int>((box.left + box.right) * .5f),
-                           static_cast<int>((box.top + box.bottom) * .5f));
+        dock.flow_hot_pill = dock.HitTestFlowPill((box.left + box.right) * .5f, (box.top + box.bottom) * .5f);
+        queue_frame();
     };
     const auto prior = renderer.Metrics().total_presents;
     point_at(0);
@@ -106,6 +124,7 @@ bool DesktopPreviewHostTestPeer::FrameChecks(DesktopHostSession& host, const mod
     if (!check(batched && renderer.HasDirtyWork() && draw() && renderer.Metrics().total_presents == prior + 1,
                "crossing two titles schedules one frame for the final hover")) return false;
     dock.CloseFlowPills();
+    cfg.dock_window_preview = saved_preview;
     host.TickMotionAnimations(start + 816.);
     const bool closing = dock.flow_open_amt > .1f && dock.flow_open_amt < 1.f;
     host.TickMotionAnimations(start + 1450.);

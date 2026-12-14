@@ -240,6 +240,8 @@ struct DesktopInteractionState {
 
     bool dragging_items = false;
     model::PointI drag_cursor_pos{0, 0};
+    model::RectI drag_item_preview_rect{}; // clamped cell, independent of the raw drop hit point
+    size_t drag_source_index = static_cast<size_t>(-1);
     size_t drag_item_count = 0;
     std::wstring drag_primary_ext;
     bool drag_primary_folder = false;
@@ -567,8 +569,9 @@ private:
     void DrawEllipsized(std::wstring_view text, const D2D1_RECT_F& rect,
                         IDWriteTextFormat* format, uint32_t color, float opacity = 1.0f);
 
+    bool UsesSampledAcrylic() const noexcept;
     text_contrast::Samples CardBackgroundSamples(const D2D1_RECT_F& rect, model::CardMaterial material,
-                                                uint8_t opacity_percent, bool theme_dark) const;
+                                                uint8_t opacity_percent, bool theme_dark, bool flow_bar = false) const;
     text_contrast::Samples TileBackgroundSamples(const model::DesktopTile& tile, const D2D1_RECT_F& rect,
                                                 const D2D1_RECT_F& text_rect, model::CardMaterial material,
                                                 const model::BeautifySettings& settings) const;
@@ -669,7 +672,7 @@ private:
     };
 
     bool EnsureGlassVirtualSurface();
-    bool DrawSingleTileLiquidGlass(ID2D1DeviceContext* dc,
+    bool DrawSingleTileLiquidGlass(TileLiquidGlassRenderer& glass, ID2D1DeviceContext* dc, float target_scale,
                                    const D2D1_RECT_F& rect_dip,
                                    const TileGlassConfig& cfg,
                                    float overall_opacity,

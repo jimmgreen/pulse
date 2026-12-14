@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_prefs.h"
+#include "../ui/settings_page_ids.h"
 #include "pack_installer.h"
 #include "context_menu_prefs.h"
 
@@ -389,7 +390,7 @@ private:
     bool menu_drag_live_ = false;
     float menu_drag_start_ = 0.0f, menu_drag_pos_ = 0.0f, menu_drag_grab_ = 0.0f;
     std::wstring global_search_error_;
-    int page_ = 0;
+    int page_ = ui::kSettingsHome;
     float scroll_ = 0.0f;
     float scroll_target_ = 0.0f;      // where an easing wheel scroll is heading
     bool scroll_animating_ = false;

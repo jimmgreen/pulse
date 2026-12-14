@@ -94,16 +94,15 @@ void LiveShellControl(AppState& state) {
     const bool registered_win_e = state.appPrefs.ReadWinE();
     const bool changed = state.appPrefs.take_over_win_e != registered_win_e || state.appPrefs.open_win_e != mode ||
         state.appPrefs.open_this_pc != pc_mode ||
-        state.appPrefs.open_folders_in_pulse != (folders != 0) ||
+        state.appPrefs.open_folders_in_pulse != (folders != 0) || state.appPrefs.integration_folders != (folders != 0) ||
         state.appPrefs.integration_enabled != (enabled != 0) ||
-        state.appPrefs.integration_folders_compat != (compat != 0);
+        state.appPrefs.take_over_explorer_windows != (compat != 0);
     state.appPrefs.open_win_e = mode;
     state.appPrefs.take_over_win_e = registered_win_e;
     state.appPrefs.open_this_pc = pc_mode;
-    state.appPrefs.open_folders_in_pulse = folders != 0;
+    state.appPrefs.integration_folders = state.appPrefs.open_folders_in_pulse = folders != 0;
     state.appPrefs.integration_enabled = enabled != 0;
-    state.appPrefs.integration_folders_compat = compat != 0;
-    state.appPrefs.take_over_explorer_windows = false;
+    state.appPrefs.take_over_explorer_windows = compat != 0;
     if (changed) { SyncShellWindows(state); InvalidateRect(state.hwnd, nullptr, FALSE); }
 }
 void LiveShellPresented(AppState& state) {
@@ -130,7 +129,7 @@ void LiveShellPresented(AppState& state) {
         }
     });
     report += "MODE\t" + std::to_string(state.appPrefs.open_win_e) + "\t" +
-        std::to_string(state.appPrefs.integration_folders_compat) + "\t" +
+        std::to_string(state.appPrefs.take_over_explorer_windows) + "\t" +
         std::to_string(state.appPrefs.integration_enabled) + "\t" + std::to_string(state.appPrefs.open_this_pc) + "\n";
     report += "WINE\t" + std::to_string(state.appPrefs.integration_win_e) + "\t" +
         std::to_string(state.appPrefs.take_over_win_e) + "\t" +

@@ -8,6 +8,7 @@
 #include <dwmapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iterator>
 
@@ -32,7 +33,96 @@ constexpr LONG kMinIconicFrameH = 120;
 
 int Px(float v) { return static_cast<int>(std::lround(v)); }
 
+BITMAPINFO PreviewBitmapInfo(int w, int h) {
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
+    return info;
+}
+
+// A full first paint can contain several large snapshots. Share only the
+// resize work with one pool thread. Both lanes claim distinct cards and use
+// their own memory DCs. Neither the window nor its DC goes to the worker.
+struct PreviewScaleBatch {
+    std::vector<DockPreviewImage>& images;
+    const std::vector<RECT>& targets;
+    std::atomic<size_t> next{0};
+
+    void Run() noexcept {
+        std::vector<uint32_t> scratch;
+        for (;;) {
+            const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= images.size()) return;
+            if (!images[i].NeedsThumbnail(targets[i])) continue;
+            try {
+                images[i].PixelsFor(targets[i], scratch);
+            } catch (const std::bad_alloc&) {
+                return;  // The normal paint path can still use the source.
+            }
+        }
+    }
+
+    static void CALLBACK Resize(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept {
+        static_cast<PreviewScaleBatch*>(context)->Run();
+    }
+
+    void Prepare() {
+        if (images.size() < 3 || images.size() != targets.size()) return;
+        size_t count = 0;
+        for (size_t i = 0; i < images.size(); ++i)
+            if (images[i].NeedsThumbnail(targets[i]) && ++count == 3) break;
+        if (count < 3) return;
+        PTP_WORK work = CreateThreadpoolWork(Resize, this, nullptr);
+        if (!work) return;
+        SubmitThreadpoolWork(work);
+        Run();
+        // Cancel unstarted work if the pool was busy. A running callback
+        // finishes its last card before this stack frame goes away.
+        WaitForThreadpoolWorkCallbacks(work, TRUE);
+        CloseThreadpoolWork(work);
+    }
+};
+
 } // namespace
+
+bool DockPreviewImage::NeedsThumbnail(const RECT& thumb) const noexcept {
+    const int w = thumb.right - thumb.left, h = thumb.bottom - thumb.top;
+    return w > 4 && h > 4 && w < width && h < height && Valid();
+}
+
+// The preview retains only the exact, unclipped GDI thumbnail so
+// subsequent hover and partial paints can reuse it with the same corner mask.
+const uint32_t* DockPreviewImage::PixelsFor(const RECT& thumb, std::vector<uint32_t>& scratch) {
+    if (!Valid()) return nullptr;
+    if (bgra.empty() && !shared.CopyTo(scratch)) return nullptr;
+    const uint32_t* source = bgra.empty() ? scratch.data() : bgra.data();
+    if (!NeedsThumbnail(thumb)) return source;
+    const int w = thumb.right - thumb.left, h = thumb.bottom - thumb.top;
+    std::vector<uint32_t> scaled(static_cast<size_t>(w) * h);
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return source;
+    void* bits = nullptr;
+    const auto target = PreviewBitmapInfo(w, h);
+    HBITMAP dib = CreateDIBSection(dc, &target, DIB_RGB_COLORS, &bits, nullptr, 0);
+    bool ok = false;
+    if (dib && bits) {
+        if (HGDIOBJ previous = SelectObject(dc, dib)) {
+            const auto input = PreviewBitmapInfo(width, height);
+            ok = SetStretchBltMode(dc, HALFTONE) && SetBrushOrgEx(dc, 0, 0, nullptr) &&
+                 StretchDIBits(dc, 0, 0, w, h, 0, 0, width, height, source, &input, DIB_RGB_COLORS, SRCCOPY) > 0 &&
+                 GdiFlush();
+            if (ok) std::copy_n(static_cast<const uint32_t*>(bits), scaled.size(), scaled.data());
+            SelectObject(dc, previous);
+        }
+    }
+    if (dib) DeleteObject(dib);
+    DeleteDC(dc);
+    if (!ok) return source;
+    bgra.swap(scaled);
+    width = w;
+    height = h;
+    shared = {};
+    return bgra.data();
+}
 
 // ---------------------------------------------------------------------------------------------
 // Layout
@@ -643,6 +733,8 @@ struct DockWindowPreview::Impl {
             SetTextColor(mem, colors.ink);
             DrawTextW(mem, label.c_str(), -1, &more, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
+        if (!picking && EqualRect(&all, &dirty)) PreviewScaleBatch{snaps, layout.thumbs}.Prepare();
+        std::vector<uint32_t> scratch;
         for (size_t i = 0; i < layout.shown && i < windows.size(); ++i) {
             const RECT card = local(layout.cards[i]);
             if (!IntersectRect(&intersection, &dirty, &card)) continue;
@@ -662,19 +754,22 @@ struct DockWindowPreview::Impl {
             const bool pending = loading && loading->Pending(i) && !snaps[i].Valid();
             tile(frame, Px(10.f * s), pending ? tint(colors.field, hot ? 16 : 6) : colors.field);
             const RECT thumb = local(layout.thumbs[i]);
-            if (i < snaps.size() && snaps[i].Valid()) {
-                // Minimised, with the frame the host captured before it went down.
+            const auto* pixels = i < snaps.size() ? snaps[i].PixelsFor(thumb, scratch) : nullptr;
+            if (pixels) {
                 const DockPreviewImage& im = snaps[i];
-                BITMAPINFO bi{};
-                bi.bmiHeader = {sizeof(BITMAPINFOHEADER), im.width, -im.height, 1, 32, BI_RGB};
+                const auto bi = PreviewBitmapInfo(im.width, im.height);
                 HRGN clip = CreateRoundRectRgn(thumb.left, thumb.top, thumb.right + 1, thumb.bottom + 1, Px(8.0f * s), Px(8.0f * s));
                 if (clip) OffsetRgn(clip, -dirty.left, -dirty.top);
                 SelectClipRgn(mem, clip);
-                const int old_mode = SetStretchBltMode(mem, HALFTONE);
-                SetBrushOrgEx(mem, 0, 0, nullptr);
-                StretchDIBits(mem, thumb.left, thumb.top, thumb.right - thumb.left, thumb.bottom - thumb.top, 0, 0, im.width,
-                              im.height, im.bgra.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
-                SetStretchBltMode(mem, old_mode);
+                const int tw = thumb.right - thumb.left, th = thumb.bottom - thumb.top;
+                if (tw == im.width && th == im.height) {
+                    SetDIBitsToDevice(mem, thumb.left, thumb.top, tw, th, 0, 0, 0, th, pixels, &bi, DIB_RGB_COLORS);
+                } else {
+                    const int old_mode = SetStretchBltMode(mem, HALFTONE);
+                    SetBrushOrgEx(mem, 0, 0, nullptr);
+                    StretchDIBits(mem, thumb.left, thumb.top, tw, th, 0, 0, im.width, im.height, pixels, &bi, DIB_RGB_COLORS, SRCCOPY);
+                    SetStretchBltMode(mem, old_mode);
+                }
                 SelectClipRgn(mem, nullptr);
                 DeleteObject(clip);
             } else if (pending && !iconic[i]) {
@@ -850,8 +945,19 @@ struct DockWindowPreview::Impl {
                 self->hover_close = false;
             }
             return 0;
-        case WM_MOUSEACTIVATE:
-            return self->picking ? MA_ACTIVATE : MA_NOACTIVATE;
+        case WM_MOUSEACTIVATE: {
+            if (self->picking) return MA_ACTIVATE;
+            // Hover, close and middle-click never take focus. Route an explicit left click
+            // through Windows' normal activation path before handing off to the selected app.
+            if (self->open && HIWORD(lp) == WM_LBUTTONDOWN && LOWORD(lp) == HTCLIENT) {
+                const DWORD pos = GetMessagePos();
+                POINT client{static_cast<short>(LOWORD(pos)), static_cast<short>(HIWORD(pos))};
+                bool close = false;
+                if (ScreenToClient(h, &client) && self->HitCard(client, &close) >= 0 && !close)
+                    return MA_ACTIVATE;
+            }
+            return MA_NOACTIVATE;
+        }
         default:
             break;
         }

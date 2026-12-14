@@ -2,6 +2,7 @@
 #include "../common/picker_places_snapshot.h"
 #include "../common/dialog_auto_registration.h"
 #include "global_search_controller.h"
+#include "shell_integration_policy.h"
 #include "browser_sidebar.h"
 #include "picker_selection_source.h"
 #include "picker_archive_runtime.h"
@@ -25,6 +26,7 @@
 #include "../ui/ui_renderer.h"
 #include <algorithm>
 #include <thread>
+#include <unordered_set>
 
 namespace pulse {
 namespace {
@@ -165,7 +167,7 @@ GlobalSearchEvents MakeGlobalSearchEvents(AppState& s) {
         AppState* window = core->windows.MostRecent();
         if (!window || (!directory && !location)) return false;
         const auto& prefs = window->appPrefs;
-        if (!prefs.open_folders_in_pulse && !(prefs.integration_enabled && prefs.integration_folders)) return false;
+        if (!app::ShellPolicyFor(prefs).folders) return false;
         // Use the normal external-open queue so busy windows defer the request
         // and files are selected in their containing folder without Explorer.
         using Coordinator = app::SingleInstanceCoordinator;
@@ -369,7 +371,12 @@ void PublishPickerPlaces(AppState& s, bool force) {
         if (!item.path.empty() && !fs::IsVirtualPath(item.path))
             snapshot.quick_access.push_back({item.path, item.label, false, true});
     for (const auto& item : locations.cloud.items) snapshot.cloud.push_back({item.path, item.label});
-    for (const auto& item : locations.networks.items) snapshot.networks.push_back({item.path, item.label});
+    // BuildBrowserSidebar uses the catalog UNC verbatim for Pulse pins.
+    // Imported Windows locations are navigation targets only.
+    std::unordered_set<std::wstring_view> network_pins;
+    for (const auto& entry : window->places.networks) network_pins.insert(entry.unc);
+    for (const auto& item : locations.networks.items)
+        snapshot.networks.push_back({item.path, item.label, false, network_pins.contains(item.path)});
     for (const auto& item : window->places.starred_items)
         snapshot.starred_items.push_back({item.path, static_cast<uint32_t>(item.kind), item.group});
     for (const auto& group : window->places.starred_groups)

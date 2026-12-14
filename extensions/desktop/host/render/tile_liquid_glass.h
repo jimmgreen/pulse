@@ -255,6 +255,8 @@ TileGlassConfig MakeTileGlassConfig(const model::BeautifySettings& settings,
 // Returns false when the texture would be empty or too large.
 bool BuildAmbientShadowTexels(int w_dip, int h_dip, int radius_q, int blur_q, int offset_q,
                               int& out_tw, int& out_th, std::vector<uint32_t>& out_px);
+bool BuildAmbientShadowAlpha(int w_dip, int h_dip, int radius_q, int blur_q, int offset_q,
+                             int& out_tw, int& out_th, std::vector<uint8_t>& alpha);
 
 // Exact physical-pixel specular rim band width driven by light_norm_x/y in tile_liquid_glass.hlsl.
 // Outside the 4 perimeter strips returned by ComputeTileRimStripsPx (thickness >= max(B, B/sqrt(2) + R*(1-1/sqrt(2))) + 2px),
@@ -366,7 +368,8 @@ private:
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
     };
     std::vector<ShadowEntry> shadow_cache_;
-    std::vector<uint32_t> shadow_texels_; // reused texel buffer for new shadow sizes
+    std::vector<uint8_t> shadow_alpha_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadow_brush_;
     uint64_t shadow_clock_ = 0;
     uint64_t frame_start_shadow_clock_ = 0;
 };

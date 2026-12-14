@@ -118,10 +118,6 @@ void DesktopOverlayController::TrimIdleResources() noexcept {
         DeleteObject(popup_edit_font_13_);
         popup_edit_font_13_ = nullptr;
     }
-    if (popup_edit_brush_) {
-        DeleteObject(popup_edit_brush_);
-        popup_edit_brush_ = nullptr;
-    }
     ReleaseRenderDevices();
 }
 
@@ -144,14 +140,6 @@ bool DesktopOverlayController::EnsureUiCompositor() {
         }
         if (!popup_edit_font_13_) {
             popup_edit_font_13_ = ui::typography::CreateEditFont(scale_, 13.0f);
-        }
-        if (popup_edit_brush_ && popup_edit_brush_dark_ != dark_mode_) {
-            DeleteObject(popup_edit_brush_);
-            popup_edit_brush_ = nullptr;
-        }
-        if (!popup_edit_brush_) {
-            popup_edit_brush_ = CreateSolidBrush(dark_mode_ ? RGB(28, 32, 42) : RGB(250, 250, 252));
-            popup_edit_brush_dark_ = dark_mode_;
         }
     };
 
@@ -306,7 +294,8 @@ bool DesktopOverlayController::AttachHostedPopupEdit(
             SetPropW(popup_edit_hwnd_, L"Pulse.EditCueColor",
                      reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(0x01000000u | cue_rgb)));
         }
-    } else if (!popup_edit_cue_.empty()) {
+    } else if (!popup_edit_cue_.empty() && active_kind_ != OverlayKind::DockAppDrawer) {
+        // The drawer paints its own cue: the native grey disappears on dark glass.
         SendMessageW(popup_edit_hwnd_, EM_SETCUEBANNER, TRUE,
                      reinterpret_cast<LPARAM>(popup_edit_cue_.c_str()));
     }
@@ -637,7 +626,7 @@ LRESULT CALLBACK DesktopOverlayController::PopupEditSubclassProc(
         const D2D1_COLOR_F fg = self->HostedPopupEditForeground();
         const D2D1_COLOR_F bg = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
         if (!ui::HandleChildEditMessage(*self->shared_menu_compositor_, fmt, fg, bg,
-                                        self->popup_edit_brush_, hwnd, msg, wparam, lparam, result)) {
+                                        nullptr, hwnd, msg, wparam, lparam, result)) {
             result = ui::DefPresentedChildEditProc(*self->shared_menu_compositor_, fmt, fg, bg,
                                                    hwnd, msg, wparam, lparam);
         }
@@ -652,17 +641,22 @@ LRESULT CALLBACK DesktopOverlayController::PopupEditSubclassProc(
          msg == WM_IME_COMPOSITION || msg == WM_IME_ENDCOMPOSITION)) {
         DWORD s0 = 0, s1 = 0;
         SendMessageW(hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&s0), reinterpret_cast<LPARAM>(&s1));
-        if (SendMessageW(hwnd, EM_POSFROMCHAR, s1, 0) == -1 && self->shared_menu_compositor_) {
+        // The native editor already knows its end position, including horizontal scrolling.
+        // Only replace it when the custom renderer can supply its own measurement.
+        if (self->shared_menu_compositor_ && self->shared_menu_compositor_->CustomEditEnabled() &&
+            SendMessageW(hwnd, EM_POSFROMCHAR, s1, 0) == -1) {
             const std::wstring txt = self->ReadHostedPopupEditText();
             const size_t idx = std::min<size_t>(s1, txt.size());
             float px_w = 0.0f;
-            self->shared_menu_compositor_->MeasureLumaText(
-                std::wstring_view(txt.data(), idx), self->HostedPopupEditFormat(), px_w);
-            RECT crc{};
-            GetClientRect(hwnd, &crc);
-            const int cx = std::clamp(static_cast<int>(std::lround(2.0f + px_w)), 2, std::max(2, static_cast<int>(crc.right) - 2));
-            SetCaretPos(cx, 2);
-            NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, hwnd, OBJID_CARET, CHILDID_SELF);
+            if (self->shared_menu_compositor_->MeasureLumaText(
+                    std::wstring_view(txt.data(), idx), self->HostedPopupEditFormat(), px_w)) {
+                RECT crc{};
+                GetClientRect(hwnd, &crc);
+                const int cx = std::clamp(static_cast<int>(std::lround(2.0f + px_w)), 2,
+                                          std::max(2, static_cast<int>(crc.right) - 2));
+                SetCaretPos(cx, 2);
+                NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, hwnd, OBJID_CARET, CHILDID_SELF);
+            }
         }
     }
 
@@ -744,6 +738,52 @@ void DesktopOverlayController::PulseButton(ID2D1DeviceContext* dc, float ox, flo
         dc->DrawText(text.c_str(), static_cast<UINT32>(text.size()), fmt_small_center_.Get(), b, brush.Get());
 }
 
+// The EDIT owns input, selection and IME. If a transparent raster fails, use one
+// DirectWrite layout for both its glyphs and the caret, including the end of a line.
+static void DrawDrawerEditFallback(ID2D1DeviceContext* dc, IDWriteFactory* factory, IDWriteTextFormat* format,
+                                   HWND edit, const D2D1_RECT_F& bounds, D2D1_COLOR_F ink, D2D1_COLOR_F accent,
+                                   std::wstring_view text, std::wstring_view cue) {
+    const float width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    if (!factory || !format || width < 4.f || height < 3.f) return;
+    const auto label = text.empty() ? cue : text;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(factory->CreateTextLayout(label.data(), static_cast<UINT32>(label.size()), format, width, height, &layout)) ||
+        FAILED(dc->CreateSolidColorBrush(ink, &brush))) return;
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    const auto position = [&](DWORD index) {
+        float x = 0.f, y = 0.f;
+        DWRITE_HIT_TEST_METRICS hit{};
+        if (index && !text.empty()) layout->HitTestTextPosition(index - 1, TRUE, &x, &y, &hit);
+        return x;
+    };
+    const bool focused = GetFocus() == edit;
+    DWORD start = 0, end = 0;
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    const auto first = static_cast<DWORD>(SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0));
+    const float x = position(end);
+    const float offset = std::clamp(2.f - position(first), 0.f - x, width - 2.f - x);
+    const float origin = bounds.left + offset;
+    dc->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (focused && start != end) {
+        const float a = origin + position(start), b = origin + x;
+        accent.a = 0.36f;
+        brush->SetColor(accent);
+        dc->FillRectangle(D2D1::RectF(std::min(a, b), bounds.top, std::max(a, b), bounds.bottom), brush.Get());
+        brush->SetColor(ink);
+    }
+    if (text.empty()) brush->SetOpacity(0.65f);
+    dc->DrawTextLayout(D2D1::Point2F(text.empty() ? bounds.left + 4.f : origin, bounds.top), layout.Get(), brush.Get());
+    if (focused && start == end) {
+        const float caret = std::round(origin + x);
+        brush->SetOpacity(1.f);
+        dc->FillRectangle(D2D1::RectF(caret, bounds.top + 1.f, caret + 1.f, bounds.bottom - 1.f), brush.Get());
+        SetCaretPos(static_cast<int>(caret - bounds.left), 0);
+    }
+    dc->PopAxisAlignedClip();
+}
+
 void DesktopOverlayController::PaintPulseControls() {
     const bool has_segments = (active_kind_ == OverlayKind::WidgetGalleryDrawer && !gallery_segments_.empty());
     const bool has_buttons = !pulse_buttons_.empty();
@@ -818,9 +858,22 @@ void DesktopOverlayController::PaintPulseControls() {
         const D2D1_RECT_F bounds = D2D1::RectF(
             static_cast<float>(rect.left), static_cast<float>(rect.top),
             static_cast<float>(rect.right), static_cast<float>(rect.bottom));
-        ui::DrawPulsePaintedChildEdit(
-            *shared_menu_compositor_, HostedPopupEditFormat(), HostedPopupEditForeground(),
+        auto* format = HostedPopupEditFormat();
+        const auto ink = HostedPopupEditForeground();
+        const bool painted = ui::DrawPulsePaintedChildEdit(*shared_menu_compositor_, format, ink,
             D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), popup_edit_hwnd_, bounds);
+        if (active_kind_ == OverlayKind::DockAppDrawer) {
+            if (!painted) {
+                DrawDrawerEditFallback(cdc, dwrite_.Get(), format, popup_edit_hwnd_, bounds, ink,
+                                       MenuColor(accent_argb_), ReadHostedPopupEditText(), popup_edit_cue_);
+            } else if (format && !popup_edit_composing_ && !popup_edit_cue_.empty() &&
+                       GetWindowTextLengthW(popup_edit_hwnd_) == 0) {
+                auto cue = bounds;
+                cue.left += 4.f;
+                cdc->DrawText(popup_edit_cue_.data(), static_cast<UINT32>(popup_edit_cue_.size()), format,
+                              cue, Brush(cdc, dark_mode_ ? 0xB8FFFFFFu : 0xB0181E28u), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
     }
 
     cdc->EndDraw();

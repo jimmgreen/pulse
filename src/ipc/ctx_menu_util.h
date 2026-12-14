@@ -382,6 +382,22 @@ inline bool IsCompressTopLevel(std::wstring_view text) {
     return false;
 }
 
+// Both cached menu clicks and the provider STA need the same archive policy.
+inline bool IsArchiveProvider(std::wstring_view clsid, std::wstring_view handler) {
+    if (IsCompressVendorFlyout(handler)) return true;
+    const auto key = ToLowerVerb(clsid);
+    return key == L"{b41db860-64e4-11d2-9906-e49fadc173ca}" ||
+           key == L"{23170f69-40c1-278a-1000-000100020000}";
+}
+
+inline bool IsArchiveCommand(std::wstring_view handler, std::wstring_view verb, std::wstring_view text) {
+    if (IsCompressVendorFlyout(handler) || IsCompressVendorFlyout(verb) ||
+        IsCompressVendorFlyout(text) || IsCompressTopLevel(text)) return true;
+    const auto label = ToLowerVerb(CleanMenuText(text));
+    return label.starts_with(L"解压") || label.starts_with(L"解壓") || label.starts_with(L"extract ") ||
+           ToLowerVerb(verb).starts_with(L"extract");
+}
+
 inline CtxMenuCategory ClassifyExplorerItem(std::wstring_view verb,
                                             std::wstring_view text,
                                             bool is_flyout) {

@@ -12,6 +12,7 @@
 #include <vector>
 #include <condition_variable>
 #include <mutex>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <windows.h>
@@ -174,6 +175,9 @@ public:
 
     void EnsureDefaults();
     bool Load();
+    // Worker-only snapshot. No default seeding, migration writes or catalog writers.
+    static std::shared_ptr<const PlacesCatalog> ReadOnlyTags(const std::wstring& dir,
+        const struct TagCatalogSnapshot* fallback = nullptr);
     bool Save() const;
     // UI-owned batch: reuse mutation helpers while queueing one final disk snapshot.
     class ScopedAsyncSave {
@@ -326,6 +330,8 @@ public:
     void SetTagSidebarMode(TagSidebarMode mode);
 
 private:
+    bool LoadImpl(const std::wstring& dir, bool tags_only);
+    void LoadOtherPlaces(const std::wstring& json);
     friend struct PlacesPersistenceAudit;
 #ifdef PULSE_PLACES_SAVE_TEST
     friend struct PlacesSaveTestAccess;

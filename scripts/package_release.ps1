@@ -51,7 +51,7 @@ $dialogPack = Join-Path $buildPath "dialog-pack"
 $gitDist = Join-Path $repo "dist\git-pack-windows"
 & "$PSScriptRoot/check_content_pack.ps1" -Key git -PackDir (Join-Path $buildPath "git-pack") -BuildDir $buildPath `
     -HostPath (Join-Path $buildPath "pulse.exe") -ExpectedChannel windows -StageDir $gitDist
-Invoke-Sign $PulseReleaseExecutables
+Invoke-Sign $PulsePostCatalogExecutables
 $binaries = $PulseSignedExecutables
 $contentDist = Join-Path $repo "dist\content-pack-windows"
 New-Item -ItemType Directory -Path $contentDist -Force | Out-Null

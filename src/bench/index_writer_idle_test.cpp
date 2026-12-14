@@ -10,8 +10,13 @@
 #define private public
 #include "../index/index_client.h"
 #undef private
+#include "../index/index_purge.cpp"
 #include "../index/index_client.cpp"
+#include "../index/index_feed.h"
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <psapi.h>
 
 namespace {
 int failures = 0;
@@ -61,7 +66,116 @@ bool ReadPacket(HANDLE pipe, pulse::ipc::MsgHeader& header, std::vector<uint8_t>
 }
 }
 
-int main() {
+// Isolated named pipe and real directory watcher. A custom pipe never starts
+// the installed service, so the test supplies the host on each cold wake.
+int CheckDemand() {
+    namespace fs = std::filesystem;
+    using namespace pulse::index;
+    const auto token = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const auto lab = fs::absolute(fs::path(L"bench_data") / (L"demand-" + token));
+    const auto root = lab / L"files", cache = lab / L"index";
+    fs::create_directories(root);
+    fs::create_directories(cache);
+    std::ofstream(root / "before.txt") << "first";
+    const auto pipe = LR"(\\.\pipe\PulseIndex.Test.)" + token;
+    wchar_t module[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, module, MAX_PATH);
+    const auto exe = fs::path(module).parent_path() / "Pulse.Index.exe";
+    auto spawn = [&]() -> HANDLE {
+        std::wstring cmd = L"\"" + exe.wstring() + L"\" --test-host " + token +
+            L" \"" + root.wstring() + L"\" \"" + cache.wstring() + L"\"";
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                            nullptr, nullptr, &si, &pi)) return nullptr;
+        CloseHandle(pi.hThread);
+        return pi.hProcess;
+    };
+    auto wait = [](auto predicate, DWORD ms) {
+        const auto start = GetTickCount64();
+        do {
+            if (predicate()) return true;
+            Sleep(10);
+        } while (GetTickCount64() - start < ms);
+        return predicate();
+    };
+    HANDLE host = spawn();
+    if (!host) return 2;
+    IndexClient client;
+    client.Start(nullptr, 0, 0, pipe);
+    const auto available = [&] { return WaitNamedPipeW(pipe.c_str(), 5) != FALSE; };
+    Check(wait(available, 8000), "isolated host starts");
+    Sleep(300);
+    Check(!client.Connected(), "application startup leaves the index asleep");
+    Query q;
+    q.needle = L".txt";
+    q.session_id = 61;
+    q.subscribe = true;
+    auto found = [&](uint32_t id, size_t count, std::wstring_view name) {
+        SearchResult result;
+        return wait([&] {
+            return client.TakeResult(id, result) && result.hits.size() == count &&
+                std::any_of(result.hits.begin(), result.hits.end(), [&](const Hit& h) { return h.name == name; });
+        }, 12000);
+    };
+    client.SearchAsync(q, 11);
+    Check(found(11, 1, L"before.txt"), "first demand wakes the reader and returns the requested file");
+    IndexClient other;
+    other.Start(nullptr, 0, 0, pipe);
+    other.RefreshVolumesAsync();
+    Check(wait([&] { return other.Connected(); }, 3000), "explicit settings refresh can wake a second client");
+    Check(wait([&] { return !other.Connected(); }, 8000), "passive settings connection goes to sleep");
+    std::ofstream(root / "live.txt") << "second";
+    Check(found(11, 2, L"live.txt"), "live subscription still receives changes after another client retires");
+    client.CancelSession(q.session_id);
+    other.SetLiveUpdates(true);
+    Check(wait([&] { return other.Connected(); }, 3000), "explicit change tracking wakes a sleeping client");
+    q.subscribe = false;
+    client.SearchAsync(q, 12);
+    Check(found(12, 2, L"before.txt"), "one-shot search survives a rapid cancellation");
+    Check(wait([&] { return !client.Connected(); }, 8000) && other.Connected(),
+          "one-shot client sleeps but change collection still holds its lease");
+    other.SetLiveUpdates(false);
+    SetEnvironmentVariableW(L"PULSE_INDEX_FEED_PIPE", pipe.c_str());
+    IndexFeedConnection sizes(nullptr);
+    std::vector<IndexedFolderSize> values;
+    Check(sizes.FolderSizes({root.wstring()}, values) && values.size() == 1 &&
+          sizes.FolderSizes({root.wstring()}, values) && values.size() == 1,
+          "folder-size batches reconnect without keeping a passive pipe");
+    PROCESS_MEMORY_COUNTERS_EX pm{};
+    if (GetProcessMemoryInfo(host, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof(pm)))
+        std::printf("[BENCH] isolated host private bytes before idle=%zu\n", static_cast<size_t>(pm.PrivateUsage));
+    const auto start = GetTickCount64();
+    const bool exited = WaitForSingleObject(host, 26000) == WAIT_OBJECT_0;
+    DWORD code = 1;
+    Check(exited && GetExitCodeProcess(host, &code) && code == 0, "idle host exits cleanly while the application stays open");
+    std::printf("[BENCH] waited %llu ms, exited=%d\n", GetTickCount64() - start, exited);
+    CloseHandle(host);
+    if (!exited) return 1;
+    fs::rename(root / "before.txt", root / "offline.txt");
+    fs::remove(root / "live.txt");
+    q.subscribe = true;
+    client.SearchAsync(q, 13);
+    client.CancelSession(q.session_id);
+    client.SearchAsync(q, 14);
+    host = spawn();
+    if (!host) return 2;
+    Check(found(14, 1, L"offline.txt"), "reopened snapshot reconciles offline rename and deletion");
+    SearchResult stale;
+    Check(!client.TakeResult(13, stale), "an offline cancellation cannot deliver stale results");
+    client.Stop();
+    client.Start(nullptr, 0, 0, pipe);
+    Sleep(300);
+    Check(!client.Connected(), "restarting a client cannot replay a previous lifetime's subscription");
+    client.Stop();
+    other.Stop();
+    Check(WaitForSingleObject(host, 20000) == WAIT_OBJECT_0, "last client close leaves no host");
+    CloseHandle(host);
+    return failures ? 1 : 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--demand") return CheckDemand();
     // Run the real writer only. Starting the normal client also launches its
     // connection worker, which would touch the installed service or a helper.
     pulse::index::IndexClient client;

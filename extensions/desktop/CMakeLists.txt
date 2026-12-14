@@ -250,10 +250,11 @@ target_link_libraries(pulse_desktop PRIVATE
 )
 
 # Out-of-process desktop host + unit tests.
+# Host tests also compile host_main.cpp and need ProgramShortcutDirectory.
+target_sources(pulse_desktop_mount_gfx PRIVATE "${PULSE_SHARED_SRC}/ops/shortcut_launch.cpp")
 add_executable(pulse_desktop_host
     host/host_main.cpp
     host/live/widget_data.cpp
-    "${PULSE_SHARED_SRC}/ops/shortcut_launch.cpp"
 )
 target_compile_features(pulse_desktop_host PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_host PRIVATE /W4 /permissive- /utf-8)
@@ -596,6 +597,16 @@ add_executable(pulse_desktop_group_menu_test tests/group_menu_test.cpp)
 target_compile_features(pulse_desktop_group_menu_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_group_menu_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_link_libraries(pulse_desktop_group_menu_test PRIVATE pulse_desktop_mount_gfx)
+
+# Explicit interactive check: actual DWM windows, not the headless stand-ins.
+set_property(SOURCE tests/flow_hover_smoke.cpp tests/preview_host_test.cpp tests/group_host_test.cpp tests/tile_drag_contract_test.cpp
+    APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/host/host_main.cpp")
+add_executable(pulse_desktop_flow_hover_smoke EXCLUDE_FROM_ALL tests/flow_hover_smoke.cpp host/live/widget_data.cpp)
+target_compile_features(pulse_desktop_flow_hover_smoke PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_flow_hover_smoke PRIVATE /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_flow_hover_smoke PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_flow_hover_smoke PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
+target_link_libraries(pulse_desktop_flow_hover_smoke PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc winhttp iphlpapi pdh dwmapi)
 
 add_executable(pulse_desktop_group_host_test tests/group_host_test.cpp host/live/widget_data.cpp)
 add_executable(pulse_desktop_dock_front_fixture WIN32 EXCLUDE_FROM_ALL tests/dock_front_fixture.cpp)

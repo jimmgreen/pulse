@@ -29,7 +29,7 @@ BOOL WINAPI QueryEx(SC_HANDLE, SC_STATUS_TYPE, LPBYTE bytes, DWORD, LPDWORD need
 BOOL WINAPI Configure(SC_HANDLE, DWORD type, DWORD start, DWORD error, LPCWSTR path, LPCWSTR group,
     LPDWORD tag, LPCWSTR dependencies, LPCWSTR account, LPCWSTR password, LPCWSTR display) {
     ++changes; stopped_at_change = state == SERVICE_STOPPED;
-    policy_preserved = type == SERVICE_NO_CHANGE && start == SERVICE_AUTO_START && error == SERVICE_NO_CHANGE &&
+    policy_preserved = type == SERVICE_NO_CHANGE && start == SERVICE_DEMAND_START && error == SERVICE_NO_CHANGE &&
         !group && !tag && !dependencies && !account && !password && !display;
     binary = path ? path : L"";
     if (config_error) { SetLastError(config_error); return FALSE; }
@@ -60,7 +60,7 @@ int main() {
     check(pulse::setup::SwitchServiceRuntime(L"fixture", L"C:\\fixture\\Pulse.Index.exe", exists) == 0 &&
         exists && fake::changes == 1 && fake::starts == 0 && fake::stopped_at_change && fake::policy_preserved &&
         fake::binary == L"\"C:\\fixture\\Pulse.Index.exe\" --service",
-        "stopped service switches runtime without starting or replacing account/security policy");
+        "upgrade configures on-demand start without starting or replacing account/security policy");
     fake::Reset(); fake::state = SERVICE_RUNNING;
     check(pulse::setup::SwitchServiceRuntime(L"fixture", L"C:\\new.exe", exists) == 0 &&
         fake::stops == 1 && fake::stopped_at_change && fake::starts == 0,

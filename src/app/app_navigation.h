@@ -72,6 +72,7 @@ void RevalidateVisibleFolders(AppState& s);
 // history, then re-lists in the background.
 void FollowMovedFolder(AppState& s, const std::wstring& from, const std::wstring& to);
 void RefreshActiveTab(AppState& s, RefreshReason reason = RefreshReason::Explicit);
+void RefreshFolderFromUser(AppState& s);
 // A BitLocker unlock prompt finished: reload the tabs on that drive and This PC.
 void ApplyBitLockerUnlock(AppState& s, const std::wstring& root, bool unlocked);
 // A share logon (StartNetworkConnect) ended: reload its folders, or say why not.

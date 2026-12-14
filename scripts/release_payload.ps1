@@ -1,11 +1,11 @@
 # Shared production executables for installer payload, signing and symbol packaging.
-$PulseReleaseExecutables = @('pulse.exe', 'pulse_launcher.exe', 'Pulse.AI.exe', 'Pulse.Content.exe', 'Pulse.Document.exe', 'Pulse.Index.exe',
+$PulseReleaseExecutables = @('pulse.exe', 'pulse_launcher.exe', 'Pulse.AI.exe', 'Pulse.Document.exe', 'Pulse.Index.exe',
     'Pulse.Preview.exe', 'pulse_shell.exe', 'pulse_integration.exe', 'pulse_elevated.exe', 'pulse_hotkey_broker.exe',
     'pulse_explorer_bridge.exe')
 $PulseReleaseRuntimeDlls = @('lumatext.dll', 'pdfium.dll', 'pulse_start_pin.dll')
 $PulseReleasePayload = $PulseReleaseExecutables + $PulseReleaseRuntimeDlls
-# Content helpers ship with the app so same-version local builds use their
-# matching binaries. Separate enhancement-pack release assets remain available.
+# Pulse.Content.exe is pack-only. Both the app and the separate search agent
+# launch their own sibling Pulse.Document.exe for PDF and Office extraction.
 $PulseContentPackExecutables = @('Pulse.Content.exe', 'Pulse.Document.exe')
 # The AI enhancement pack (the MCP server AI apps connect to), released the same
 # way: the pulse_ai_pack target writes <build>/ai-pack, key "ai".
@@ -22,4 +22,6 @@ $PulseDialogPackExecutables = @('PulseDialogStub64.dll', 'PulseDialogCore64.dll'
 $PulseDialogPackX86Executables = @('PulseDialogStub32.dll', 'PulseDialogCore32.dll', 'PulseDialogInject32.exe',
     'pulse_explorer_bridge32.exe')
 $PulsePackExecutables = $PulseContentPackExecutables + $PulseAiPackExecutables + $PulseGitPackExecutables + $PulseDialogPackExecutables
-$PulseSignedExecutables = @($PulsePackExecutables + $PulseReleaseExecutables | Select-Object -Unique)
+# Shared files have already been signed before pulse.exe pins the pack hashes.
+$PulsePostCatalogExecutables = @($PulseReleaseExecutables | Where-Object { $_ -notin $PulsePackExecutables })
+$PulseSignedExecutables = @($PulsePackExecutables + $PulsePostCatalogExecutables | Select-Object -Unique)

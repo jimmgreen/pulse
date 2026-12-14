@@ -16,6 +16,7 @@ struct AddressSearchControlState {
     std::wstring scope_label;
     AddressSearchPart hover = AddressSearchPart::None;
     bool clear_glass = false;
+    float chip_radius = 4.0f;
 };
 inline AddressSearchLayout LayoutAddressSearchControl(D2D1_RECT_F field, float scale, bool options = true) {
     auto layout = LayoutAddressSearch(field, scale);
@@ -41,15 +42,16 @@ void DrawAddressSearchControl(fluent::Painter& painter, ID2D1DeviceContext* dc,
     painter.DrawTextFieldFrame(field, field_state, true, state.clear_glass ? &edit_fill : nullptr);
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(theme.text, &brush))) return;
+    const float radius = state.chip_radius * scale;
     const auto fill = [&](D2D1_RECT_F bounds, bool accent, AddressSearchPart part) {
         auto color = accent ? theme.accent : theme.text;
         color.a *= accent ? .18f : .07f;
         if (state.hover == part) color.a = std::min(1.0f, color.a + .06f);
-        brush->SetColor(color); dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, 4 * scale, 4 * scale), brush.Get());
+        brush->SetColor(color); dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, radius, radius), brush.Get());
     };
     if (state.scope_animation > 0) {
         auto color = theme.accent; color.a *= state.scope_animation * .18f; brush->SetColor(color);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(layout.scope, 4 * scale, 4 * scale), brush.Get());
+        dc->FillRoundedRectangle(D2D1::RoundedRect(layout.scope, radius, radius), brush.Get());
     }
     const auto& scope = layout.scope;
     if (scope.right > scope.left) {

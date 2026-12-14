@@ -174,16 +174,37 @@ std::wstring Attribute(IXmlReader* reader, const wchar_t* name) {
 
 bool Classify(std::wstring_view type, Part& part) {
     constexpr std::wstring_view prefix = L"application/vnd.openxmlformats-officedocument.";
+    // Macro-enabled packages use Microsoft MIME types for the main part.
+    // Read only their XML text. VBA payloads are never opened.
+    constexpr std::wstring_view macro = L"application/vnd.ms-";
+    if (type.starts_with(macro)) {
+        type.remove_prefix(macro.size());
+        if (type == L"word.document.macroEnabled.main+xml" ||
+            type == L"word.template.macroEnabledTemplate.main+xml") part.kind = Kind::Word;
+        else if (type == L"excel.sheet.macroEnabled.main+xml" ||
+                 type == L"excel.template.macroEnabled.main+xml") part.kind = Kind::Workbook;
+        else if (type == L"powerpoint.presentation.macroEnabled.main+xml" ||
+                 type == L"powerpoint.template.macroEnabled.main+xml" ||
+                 type == L"powerpoint.slideshow.macroEnabled.main+xml") part.kind = Kind::Slide;
+        else return false;
+        part.main = true;
+        return true;
+    }
     if (!type.starts_with(prefix)) return false;
     type.remove_prefix(prefix.size());
-    if (type == L"wordprocessingml.document.main+xml") { part.kind = Kind::Word; part.main = true; }
+    if (type == L"wordprocessingml.document.main+xml" || type == L"wordprocessingml.template.main+xml") {
+        part.kind = Kind::Word; part.main = true;
+    }
     else if (type == L"wordprocessingml.header+xml" || type == L"wordprocessingml.footer+xml" ||
              type == L"wordprocessingml.comments+xml" || type == L"wordprocessingml.footnotes+xml" ||
              type == L"wordprocessingml.endnotes+xml") part.kind = Kind::Word;
-    else if (type == L"presentationml.presentation.main+xml") { part.kind = Kind::Slide; part.main = true; }
+    else if (type == L"presentationml.presentation.main+xml" || type == L"presentationml.template.main+xml" ||
+             type == L"presentationml.slideshow.main+xml") { part.kind = Kind::Slide; part.main = true; }
     else if (type == L"presentationml.slide+xml" || type == L"presentationml.notesSlide+xml") part.kind = Kind::Slide;
     else if (type == L"presentationml.comments+xml") part.kind = Kind::PptComments;
-    else if (type == L"spreadsheetml.sheet.main+xml") { part.kind = Kind::Workbook; part.main = true; }
+    else if (type == L"spreadsheetml.sheet.main+xml" || type == L"spreadsheetml.template.main+xml") {
+        part.kind = Kind::Workbook; part.main = true;
+    }
     else if (type == L"spreadsheetml.worksheet+xml") part.kind = Kind::Sheet;
     else if (type == L"spreadsheetml.sharedStrings+xml") part.kind = Kind::Shared;
     else if (type == L"spreadsheetml.comments+xml") part.kind = Kind::XComments;

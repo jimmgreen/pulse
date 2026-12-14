@@ -14,6 +14,7 @@ enum class VolumeFsTag : uint8_t {
     Fat32 = 1,
     ExFat = 2,
     Fat = 3,
+    ReFs = 4,
 };
 
 VolumeFsTag FsTagFromName(std::wstring_view file_system);

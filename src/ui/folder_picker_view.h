@@ -289,7 +289,7 @@ struct FolderPickerChromeLayout {
 // kJumpName / kJumpPinyin / kJumpPath caption typed-name results by why they matched;
 // kJumpHere is the current folder's own names; kJumpDirect a typed full path / %ENV%.
 enum PickerJumpGroup : int { kJumpOpen = 0, kJumpRecent, kJumpFavorite, kJumpEverywhere, kJumpBest,
-    kJumpName, kJumpPinyin, kJumpPath, kJumpHere, kJumpDirect, kJumpCreate, kJumpGroupCount };
+    kJumpName, kJumpPinyin, kJumpPath, kJumpHere, kJumpDirect, kJumpCreate, kJumpTag, kJumpGroupCount };
 struct PickerJumpRow {
     int group = kJumpOpen;
     std::wstring name;     // shown name; the query is marked in it

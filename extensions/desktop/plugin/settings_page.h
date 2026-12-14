@@ -1,4 +1,4 @@
-// settings_page.h - Native PulseSettingsPagesV1 + PulseResourcesV1 settings controller
+// settings_page.h - Native PulseSettingsPagesV2 (V1 fallback) + PulseResourcesV1 settings controller
 // for pulse.desktop using public C ABI headers directly (zero client.hpp dependency).
 #pragma once
 #include "ipc/widget_prefs.h"
@@ -115,19 +115,28 @@ private:
     bool HandleWidgetCommand(std::string_view id);
 
     PulseSettingsPagesV1 pages_{};
-    PulseUiModelV1 ui_model_{};
-    PulseUiEventsV1 ui_events_{};
+    enum class Section { All, Common, Dock, Appearance, Widgets, Pulse };
+    struct Panel {
+        Section section = Section::All;
+        uint64_t id = 0;
+        PulseUiModelV1 model{};
+        PulseUiEventsV1 events{};
+        uint64_t state_sub = 0;
+        std::vector<uint64_t> commands;
+    };
+    std::vector<Panel> panels_;
+    PulseStatus OpenPanel(Section section, const PulseSettingsPagesV2* tabs, const char* key, const char* title);
+    void ClosePanels() noexcept;
+    void BuildStates(ModelArena& a, Section section) const;
+    bool SetState(Section section, std::string_view key, std::string_view value);
     PulseResourcesV1 resources_{};
-    bool has_pages_ = false;
     bool has_resources_ = false;
     bool ai_organize_enabled_ = true;
 
-    uint64_t page_id_ = 0;
-    void BuildTree(ModelArena& a, PulseUiModelTree& tree);
+    void BuildTree(ModelArena& a, PulseUiModelTree& tree, Section section);
     void RebuildTree();
-    int widget_tab_ = 0;           // 小组件 › which widget's options show (not persisted)
-    uint64_t state_sub_ = 0;
-    std::vector<uint64_t> cmd_subs_;
+    int widget_tab_ = 0;  // Navigation only, never persisted.
+    std::string status_text_;
 
     uint64_t settings_version_ = 0;
     PulseResourcesRequestId pending_req_ = 0;

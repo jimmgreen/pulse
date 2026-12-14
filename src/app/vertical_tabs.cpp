@@ -81,16 +81,6 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
     const app::LayoutTab* live = LiveLayout(static_cast<const AppState&>(s));
     s.renderer.SetPaneHeaderFolded(s.renderer.InlineCommands() && live && live->VisiblePanes().size() <= 1);
     s.renderer.SetDetailsPanelHeight(static_cast<float>(s.appPrefs.details_bottom_height));
-    // 精简侧边栏: places, favorites, this PC, network (and the tabs group);
-    // workspaces, saved searches and tags stay in the full sidebar.
-    if (!in_settings && s.appPrefs.ui_sidebar_lite) {
-        for (auto& group : vm.sidebar) {
-            const auto id = static_cast<app::SidebarSectionId>(group.id);
-            if (!group.tabs_section && (id == app::SidebarSectionId::Workspaces ||
-                id == app::SidebarSectionId::SavedSearches || id == app::SidebarSectionId::Tags))
-                group.hidden = true;
-        }
-    }
     // Two bands (v7): 此电脑 reads 位置, drives sit on one row each with a small
     // usage bar, and the recycle bin's size moves to its tooltip.
     if (!in_settings && s.renderer.InlineCommands()) {

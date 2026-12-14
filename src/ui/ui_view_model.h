@@ -21,6 +21,7 @@
 #include "mtime_hint.h"
 #include "column_strip_layout.h"
 #include "toolbar_layout.h"
+#include "settings_discovery_ui.h"
 #include "../common/menu_icon.h"
 #include "thumbnail_cache.h"
 #include "../app/builtin_menu_items.h"
@@ -236,7 +237,8 @@ enum class CompareMark : uint8_t { Same = 0, OnlyHere = 1, Newer = 2, Older = 3,
 enum class PaneBannerAction : int {
     None = 0, Retry, GoUp, Reconnect, Unlock, Refresh, ManageIndex, AddNetworkIndex, Dismiss,
     NetworkSettings, LanRescan,
-    DupRecycle, DupRule, DupCancel, OpenNativeFolder   // the 重复文件 tab (app/dup_finder.h)
+    DupRecycle, DupRule, DupCancel, OpenNativeFolder,
+    ExpandRelated, CollapseRelated
 };
 
 // The 重复文件 tab while it compares: the three passes as cards under the
@@ -1596,6 +1598,7 @@ struct WindowViewModel {
     // 7 shortcuts, 8 packs, 9 文件列表, 10 标签页与窗口, 11 启动与集成, 12 文件操作,
     // 13 AI 与 MCP (kSettingsPageAi, under 增强包), 14 AI 助手 (kSettingsPageAssistant)
     struct SettingsSearchResult { std::wstring title, category; int page = 0; int command = 0; };
+    SettingsHubView settings_hub;
     std::wstring settings_search_query;
     bool settings_search_edit_visible = false;
     int settings_search_selected = 0;
@@ -1750,7 +1753,6 @@ struct WindowViewModel {
     bool settings_win_e = false;
     bool settings_this_pc = false;
     bool settings_recycle_bin = false;
-    bool settings_explorer_windows = false;   // experimental Explorer window takeover
     // 设为默认文件管理器: 0 off, 1 partial, 2 full; the text lists what is missing.
     int settings_default_manager = 0;
     std::wstring settings_default_manager_desc;
@@ -1789,7 +1791,6 @@ struct WindowViewModel {
     bool settings_integration_this_pc = false;
     bool settings_integration_recycle_bin = false;
     bool settings_integration_experimental = false;
-    bool settings_integration_folders_compat = false; // 兼容打开方式
     int settings_integration_state = 0; // 0 off, 1 on, 2 partial, 3 failed
     std::wstring settings_integration_summary;
     bool settings_integration_can_retry = false;
@@ -1948,7 +1949,7 @@ struct HitTestResult {
         NetworkIndexAdd,
         PaneBannerButton,         // index = ui::PaneBannerAction
         SettingsContentIndex,
-        SettingsFind, SettingsSearchResult, SettingsSearchClear, SettingsDisclosure, SettingsTheme, SettingsDropdown,
+        SettingsFind, SettingsSearchResult, SettingsSearchClear, SettingsHub, SettingsDisclosure, SettingsTheme, SettingsDropdown,
         SettingsContentAction,
         AddressSearchClear,
         AddressSearchClose,

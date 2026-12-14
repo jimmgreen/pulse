@@ -1,4 +1,5 @@
 #include "ffmpeg_tool.h"
+#include "child_job.h"
 #include "path_utils.h"
 #include "preview_packs.h"
 #include <algorithm>
@@ -75,25 +76,14 @@ bool Process::Start(const std::wstring& exe, const std::wstring& arguments, cons
 
     // Only the three standard handles are inherited, never a caller's pipe.
     HANDLE inherited[3] = {null_in, out_write, err_write};
-    const DWORD inherited_count = err_write == null_in ? 2 : 3;
-    SIZE_T attr_size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
-    std::vector<uint8_t> attr_storage(attr_size);
-    auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_storage.data());
-    const bool attrs_initialized = InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size) != FALSE;
-    const bool attrs_ok = attrs_initialized &&
-        UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
-                                  inherited_count * sizeof(HANDLE), nullptr, nullptr);
-    STARTUPINFOEXW si{};
-    si.StartupInfo.cb = sizeof(si);
-    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput = null_in;
-    si.StartupInfo.hStdOutput = out_write;
-    si.StartupInfo.hStdError = err_write;
-    si.lpAttributeList = attrs_ok ? attrs : nullptr;
+    const size_t inherited_count = err_write == null_in ? 2 : 3;
+    STARTUPINFOW si{};
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = null_in;
+    si.hStdOutput = out_write;
+    si.hStdError = err_write;
 
     const auto cleanup = [&] {
-        if (attrs_initialized) DeleteProcThreadAttributeList(attrs);
         CloseHandle(out_write);
         if (err_write != null_in) CloseHandle(err_write);
         CloseHandle(null_in);
@@ -105,11 +95,6 @@ bool Process::Start(const std::wstring& exe, const std::wstring& arguments, cons
         SetLastError(error);
         return false;
     };
-    if (!attrs_ok) {
-        const DWORD error = GetLastError();
-        cleanup();
-        return failed(error);
-    }
     job_ = CreateJobObjectW(nullptr, nullptr);
     if (!job_) {
         const DWORD error = GetLastError();
@@ -138,23 +123,13 @@ bool Process::Start(const std::wstring& exe, const std::wstring& arguments, cons
         SetErrorMode(mode | SEM_FAILCRITICALERRORS);
     std::wstring command = QuoteArgument(exe) + L" " + arguments;
     PROCESS_INFORMATION pi{};
-    const DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | options.priority |
-        CREATE_UNICODE_ENVIRONMENT | (attrs_ok ? EXTENDED_STARTUPINFO_PRESENT : 0);
+    const DWORD flags = CREATE_NO_WINDOW | options.priority | CREATE_UNICODE_ENVIRONMENT;
     const std::wstring directory = packs::DirectoryOf(exe);
-    const bool started = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, flags, nullptr,
-                                        directory.empty() ? nullptr : directory.c_str(),
-                                        &si.StartupInfo, &pi) != FALSE;
+    const bool started = process::CreateJobChild(job_, exe.c_str(), command.data(), flags,
+        directory.empty() ? nullptr : directory.c_str(), si, {inherited, inherited_count}, pi);
     const DWORD error = GetLastError();
     cleanup();
     if (!started) return failed(error);
-    if (!AssignProcessToJobObject(job_, pi.hProcess) || ResumeThread(pi.hThread) == DWORD(-1)) {
-        const DWORD start_error = GetLastError();
-        TerminateProcess(pi.hProcess, start_error);
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        return failed(start_error);
-    }
     process_ = pi.hProcess;
     CloseHandle(pi.hThread);
     return true;

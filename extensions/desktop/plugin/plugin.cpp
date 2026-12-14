@@ -28,6 +28,7 @@
 #include "ipc/desktop_ipc.h"
 #include "plugin/settings_page.h"
 #include "plugin/host_job.h"
+#include "../../../src/common/child_job.h"
 #include "plugin/preview_dispatch.h"
 
 #include <atomic>
@@ -634,23 +635,11 @@ private:
                       L"\"%ls\" --pipe \"%ls\" --parent-pid %lu",
                       host_exe.c_str(), pipe_name.c_str(), GetCurrentProcessId());
 
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(host_exe.c_str(), cmdline, nullptr, nullptr, FALSE,
-                            CREATE_SUSPENDED | CREATE_NO_WINDOW,
-                            nullptr, nullptr, &si, &pi)) {
+        if (!pulse::process::CreateJobChild(job_handle_, host_exe.c_str(), cmdline,
+                                           CREATE_NO_WINDOW, nullptr, {}, {}, pi)) {
             pipe_.Stop();
             settings_page_.SetStatusText("无法启动桌面宿主进程");
-            return;
-        }
-
-        // Never run an unsupervised host after job assignment fails.
-        if (!AssignProcessToJobObject(job_handle_, pi.hProcess) || ResumeThread(pi.hThread) == DWORD(-1)) {
-            TerminateProcess(pi.hProcess, ERROR_PROCESS_ABORTED);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            pipe_.Stop();
             return;
         }
         CloseHandle(pi.hThread);

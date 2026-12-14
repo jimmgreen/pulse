@@ -244,9 +244,7 @@ SwatchGeometry LayoutSwatches(const FluentMenuItem& item, float width, float ins
     return {inset + (width - step * (count - 1.0f)) * 0.5f, step, radius};
 }
 
-// When any row keeps a trailing button (pin, gear) at the card edge, every
-// submenu row puts its chevron in the column just left of it, so the arrows
-// line up whether or not their own row has a pin (root menu: 泛泰快传 / 更多).
+// A persistent pin or gear owns the outer column even on rows without a button.
 bool HasEdgeButtonColumn(const std::vector<FluentMenuItem>& items) {
     for (const auto& item : items)
         if (item.trailing_command && !item.trailing_on_hover) return true;
@@ -353,7 +351,7 @@ bool DisplayEqualItem(const FluentMenuItem& a, const FluentMenuItem& b) {
         a.separator_after != b.separator_after || a.tooltip != b.tooltip ||
         a.detail != b.detail || a.trailing_glyph != b.trailing_glyph ||
         a.trailing_glyph_always != b.trailing_glyph_always || a.trailing_lit != b.trailing_lit ||
-        (a.trailing_command != 0) != (b.trailing_command != 0) ||
+        (a.trailing_command != 0) != (b.trailing_command != 0) || a.trailing_on_hover != b.trailing_on_hover ||
         a.children.size() != b.children.size() ||
         a.quick_swatches.size() != b.quick_swatches.size())
         return false;
@@ -441,6 +439,14 @@ void FluentMenuModel::SetRowHeightDip(float dip) {
     row_dip_ = std::clamp(dip, kMinRowDip, kMaxRowDip);
 }
 
+float FluentMenuModel::EdgeInsetPx(const FluentMenuItem& item) const {
+    if (!edge_column_ || item.heading || !item.quick_swatches.empty()) return 0.f;
+    // The 12 DIP chevron is centered in a 22 DIP box. Its visible tip is
+    // about 8 DIP inside the box, where a standalone shortcut should end.
+    const float tip = item.children.empty() ? 8.f : 0.f;
+    return (fluent::kMenuPinnedChevronInsetDip + tip) * scale_;
+}
+
 void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_width_px) {
     scale_ = std::max(0.25f, scale);
     row_h_ = row_dip_ * scale_;  // theme.row_menu
@@ -465,7 +471,7 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
     std::vector<float> row_w;
     row_w.reserve(items_.size());
     float content_w = 160.0f * scale_;
-    const bool edge_column = HasEdgeButtonColumn(items_);
+    edge_column_ = HasEdgeButtonColumn(items_);
     for (const auto& it : items_) {
         const float radio_col = it.radio_group ? 12.0f * scale_ : 0.0f;
         const float text_w = std::ceil(measurements.Width(it.text) + 2.0f * scale_);
@@ -480,10 +486,10 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
             w = it.detail_inline ? w + 8.0f * scale_ + detail_w
                                  : (std::max)(w, radio_col + left_chrome + detail_w + right_chrome);
         }
-        if (it.trailing_command && !(it.trailing_on_hover && !it.shortcut.empty())) w += 32.0f * scale_;
+        w += EdgeInsetPx(it);
+        if (!edge_column_ && it.trailing_command && it.trailing_on_hover && it.shortcut.empty()) w += 32.0f * scale_;
         if (it.toggle) w += 52.0f * scale_;
         if (!it.children.empty()) w += (fluent::kMenuChevronWidthDip + fluent::kMenuChevronGapDip) * scale_; // 22px chevron column + 4px gap
-        if (!it.children.empty() && !it.trailing_command && edge_column) w += fluent::kMenuPinnedChevronInsetDip * scale_;
         if (it.children.empty() && !it.badge_text.empty()) {
             w += shortcut_gap + measurements.Width(it.badge_text, true) + 14.0f * scale_;
         } else if (!it.shortcut.empty()) {
@@ -1845,19 +1851,14 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             // The row popover's 固定到第一层 draws the rows' 📌, not the two-tone icon.
             const bool row_pin_lead = it->glyph_row_pin && IsRowPinGlyph(it->glyph);
             if (row_pin_lead) spec.glyph = {};
-            if (it->trailing_command && it->trailing_on_hover) {
-                // The × replaces the shortcut while hovered; the row keeps its full width.
-                if (i == hover_row && it->enabled) {
-                    spec.shortcut = {};
-                    spec.trailing_reserve = 26.0f * scale_;
-                }
-            } else if (it->trailing_command) {
-                // The 📌 owns the right edge on every row. A submenu row's
-                // chevron sits just left of it, so the pin column never jogs.
-                spec.bounds.right -= (spec.has_submenu ? fluent::kMenuPinnedChevronInsetDip : 32.0f) * scale_;
-            } else if (spec.has_submenu && HasEdgeButtonColumn(model.Items())) {
-                // No pin of its own, but the menu has a pin column: same arrow column.
-                spec.bounds.right -= fluent::kMenuPinnedChevronInsetDip * scale_;
+            const float edge_inset = model.EdgeInsetPx(*it);
+            if (spec.has_submenu || (it->trailing_command && !it->trailing_on_hover))
+                spec.bounds.right -= edge_inset;
+            else
+                spec.trailing_reserve = edge_inset; // keep the full hover plate on rows without a pin
+            if (it->trailing_command && it->trailing_on_hover && i == hover_row && it->enabled) {
+                spec.shortcut = {};
+                if (edge_inset == 0.f) spec.trailing_reserve = 26.0f * scale_;
             }
             float bump = 1.0f;
             if (reflowing && i == reflow_.bump_row && BumpMs() < 420.0f) {

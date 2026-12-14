@@ -229,9 +229,18 @@ bool EngineTestAccess::NamePoolFixture() {
         check(reason_is(e.MaintenanceMergeReason(now, 0), "structural_threshold"), "structural merge trigger remains active");
         e.struct_changes_ = 0;
         check(reason_is(e.MaintenanceMergeReason(now, 64ull << 20), "delta_threshold"), "delta-size merge trigger remains active");
-        e.deleted_ = static_cast<size_t>(e.LiveCount()) / 10 + 1;
-        check(reason_is(e.MaintenanceMergeReason(now, 0), "deleted_ratio"), "deletion-ratio merge has its own diagnostic reason");
-        e.deleted_ = 1;
+        {
+            Engine ratio;
+            ratio.live_.nodes.resize(9000);
+            ratio.deleted_ = 1023;
+            check(!ratio.MaintenanceMergeReason(now, 0), "over ten percent alone does not merge a small deletion batch");
+            ratio.deleted_ = 1024;
+            check(reason_is(ratio.MaintenanceMergeReason(now, 0), "deleted_ratio"), "deletion-ratio merge has its own diagnostic reason");
+            ratio.live_.nodes.resize(10240);
+            check(!ratio.MaintenanceMergeReason(now, 0), "exactly ten percent does not trigger a ratio merge");
+            ++ratio.deleted_;
+            check(reason_is(ratio.MaintenanceMergeReason(now, 0), "deleted_ratio"), "large index merges above ten percent");
+        }
         e.struct_changes_ = 7;
         check(reason_is(e.MaintenanceMergeReason(now + 600001, 0), "quiet_changes"), "quiet pending changes can still publish a new base");
         e.merge_retry_after_tick_ = now + 10000;

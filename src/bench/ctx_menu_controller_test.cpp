@@ -115,7 +115,105 @@ int RowIndex(const std::vector<pulse::ui::FluentMenuItem>& rows, const wchar_t* 
 #include "menu_tree_preferences_test.inc"
 #include "context_menu_fold_test.inc"
 
+static int ArchiveMenuClickTests() {
+    using namespace pulse;
+    app::ContextMenuPrefs prefs;
+    prefs.persist = false;
+    app::ContextMenuController controller;
+    uint32_t token = 100;
+    int waits = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> calls;
+    std::vector<uint32_t> closed;
+    bool no_fallback = true;
+    app::ContextMenuController::ShellOperations operations;
+    operations.query = [&](auto, HWND, bool, bool, auto) { return ++token; };
+    operations.close = [&](uint32_t t) { closed.push_back(t); };
+    operations.invoke = [&](uint32_t t, uint32_t id, auto verb, auto text) {
+        no_fallback &= verb.empty() && text.empty();
+        calls.emplace_back(t, id);
+    };
+    controller.SetShellOperations(std::move(operations));
+    auto begin = [&] {
+        controller.StartQuery(prefs, nullptr, { L"C:\\test\\sample.rar" }, false, L".rar", false, {}, {});
+        return token;
+    };
+    const auto rows = [](uint32_t id) {
+        return std::vector<ops::ShellMenuItem>{
+            Row(0, L"{R}", L"", L"WinRAR", true),
+            Row(id, L"{R}", L"extract", L"Extract here", false, true) };
+    };
+    controller.CompleteComQuery(begin(), rows(10), GetTickCount64());
+    controller.Close();
+    const auto click = [&](uint32_t id) {
+        controller.ExecuteShellCommand(static_cast<int>(app::CmdShellComBase + id), [&] { ++waits; }, {});
+    };
+    const auto cached = [&] {
+        const auto t = begin();
+        const auto* leaf = RowNamed(controller.com_items(), L"Extract here");
+        const auto id = leaf ? leaf->id : 0;
+        controller.OpenMenu({});
+        if (t == 102) {
+            bool changed = false;
+            const auto display = controller.BuildOpenDisplay(prefs, {}, changed);
+            const auto clickable = [&](auto&& self, const auto& items) -> bool {
+                for (const auto& item : items) {
+                    if (!item.enabled) continue;
+                    if (item.command == static_cast<int>(app::CmdShellComBase + id) ||
+                        self(self, item.children)) return true;
+                }
+                return false;
+            };
+            Check(Predicted(id) && clickable(clickable, display), "cached archive leaf is enabled before the answer");
+        }
+        controller.CloseMenu();
+        click(id);
+        return t;
+    };
+    const auto first = cached();
+    const auto second = cached();
+    Check(waits == 0 && calls.empty() && closed.size() == 1,
+          "two cached clicks neither wait on the UI nor guess a command");
+    const auto current = begin();
+    auto other = rows(12);
+    other[1].clsid = L"{Other}";
+    controller.CompleteComQuery(first, other, GetTickCount64(), true);
+    Check(calls.empty(), "a namesake from a different handler cannot take the click");
+    controller.CompleteComQuery(second, rows(22), GetTickCount64(), true);
+    controller.CompleteComQuery(second, rows(23), GetTickCount64());
+    controller.CompleteComQuery(first, rows(11), GetTickCount64());
+    Check(calls.size() == 2 && calls[0] == std::make_pair(second, 22u) &&
+          calls[1] == std::make_pair(first, 11u) && no_fallback,
+          "out-of-order live replies dispatch only the intended wire routes once");
+    Check(controller.com_predicted() && controller.com_items().size() == 2 &&
+          Predicted(controller.com_items()[1].id), "late clicks leave the newer popup intact");
+    controller.CompleteComQuery(current, rows(44), GetTickCount64(), true);
+    click(44);
+    Check(calls.size() == 3 && calls.back() == std::make_pair(current, 44u) && !waits,
+          "ready partial archive command is still immediate");
+    auto wrong = rows(50);
+    wrong[0].text = L"Another submenu";
+    controller.CompleteComQuery(cached(), wrong, GetTickCount64());
+    wrong = rows(51);
+    wrong[1].enabled = false;
+    controller.CompleteComQuery(cached(), wrong, GetTickCount64());
+    wrong = rows(52);
+    wrong.push_back(wrong[1]);
+    wrong.back().id = 53;
+    controller.CompleteComQuery(cached(), wrong, GetTickCount64());
+    Check(calls.size() == 3 && !waits, "different parents, disabled and ambiguous rows are never invoked");
+    auto expired = cached();
+    controller.CompleteComQuery(expired, rows(54), GetTickCount64() + 20000);
+    Check(calls.size() == 3, "a stale archive reply cannot start a late file operation");
+    auto invalid = cached();
+    controller.InvalidateCaches();
+    controller.CompleteComQuery(invalid, rows(55), GetTickCount64());
+    Check(calls.size() == 3 && !closed.empty() && closed.back() == invalid,
+          "invalidating a cached handler closes the pending session");
+    return failures ? 1 : 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--archive-invoke") return ArchiveMenuClickTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--tree-cpu-bench") return MenuTreeCpuBench();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--tree-prefs-only") return MenuTreePreferencesTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--cache-reuse-only") return MenuCacheReuseTests();

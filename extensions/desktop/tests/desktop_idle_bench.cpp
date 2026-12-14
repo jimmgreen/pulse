@@ -23,6 +23,8 @@ BOOL WINAPI ReadSampleCursor(LPPOINT point) { *point = sample_cursor; return TRU
 #include "dock_cache_checks.h"
 #include "dock_damage_checks.h"
 #include "dock_tip_checks.h"
+#include "dock_flow_material_checks.h"
+#include "dock_search_edit_checks.h"
 
 namespace pulse::desktop::mount {
 
@@ -205,7 +207,6 @@ struct DesktopPreviewHostTestPeer {
         settings.dock_hide_taskbar = false;
         settings.dock_style = flow ? 1 : 0;
         if (GetEnvironmentVariableW(L"PULSE_DESKTOP_BENCH_GLASS", nullptr, 0)) {
-            settings.dock_flow_material = 1;
             settings.default_material = model::CardMaterial::LiquidGlass;
             host.interaction_.host_material = model::CardMaterial::LiquidGlass;
         }
@@ -265,13 +266,30 @@ struct DesktopPreviewHostTestPeer {
         for (const auto& item : dock.items) {
             targets.push_back({static_cast<LONG>(std::lround(item.draw_cx)), static_cast<LONG>(std::lround(item.draw_cy))});
         }
-        if (GetEnvironmentVariableW(L"PULSE_DESKTOP_BENCH_CHECKS", nullptr, 0)) {
-            if (!render::DockCacheTestAccess::Run(hwnd, windows.handles[1], windows.handles[2],
-                    render::DesktopRendererTestAccess::Context(renderer), timing.icon_requests)) return Fail("icon checks");
-            if (!IdleTipChecks(host)) return Fail("idle name tip checks");
+        wchar_t checks[32]{};
+        const DWORD check_len = GetEnvironmentVariableW(L"PULSE_DESKTOP_BENCH_CHECKS", checks, ARRAYSIZE(checks));
+        if (check_len) {
+            if (check_len < ARRAYSIZE(checks) && std::wstring_view(checks) == L"drawer") {
+                const bool ok = overlays::DesktopAppDrawerUiTestPeer::Run(renderer);
+                renderer.Shutdown();
+                host.mount_.Unmount(false);
+                return ok ? 0 : Fail("drawer input checks");
+            }
+            const bool materials_only = check_len < ARRAYSIZE(checks) && std::wstring_view(checks) == L"materials";
+            if (!materials_only) {
+                if (!render::DockCacheTestAccess::Run(hwnd, windows.handles[1], windows.handles[2],
+                        render::DesktopRendererTestAccess::Context(renderer), timing.icon_requests)) return Fail("icon checks");
+                if (!IdleTipChecks(host)) return Fail("idle name tip checks");
+            }
             const HWND idle_tip = host.dock_name_tip_.Hwnd();
             if (!render::DesktopRendererTestAccess::Native(renderer, work, host.live_data_)) return Fail("backdrop checks");
             if (!render::DesktopRendererTestAccess::Pixels()) return Fail("partial frame checks");
+            if (!render::CheckFlowMaterials(renderer, work)) return Fail("flow material checks");
+            if (materials_only) {
+                renderer.Shutdown();
+                host.mount_.Unmount(false);
+                return 0;
+            }
             if (!render::DesktopRendererTestAccess::CompareArt()) return Fail("icon vector checks");
             if (!overlays::DockNameTipTestAccess::Run()) return Fail("preview dwell and live tip checks");
             if (!FrameChecks(host, work)) return Fail("animation frame checks");
@@ -668,7 +686,7 @@ int main(int argc, char** argv) {
     if (!CloseDesktop(desktop) || !empty || !unchanged) return Fail("private desktop cleanup");
     if (!result) {
         if (GetEnvironmentVariableW(L"PULSE_DESKTOP_BENCH_CHECKS", nullptr, 0))
-            std::printf("[PASS] private desktop closed after cache and pixel checks\n");
+            std::printf("[PASS] private desktop closed after requested checks\n");
         else std::printf("[PASS] isolated DesktopHostSession returned to zero-present idle\n");
     }
     return result;

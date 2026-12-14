@@ -50,10 +50,7 @@ struct AppPrefs {
     bool integration_residual = false; // runtime: some association still belongs to Pulse
     bool integration_incomplete = false;
     std::wstring integration_other_exe; // runtime: another Pulse copy owns the associations
-    bool take_over_explorer_windows = false; // experimental choice; runtime is gated by integration_enabled
-    // Legacy compatibility toggle: enables the same supplemental observer as
-    // take_over_explorer_windows. Direct Directory/Drive verbs remain enabled.
-    bool integration_folders_compat = false;
+    bool take_over_explorer_windows = false; // supplemental Explorer observer while integration is enabled
     bool shell_tag_menu = false;    // File Explorer "Pulse tags" submenu (shell_tag_menu.cpp syncs HKCU)   // registry is the source of truth (not in app.json)
     bool verify_copies = false;
     bool show_status_performance = false;
@@ -366,6 +363,8 @@ struct AppPrefs {
     std::vector<uint32_t> custom_tag_colors;
     // Tag ids the tag panel lists under 最近用过, newest first (at most 5).
     std::vector<std::wstring> recent_tags;
+    // Home order followed by the most recent numeric setting changes.
+    std::vector<std::wstring> settings_discovery;
     // Extension package ids whose generated files publish without asking each time.
     std::vector<std::wstring> extension_publish_trusted;
     // Extension columns and icon badges (pulse.columns) the user hid in the

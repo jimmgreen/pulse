@@ -8,6 +8,17 @@ int main() {
         failures += !ok;
     };
     using pulse::app::ShouldPollChangeTracking;
+    using pulse::app::RefreshChangeBadges;
+    check(!RefreshChangeBadges(false, false, 0, 20000) &&
+          !RefreshChangeBadges(false, false, 5000, 20000),
+          "unchanged inactive windows do not renew the index");
+    check(RefreshChangeBadges(true, false, 0, 20000) &&
+          RefreshChangeBadges(false, true, 0, 20000) &&
+          RefreshChangeBadges(false, false, 19999, 20000),
+          "foreground, inspection and recent input keep live refresh");
+    check(!RefreshChangeBadges(true, false, 0, 80000, 30000) &&
+          RefreshChangeBadges(true, false, 0, 80000, 10),
+          "an unattended foreground window pauses automatic badges until input resumes");
     check(!ShouldPollChangeTracking(nullptr), "unavailable window does not poll");
     // Off-screen, non-activating fixture; never touches the user's Pulse window.
     const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,

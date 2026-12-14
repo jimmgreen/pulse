@@ -32,7 +32,14 @@ constexpr int kChangeSpacingFactor = 4;
 constexpr auto kReconcileMin = std::chrono::minutes(30);
 constexpr int kReconcileFactor = 10;
 constexpr auto kOfflineRetry = std::chrono::minutes(5);
+constexpr auto kWatchRetry = std::chrono::minutes(1);
+constexpr auto kMetadataRetry = std::chrono::seconds(15);
 constexpr auto kStartupMinDelay = std::chrono::seconds(60);
+
+// Root status is advisory. Queries and explicit root edits bypass this timer.
+inline constexpr std::chrono::seconds StatusPollInterval(bool empty, bool building) {
+    return std::chrono::seconds(building ? 1 : empty ? 15 : 5);
+}
 
 inline Clock::duration ChangeSpacing(Clock::duration last_crawl) {
     return (std::max)(Clock::duration(kChangeMinSpacing), last_crawl * kChangeSpacingFactor);

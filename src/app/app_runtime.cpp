@@ -1039,7 +1039,6 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_win_e = s.appPrefs.take_over_win_e;
             vm.settings_this_pc = s.appPrefs.take_over_this_pc;
             vm.settings_recycle_bin = s.appPrefs.take_over_recycle_bin;
-            vm.settings_explorer_windows = s.appPrefs.take_over_explorer_windows;
             vm.settings_default_manager =
                 static_cast<int>(app::DefaultFileManagerState(s.appPrefs));
             vm.settings_default_manager_desc = app::DefaultFileManagerSummary(s.appPrefs);
@@ -1050,7 +1049,6 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_integration_this_pc = s.appPrefs.integration_this_pc;
             vm.settings_integration_recycle_bin = s.appPrefs.integration_recycle_bin;
             vm.settings_integration_experimental = s.appPrefs.take_over_explorer_windows;
-            vm.settings_integration_folders_compat = s.appPrefs.integration_folders_compat;
             vm.settings_integration_state = s.settings.IntegrationState();
             vm.settings_integration_summary = s.settings.IntegrationSummary();
             vm.settings_integration_can_retry = s.settings.IntegrationCanRetry() ||
@@ -4178,7 +4176,25 @@ std::wstring TooltipForHover(AppState& s) {
     case R::TitleTrayButton: return text(I::TrayShelfTitle) + L"  Ctrl+Shift+S";
     case R::SettingsButton: return text(I::Settings);
     case R::SettingsFind: return text(I::SettingsFind);
+    case R::SettingsHub: {
+        using A = ui::HubAction;
+        const int id = ui::HubId(s.hoverControlIndex);
+        switch (ui::HubOperation(s.hoverControlIndex)) {
+        case A::Back: return text(I::Back);
+        case A::Forward: return text(I::Forward);
+        case A::LightDark: return text(I::TooltipToggleTheme);
+        case A::Drag: return text(I::SettingsHubDrag);
+        case A::Pin: return text(app::IsDiscoveryPinned(s, id) ? I::SettingsHubUnpin : I::SettingsHubPin);
+        case A::Reset: return text(I::Reset);
+        case A::Restore: return text(I::SettingsHubRestore);
+        case A::Control: case A::Reveal: return text(static_cast<I>(id));
+        default: return L"";
+        }
+    }
     case R::SettingsNav: {
+        if (s.hoverControlIndex == ui::kSettingsHome) return text(I::SettingsHubHome);
+        if (s.hoverControlIndex == ui::kSettingsRecent) return text(I::SettingsHubRecent);
+        if (s.hoverControlIndex == ui::kSettingsChanged) return text(I::SettingsHubChanged);
         if (s.hoverControlIndex == 5) return l10n::Get(l10n::StringId::QuickPreview).c_str();
         if (s.hoverControlIndex == 2) return l10n::Get(l10n::StringId::ContextMenu).c_str();  // one entry for both pages
         const I names[]={I::SettingsGeneral,I::SettingsSearchIndex,I::SettingsContextMenu,I::SettingsAboutDiagnostics,I::SettingsDuplicates};

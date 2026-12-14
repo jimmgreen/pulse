@@ -3,6 +3,8 @@
 #include "../ui/ui_renderer.h"
 // app_hosted_edit.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
+#include "caret_blink.h"
+#include "../bench/caret_blink_probe.h"
 #include "theme_packs.h"
 #include "app_vfs_ops.h"
 #include "address_completion.h"
@@ -190,8 +192,82 @@ HBRUSH HostedEditRasterBrush(AppState& s, HDC dc, HWND edit) {
     return static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
 }
 
+namespace {
+
+constexpr UINT_PTR kShortcutBlink = 0x534342;
+
+bool ReadyForCaretBlink(AppState& s, HWND hwnd) {
+    auto& blink = s.renderer.Blink();
+    // uiDirty also tracks non-paint messages (including WM_GETTEXT). Test
+    // real pending damage and leave the cursor hit-test cache untouched.
+    if (blink.owner != hwnd || s.lastFrameTime == blink.previous_frame || s.interactiveDragDirty ||
+        s.windowSizeMoving || s.themeReveal.start || s.dragLanding.since || s.dragGhost.on || s.contentDrop ||
+        s.addressSearchComposing || s.teachTip >= 0 || !s.tooltipText.empty() ||
+        s.notification_toast.IsVisible() || (s.menu && s.menu->IsOpen()) || !s.renderer.CanBlinkInPlace() ||
+        GetFocus() != hwnd || GetCapture() || !IsWindowVisible(hwnd) || IsIconic(s.hwnd) ||
+        GetUpdateRect(s.hwnd, nullptr, FALSE)) return false;
+    RECT r{};
+    if (!GetClientRect(s.hwnd, &r) || r.right != s.compositor.Width() || r.bottom != s.compositor.Height())
+        return false;
+    if (hwnd == s.hwnd) return true;
+    if (!ui::IsChildEditParentPainted(hwnd) || ui::PulsePaintedChildEditError(hwnd) ||
+        GetUpdateRect(hwnd, nullptr, FALSE) || !GetClientRect(hwnd, &r)) return false;
+    MapWindowPoints(hwnd, s.hwnd, reinterpret_cast<POINT*>(&r), 2);
+    return EqualRect(&r, &blink.rect) != FALSE;
+}
+
+bool PresentCaretBlink(AppState& s, HWND hwnd) {
+    auto& blink = s.renderer.Blink();
+    if (!ReadyForCaretBlink(s, hwnd)) return false;
+    const bool shortcut = hwnd == s.hwnd;
+    const auto& caret = blink.shortcut;
+    if (shortcut && GetCaretBlinkTime() != caret.interval) return false;
+    const auto paint = [&](const D2D1_RECT_F& bounds) {
+        if (!shortcut)
+            return ui::DrawPulsePaintedChildEdit(s.compositor, HostedEditFormat(s, hwnd), blink.foreground,
+                                                D2D1::ColorF(0, 0, 0, 0), hwnd, bounds);
+        if (((GetTickCount() - caret.epoch) / caret.interval) % 2u == 0u)
+            s.renderer.PaintShortcutCaret();
+        return true;
+    };
+    return blink.Present(s.compositor, paint, [&] {
+        if (s.isolatedTest) bench::TraceCaretBlink(s.compositor, blink.rect, shortcut);
+    });
+}
+
+void CALLBACK ShortcutBlinkTimer(HWND hwnd, UINT, UINT_PTR id, DWORD) {
+    KillTimer(hwnd, id);
+    AppState* s = GetAppState(hwnd);
+    if (!s || s->renderer.Blink().owner != hwnd || IsIconic(hwnd) || !IsWindowVisible(hwnd)) return;
+    if (PresentCaretBlink(*s, hwnd)) {
+        const auto& caret = s->renderer.Blink().shortcut;
+        const UINT due = caret.interval - (GetTickCount() - caret.epoch) % caret.interval;
+        if (SetTimer(hwnd, id, due, ShortcutBlinkTimer)) return;
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+} // namespace
+
 static void DrawMainHostedEdits(void* owner, bool glass) {
     auto& s = *static_cast<AppState*>(owner);
+    auto& blink = s.renderer.Blink();
+    if (blink.owner == s.hwnd) KillTimer(s.hwnd, kShortcutBlink);
+    blink.owner = nullptr;
+    const auto serial = s.renderer.SceneSerial();
+    const bool cache = blink.enabled && !s.shot.active && !s.menushot && !s.safeMode &&
+        !s.shot_high_contrast && s.renderer.CanCacheCaret() && s.compositor.CanPresentPartial();
+    const auto& caret = blink.shortcut;
+    if (caret.frame == serial && caret.interval) {
+        if (cache && GetFocus() == s.hwnd && blink.Save(s.compositor, s.hwnd, serial, caret.ink)) {
+            if (SetTimer(s.hwnd, kShortcutBlink, s.renderer.CaretBlinkDueMs(), ShortcutBlinkTimer))
+                s.renderer.UseLocalCaretTimer();
+            else
+                blink.owner = nullptr;
+        }
+        if (((GetTickCount() - caret.epoch) / caret.interval) % 2u == 0u)
+            s.renderer.PaintShortcutCaret();
+    }
     glass = glass && !s.shot_high_contrast;
     for (HWND edit : MainHostedEdits(s)) {
         if (!edit || !(GetWindowLongPtrW(edit, GWL_STYLE) & WS_VISIBLE)) continue;
@@ -202,12 +278,28 @@ static void DrawMainHostedEdits(void* owner, bool glass) {
         if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) continue;
         const auto fg = s.renderer.HostedEditInk(bounds, s.darkMode, HostedEditForeground(s),
                                                  edit == s.hwndAddressEdit && !s.addressSearching);
+        if (cache && edit == GetFocus() && blink.Save(s.compositor, edit, serial, bounds))
+            blink.foreground = fg;
         if (!ui::DrawPulsePaintedChildEdit(s.compositor, HostedEditFormat(s, edit), fg,
                 D2D1::ColorF(0, 0, 0, 0), edit, bounds)) {
+            if (blink.owner == edit) blink.owner = nullptr;
             SetPropW(edit, L"Pulse.GlassEditFailed", reinterpret_cast<HANDLE>(1));
             ui::SetChildEditParentPainted(edit, false);
         }
     }
+    if (blink.owner) {
+        blink.previous_frame = s.lastFrameTime;
+        if (s.isolatedTest)
+            bench::TraceCaretBlink(s.compositor, blink.rect, blink.owner == s.hwnd, true);
+    } else {
+        blink.underlay.Reset();
+    }
+}
+
+void BindMainHostedEdits(AppState& s) {
+    s.renderer.Blink().enabled = !s.isolatedTest ||
+        !GetEnvironmentVariableW(L"PULSE_TEST_CARET_FULL", nullptr, 0);
+    s.renderer.SetHostedEditPainter(DrawMainHostedEdits, &s);
 }
 
 HWND CreateHostedEdit(AppState& s, SUBCLASSPROC proc) {
@@ -215,7 +307,7 @@ HWND CreateHostedEdit(AppState& s, SUBCLASSPROC proc) {
     HWND hwnd = ui::CreateRedirectedChildEdit(s.hwnd);
     if (!hwnd) return nullptr;
     SetWindowTheme(hwnd, L"", L"");
-    s.renderer.SetHostedEditPainter(DrawMainHostedEdits, &s);
+    BindMainHostedEdits(s);
     ui::SetChildEditParentPainted(hwnd, !s.safeMode && !s.shot_high_contrast && !ui::IsHighContrast() &&
         EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass);
     SendMessageW(hwnd, WM_SETFONT, (WPARAM)s.editFont, TRUE);
@@ -1133,6 +1225,11 @@ IDWriteTextFormat* HostedEditFormat(AppState& s, HWND hwnd) {
 
 bool HandleHostedEditMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wParam,
                                     LPARAM lParam, LRESULT& result) {
+    if (msg == WM_TIMER && wParam == ui::kEditCaretTimer &&
+        (IsIconic(s.hwnd) || !IsWindowVisible(hwnd) || PresentCaretBlink(s, hwnd))) {
+        result = 0;
+        return true;
+    }
     if ((msg == WM_SHOWWINDOW && wParam) || msg == ui::typography::TextBackendChangedMessage()) {
         // Retry after a failed presentation on the next editing session/backend
         // change, not on every frame while resources are unavailable.

@@ -393,6 +393,9 @@ private:
     ID2D1DeviceContext* dc_ = nullptr;  // device_binding_'s private context
     struct WindowInterest {
         std::unordered_set<std::wstring> committed, drawing, visible, drawing_visible;
+        std::unordered_map<uint64_t, Request> glide_misses;
+        uint64_t generation = 0;
+        bool gliding = false;
         bool active = false;
         bool full_frame = true;
     };

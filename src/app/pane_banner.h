@@ -43,7 +43,7 @@ inline PaneBannerStyle ClassifyPaneBanner(const Tab& tab, bool can_go_up, bool c
     if (is(I::DeviceDisconnectedTitle) || is(I::DeviceWaitingTitle))
         return with(2, A::Retry, can_go_up ? A::GoUp : A::None);
     if (is(I::DeviceNoResponseTitle)) return with(3, A::Retry, can_go_up ? A::GoUp : A::None);
-    if (is(I::LocalFolderPermissionTitle)) return with(2, A::OpenNativeFolder, A::Retry);
+    if (is(I::LocalFolderPermissionTitle)) return with(2, A::Retry, A::OpenNativeFolder);
     if (is(I::DriveLockedTitle)) return with(2, A::Unlock);
     if (is(I::Offline)) return with(2, A::Reconnect);
     if (is(I::CannotOpen)) {

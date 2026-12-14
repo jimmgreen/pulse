@@ -40,7 +40,7 @@ inline bool IsForegroundDesktopShell(HWND candidate, HWND desktop_hwnd, HWND ove
 // Accept the candidate explicitly so an isolated desktop can exercise the same
 // Win32 path without taking foreground focus away from the user's application.
 inline bool IsSingleWindowCoveringDesktop(HWND candidate, HWND desktop_hwnd, HWND overlay_hwnd,
-                                          DWORD host_process_id) noexcept {
+                                          DWORD host_process_id, HMONITOR target_monitor = nullptr) noexcept {
     if (!candidate || !IsWindow(candidate) || !IsWindowVisible(candidate) || IsIconic(candidate)) return false;
     if (candidate == desktop_hwnd || candidate == overlay_hwnd) return false;
     DWORD process_id = 0;
@@ -81,8 +81,8 @@ inline bool IsSingleWindowCoveringDesktop(HWND candidate, HWND desktop_hwnd, HWN
     RECT frame{};
     if (FAILED(DwmGetWindowAttribute(candidate, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
         !GetWindowRect(candidate, &frame)) return false;
-    const HMONITOR monitor = MonitorFromWindow(desktop_hwnd ? desktop_hwnd : candidate,
-                                               MONITOR_DEFAULTTOPRIMARY);
+    const HMONITOR monitor = target_monitor ? target_monitor :
+        MonitorFromWindow(desktop_hwnd ? desktop_hwnd : candidate, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{};
     info.cbSize = sizeof(info);
     if (!GetMonitorInfoW(monitor, &info) || !CoversDesktopWorkArea(frame, info.rcWork)) return false;
@@ -130,8 +130,8 @@ inline bool IsSingleWindowCoveringDesktop(HWND candidate, HWND desktop_hwnd, HWN
 }
 
 inline bool IsWindowCoveringDesktop(HWND candidate, HWND desktop_hwnd, HWND overlay_hwnd,
-                                    DWORD host_process_id) noexcept {
-    if (IsSingleWindowCoveringDesktop(candidate, desktop_hwnd, overlay_hwnd, host_process_id)) return true;
+                                    DWORD host_process_id, HMONITOR target_monitor = nullptr) noexcept {
+    if (IsSingleWindowCoveringDesktop(candidate, desktop_hwnd, overlay_hwnd, host_process_id, target_monitor)) return true;
     if (!candidate || !IsWindowVisible(candidate) || IsIconic(candidate) ||
         candidate == desktop_hwnd || candidate == overlay_hwnd) return false;
     // CAD/tool windows can own the foreground while their maximized main
@@ -143,7 +143,7 @@ inline bool IsWindowCoveringDesktop(HWND candidate, HWND desktop_hwnd, HWND over
     GetWindowThreadProcessId(candidate, &candidate_pid);
     GetWindowThreadProcessId(root_owner, &owner_pid);
     return candidate_pid == owner_pid && owner_pid != host_process_id &&
-           IsSingleWindowCoveringDesktop(root_owner, desktop_hwnd, overlay_hwnd, host_process_id);
+           IsSingleWindowCoveringDesktop(root_owner, desktop_hwnd, overlay_hwnd, host_process_id, target_monitor);
 }
 
 inline PauseSignals MakeVisibilityPauseSignals(bool manual, bool session_locked, bool display_off,

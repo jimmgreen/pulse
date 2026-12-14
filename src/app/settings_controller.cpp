@@ -10,9 +10,11 @@
 #include "../index/index_client.h"
 #include "../index/index_config.h"
 #include "../index/network_agent_client.h"
+#include "../index/mounted_scope.h"
 #include "../fs/wsl_path.h"
 #include "../common/preview_packs.h"
 #include "../common/runtime_log.h"
+#include "../common/app_runtime_paths.h"
 #include "system_ctx_model.h"
 #include "shortcut_settings.h"
 #include "pack_catalog.h"
@@ -33,6 +35,12 @@
 namespace pulse::app {
 
 namespace {
+
+constexpr int kReapplyThisPc = 12;
+constexpr const wchar_t* kIntegrationActions[] = {
+    L"master", L"folders", L"win-e", L"this-pc", L"explorer-windows", L"retry", L"restore",
+    L"recycle-bin", L"try", nullptr, L"tray", L"startup", L"reapply-this-pc"
+};
 
 template <size_t Size>
 bool SelectValue(int index, const int (&values)[Size], int& target) {
@@ -125,6 +133,9 @@ ShortcutSettings& SettingsController::Shortcuts() {
 }
 
 int SettingsController::PageFromName(std::wstring_view name) noexcept {
+    if (name == L"home") return ui::kSettingsHome;
+    if (name == L"recent") return ui::kSettingsRecent;
+    if (name == L"modified") return ui::kSettingsChanged;
     if (name == L"index") return 1;
     if (name == L"context") return 2;
     if (name == L"about") return 3;
@@ -145,6 +156,9 @@ int SettingsController::PageFromName(std::wstring_view name) noexcept {
 }
 
 const wchar_t* SettingsController::PageName(int page) noexcept {
+    if (page == ui::kSettingsHome) return L"home";
+    if (page == ui::kSettingsRecent) return L"recent";
+    if (page == ui::kSettingsChanged) return L"modified";
     if (page == 1) return L"index";
     if (page == 2) return L"context";
     if (page == 3) return L"about";
@@ -168,7 +182,7 @@ void SettingsController::SelectPage(int page) noexcept {
     CancelGlobalSearchHotkeyCapture();
     // Each page comes back where it was left: closing settings (its button,
     // Ctrl+,) or visiting another page no longer jumps back to the top.
-    const int next = std::clamp(page, 0, ui::kSettingsPageUiLayout);
+    const int next = std::clamp(page, 0, ui::kSettingsChanged);
     constexpr int kPages = static_cast<int>(sizeof(page_scroll_) / sizeof(page_scroll_[0]));
     if (page_ >= 0 && page_ < kPages) page_scroll_[page_] = scroll_animating_ ? scroll_target_ : scroll_;
     if (next != page_) {
@@ -1022,8 +1036,14 @@ void SettingsController::NewWindowShows(int index) {
 
 void SettingsController::OpenThisPc(int index) {
     if (!prefs_ || index < 0 || index > 2) return;
+    diagnostics::runtime::Event("shell_integration_this_pc_choice", {
+        {"choice", static_cast<uint64_t>(index)}, {"previous", prefs_->integration_this_pc},
+        {"integration", prefs_->integration_enabled}, {"active", prefs_->take_over_this_pc}});
     if (index != 0) prefs_->open_this_pc = index - 1;
     if (prefs_->integration_this_pc != (index != 0)) IntegrationAction(3);
+    else if (index && prefs_->integration_enabled && (!prefs_->take_over_this_pc ||
+             (prefs_->persist && !ReadThisPcOpen(app_runtime_paths::StableEntryPath()))))
+        IntegrationAction(kReapplyThisPc);
     else SaveAndApply(SettingsEffect::None);
 }
 
@@ -1396,7 +1416,7 @@ int SettingsController::IntegrationState() const noexcept {
         p.take_over_win_e != p.integration_win_e || p.take_over_this_pc != p.integration_this_pc ||
         p.take_over_recycle_bin != p.integration_recycle_bin)
         return 2;
-    return active || p.take_over_explorer_windows || p.integration_folders_compat ? 1 : 0;
+    return active || p.take_over_explorer_windows ? 1 : 0;
 }
 
 std::wstring SettingsController::IntegrationSummary() const {
@@ -1431,7 +1451,7 @@ void SettingsController::IntegrationAction(int index) {
         else if(index>=26 && index<=29) OpenWinE(index-26);
         return;
     }
-    if(index>11) return;
+    if (index >= static_cast<int>(std::size(kIntegrationActions)) || !kIntegrationActions[index]) return;
     if(index==10 || index==11) {
         if(index==10 && !prefs_->keep_running_on_close) ToggleUi(2);
         if(index==11 && !prefs_->launch_on_startup) ToggleUi(1);
@@ -1439,11 +1459,16 @@ void SettingsController::IntegrationAction(int index) {
     }
     if (index == 8) {
         // Try it: open This PC the way the desktop icon does, through the shell.
-        ShellExecuteW(nullptr, nullptr, L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", nullptr, nullptr, SW_SHOWNORMAL);
+        const auto result = reinterpret_cast<INT_PTR>(
+            ShellExecuteW(nullptr, nullptr, kThisPcParsingName, nullptr, nullptr, SW_SHOWNORMAL));
+        diagnostics::runtime::Event("shell_integration_this_pc_try", {{"integration", prefs_->integration_enabled},
+            {"this_pc", prefs_->integration_this_pc}, {"active", prefs_->take_over_this_pc},
+            {"success", result > 32}, {"error", result > 32 ? 0u : static_cast<uint64_t>(result)}});
         return;
     }
     if (ui_.integration_changing) ui_.integration_changing();
     auto& p = *prefs_;
+    const bool previous_pc = p.integration_this_pc, previous_bin = p.integration_recycle_bin;
     p.integration_configured = true;
     if (index == 0) {
         p.integration_enabled = !p.integration_enabled;
@@ -1455,35 +1480,49 @@ void SettingsController::IntegrationAction(int index) {
     else if (index == 4) p.take_over_explorer_windows = !p.take_over_explorer_windows;
     else if (index == 6) p.integration_enabled = false;
     else if (index == 7) p.integration_recycle_bin = !p.integration_recycle_bin;
-    else if (index == 9) p.integration_folders_compat = !p.integration_folders_compat;
     // Editing a disabled integration only changes the saved selection.
     if (p.integration_enabled || index == 0 || index == 5 || index == 6) {
         integration_error_.clear();
         auto failed = [&](const wchar_t* label, const wchar_t* item, bool on, bool explained) {
             if (!integration_error_.empty()) integration_error_ += l10n::Get(l10n::StringId::Text2855).c_str();
             integration_error_ += label;
+            const auto failure = explained ? LastShellIntegrationFailure() : ShellIntegrationFailure{};
+            diagnostics::runtime::TextEvent("shell_integration_failure",
+                {{"item", item}, {"reason", !explained ? L"legacy-repair" :
+                    failure.kind == ShellIntegrationFailureKind::None ? L"readback-mismatch" :
+                    ShellIntegrationFailureName(failure.kind)}, {"value", failure.name}},
+                {{"action", static_cast<uint64_t>(index)}, {"requested", on},
+                 {"status", static_cast<uint64_t>(failure.status)}}, diagnostics::runtime::Level::Error);
             if (!explained) return;
-            const auto failure = LastShellIntegrationFailure();
             integration_error_ += l10n::Get(l10n::StringId::Text2856).c_str() + IntegrationFailureText(failure) + l10n::Get(l10n::StringId::Text2857).c_str();
             LogIntegrationFailure(item, on, failure);
         };
         if ((index == 5 || index == 6) && HasLegacyShellIntegrationResidue() &&
             !RepairLegacyShellIntegrationResidue())
             failed(l10n::Get(l10n::StringId::LegacyExplorerAssociations).c_str(), L"legacy", false, false);
+        const bool all = index == 0 || index == 5 || index == 6;
         const bool folders_on = p.integration_enabled && p.integration_folders;
-        if (!p.ApplyFolderOpen(folders_on))
+        if ((all || index == 1) && !p.ApplyFolderOpen(folders_on))
             failed(l10n::Get(l10n::StringId::FoldersAndDrives).c_str(), L"folders", folders_on, true);
         const bool win_e_on = p.integration_enabled && p.integration_win_e;
-        if (!p.ApplyWinE(win_e_on))
+        if ((all || index == 2) && !p.ApplyWinE(win_e_on))
             failed(L"Win + E", L"win-e", win_e_on, true);
         const bool this_pc_on = p.integration_enabled && p.integration_this_pc;
-        if (!ApplyThisPcOpen(p, this_pc_on))
+        if ((all || index == 3 || index == kReapplyThisPc) && !ApplyThisPcOpen(p, this_pc_on))
             failed(l10n::Get(l10n::StringId::SettingsThisPc).c_str(), L"this-pc", this_pc_on, true);
         const bool recycle_bin_on = p.integration_enabled && p.integration_recycle_bin;
-        if (!ApplyRecycleBinOpen(p, recycle_bin_on))
+        if ((all || index == 7) && !ApplyRecycleBinOpen(p, recycle_bin_on))
             failed(l10n::Get(l10n::StringId::SettingsRecycleBin).c_str(), L"recycle-bin", recycle_bin_on, true);
     }
     integration_save_failed_ = !p.Save();
+    diagnostics::runtime::TextEvent("shell_integration_action", {{"source", kIntegrationActions[index]}},
+        {{"action", static_cast<uint64_t>(index)},
+        {"integration", p.integration_enabled}, {"previous_this_pc", previous_pc},
+        {"this_pc", p.integration_this_pc}, {"this_pc_active", p.take_over_this_pc},
+        {"previous_recycle_bin", previous_bin}, {"recycle_bin", p.integration_recycle_bin},
+        {"recycle_bin_active", p.take_over_recycle_bin}, {"failed", !integration_error_.empty()},
+        {"saved", !integration_save_failed_}}, IntegrationCanRetry() ?
+            diagnostics::runtime::Level::Error : diagnostics::runtime::Level::Info);
     if (ui_.integration_changed) ui_.integration_changed();
 }
 
@@ -1823,9 +1862,7 @@ void SettingsController::IndexAction(int action) {
     StartUiTask(std::move(task));
 }
 
-// The network agent indexes server shares only. This check makes no network
-// calls; it names the problem in the user's language before the agent's
-// generic refusal (#279). The agent still has the final say.
+// Reject ordinary local folders before queueing a network task (#279).
 static bool LooksLikeServerFolder(const std::wstring& path) {
     if (path.rfind(L"\\\\", 0) == 0 || path.rfind(L"//", 0) == 0) return true;
     if (path.size() < 2 || path[1] != L':') return false;
@@ -1845,20 +1882,24 @@ void SettingsController::NetworkAction(int action, bool pin_after_add) {
     // after a refused local pick, the picker kept reopening there (#279).
     const auto roots = network_->Roots();
     std::wstring path = roots.empty() ? std::wstring{} : roots.back().path;
+    if (index::mounted::IsExplicit(path)) path.clear();
     if (!ui_.pick_folder(path, l10n::Get(l10n::StringId::SettingsPickServer).c_str()) ||
         path.empty()) return;
-    if (pulse::fs::IsWslPath(path)) {
+    auto mount = index::mounted::Resolve(path);
+    const bool on_demand = !mount.empty();
+    if (on_demand) path = std::move(mount);
+    else if (pulse::fs::IsWslPath(path)) {
         SetError(l10n::Get(l10n::StringId::NetworkIndexNoWsl).c_str());
         return;
     }
-    if (!LooksLikeServerFolder(path)) {
+    if (!on_demand && !LooksLikeServerFolder(path)) {
         SetError(l10n::Get(l10n::StringId::NetworkIndexNeedsShare).c_str());
         return;
     }
     ClearError();
     SettingsTask task{SettingsTaskKind::NetworkAdd};
     task.path = std::move(path);
-    task.pin = pin_after_add;
+    task.pin = pin_after_add && !on_demand;
     StartUiTask(std::move(task));
 }
 

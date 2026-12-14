@@ -11,6 +11,7 @@
 #include "explorer_open_transaction.h"
 #include "entry_order_hold.h"
 #include "entry_sort.h"
+#include "folder_permission.h"
 #include "create_rename_intent.h"
 #include "inline_rename_selection.h"
 #include "pane_header_animation.h"
@@ -146,7 +147,7 @@ struct Tab {
     // Transient UI state.
     bool loading = false;
     uint64_t pending_generation = 0;
-    uint64_t interactive_permission_generation = 0;
+    FolderPermission folder_permission;
     uint64_t applied_generation = 0;
     fs::SnapshotPtr snapshot;
     std::wstring snapshot_path;

@@ -18,6 +18,9 @@ enum class ShellIntegrationKind { Folders, WinE, ThisPc, Directory, Drive, Recyc
 bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, bool on,
                            bool compatibility_upgrade = false);
 bool MigrateLegacyWinECommand(const std::wstring& exe);
+// Only for a selected, inactive scope. Returns true only when a matching
+// pre-marker registration of this executable was repaired.
+bool ReconcileLegacyNamespaceOpen(ShellIntegrationKind kind, const std::wstring& exe);
 // Only fills an entirely unclaimed explore verb for an already active
 // Drive/open in a selected profile scope; changed signals a shell notification.
 bool MigrateDriveExplore(const std::wstring& exe, bool folder_scope, bool& changed);

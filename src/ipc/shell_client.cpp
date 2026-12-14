@@ -23,11 +23,11 @@ ShellClient::~ShellClient() {
     Stop();
 }
 
-void ShellClient::Start(Callbacks cb) {
+void ShellClient::Start(Callbacks cb, StartMode mode) {
     if (running_.exchange(true)) return;
     {
         std::lock_guard lock(send_mutex_);
-        idle_suspended_ = false;
+        idle_suspended_ = mode == StartMode::OnDemand;
     }
     last_activity_tick_.store(GetTickCount64(), std::memory_order_relaxed);
     cb_ = std::move(cb);
@@ -382,7 +382,9 @@ uint32_t ShellClient::InvokeContextMenu(uint32_t session_id, uint32_t item_id,
     w.PutU32(item_id);
     w.PutString(verb);
     w.PutString(text);
-    return Submit(REQ_CTX_INVOKE, w.data(), accepted);
+    // The menu and its command offsets belong to one host. A broken pipe
+    // cannot tell us whether a provider already launched the operation.
+    return Submit(REQ_CTX_INVOKE, w.data(), accepted, false);
 }
 
 // Fire-and-forget like Cancel: no pending entry, no retry-on-restart (a fresh
@@ -580,7 +582,7 @@ void ShellClient::HandleDisconnect(const std::shared_ptr<Connection>& connection
         }
     }
     for (const auto id : failed)
-        FireDone(id, HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE), false, L"shell host died twice on one request");
+        FireDone(id, HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE), false, L"shell host disconnected");
     for (const auto id : retry) {
         bool sent = false, accepted = false;
         std::wstring error;

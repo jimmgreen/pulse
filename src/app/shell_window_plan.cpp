@@ -24,8 +24,8 @@ bool IsDriveLetter(wchar_t c) { return (c >= L'A' && c <= L'Z') || (c >= L'a' &&
 
 } // namespace
 
-bool IsShellWindowPath(const std::wstring& path) {
-    if (path.empty()) return true;   // This PC
+bool IsShellWindowPath(const std::wstring& path, bool include_this_pc) {
+    if (path.empty()) return include_this_pc;
     if (path.size() >= 2 && IsDriveLetter(path[0]) && path[1] == L':') return true;
     return path.size() > 2 && path[0] == L'\\' && path[1] == L'\\' && path[2] != L'?';
 }

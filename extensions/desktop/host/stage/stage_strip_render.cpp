@@ -1,26 +1,51 @@
 // stage_strip_render.cpp - see stage_strip_render.h.
 #include "host/stage/stage_strip_render.h"
 #include "host/render/desktop_text_renderer.h"
+#include "host/render/dock_snapshot_cache.h"
 
 #include <wrl/client.h>
 #include <algorithm>
 #include <cmath>
 
 namespace pulse::desktop::stage {
+bool StageImage::UseWindowSnapshot(const render::CachedDockSnapshot& snapshot) {
+    if (!snapshot.ShareTo(width, height, stored_)) return false;
+    std::vector<uint32_t>().swap(bgra);
+    return true;
+}
+
+bool StageImage::StoreWindowPixels() {
+    if (!Valid()) return false;
+    if (!bgra.empty()) {
+        if (bgra.size() < render::WindowSnapshotPixels::kMinPixels) return false;
+        stored_ = render::WindowSnapshotPixels(std::move(bgra));
+    }
+    // Stage may be the only owner left before the Dock's first idle tick.
+    return stored_.CompactAsync();
+}
+
+const uint32_t* StageImage::Pixels(std::vector<uint32_t>& scratch) const {
+    if (!Valid()) return nullptr;
+    if (!bgra.empty()) return bgra.data();
+    return stored_.CopyTo(scratch) ? scratch.data() : nullptr;
+}
+
+Microsoft::WRL::ComPtr<ID2D1Bitmap1> StageImage::Bitmap(ID2D1DeviceContext* dc) const {
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> bmp;
+    std::vector<uint32_t> scratch;
+    const auto* pixels = Pixels(scratch);
+    if (!pixels) return bmp;
+    const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)), pixels,
+                     static_cast<UINT32>(width) * 4u, props, &bmp);
+    return bmp;
+}
+
 namespace {
 using Microsoft::WRL::ComPtr;
 
 D2D1_COLOR_F Rgba(float r, float g, float b, float a) { return D2D1::ColorF(r, g, b, a); }
-
-ComPtr<ID2D1Bitmap1> ToBitmap(ID2D1DeviceContext* dc, const StageImage& img) {
-    ComPtr<ID2D1Bitmap1> bmp;
-    if (!img.Valid()) return bmp;
-    const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-                                                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(img.width), static_cast<UINT32>(img.height)), img.bgra.data(),
-                     static_cast<UINT32>(img.width) * 4u, props, &bmp);
-    return bmp;
-}
 
 // Fills `rect` with the whole of `bmp`, stretched to it, inside rounded corners.
 void FillWithBitmap(ID2D1DeviceContext* dc, ID2D1Bitmap1* bmp, const D2D1_RECT_F& rect, float radius, float opacity) {
@@ -78,7 +103,7 @@ void DrawStack(ID2D1DeviceContext* dc, const StripCard& card, const CardStyle& s
     ComPtr<ID2D1SolidColorBrush> brush;
     dc->CreateSolidColorBrush(Rgba(0, 0, 0, 0), &brush);
     if (!brush) return;
-    ComPtr<ID2D1Bitmap1> icon = card.icon ? ToBitmap(dc, *card.icon) : nullptr;
+    ComPtr<ID2D1Bitmap1> icon = card.icon ? card.icon->Bitmap(dc) : nullptr;
     D2D1_RECT_F front{};
     for (size_t k = 0; k < minis.size(); ++k) {
         const size_t depth = minis.size() - 1 - k;
@@ -93,7 +118,7 @@ void DrawStack(ID2D1DeviceContext* dc, const StripCard& card, const CardStyle& s
         const float opacity = depth == 0 ? 1.0f : (depth == 1 ? 0.92f : 0.84f);
         const StageImage* img = k < card.stack.size() && card.stack[k] && card.stack[k]->Valid() ? card.stack[k].get() : nullptr;
         if (img) {
-            if (auto bmp = ToBitmap(dc, *img)) FillWithBitmap(dc, bmp.Get(), r, 5.0f, opacity);
+            if (auto bmp = img->Bitmap(dc)) FillWithBitmap(dc, bmp.Get(), r, 5.0f, opacity);
         } else {
             // No picture yet (or the app cannot be captured): its icon on a plain sheet.
             brush->SetColor(style.dark ? Rgba(0.17f, 0.18f, 0.21f, opacity) : Rgba(0.95f, 0.96f, 0.97f, opacity));
@@ -347,7 +372,7 @@ namespace {
 void DrawAppIcon(ID2D1DeviceContext* dc, const StageImage* icon, const D2D1_RECT_F& at, float shadow_alpha = 0.42f) {
     const float s = at.right - at.left;
     if (icon && icon->Valid()) {
-        if (auto bmp = ToBitmap(dc, *icon)) {
+        if (auto bmp = icon->Bitmap(dc)) {
             const D2D1_SIZE_F bs = bmp->GetSize();
             ComPtr<ID2D1Effect> scale, shadow;
             if (bs.width > 0 && bs.height > 0 && SUCCEEDED(dc->CreateEffect(CLSID_D2D1Scale, &scale)) &&
@@ -593,7 +618,9 @@ ComPtr<ID2D1BitmapBrush1> GrainBrush(ID2D1DeviceContext* dc, float opacity) {
 
 std::shared_ptr<StageImage> FrostBehindBand(const StageImage& pic, const RECT& mon, const RECT& band) {
     const LONG mw = mon.right - mon.left, mh = mon.bottom - mon.top;
-    if (!pic.Valid() || mw <= 0 || mh <= 0) return nullptr;
+    std::vector<uint32_t> scratch;
+    const auto* pixels = pic.Pixels(scratch);
+    if (!pixels || mw <= 0 || mh <= 0) return nullptr;
     const double sx = static_cast<double>(pic.width) / mw, sy = static_cast<double>(pic.height) / mh;
     const int x0 = std::clamp(static_cast<int>(std::floor((band.left - mon.left) * sx)), 0, pic.width);
     const int x1 = std::clamp(static_cast<int>(std::ceil((band.right - mon.left) * sx)), 0, pic.width);
@@ -613,7 +640,7 @@ std::shared_ptr<StageImage> FrostBehindBand(const StageImage& pic, const RECT& m
             uint32_t sum[4] = {0, 0, 0, 0}, n = 0;
             for (int yy = y0 + y * k; yy < std::min(y1, y0 + (y + 1) * k); ++yy)
                 for (int xx = x0 + x * k; xx < std::min(x1, x0 + (x + 1) * k); ++xx) {
-                    const uint32_t p = pic.bgra[static_cast<size_t>(yy) * pic.width + xx];
+                    const uint32_t p = pixels[static_cast<size_t>(yy) * pic.width + xx];
                     for (int c = 0; c < 4; ++c) sum[c] += (p >> (8 * c)) & 0xFF;
                     ++n;
                 }
@@ -666,7 +693,7 @@ void DrawStripPanel(ID2D1DeviceContext* dc, float bw, float bh, bool dark, const
     dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), body.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
     bool frosted = false;
     if (behind && behind->Valid() && !live_backdrop) {
-        if (auto bmp = ToBitmap(dc, *behind)) {
+        if (auto bmp = behind->Bitmap(dc)) {
             dc->DrawBitmap(bmp.Get(), D2D1::RectF(0, 0, bw, bh), 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
             frosted = true;
         }

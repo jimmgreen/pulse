@@ -33,9 +33,6 @@ struct DockMotionBounds {
             Include(p.left - 24, p.top - 24, p.right + 24, p.bottom + 24);
         } else {
             // A flow bar spans the entire screen but the rail stays in place.
-            const auto& blob = dock.flow_blob;
-            if (blob.alpha > .0f && blob.placed)
-                Include(blob.x - .65f * blob.w, p.top, blob.x + .65f * blob.w, p.bottom);
             const auto& row = dock.flow_pills_clip;
             if (row.right > row.left) Include(row.left, row.top, row.right, row.bottom);
         }
@@ -47,7 +44,8 @@ struct DockMotionBounds {
             if (item.draw_size <= 0) continue;
             if (dock.flow_style && !row_moving && item.scale == 1.f && item.slot_factor == 1.f &&
                 !item.is_ghost && item.draw_cx == item.rest_cx && !dock.IsNowPlayingItem(item) &&
-                static_cast<int>(i) != dock.flow_ripple.index) continue;
+                static_cast<int>(i) != dock.flow_feedback.hot &&
+                static_cast<int>(i) != dock.flow_feedback.released) continue;
             const float extent = .5f * item.draw_size + 16.f;
             Include(item.draw_cx - extent, item.draw_cy - extent, item.draw_cx + extent, item.draw_cy + extent);
         }

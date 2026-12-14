@@ -642,6 +642,13 @@ public:
     // include_queued adds the copies, moves and deletes waiting for their turn
     // (phase Queued, with wait_reason); those can be cancelled.
     std::vector<OpStatus> ActiveStatuses(bool include_queued = false) const;
+    struct TaskListSnapshot {
+        std::vector<OpStatus> tasks;
+        size_t omitted_queued = 0;
+    };
+    // Always include running tasks. A positive limit also counts all waiting
+    // transfers, but builds labels and full status objects only for the first rows.
+    TaskListSnapshot TaskList(size_t queued_limit) const;
     // PauseTask/ResumeTask on a queued copy, move or delete; false when not queued.
     bool SetQueuedPaused(uint64_t task_id, bool paused);
     // Called by the UI thread once when servicing WM_OPS_NOTIFY so worker-side
@@ -789,6 +796,7 @@ private:
     std::array<Lane, kLaneCount> lanes_;
     bool interactive_child_ = false;
     std::set<uint64_t> interactive_serial_only_;
+    bool queued_cancel_pending_ = false;
     // The queue head the scheduler cleared to start on the main worker beside
     // these running lanes (InteractiveBlocksLocked), and the head it last
     // looked at for the running set it saw (reset when that set changes).

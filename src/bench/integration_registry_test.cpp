@@ -102,12 +102,145 @@ void SetLegacyOrphans() {
 }
 
 namespace {
-int TestPrivateDirectoryExplore(const wchar_t* user_file, const wchar_t* machine_file) {
+// Recreate the original 3-pair format from a clean registration. These extra
+// pairs have absent values (no payload bytes) on both sides.
+bool UsePreMarkerSnapshot(const std::wstring& key) {
+    auto entry = Read(key, L"Snapshot");
+    if (entry.type != REG_BINARY || entry.bytes.size() < 8) return false;
+    DWORD count = 0;
+    std::memcpy(&count, entry.bytes.data() + 4, sizeof(count));
+    constexpr DWORD original = 3;
+    if (count <= original) return false;
+    const size_t extra = (count - original) * 6ull * sizeof(DWORD);
+    if (entry.bytes.size() < extra + 8) return false;
+    entry.bytes.resize(entry.bytes.size() - extra);
+    std::memcpy(entry.bytes.data() + 4, &original, sizeof(original));
+    return RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Snapshot", REG_BINARY,
+                           entry.bytes.data(), static_cast<DWORD>(entry.bytes.size())) == ERROR_SUCCESS;
+}
+
+int TestDesktopNamespaces(HKEY classes) {
+    using namespace pulse::app;
+    const std::wstring exe = L"F:\\Pulse test\\pulse.exe", next = L"D:\\Pulse next\\pulse.exe";
+    for (const auto kind : {ShellIntegrationKind::ThisPc, ShellIntegrationKind::RecycleBin}) {
+        const bool pc = kind == ShellIntegrationKind::ThisPc;
+        std::printf("[CASE] %s\n", pc ? "This PC" : "Recycle Bin");
+        const std::wstring shell = pc ? L"Software\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell" :
+                                        L"Software\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\shell";
+        const auto verb = shell + L"\\open", command = verb + L"\\command";
+        const auto backup = std::wstring(L"Software\\Pulse\\ShellIntegration\\Backups\\v1\\") + (pc ? L"ThisPc" : L"RecycleBin");
+        const auto set = [&](bool on) { return ApplyShellIntegration(kind, exe, on); };
+        const auto active = [&] { return ReadShellIntegration(kind, exe); };
+        constexpr auto marker = L"ProgrammaticAccessOnly";
+        Clear();
+        Check(Set(shell, L"", L"none") && Set(verb, marker, L"") &&
+              SetDword(verb, L"HideBasedOnVelocityId", 0x10203040) &&
+              Set(verb, L"AppliesTo", L"%fixture%", REG_EXPAND_SZ), "seed typed hidden desktop verb");
+        const auto original = Read(shell), hidden = Read(verb, marker), velocity = Read(verb, L"HideBasedOnVelocityId");
+        const auto filter = Read(verb, L"AppliesTo");
+        Check(set(true) && active() && !Read(verb, marker).exists &&
+              !Read(verb, L"HideBasedOnVelocityId").exists && !Read(verb, L"AppliesTo").exists,
+              "desktop open becomes available after removing its hidden markers");
+        const auto saved = Read(backup, L"Snapshot");
+        Check(set(true) && Read(backup, L"Snapshot") == saved && set(false) && !active() && Read(shell) == original &&
+              Read(verb, marker) == hidden && Read(verb, L"HideBasedOnVelocityId") == velocity &&
+              Read(verb, L"AppliesTo") == filter && !Read(command).exists && !KeyExists(backup),
+              "idempotent retry preserves typed originals, restores the default and drops the backup");
+        Clear();
+        Check(SetDword(verb, L"CommandFlags", 0x28), "seed hidden command with unrelated flags");
+        const auto original_flags = Read(verb, L"CommandFlags");
+        Check(set(true) && active(), "hidden command is enabled");
+        const auto visible_flags = Read(verb, L"CommandFlags");
+        Check(SetDword(verb, L"CommandFlags", 0x20) && visible_flags == Read(verb, L"CommandFlags") &&
+              set(true) && PrepareShellIntegrationUpgrade(kind, exe) && UpgradeShellIntegration(kind, exe, next) &&
+              ReadShellIntegration(kind, next) && ApplyShellIntegration(kind, next, false) &&
+              original_flags == Read(verb, L"CommandFlags"), "clear only the hidden bit and restore all flags after move");
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && SetDword(verb, L"CommandFlags", 0x28) &&
+              !active() && ReconcileLegacyNamespaceOpen(kind, exe) && Read(verb, L"CommandFlags") == visible_flags,
+              "legacy registration with only hidden CommandFlags is detected and repaired");
+        Check(SetDword(verb, L"CommandFlags", 0x40), "external tool updates command flags");
+        const auto later_flags = Read(verb, L"CommandFlags");
+        Check(set(false) && later_flags == Read(verb, L"CommandFlags"), "preserve flags modified after registration");
+        for (const auto name : {marker, L"LegacyDisable", L"NeverDefault", L"Extended", L"OnlyInBrowserWindow",
+                                L"AppliesTo", L"HideBasedOnVelocityId"}) {
+            Clear();
+            Check(set(true) && Set(verb, name, L"external") && !active() && HasShellIntegrationOwnership(kind, exe) &&
+                  !ReconcileLegacyNamespaceOpen(kind, exe) && Read(verb, name).exists,
+                  "marker drift is detected without re-enabling it on startup");
+            const auto external = Read(verb, name);
+            Check(set(true) && active() && Set(verb, name, L"later") && Read(verb, name) != external &&
+                  set(false) && Read(verb, name).exists && Read(verb, name) != external,
+                  "disable keeps the later third-party marker");
+        }
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && Set(verb, marker, L"") &&
+              !ReconcileLegacyNamespaceOpen(kind, next) && !active() && ReconcileLegacyNamespaceOpen(kind, exe) &&
+              active() && !ReconcileLegacyNamespaceOpen(kind, exe) && set(false) && Read(verb, marker) == hidden,
+              "one-time migration requires the exact old owner, then restores its marker on disable");
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && Set(verb, marker, L"") &&
+              Set(command, L"", L"external.exe"), "seed replaced desktop command");
+        const auto other = Read(command);
+        Check(!ReconcileLegacyNamespaceOpen(kind, exe) && set(false) && Read(command) == other &&
+              Read(verb, marker) == hidden, "neither startup nor disable modifies a replacement handler");
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && Set(verb, marker, L"") &&
+              set(false) && Read(verb, marker) == hidden && !Read(command).exists,
+              "disabling an old three-entry registration never consumes an untracked marker");
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && Set(verb, marker, L""), "seed installer upgrade");
+        const auto v1 = Read(backup, L"Snapshot");
+        Check(PrepareShellIntegrationUpgrade(kind, exe) && Read(backup, L"Snapshot") == v1 &&
+              UpgradeShellIntegration(kind, exe, next) && ReadShellIntegration(kind, next) &&
+              ApplyShellIntegration(kind, next, false) && Read(verb, marker) == hidden && !Read(command).exists,
+              "legacy installer handoff keeps its old proof readable and restores markers after a move");
+        Clear();
+        Check(Set(verb, marker, L"") && set(true) && PrepareShellIntegrationUpgrade(kind, exe) &&
+              UpgradeShellIntegration(kind, exe, next) && ReadShellIntegration(kind, next) &&
+              ApplyShellIntegration(kind, next, false) && Read(verb, marker) == hidden,
+              "moving a repaired registration keeps the pre-Pulse hidden state");
+        Clear();
+        Check(Set(backup, L"Snapshot", L"damaged", REG_BINARY) && Set(verb, marker, L"") &&
+              !ReconcileLegacyNamespaceOpen(kind, exe) && !set(true) &&
+              LastShellIntegrationFailure().kind == ShellIntegrationFailureKind::BadBackup &&
+              Read(verb, marker) == hidden && !Read(command).exists, "unreadable snapshot blocks marker edits");
+#ifdef PULSE_INTEGRATION_TEST
+        Clear();
+        Check(Set(shell, L"", L"none") && Set(verb, marker, L"") && Set(verb, L"Extended", L""),
+              "seed failed marker write");
+        SetIntegrationWriteHookForTesting(+[](const std::wstring&, const std::wstring& name) { return name != L"Extended"; });
+        const bool failed = !set(true);
+        SetIntegrationWriteHookForTesting(nullptr);
+        Check(failed && !active() && Read(verb, marker) == hidden && Read(verb, L"Extended").exists &&
+              Read(shell) == original && !Read(command).exists && !Read(backup, L"Snapshot").exists,
+              "failed marker removal rolls back the command and earlier marker edits");
+        Check(set(true), "retry after rollback succeeds");
+        SetIntegrationWriteHookForTesting(+[](const std::wstring&, const std::wstring& name) { return name != L"ProgrammaticAccessOnly"; });
+        const bool interrupted = !set(false);
+        SetIntegrationWriteHookForTesting(nullptr);
+        Check(interrupted && Read(command).exists && Read(backup, L"Snapshot").exists &&
+              set(false) && Read(verb, marker) == hidden && !Read(command).exists,
+              "failed restore keeps the command and proof until retry succeeds");
+#endif
+        Clear();
+        const auto merged = verb.substr(std::size(L"Software\\Classes\\") - 1);
+        Check(Set(merged, marker, L"", REG_SZ, classes) && !set(true) && !active() &&
+              LastShellIntegrationFailure().name == marker && !Read(verb, marker).exists,
+              "an inherited hidden marker cannot be reported as effective");
+        Check(RegDeleteKeyValueW(classes, merged.c_str(), marker) == ERROR_SUCCESS &&
+              active() && set(false), "removing the inherited restriction unblocks the registration");
+    }
+    return failures ? 1 : 0;
+}
+
+int TestPrivateRegistry(const wchar_t* user_file, const wchar_t* machine_file, bool namespaces) {
     using namespace pulse::app;
     struct PrivateRoots {
         HKEY user = nullptr, machine = nullptr;
-        bool user_override = false, machine_override = false;
+        bool user_override = false, machine_override = false, classes_override = false;
         ~PrivateRoots() {
+            if (classes_override) RegOverridePredefKey(HKEY_CLASSES_ROOT, nullptr);
             if (machine_override) RegOverridePredefKey(HKEY_LOCAL_MACHINE, nullptr);
             if (user_override) RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
             if (machine) RegCloseKey(machine);
@@ -130,6 +263,11 @@ int TestPrivateDirectoryExplore(const wchar_t* user_file, const wchar_t* machine
         RegOpenKeyExW(HKEY_LOCAL_MACHINE, sentinel.c_str(), 0, KEY_READ, &marker) == ERROR_SUCCESS;
     if (marker) RegCloseKey(marker);
     if (!roots.user_override || !machine_redirected || !Read(sentinel, L"User").exists) return 5;
+    if (namespaces) {
+        roots.classes_override = RegOverridePredefKey(HKEY_CLASSES_ROOT, roots.machine) == ERROR_SUCCESS;
+        if (!roots.classes_override) return 6;
+        return TestDesktopNamespaces(roots.machine);
+    }
 
     const auto folders = ShellIntegrationKind::Folders;
     const auto explore_kind = ShellIntegrationKind::DirectoryExplore;
@@ -266,7 +404,9 @@ int TestPrivateDirectoryExplore(const wchar_t* user_file, const wchar_t* machine
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc == 4 && std::wstring(argv[1]) == L"--directory-explore-private")
-        return TestPrivateDirectoryExplore(argv[2], argv[3]);
+        return TestPrivateRegistry(argv[2], argv[3], false);
+    if (argc == 4 && std::wstring(argv[1]) == L"--namespace-private")
+        return TestPrivateRegistry(argv[2], argv[3], true);
     const std::wstring sandbox = L"Software\\PulseTest\\IntegrationRegistry-" + std::to_wstring(GetCurrentProcessId());
     HKEY root = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, sandbox.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &root, nullptr) != ERROR_SUCCESS) return 2;

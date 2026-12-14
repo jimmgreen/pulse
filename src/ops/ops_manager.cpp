@@ -68,6 +68,7 @@
 #include <system_error>
 #include <memory>
 #include <limits>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <climits>
@@ -1340,6 +1341,7 @@ std::wstring OpsManager::JournalJsonLocked() const {
     std::wstring out = L"{\n  \"schema\":1,\n  \"entries\":[";
     bool first = true;
     auto append = [&](const QueueItem& item, bool active) {
+        if (!active && item.cancel_requested) return;
         if (item.req.purge_batch || item.req.copied_move || item.req.lock_retry || item.req.retry_failed_items) return;
         if (item.controlled || item.copy_remainder || item.req.rename_authorized || item.req.generated_output) return; // Session authority must never become path-only recovery requests.
         if (item.req.sources.empty() || item.req.type == OpType::EmptyRecycle ||
@@ -2164,6 +2166,8 @@ bool OpsManager::CancelTask(uint64_t task_id) {
                     report->ready.store(true, std::memory_order_release);
                 target->transfer_cancelled = true;
                 target->transfer_paused = false;
+                queued_cancel_pending_ = true;
+                BumpUiRevision();
             }
             if (active) {
                 shell_cancel_requested_ = true;
@@ -2798,11 +2802,14 @@ constexpr size_t kPoolMinFiles = 16;
 
 void OpsManager::SetProgressStatus(const std::function<void(OpStatus&)>& fn) {
     bool item_finished = false;
+    bool item_started = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const uint64_t items_before = status_.completed_items;
+        const uint64_t token_before = status_.current_item_token;
         const uint64_t previous_task = status_.task_id;
         fn(status_);
+        item_started = status_.current_item_token && status_.current_item_token != token_before;
         if (status_.task_id != previous_task) status_.enumeration_complete = true;
         if (status_.active && !status_.enumeration_complete) {
             status_.percent = -1.0f;
@@ -2816,7 +2823,9 @@ void OpsManager::SetProgressStatus(const std::function<void(OpStatus&)>& fn) {
         item_finished = status_.completed_items != items_before &&
             status_.total_items <= kEveryItemMaxTotal;
     }
-    if (item_finished || GetTickCount64() - last_status_notify_.load(std::memory_order_acquire) >= kProgressNotifyMs)
+    // A new skip target may block on I/O before the next progress tick. Notify
+    // promptly unless the UI already has a pending snapshot to read.
+    if (item_started || item_finished || GetTickCount64() - last_status_notify_.load(std::memory_order_acquire) >= kProgressNotifyMs)
         NotifyStatusChanged(item_finished);
 }
 
@@ -3781,7 +3790,7 @@ void OpsManager::ConfigureShellCallbacks() {
 #ifdef PULSE_ELEVATED_TEST_CLIENT
     ObserveShellCallbacksForReview(cb);
 #endif
-    if (own_shell_client_) ipc::ShellClient::Instance().Start(cb);
+    if (own_shell_client_) ipc::ShellClient::Instance().Start(cb, ipc::ShellClient::StartMode::OnDemand);
 #endif
 }
 
@@ -5940,8 +5949,12 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
                 if (!parent.empty() && sibling != parent_budgets.end()) {
                     budget = sibling->second;
                 } else {
-                    const std::wstring root = GetVolumePathNameW(source.c_str(), volume_root.data(),
-                        static_cast<DWORD>(volume_root.size())) ? std::wstring(volume_root.data()) : std::wstring{};
+                    const bool shared_lookup = ordinary_file && req.sources.size() >= kPoolMinFiles &&
+                        source.size() > 3 && source.size() < MAX_PATH && source[1] == L':' && source[2] == L'\\' &&
+                        source.find(L'/') == std::wstring::npos && source.find(L"\\..\\") == std::wstring::npos;
+                    const std::wstring root = shared_lookup ? device_identities.FileVolumeRoot(source) :
+                        (GetVolumePathNameW(source.c_str(), volume_root.data(), static_cast<DWORD>(volume_root.size()))
+                            ? std::wstring(volume_root.data()) : std::wstring{});
                     const auto cached = source_budgets.find(root);
                     if (!root.empty() && cached != source_budgets.end()) {
                         budget = cached->second;
@@ -6032,14 +6045,22 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
     uint64_t failed_items = 0;
     size_t failures_in_a_row = 0;
     constexpr size_t kStopAfterFailuresInARow = 64;
-    std::vector<std::wstring> transfer_ends{req.dest_dir};
-    for (const auto& source : req.sources) {
-        const std::wstring parent = ParentOf(source);
-        if (std::none_of(transfer_ends.begin(), transfer_ends.end(), [&](const std::wstring& known) {
-                return _wcsicmp(known.c_str(), parent.c_str()) == 0; }))
-            transfer_ends.push_back(parent);
-    }
+    std::vector<std::wstring> transfer_ends;
     const auto transfer_ends_reachable = [&] {
+        // Only a run of failures needs this list. Keep destination-first probe
+        // order without comparing every pair of parents in a search selection.
+        if (transfer_ends.empty()) {
+            const auto less = [](const std::wstring& a, const std::wstring& b) {
+                return _wcsicmp(a.c_str(), b.c_str()) < 0;
+            };
+            std::set<std::wstring, decltype(less)> seen(less);
+            seen.insert(req.dest_dir);
+            transfer_ends.push_back(req.dest_dir);
+            for (const auto& source : req.sources) {
+                auto parent = ParentOf(source);
+                if (seen.insert(parent).second) transfer_ends.push_back(std::move(parent));
+            }
+        }
         return std::all_of(transfer_ends.begin(), transfer_ends.end(), [](const std::wstring& folder) {
             bool directory = false;
             return folder.empty() || (PathExists(folder, &directory) && directory);

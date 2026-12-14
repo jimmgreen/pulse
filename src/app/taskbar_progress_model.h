@@ -73,14 +73,14 @@ public:
     static constexpr uint64_t kDoneHoldMs = 800;
     static constexpr uint64_t kFailedInFrontMs = 4000;
 
-    // `tasks`: every running or queued task worth a progress bar (quick ones
-    // such as rename are left out by the caller). `presented_task`: the task
+    // Include all running tasks and at least one queued task if any wait.
+    // Count further waiting tasks in omitted_queued. `presented_task` is the task
     // the card shows when several run. `end`: how the presented task ended,
     // read once nothing runs. `foreground`: the window (or a window it owns)
     // is the active one.
     TaskbarView Update(const std::vector<TaskbarTask>& tasks, uint64_t presented_task, TaskbarEnd end,
-                       uint64_t now_ms, bool foreground) {
-        if (!tasks.empty()) return UpdateRunning(tasks, presented_task, now_ms);
+                       uint64_t now_ms, bool foreground, size_t omitted_queued = 0) {
+        if (!tasks.empty()) return UpdateRunning(tasks, presented_task, now_ms, omitted_queued);
         if (in_batch_) {
             in_batch_ = false;
             if (shown_) StartTail(end, now_ms, foreground);
@@ -113,7 +113,8 @@ private:
         return std::clamp(static_cast<int>(std::lround(percent * 10.0f)), 0, 1000);
     }
 
-    TaskbarView UpdateRunning(const std::vector<TaskbarTask>& tasks, uint64_t presented_task, uint64_t now) {
+    TaskbarView UpdateRunning(const std::vector<TaskbarTask>& tasks, uint64_t presented_task, uint64_t now,
+                              size_t omitted_queued) {
         if (!in_batch_) {
             in_batch_ = true;
             batch_since_ = now;
@@ -181,7 +182,7 @@ private:
         if (!shown_) return {};
 
         TaskbarView view;
-        view.tasks = tasks.size();
+        view.tasks = tasks.size() + omitted_queued;
         view.task_id = primary->task_id;
         view.kind = primary->kind;
         view.attention = attention;

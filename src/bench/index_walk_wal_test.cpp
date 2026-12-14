@@ -20,6 +20,23 @@ struct EngineTestAccess {
     static uint64_t Epoch(const Engine& engine) { return engine.filter_epoch_; }
     static bool Pending(Engine& engine) { return engine.DeltaFor(0) && engine.DeltaFor(0)->HasPending(); }
     static void Flush(Engine& engine) { engine.FlushDeltas(); }
+    static bool CheckMergePolicy() {
+        Engine engine;
+        auto reason = [&](size_t nodes, size_t removed, uint64_t bytes = 0, ULONGLONG now = 2) {
+            engine.live_.nodes.resize(nodes);
+            engine.deleted_ = removed;
+            engine.struct_changes_ = removed;
+            engine.last_struct_tick_ = 1;
+            const auto* value = engine.MaintenanceMergeReason(now, bytes);
+            return std::string_view(value ? value : "");
+        };
+        for (size_t n = 1; n < 1024; ++n)
+            if (!reason(n, n).empty()) return false;
+        return reason(1024, 1024) == "deleted_ratio" &&
+               reason(10240, 1024).empty() && reason(10240, 1025) == "deleted_ratio" &&
+               reason(4, 1, 64ull << 20) == "delta_threshold" &&
+               reason(4, 1, 0, 600001) == "quiet_changes";
+    }
 };
 }
 int main() {
@@ -27,6 +44,8 @@ int main() {
     namespace fs = std::filesystem;
     int failures = 0;
     auto check = [&](bool ok, const char* label) { printf("[%s] %s\n", ok ? "PASS" : "FAIL", label); fflush(stdout); failures += !ok; };
+    check(EngineTestAccess::CheckMergePolicy(),
+        "tiny deletes stay in WAL while ratio, byte and quiet-time compaction remain bounded");
     const auto root = fs::absolute(fs::path(L"bench_data") / (L"walk_wal_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64())));
     if (!fs::create_directory(root)) return 2;
     const auto files = root / L"files", index = root / L"index";

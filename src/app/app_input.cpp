@@ -140,6 +140,7 @@ constexpr int kTabListNewTab = 200000;  // 新建标签
 constexpr int kTabListRestore = 200001; // 恢复关闭的标签 (Ctrl+Shift+T)
 constexpr int kTabListCloseOthers = 200002; // 关闭其他标签
 constexpr int kTabListTip = 200003;     // 标签多: 设置 › 界面布局
+constexpr int kTabListSettings = 200004;
 
 // The folder holding a tab's folder, for telling same-named tabs apart.
 std::wstring TabListParent(const AppState& state, size_t index) {
@@ -236,6 +237,12 @@ std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
         others.shortcut = L"Ctrl+Alt+W";
         others.enabled = closable > 0;
         items.push_back(std::move(others));
+        items.back().separator_after = true;
+        ui::FluentMenuItem settings;
+        settings.command = kTabListSettings;
+        settings.text = l10n::Get(l10n::StringId::SettingsHubTabSettings);
+        settings.glyph = L"\xE713";
+        items.push_back(std::move(settings));
         if (open > 8) {
             // Many tabs (mockup .tip): where to give them a row of their own.
             items.back().separator_after = true;
@@ -408,6 +415,7 @@ void ShowTitleTabOverflow(AppState& state, POINT anchor, const RECT* button) {
     if (filter) state.menu->SetFilterMinWidth(340.0f);  // mockup .tlist width, not the palette's 440
     const int command = filter ? state.menu->TrackPopup(anchor, filter(L""), filter)
                                : state.menu->TrackPopup(anchor, std::move(items));
+    if (command == kTabListSettings) { OpenSettingsDestination(state, l10n::StringId::SettingsTabLayout); return; }
     if (command == kTabListNewTab) { OpenNewTab(state); return; }
     if (command == kTabListRestore) { ReopenLastClosed(state); InvalidateRect(state.hwnd, nullptr, FALSE); return; }
     if (command == kTabListTip) { OpenSettingsTab(state, ui::kSettingsPageUiLayout); InvalidateRect(state.hwnd, nullptr, FALSE); return; }
@@ -1479,10 +1487,12 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         // 系统右键菜单 preview item held: follow the pointer.
         if (SysCtxPreviewDragMove(*s, mx, my, wParam)) return 0;
 
-        // Pulse menu preview row held on the 右键菜单 page: follow the pointer.
+        // Menu preview, title buttons and pinned settings use the same drag gesture.
         if (s->settings.menu_drag_item() >= 0) {
             if (!(wParam & MK_LBUTTON)) {
-                s->settings.EndMenuDrag(); // capture lost without WM_LBUTTONUP
+                if (s->settings.menu_drag_item() >= app::kPinnedSettingDragBase)
+                    app::EndPinnedSettingDrag(*s, false);
+                else s->settings.EndMenuDrag(); // capture lost without WM_LBUTTONUP
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else {
                 const bool horizontal = s->settings.menu_drag_item() < kSettingsTitleDragBase && s->settings.ContextTab() == 2;
@@ -2651,6 +2661,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             s->hoverPaneIndex = hit.pane_index;
         } else if (hit.region == ui::HitTestResult::ToolbarSelAction && BeginSelectionChipDrag(*s, hit.index, POINT{mx, my})) {
             return 0;   // the chip's own actions: a click, or a drag that reorders them
+        } else if (hit.region == ui::HitTestResult::SettingsHub && ui::HubOperation(hit.index) == ui::HubAction::Drag) {
+            app::BeginPinnedSettingDrag(*s, ui::HubId(hit.index), static_cast<float>(my), static_cast<float>(hit.sub_index));
+            return 0;
         } else if (app::IsReleaseButton(hit)) {
             s->buttonPress.Begin(hit, ButtonContext(*s, hit));
             SetCapture(hwnd);
@@ -3119,7 +3132,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             return 0;
         }
         if (hit.region == ui::HitTestResult::NavRefresh) {
-            RefreshActiveTab(*s);
+            RefreshFolderFromUser(*s);
             return 0;
         }
         if (hit.region == ui::HitTestResult::NewButton ||
@@ -3769,6 +3782,10 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return 0;
             }
             if (SysCtxPreviewDragEnd(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) return 0;
+            if (s->settings.menu_drag_item() >= app::kPinnedSettingDragBase) {
+                app::EndPinnedSettingDrag(*s, true, static_cast<float>(GET_X_LPARAM(lParam)), static_cast<float>(GET_Y_LPARAM(lParam)));
+                return 0;
+            }
             if (s->settings.menu_drag_item() >= kSettingsTitleDragBase) {
                 // 标题栏按钮 row: drop where it floats, or a plain click shows / hides it.
                 const int row = s->settings.menu_drag_item() - kSettingsTitleDragBase;
@@ -4153,7 +4170,10 @@ LRESULT HandleCaptureChanged(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LP
             s->aiAssistant.captured = false;
             InvalidateRect(hwnd, nullptr, FALSE);
         }
-        if (s && reinterpret_cast<HWND>(lParam) != hwnd) CancelButtonPress(*s);
+        if (s && reinterpret_cast<HWND>(lParam) != hwnd) {
+            CancelButtonPress(*s);
+            app::EndPinnedSettingDrag(*s, false);
+        }
         (void)msg;
         (void)wParam;
         (void)lParam;
@@ -4590,12 +4610,19 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         if (msg == WM_MOUSEHWHEEL) return DefWindowProcW(hwnd, msg, wParam, lParam);
         s->blankClickTab = nullptr;
         CancelFileClick(*s);
-        if (IsSettingsTab(ActiveTab(*s))) {
+        if (const auto* settings_tab = ActiveTab(*s); IsSettingsTab(settings_tab)) {
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            // The mounted page already knows its scroll target. Building the entire settings
+            // model here would also sync the plugin panels again before the next animation frame.
+            std::wstring page;
+            const bool native_page = app::ParsePulsePath(settings_tab->current_path, nullptr, &page) &&
+                app::SettingsController::PageFromName(page) == ui::kSettingsPageNativeExtensions;
+            if (native_page && extensions::native::ForwardSettingsHeaderWheel(hwnd, wParam, s->scale, page))
+                return 0;
             ui::WindowViewModel svm = BuildVm(*s, false);
-            // A package's settings page: its header scrolls with the page, so the wheel over it scrolls the page.
-            if (svm.settings_page == ui::kSettingsPageNativeExtensions && svm.native_settings_header.present &&
-                extensions::native::ForwardSettingsHeaderWheel(hwnd, wParam, s->scale))
+            // A pending tab/package switch may only have mounted the requested panel in BuildVm.
+            if (native_page && svm.native_settings_header.present &&
+                extensions::native::ForwardSettingsHeaderWheel(hwnd, wParam, s->scale, page))
                 return 0;
             const float max_scroll = s->renderer.SettingsMaxScroll(
                 svm, static_cast<float>(s->compositor.Width()),
@@ -4811,7 +4838,11 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
         }
         if (wParam == VK_ESCAPE && s->settings.menu_drag_item() >= 0) {
-            // Esc puts a dragged Pulse menu preview row back.
+            // Esc cancels the gesture without dismissing the pin editor.
+            if (s->settings.menu_drag_item() >= app::kPinnedSettingDragBase) {
+                app::EndPinnedSettingDrag(*s, false);
+                return 0;
+            }
             s->settings.EndMenuDrag();
             if (GetCapture() == hwnd) ReleaseCapture();
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -4854,6 +4885,19 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (wParam == VK_ESCAPE && !ctrl && !alt && !shift && IsSettingsTab(tab) &&
             !s->addressSearching && !s->filterEditing && s->renameIndex < 0 &&
             (GetFocus() == hwnd || GetFocus() == nullptr)) {
+            if (s->settingsDiscovery.editing) {
+                ui::HitTestResult cancel;
+                cancel.region = ui::HitTestResult::SettingsHub;
+                cancel.index = ui::HubKey(ui::HubAction::Cancel);
+                HandleSettingsControl(*s, cancel);
+                return 0;
+            }
+            if (!s->settingsSearchQuery.empty()) {
+                if (s->hwndSettingsSearchEdit) SetWindowTextW(s->hwndSettingsSearchEdit, L"");
+                s->settingsSearchQuery.clear();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             CloseSettings(*s);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -5047,9 +5091,11 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             const int from = s->hoverControlIndex, to = from + (wParam == VK_LEFT ? -1 : 1);
             if (to >= 0 && to < ui::kSelChipPin) ReorderSelectionChip(*s, from, to);
         } else if (alt && wParam == VK_LEFT) {
-            GoBack(*s);
+            if (IsSettingsTab(tab)) app::TravelSettings(*s, false);
+            else GoBack(*s);
         } else if (alt && wParam == VK_RIGHT) {
-            GoForward(*s);
+            if (IsSettingsTab(tab)) app::TravelSettings(*s, true);
+            else GoForward(*s);
         } else if (wParam == VK_F5) {
             DispatchMenuCommand(*s, app::CmdRefresh);
         } else if (wParam == VK_F1) {

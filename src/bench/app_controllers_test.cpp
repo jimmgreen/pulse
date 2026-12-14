@@ -419,11 +419,23 @@ bool TestShellWindowPlan() {
         ClassifyShellWindowItem(static_cast<HRESULT>(2), false) == Item::Invalid &&
         ClassifyShellWindowItem(static_cast<HRESULT>(2), true) == Item::Invalid);
     passed &= Report("shell windows: drives, shares and This PC are shell folders; Pulse views are not",
-        IsShellWindowPath(L"") && IsShellWindowPath(L"C:\\") && IsShellWindowPath(L"d:\\Work") &&
-        IsShellWindowPath(L"\\\\server\\share\\dir") && !IsShellWindowPath(L"pulse:search?q=a") &&
-        !IsShellWindowPath(L"pulse:settings") && !IsShellWindowPath(L"\\\\?\\C:\\x"));
+        IsShellWindowPath(L"", true) && IsShellWindowPath(L"C:\\", true) && IsShellWindowPath(L"d:\\Work", true) &&
+        IsShellWindowPath(L"\\\\server\\share\\dir", true) && !IsShellWindowPath(L"pulse:search?q=a", true) &&
+        !IsShellWindowPath(L"pulse:settings", true) && !IsShellWindowPath(L"\\\\?\\C:\\x", true));
 
     using K = ShellWindowActionKind;
+    const std::vector<ShellWindowEntry> panes{
+        {11, L""}, {12, L"C:\\Work"}, {13, L""}, {14, L"\\\\server\\share"}};
+    std::vector<ShellWindowEntry> native_pc;
+    for (const auto& pane : panes)
+        if (IsShellWindowPath(pane.path, false)) native_pc.push_back(pane);
+    passed &= Report("shell windows: switching This PC to Explorer revokes both panes but keeps local and UNC folders",
+        PlanShellWindowChanges(panes, native_pc) == std::vector<ShellWindowAction>{
+            {K::Revoke, 11, L""}, {K::Revoke, 13, L""}});
+    passed &= Report("shell windows: switching This PC back registers both panes without republishing folders",
+        PlanShellWindowChanges(native_pc, panes) == std::vector<ShellWindowAction>{
+            {K::Register, 11, L""}, {K::Register, 13, L""}});
+
     const std::vector<ShellWindowEntry> current = {{1, L"C:\\A"}, {2, L"C:\\B"}, {3, L""}};
     const std::vector<ShellWindowEntry> wanted = {{2, L"c:\\b"}, {3, L"D:\\"}, {4, L"C:\\New"}};
     const std::vector<ShellWindowAction> expected = {
@@ -1821,6 +1833,16 @@ bool TestPackAutoUpdate() {
 
 bool TestCompatibleFolderUpgrade() {
     using namespace pulse::app;
+    for (const bool observer : {false, true}) for (const bool legacy : {false, true}) {
+        AppPrefs old, saved;
+        const std::wstring json = std::wstring(L"{\"integration_enabled\":false,\"take_over_explorer_windows\":") +
+            (observer ? L"true" : L"false") + L",\"integration_folders_compat\":" + (legacy ? L"true" : L"false") + L"}";
+        if (!Report("compat: preserve either old switch, never enable the master and save only one key",
+            old.FromJson(json) && old.take_over_explorer_windows == (observer || legacy) && !old.integration_enabled &&
+            old.ToJson().find(L"\"integration_folders_compat\"") == std::wstring::npos &&
+            saved.FromJson(old.ToJson()) && saved.take_over_explorer_windows == (observer || legacy) &&
+            !saved.integration_enabled)) return false;
+    }
     const std::wstring scratch_path = L"Software\\PulseTest\\CompatUpgrade-" + std::to_wstring(GetCurrentProcessId());
     HKEY scratch = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, scratch_path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS,
@@ -1838,7 +1860,6 @@ bool TestCompatibleFolderUpgrade() {
     prefs.integration_configured = true;
     prefs.integration_enabled = true;
     prefs.integration_folders = true;
-    prefs.integration_folders_compat = true;
     prefs.integration_win_e = false;
     prefs.integration_this_pc = false;
     prefs.integration_recycle_bin = false;
@@ -1848,12 +1869,23 @@ bool TestCompatibleFolderUpgrade() {
     pulse::index::NetworkAgentClient network;
     SettingsController settings;
     settings.BindUi(prefs, context, index, network, {});
-    ok &= Report("compat: old configuration saved in isolated directory", prefs.Save());
+    const auto save_legacy = [&] {
+        auto json = prefs.ToJson();
+        json.insert(1, L"\n  \"integration_folders_compat\":true,");
+        return pulse::WriteUtf8FileAtomic(directory + L"\\app.json", json);
+    };
+    ok &= Report("compat: old configuration saved in isolated directory", save_legacy());
     ok &= Report("compat: startup restores direct folder registration", prefs.Load() &&
-        prefs.open_folders_in_pulse && prefs.ReadFolderOpen() && settings.IntegrationState() == 1);
-    settings.IntegrationAction(9);
+        prefs.open_folders_in_pulse && prefs.ReadFolderOpen() && prefs.take_over_explorer_windows &&
+        settings.IntegrationState() == 1);
+    settings.IntegrationAction(4);
     ok &= Report("compat: disabling fallback keeps direct registration", prefs.ReadFolderOpen());
+    ok &= Report("compat: one click disables the migrated observer across reload", prefs.Load() &&
+        !prefs.take_over_explorer_windows && prefs.ReadFolderOpen() &&
+        prefs.ToJson().find(L"\"integration_folders_compat\"") == std::wstring::npos);
     settings.IntegrationAction(9);
+    ok &= Report("compat: retired action cannot toggle a second observer", !prefs.take_over_explorer_windows);
+    settings.IntegrationAction(4);
     ok &= Report("compat: enabling fallback keeps direct registration", prefs.ReadFolderOpen());
     for (const int action : {2, 3, 4, 7, 5}) {
         settings.IntegrationAction(action);
@@ -1868,7 +1900,9 @@ bool TestCompatibleFolderUpgrade() {
     ok &= Report("compat: disabled master survives startup", prefs.Load() &&
         !prefs.integration_enabled && prefs.integration_folders && !prefs.ReadFolderOpen());
     prefs.integration_enabled = true;
-    ok &= Report("compat: enabled old configuration saved for failed upgrade", prefs.Save());
+    ok &= Report("compat: a new observer setting alone does not repair folder associations",
+        prefs.Save() && prefs.Load() && prefs.take_over_explorer_windows && !prefs.ReadFolderOpen());
+    ok &= Report("compat: enabled old configuration saved for failed upgrade", save_legacy());
     SetIntegrationWriteHookForTesting([](const std::wstring&, const std::wstring&) { return false; });
     ok &= Report("compat: failed startup registration is never reported active", prefs.Load() &&
         !prefs.open_folders_in_pulse && !prefs.ReadFolderOpen() && settings.IntegrationState() != 1);
@@ -2077,6 +2111,15 @@ int wmain(int argc, wchar_t** argv) {
         settings.IntegrationAction(4);
         ok &= Report("experimental choice alone does not enable master",
             prefs.take_over_explorer_windows && !prefs.integration_enabled && settings.IntegrationState() == 0);
+        settings.IntegrationAction(0);
+        ok &= Report("master respects the disabled Win + E scope even with the Explorer observer enabled",
+            prefs.integration_enabled && prefs.take_over_explorer_windows && prefs.open_folders_in_pulse &&
+            prefs.take_over_this_pc && !prefs.integration_win_e && !prefs.take_over_win_e &&
+            settings.IntegrationState() == 1);
+        settings.IntegrationAction(0);
+        settings.IntegrationAction(2);
+        ok &= Report("selecting Win + E while off defers registration until the master turns on",
+            !prefs.integration_enabled && prefs.integration_win_e && !prefs.take_over_win_e);
         settings.IntegrationAction(0);
         ok &= Report("master turns on folders, This PC and Win + E together",
             prefs.open_folders_in_pulse && prefs.take_over_win_e && prefs.take_over_this_pc &&

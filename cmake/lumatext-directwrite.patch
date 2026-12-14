@@ -1,0 +1,146 @@
+--- a/src/d2d_renderer.cpp
++++ b/src/d2d_renderer.cpp
+@@ -71,20 +71,22 @@
+   HRESULT STDMETHODCALLTYPE DrawGlyphRun(
+       void*, FLOAT baseline_origin_x, FLOAT baseline_origin_y,
+       DWRITE_MEASURING_MODE measuring_mode, const DWRITE_GLYPH_RUN* glyph_run,
+-      const DWRITE_GLYPH_RUN_DESCRIPTION*, IUnknown*) override {
++      const DWRITE_GLYPH_RUN_DESCRIPTION*, IUnknown* effect) override {
+     if (!glyph_run || !glyph_run->fontFace || !brush_) return E_INVALIDARG;
++    const auto brush = effect_brush(effect);
+     const float baseline_x = desc_.origin_x + baseline_origin_x;
+     const float baseline_y = desc_.origin_y + baseline_origin_y;
+     if (glyph_run->isSideways || (glyph_run->bidiLevel & 1u) ||
+         !glyph_run->glyphAdvances ||
+         glyph_run->fontFace->GetSimulations() != DWRITE_FONT_SIMULATIONS_NONE ||
+         is_color_font(glyph_run->fontFace)) {
+-      fallback(baseline_x, baseline_y, measuring_mode, glyph_run);
++      fallback(baseline_x, baseline_y, measuring_mode, glyph_run, brush.Get());
+       return S_OK;
+     }
+
++    const auto color = brush->GetColor();
+     lt::RunRaster raster(glyph_run->fontEmSize, frame_->dpi_x, frame_->dpi_y,
+-                         desc_.render_config, desc_.foreground);
++                         desc_.render_config, {color.r, color.g, color.b, color.a});
+     float pen = 0.0f;
+     for (UINT32 index = 0; index < glyph_run->glyphCount; ++index) {
+       const DWRITE_GLYPH_OFFSET offset = glyph_run->glyphOffsets
+@@ -103,13 +105,13 @@
+               std::chrono::steady_clock::now() - raster_start).count());
+       if (result != LT_OK) {
+         frame_->renderer->context->log(1, "FreeType glyph unavailable; using DirectWrite for the run");
+-        fallback(baseline_x, baseline_y, measuring_mode, glyph_run);
++        fallback(baseline_x, baseline_y, measuring_mode, glyph_run, brush.Get());
+         return S_OK;
+       }
+       frame_->stats.freetype_glyphs++;
+       if (cache_hit) frame_->stats.glyph_cache_hits++;
+       else frame_->stats.glyph_cache_misses++;
+-      draw_bitmap(origin, std::move(bitmap));
++      draw_bitmap(origin, std::move(bitmap), brush.Get());
+       if (glyph_run->glyphAdvances) pen += glyph_run->glyphAdvances[index];
+     }
+     return S_OK;
+@@ -117,27 +119,27 @@
+
+   HRESULT STDMETHODCALLTYPE DrawUnderline(
+       void*, FLOAT baseline_origin_x, FLOAT baseline_origin_y,
+-      const DWRITE_UNDERLINE* underline, IUnknown*) override {
++      const DWRITE_UNDERLINE* underline, IUnknown* effect) override {
+     if (!underline || !brush_) return E_INVALIDARG;
+     const D2D1_RECT_F rectangle = D2D1::RectF(
+         desc_.origin_x + baseline_origin_x,
+         desc_.origin_y + baseline_origin_y + underline->offset,
+         desc_.origin_x + baseline_origin_x + underline->width,
+         desc_.origin_y + baseline_origin_y + underline->offset + underline->thickness);
+-    frame_->renderer->d2d_target->FillRectangle(rectangle, brush_.Get());
++    frame_->renderer->d2d_target->FillRectangle(rectangle, effect_brush(effect).Get());
+     return S_OK;
+   }
+
+   HRESULT STDMETHODCALLTYPE DrawStrikethrough(
+       void*, FLOAT baseline_origin_x, FLOAT baseline_origin_y,
+-      const DWRITE_STRIKETHROUGH* strike, IUnknown*) override {
++      const DWRITE_STRIKETHROUGH* strike, IUnknown* effect) override {
+     if (!strike || !brush_) return E_INVALIDARG;
+     const D2D1_RECT_F rectangle = D2D1::RectF(
+         desc_.origin_x + baseline_origin_x,
+         desc_.origin_y + baseline_origin_y + strike->offset,
+         desc_.origin_x + baseline_origin_x + strike->width,
+         desc_.origin_y + baseline_origin_y + strike->offset + strike->thickness);
+-    frame_->renderer->d2d_target->FillRectangle(rectangle, brush_.Get());
++    frame_->renderer->d2d_target->FillRectangle(rectangle, effect_brush(effect).Get());
+     return S_OK;
+   }
+
+@@ -146,23 +148,32 @@
+       IDWriteInlineObject* inline_object, BOOL is_sideways, BOOL is_right_to_left,
+       IUnknown* effect) override {
+     if (!inline_object) return E_INVALIDARG;
+-    return inline_object->Draw(client_context, this,
+-                               desc_.origin_x + origin_x, desc_.origin_y + origin_y,
++    // DrawGlyphRun adds the layout origin when an ellipsis draws back through us.
++    return inline_object->Draw(client_context, this, origin_x, origin_y,
+                                is_sideways, is_right_to_left, effect);
+   }
+
+  private:
+   ~LayoutRenderer() { frame_->release(); }
+
++  lt::ComPtr<ID2D1SolidColorBrush> effect_brush(IUnknown* effect) const noexcept {
++    lt::ComPtr<ID2D1SolidColorBrush> brush;
++    if (effect && SUCCEEDED(effect->QueryInterface(IID_PPV_ARGS(&brush))) && brush) {
++      return brush;
++    }
++    return brush_;
++  }
++
+   void fallback(float x, float y, DWRITE_MEASURING_MODE mode,
+-                const DWRITE_GLYPH_RUN* run) noexcept {
++                const DWRITE_GLYPH_RUN* run, ID2D1Brush* brush) noexcept {
+     frame_->stats.compatibility_fallback_runs++;
+     frame_->renderer->d2d_target->DrawGlyphRun(
+-        D2D1::Point2F(x, y), run, brush_.Get(), mode);
++        D2D1::Point2F(x, y), run, brush, mode);
+   }
+
+   void draw_bitmap(lt::GlyphOrigin origin,
+-                   std::shared_ptr<const lt::GlyphBitmap> bitmap_ref) noexcept {
++                   std::shared_ptr<const lt::GlyphBitmap> bitmap_ref,
++                   ID2D1Brush* brush) noexcept {
+     if (!bitmap_ref) return;
+     const lt::GlyphBitmap& bitmap = *bitmap_ref;
+     if (bitmap.width == 0 || bitmap.height == 0) return;
+@@ -193,7 +204,7 @@
+     const D2D1_RECT_F destination = D2D1::RectF(left, top, left + width_dip, top + height_dip);
+     const D2D1_RECT_F source = D2D1::RectF(0.0f, 0.0f, width_dip, height_dip);
+     frame_->renderer->d2d_target->FillOpacityMask(
+-        mask.Get(), brush_.Get(), (desc_.render_config.flags & LT_RENDER_CONFIG_CORETEXT)
++        mask.Get(), brush, (desc_.render_config.flags & LT_RENDER_CONFIG_CORETEXT)
+             ? D2D1_OPACITY_MASK_CONTENT_GRAPHICS : D2D1_OPACITY_MASK_CONTENT_TEXT_NATURAL,
+         &destination, &source);
+   }
+--- a/src/font_bridge.cpp
++++ b/src/font_bridge.cpp
+@@ -1,6 +1,7 @@
+ #include "internal.hpp"
+
+ #include <dwrite_3.h>
++#include <cstdlib>
+
+ lt_result lt::FontBridge::get_blob(IDWriteFontFace* face,
+                                    std::shared_ptr<const FontBlob>& out) {
+@@ -67,9 +68,11 @@
+     std::vector<DWRITE_FONT_AXIS_VALUE> axis_values(axis_count);
+     if (SUCCEEDED(variable_face->GetFontAxisValues(axis_values.data(), axis_count))) {
+       blob->axes.reserve(axis_count);
++      // DWRITE_FONT_AXIS_TAG keeps the first letter in the low byte;
++      // FreeType (and lt_font_axis) keep it in the high byte.
+       for (const auto& axis : axis_values) {
+         blob->axes.push_back(FontBlob::AxisValue{
+-            static_cast<uint32_t>(axis.axisTag), axis.value});
++            _byteswap_ulong(static_cast<uint32_t>(axis.axisTag)), axis.value});
+       }
+     }
+   }

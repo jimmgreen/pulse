@@ -42,7 +42,7 @@ ToolOutcome Search(const AiToolsHost& host, const ToolCall& call) {
     SearchPlan plan;
     ToolOutcome error;
     if (!PlanSearch(call.args, plan, error)) return error;
-    if (!host.index || !host.index->Connected())
+    if (!host.index || !host.index->Enabled())
         return ToolOutcome::Fail("unsupported",
                                  "Pulse's file index is not available: search may be turned off in Pulse, or the "
                                  "index is still starting.", true);

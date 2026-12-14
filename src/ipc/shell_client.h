@@ -63,9 +63,20 @@ public:
     using Reserved = Accepted;
     static ShellClient& Instance();
 
-    void Start(Callbacks cb);
+    enum class StartMode { Eager, OnDemand };
+    void Start(Callbacks cb, StartMode mode = StartMode::Eager);
     void Stop();
     bool SuspendIfIdle(ULONGLONG min_idle_ms = 0);
+    // Hint only. The reader opens the pipe. Input must never wait behind a
+    // concurrent connection attempt, and Submit still handles a missed hint.
+    void WakeIfIdle() {
+        std::unique_lock lock(send_mutex_, std::try_to_lock);
+        if (!lock || !idle_suspended_ || !running_.load()) return;
+        last_activity_tick_.store(GetTickCount64(), std::memory_order_relaxed);
+        idle_suspended_ = false;
+        lock.unlock();
+        wake_cv_.notify_one();
+    }
 
     uint32_t DeleteRecycle(const std::vector<std::wstring>& paths, const Accepted& accepted = {});
     uint32_t RealDelete(const std::vector<std::wstring>& paths, const Accepted& accepted = {});

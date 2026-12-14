@@ -345,6 +345,17 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         }
         if (ContainsPt(lay.search_clear, x, y) || ContainsPt(lay.search_empty_clear, x, y)) { r.region = HitTestResult::SettingsSearchClear; return r; }
         if (ContainsPt(lay.search_box, x, y)) { r.region = HitTestResult::SettingsFind; return r; }
+        for (const auto& control : lay.hub.buttons) {
+            if (!ContainsPt(control.bounds, x, y)) continue;
+            const auto op = HubOperation(control.key);
+            if (op != HubAction::Back && op != HubAction::Forward && op != HubAction::LightDark &&
+                !ContainsPt(lay.content, x, y)) continue;
+            r.region = HitTestResult::SettingsHub;
+            r.index = control.key;
+            if (op == HubAction::Drag) r.sub_index = static_cast<int>(std::lround(y - control.bounds.top));
+            return r;
+        }
+        if (vm.settings_hub.mode != HubMode::None && ContainsPt(lay.content, x, y)) return r;
         if (!vm.settings_search_query.empty() && ContainsPt(lay.content, x, y)) {
             for (size_t i = 0; i < lay.search_results.size(); ++i) {
                 if (ContainsPt(lay.search_results[i], x, y)) { r.region = HitTestResult::SettingsSearchResult; r.index = static_cast<int>(i); return r; }
@@ -538,7 +549,6 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if(vm.settings_integration_enabled) {
                     if(ContainsPt(lay.explorer_windows_row,x,y)) {r.region=HitTestResult::SettingsIntegration;r.index=4;return r;}
                     if(ContainsPt(lay.recycle_bin_row,x,y)) {r.region=HitTestResult::SettingsIntegration;r.index=7;return r;}
-                    if(ContainsPt(lay.folders_compat_row,x,y)) {r.region=HitTestResult::SettingsIntegration;r.index=9;return r;}
                 }
                 if(ContainsPt(lay.integration_hint_action,x,y)) {r.region=HitTestResult::SettingsIntegration;r.index=vm.settings_keep_running ? 11 : 10;return r;}
                 if(ContainsPt(lay.integration_try,x,y)) {r.region=HitTestResult::SettingsIntegration;r.index=8;return r;}
@@ -1030,7 +1040,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     {&lay.pack_open, PackAction::OpenFolder},
                     {&lay.pack_update_all, PackAction::UpdateAll},
                     {&lay.pack_manage, PackAction::ManagePacks},
-                    {pack_text::ContentAvailable(vm) ? &lay.pack_content_primary : &lay.pack_ocr_enable,   // ocr_enable stays empty
+                    {pack_text::ContentAvailable(vm) ? &lay.pack_content_primary : nullptr,
                      pack_text::ContentReady(vm) ? PackAction::ContentManage : PackAction::ContentInstall},
                     // A bundled host has no button; ai_enable stays empty, so never matches.
                     {pack_text::AiPrimaryEnabled(vm) ? &lay.pack_ai_primary : &lay.pack_ai_enable,
@@ -1081,6 +1091,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     {&lay.loop_choice[2], PackAction::LoopNone},
                 };
                 for (const auto& [bounds, action] : pack_targets) {
+                    if (!bounds) continue;
                     if (action == PackAction::Install && !pack_text::PrimaryEnabled(vm.settings_pack_media_available,
                         vm.settings_pack_media_installed, vm.settings_pack_installing)) continue;
                     if (action == PackAction::ImagesInstall && !pack_text::PrimaryEnabled(vm.settings_pack_images_available,
@@ -2213,12 +2224,13 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                         if (const float lead = DetailsLeadDip(paneVm, viewRow); lead > 0.0f)
                             nameRc.left = std::min(nameRc.right, nameRc.left + std::round(lead * scale_));
                         const D2D1_RECT_F cell = layout.ItemRect(viewRow);
-                        const int checkedOrSelected = paneVm.checked_count >= 0 ? paneVm.checked_count : paneVm.selected_count;
-                        const bool checkVisible = paneVm.view_mode == ViewMode::Details ||
-                            paneVm.hover_index == idx || paneVm.IsRowSelected(idx) || checkedOrSelected >= 2;
-                        const D2D1_RECT_F box = (checkVisible && paneVm.RowCheckable(idx))
-                            ? ItemCheckRect(paneVm, cell, layout.IconRect(viewRow).left) : D2D1_RECT_F{};
+                        // The dedicated Details gutter accepts first contact. An icon tile
+                        // only gives up its corner while its check box is visible.
                         const bool detail_check = paneVm.view_mode == ViewMode::Details;
+                        const bool check_target = item_checks_ && !paneVm.marquee_active &&
+                                                  (detail_check || paneVm.hover_index == idx);
+                        const D2D1_RECT_F box = (check_target && paneVm.RowCheckable(idx))
+                            ? ItemCheckRect(paneVm, cell, layout.IconRect(viewRow).left) : D2D1_RECT_F{};
                         const float box_base = layout.IconRect(viewRow).left;
                         const float gutter_end = box_base + CheckGutterDip(paneVm) * scale_ -
                             (treeRow && treeRow->expandable && treeRow->depth == 0 ? 3.0f * scale_ : 0.0f);

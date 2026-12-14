@@ -9,6 +9,9 @@ namespace pulse::app {
 inline bool IsReleaseButton(const ui::HitTestResult& hit) {
     using H = ui::HitTestResult;
     switch (hit.region) {
+    case H::SettingsHub:
+        // Like filter suggestions, choose a search hint before the editor loses focus.
+        return ui::HubOperation(hit.index) != ui::HubAction::Find && ui::HubOperation(hit.index) != ui::HubAction::Drag;
     case H::SettingsToggle:
         // Glass optical sliders capture on press; unlike switches, their sub-index changes while dragging.
         return hit.index < ui::kSettingsMenuFixedHit &&

@@ -87,10 +87,9 @@ public:
     void SetTaskStart(uint64_t task_id, std::chrono::steady_clock::time_point started);
     // A successful live task stays visible briefly; explicit summaries can opt out.
     void SetAutoClose(bool on);
-    // The other operations running or queued beside the shown one (the app
-    // passes OpsManager::ActiveStatuses(true) minus status.task_id). They are
-    // listed above the footer, each with its progress, pause and cancel.
-    void SetOtherTasks(std::vector<ops::OpStatus> tasks);
+    // Include every running task and enough queued rows for the expanded strip.
+    static constexpr size_t kTaskExpandedRows = 8;
+    void SetOtherTasks(std::vector<ops::OpStatus> tasks, size_t omitted_queued = 0);
 
 private:
     friend struct FileOperationWindowTestAccess;
@@ -121,6 +120,8 @@ private:
     bool SampleGraph(ULONGLONG now);
     bool NeedsContinuousAnimation() const;
     void SyncRenderTimer();
+    void InvalidateProgress();
+    bool progress_paint_pending_ = false;
     void FlushPaintStats();
     TransferFailureView FailureView() const;
 public:
@@ -241,6 +242,7 @@ private:
     // Other-operations strip: the tasks as listed (needing a choice first,
     // then running, then queued), and its rows' geometry in DIPs.
     std::vector<ops::OpStatus> other_tasks_;
+    size_t other_task_count_ = 0;
     size_t TaskStripRows() const;
     bool TaskStripHasMoreLine() const;
     D2D1_RECT_F TaskMoreLine() const;  // DIPs

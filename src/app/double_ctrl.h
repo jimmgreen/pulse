@@ -15,7 +15,12 @@ public:
         return PhysicalKey(ctrl ? VK_LCONTROL : 'A', down, now);
     }
     bool PhysicalKey(UINT key, bool down, uint32_t now, bool injected = false);
-    void Prime(UINT key) { if (key < pressed_.size()) { primed_[key] = true; Interrupt(); } }
+    void Prime(UINT key, uint32_t now = 0) {
+        if (key >= primed_.size()) return;
+        primed_[key] = true;
+        last_event_[key] = now;
+        Interrupt();
+    }
     void Interrupt();
     bool Pending(uint32_t now) const {
         return ((phase_ == Phase::FirstDown || phase_ == Phase::SecondDown) && now - down_at_ <= kHoldMs) ||
@@ -25,12 +30,13 @@ private:
     friend class DoubleCtrlWatcher;
     enum class Phase : uint8_t { Idle, FirstDown, FirstUp, SecondDown, Spoiled };
     bool Blocked(UINT except) const;
-    void DiscardReleasedKeys();
+    void DiscardReleasedKeys(uint32_t now);
     Phase phase_ = Phase::Idle;
     // Startup snapshots do not identify physical vs injected ownership.
     std::array<bool, 256> primed_{};
     std::array<bool, 256> pressed_{};
     std::array<bool, 256> injected_{};
+    std::array<uint32_t, 256> last_event_{};
     UINT tap_key_ = 0;
     uint32_t down_at_ = 0, up_at_ = 0;
     uint32_t gap_ = 300;
@@ -68,7 +74,7 @@ private:
     HWND target_ = nullptr;
     UINT message_ = 0;
     uint32_t gap_ = 300;
-    uint32_t last_input_ = 0; // hook thread only
+    ULONGLONG pending_until_ = 0; // hook thread only
     HANDLE ready_ = nullptr, stop_ = nullptr;
     DoubleCtrlDetector detector_;
 };

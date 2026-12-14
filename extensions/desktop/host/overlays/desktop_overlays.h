@@ -364,6 +364,7 @@ public:
         live_wallpaper_ = live;
         live_wallpaper_owner_dev_ = owner_d2d_device;
     }
+    bool NeedsLiveVideoFrame() const noexcept;
     void OnLiveVideoFrameArrived(bool force = false);
 
     // Dismisses popups and releases overlay surfaces. The shared menu device is
@@ -430,6 +431,8 @@ public:
                                  std::optional<model::PointI> target_cell = std::nullopt);
     void UpdateWidgetGalleryTiles(std::span<const model::DesktopTile> current_tiles);
     // The detail card beside a widget tile; Update refreshes it in place while it shows that kind.
+    // UI-thread only. No swap chain, visible window, activation or sampling.
+    bool PrepareWidgetResources();
     bool OpenWidgetDetail(const RECT& anchor_screen_rc, const std::string& tile_id, WidgetDetailData data);
     void UpdateWidgetDetail(WidgetDetailData data);
     bool WidgetDetailShows(model::TileKind kind) const noexcept {
@@ -570,6 +573,7 @@ private:
     void RepositionAndShow(int card_screen_x, int card_screen_y, int card_w, int card_h, bool take_focus);
     void OpenSubmenuForRow(int row_idx);
     void Render();
+    bool PresentOverlayFrame();
     void RenderSubmenu();
 
     std::vector<ui::FluentMenuItem> BuildSharedMenuItems();
@@ -615,6 +619,10 @@ private:
     uint32_t menu_generation_ = 0;
 
     void BuildMenuRows(const model::BeautifySettings& settings);
+    model::CardMaterial EffectivePopupMaterial() const noexcept {
+        return beautify_settings_.default_material == model::CardMaterial::FollowHost
+            ? host_material_ : beautify_settings_.default_material;
+    }
     void DrawPopupCardBackground(ID2D1DeviceContext* dc, const D2D1_RECT_F& card_rc,
                                  float radius, bool with_shadow, bool sticky_tint = false);
     void DrawPopupCardBorder(ID2D1DeviceContext* dc, const D2D1_RECT_F& card_rc,
@@ -913,8 +921,6 @@ private:
     HWND popup_edit_hwnd_ = nullptr;
     HFONT popup_edit_font_14_ = nullptr;
     HFONT popup_edit_font_13_ = nullptr;
-    HBRUSH popup_edit_brush_ = nullptr;
-    bool popup_edit_brush_dark_ = true;   // the theme popup_edit_brush_ was made for
     D2D1_RECT_F popup_edit_card_dip_{};
     std::wstring popup_edit_cue_;
     bool popup_edit_multiline_ = false;

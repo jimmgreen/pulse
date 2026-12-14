@@ -239,6 +239,59 @@ bool DesktopPreviewHostTestPeer::ProgressiveChecks(DesktopHostSession& host, con
                     calls(Stage::PreviewComplete) - ready, calls(Stage::PreviewUpdate) - before_mixed);
     }
     preview.Close();
-    ShowWindow(sources[2], SW_SHOWNOACTIVATE);
-    return check(mixed, "clipped snapshot exactly matches full repaint while the other four windows load");
+    if (!check(mixed, "clipped snapshot exactly matches full repaint while the other four windows load")) return false;
+
+    render::DockWindowSnapshot frame{1199, 673, {}, {}};
+    frame.pixels.assign(1199 * 673, 0xff4573b4u);
+    for (size_t i = 0; i < frame.pixels.size(); i += 91) frame.pixels[i] = 0xff97ca62u;
+    render::CachedDockSnapshot cached(frame);
+    if (!check(cached.CompactAsync() && pump([&] { return !cached.Packing(); }),
+               "a minimized preview starts from a compressed, odd-sized frame")) return false;
+    overlays::DockPreviewImage card;
+    if (!check(cached.ShareTo(card.width, card.height, card.shared) && card.Valid() && card.bgra.empty(),
+               "preview layout takes only a shared reference to the full-size picture")) return false;
+    const RECT target{63, 51, 354, 214};
+    std::vector<uint32_t> buffer;
+    const auto* first_pixels = card.PixelsFor(target, buffer);
+    if (!check(first_pixels && card.width == 291 && card.height == 163 && !card.shared.Size() &&
+                   card.bgra.size() == 291 * 163 && cached.Restore().pixels == frame.pixels,
+               "first paint retains only the thumbnail and leaves full-resolution restore intact")) return false;
+    buffer.clear();
+    if (!check(card.PixelsFor(target, buffer) == first_pixels && buffer.empty(),
+               "repainting the same thumbnail needs no decode buffer")) return false;
+
+    req.windows = {sources[2]};
+    req.thumb_factor = 1.8f;
+    req.snapshot_fn = [&](HWND, overlays::DockPreviewImage& image) {
+        return cached.ShareTo(image.width, image.height, image.shared);
+    };
+    bool enlarged = preview.Show(req) && preview.ShowsSnapshot(0);
+    if (enlarged) {
+        cached = {};
+        const auto& boxes = preview.Layout();
+        RECT damage = boxes.thumbs[0];
+        OffsetRect(&damage, -boxes.panel.left, -boxes.panel.top);
+        enlarged = CapturePreviewPanel(hwnd, nullptr, &damage);
+    }
+    preview.Close();
+    if (!check(enlarged, "a large flow preview repaints identically after the host drops its source")) return false;
+
+    // Several cards borrowing the same source must each retain their own
+    // fitted result, even when an uneven row rounds their sizes differently.
+    cached = render::CachedDockSnapshot(std::move(frame));
+    req.windows = {sources[0], sources[1], sources[2]};
+    req.thumb_factor = 1.0f;
+    req.scale = 1.35f;
+    ShowWindow(sources[0], SW_SHOWMINNOACTIVE);
+    ShowWindow(sources[1], SW_SHOWMINNOACTIVE);
+    bool group = preview.Show(req) && preview.Layout().shown == 3;
+    for (size_t i = 0; group && i < 3; ++i) {
+        const auto& boxes = preview.Layout();
+        RECT damage = boxes.thumbs[i];
+        OffsetRect(&damage, -boxes.panel.left, -boxes.panel.top);
+        group = preview.ShowsSnapshot(i) && CapturePreviewPanel(hwnd, nullptr, &damage);
+    }
+    preview.Close();
+    for (size_t i = 0; i < 3; ++i) ShowWindow(sources[i], SW_SHOWNOACTIVATE);
+    return check(group, "three minimized cards reuse the same frame and repaint their own clips");
 }

@@ -1,11 +1,12 @@
 #pragma once
 #include "content_search_protocol.h"
+#include "mounted_scope.h"
 #include "../common/current_user_security.h"
 #include <algorithm>
 #include <cwctype>
 
 namespace pulse::index::config_storage {
-inline bool SameStoredPath(const std::wstring& a, const std::wstring& b) { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
+inline bool SameStoredPath(const std::wstring& a, const std::wstring& b) { return mounted::PathEqual(a, b); }
 inline std::wstring DatabasePath() {
     wchar_t base[32768]{};
     const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, ARRAYSIZE(base));
@@ -37,7 +38,9 @@ inline bool SameConfig(const ContentIndexConfig& a, const ContentIndexConfig& b)
     if (a.shared_scope != b.shared_scope || a.excluded_paths != b.excluded_paths || a.default_encoding != b.default_encoding ||
         a.maximum_document_bytes != b.maximum_document_bytes) return false;
     if (a.maximum_file_bytes != b.maximum_file_bytes || a.roots.size() != b.roots.size() || a.excluded_directories.size() != b.excluded_directories.size()) return false;
-    for (const auto& root : a.roots) if (std::none_of(b.roots.begin(), b.roots.end(), [&](const auto& other) { return SameStoredPath(root.path, other.path) && root.encoding == other.encoding; })) return false;
+    for (const auto& root : a.roots) if (std::none_of(b.roots.begin(), b.roots.end(), [&](const auto& other) {
+        return SameStoredPath(root.path, other.path) && root.encoding == other.encoding && root.mount_device == other.mount_device;
+    })) return false;
     for (const auto& ex : a.excluded_directories) if (std::none_of(b.excluded_directories.begin(), b.excluded_directories.end(), [&](const auto& other) { return SameStoredPath(ex, other); })) return false;
     return true;
 }
@@ -68,7 +71,25 @@ inline bool ReadConfigFile(const std::wstring& path, ContentIndexConfig& config)
     std::vector<uint8_t> bytes;
     if (!ReadSidecar(path + L".config", 1, bytes)) return false;
     ipc::PayloadReader r(bytes.data() + 8, bytes.size() - 8);
-    return content::GetConfig(r, config) && r.remaining() == 0;
+    if (!content::GetConfig(r, config)) return false;
+    if (r.remaining()) {
+        uint32_t marker = 0;
+        if (!r.GetU32(marker) || marker != 0x31544e4d || config.shared_scope) return false;
+        for (auto& root : config.roots)
+            if (!r.GetString(root.mount_device) || (!root.mount_device.empty() &&
+                (!network_share::AbsoluteDrive(root.path) || !fs::IsUserModeVolumeDevice(root.mount_device)))) return false;
+    }
+    return r.remaining() == 0;
+}
+inline bool StoreConfig(const std::wstring& path, const ContentIndexConfig& config) {
+    ipc::PayloadWriter w;
+    content::PutConfig(w, config);
+    // Keep provider identity private to the agent, outside the IPC payload.
+    if (std::any_of(config.roots.begin(), config.roots.end(), [](const auto& root) { return !root.mount_device.empty(); })) {
+        w.PutU32(0x31544e4d); // MNT1
+        for (const auto& root : config.roots) w.PutString(root.mount_device);
+    }
+    return WriteSidecar(path + L".config", 1, w.data());
 }
 inline bool WriteConfigFile(const std::wstring& path, const ContentIndexConfig& config) {
     HANDLE mutex = NamedMutex(path, L"config");
@@ -77,7 +98,7 @@ inline bool WriteConfigFile(const std::wstring& path, const ContentIndexConfig& 
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) { CloseHandle(mutex); return false; }
     ContentIndexConfig existing;
     bool ok = ReadConfigFile(path, existing) && SameConfig(existing, config);
-    if (!ok) { ipc::PayloadWriter w; content::PutConfig(w, config); ok = WriteSidecar(path + L".config", 1, w.data()); }
+    if (!ok) ok = StoreConfig(path, config);
     ReleaseMutex(mutex); CloseHandle(mutex); return ok;
 }
 inline bool LoadOrCreateConfig(const std::wstring& path, const ContentIndexConfig& fallback, ContentIndexConfig& actual) {
@@ -86,7 +107,7 @@ inline bool LoadOrCreateConfig(const std::wstring& path, const ContentIndexConfi
     const DWORD wait = WaitForSingleObject(mutex, 5000);
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) { CloseHandle(mutex); return false; }
     bool ok = ReadConfigFile(path, actual);
-    if (!ok) { actual = fallback; ipc::PayloadWriter w; content::PutConfig(w, actual); ok = WriteSidecar(path + L".config", 1, w.data()); }
+    if (!ok) { actual = fallback; ok = StoreConfig(path, actual); }
     ReleaseMutex(mutex); CloseHandle(mutex); return ok;
 }
 inline bool ReadStatusFile(const std::wstring& path, ContentIndexStatus& status) {

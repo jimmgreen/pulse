@@ -1,5 +1,6 @@
 // shell_window_sync.cpp — see shell_window_sync.h.
 #include "shell_window_sync.h"
+#include "shell_integration_policy.h"
 #include "location_foreground.h"
 #include "../common/shell_open_entry.h"
 #include "../common/display_path.h"
@@ -42,7 +43,7 @@ bool ShellIntegrationAllowed(const AppState& s, const wchar_t* variable) {
 
 bool ShellWindowsEnabled(const AppState& s) {
     if (s.isolatedTest) return ShellIntegrationAllowed(s, L"PULSE_TEST_SHELL_WINDOWS");
-    return ShellIntegrationAllowed(s, nullptr) && s.appPrefs.integration_enabled && s.appPrefs.open_folders_in_pulse;
+    return ShellIntegrationAllowed(s, nullptr) && app::ShellPolicyFor(s.appPrefs).direct_folders;
 }
 
 app::ExplorerTakeoverTargets ExplorerTargets(const AppState& s) {
@@ -51,9 +52,9 @@ app::ExplorerTakeoverTargets ExplorerTargets(const AppState& s) {
             ShellIntegrationAllowed(s, L"PULSE_TEST_EXPLORER_TAKEOVER");
         return {enabled, enabled, enabled};
     }
-    if (!ShellIntegrationAllowed(s, nullptr) || !s.appPrefs.integration_enabled) return {};
-    return {s.appPrefs.take_over_explorer_windows || s.appPrefs.integration_folders_compat,
-            s.appPrefs.integration_this_pc, s.appPrefs.integration_recycle_bin};
+    if (!ShellIntegrationAllowed(s, nullptr)) return {};
+    const auto policy = app::ShellPolicyFor(s.appPrefs);
+    return {policy.observe_folders, policy.this_pc, policy.recycle_bin};
 }
 
 } // namespace
@@ -62,7 +63,7 @@ void SyncExplorerTakeover(AppState& s) {
     s.single_instance.SetRevealEnabled(ShellWindowsEnabled(s) && !s.core.exiting);
     app::ConfigureDirectRevealBootstrap(false);
     const bool win_e_enabled = ShellIntegrationAllowed(s, L"PULSE_TEST_WIN_E_HOTKEY") &&
-        s.appPrefs.integration_enabled && s.appPrefs.integration_win_e && s.appPrefs.take_over_win_e &&
+        app::ShellPolicyFor(s.appPrefs).win_e &&
         s.single_instance.OwnsEndpoint(ServiceWindow(s)) && !s.core.exiting;
     if (win_e_enabled && !s.core.win_e_hotkey)
         s.core.win_e_hotkey = std::make_unique<app::WinEHotkey>(s.single_instance, ServiceWindow(s), WM_OPEN_EXTERNAL);
@@ -76,20 +77,22 @@ void SyncExplorerTakeover(AppState& s) {
     const auto targets = ExplorerTargets(s);
     const bool enabled = targets.Any();
     const uint64_t config = uint64_t(enabled) | (uint64_t(s.appPrefs.integration_enabled) << 1) |
-        (uint64_t(s.appPrefs.take_over_explorer_windows) << 2) | (uint64_t(s.appPrefs.integration_folders_compat) << 3) |
+        (uint64_t(s.appPrefs.take_over_explorer_windows) << 2) |
         (uint64_t(s.appPrefs.integration_this_pc) << 4) | (uint64_t(s.isolatedTest) << 5) |
         (uint64_t(s.appPrefs.integration_folders) << 6) | (uint64_t(s.appPrefs.open_folders_in_pulse) << 7) |
-        (uint64_t(s.appPrefs.integration_recycle_bin) << 8);
+        (uint64_t(s.appPrefs.integration_recycle_bin) << 8) | (uint64_t(s.appPrefs.take_over_this_pc) << 9) |
+        (uint64_t(s.appPrefs.take_over_recycle_bin) << 10);
     static uint64_t last_config = UINT64_MAX;
     const bool config_changed = last_config != config;
     last_config = config;
     if (config_changed)
         diagnostics::runtime::Event("explorer_takeover_config", {{"enabled", enabled},
             {"integration", s.appPrefs.integration_enabled}, {"takeover", s.appPrefs.take_over_explorer_windows},
-            {"compat", s.appPrefs.integration_folders_compat}, {"this_pc", s.appPrefs.integration_this_pc},
+            {"this_pc", s.appPrefs.integration_this_pc},
             {"recycle_bin", s.appPrefs.integration_recycle_bin}, {"isolated", s.isolatedTest}, {"folders_requested", s.appPrefs.integration_folders},
-            {"folders_direct_desired", s.appPrefs.integration_enabled && s.appPrefs.integration_folders},
-            {"folders_direct_active", s.appPrefs.open_folders_in_pulse}});
+            {"folders_direct_desired", app::ShellPolicyFor(s.appPrefs).folders},
+            {"folders_direct_active", s.appPrefs.open_folders_in_pulse},
+            {"this_pc_active", s.appPrefs.take_over_this_pc}, {"recycle_bin_active", s.appPrefs.take_over_recycle_bin}});
     if (enabled && !s.explorer_takeover) {
         // Requests reach the most recent window through the host.
         s.explorer_takeover = std::make_unique<app::ExplorerWindowTakeover>(s.single_instance.CreateExplorerSubmissionPort(ServiceWindow(s), WM_OPEN_EXTERNAL), ExplorerTakeoverProbeScope(s), targets);
@@ -152,7 +155,8 @@ void SyncShellWindows(AppState& s) {
                 if (!tab) return;
                 // The fs layer's \\?\ paths mean nothing to the shell.
                 std::wstring folder = path::StripExtendedPathPrefix(tab->current_path);
-                if (app::IsShellWindowPath(folder))
+                // Explorer can reuse a registered This PC pane even after its desktop verb is restored.
+                if (app::IsShellWindowPath(folder, s.appPrefs.integration_this_pc))
                     wanted.push_back({ShellPaneKey(pane, window.hwnd), std::move(folder), window.hwnd});
             });
         });
@@ -180,6 +184,7 @@ void SyncShellWindows(AppState& s) {
 }
 
 void StopShellWindows(AppState& s) {
+    s.single_instance.SetRevealEnabled(false);
     s.core.win_e_hotkey.reset();
     if (s.explorer_takeover) s.explorer_takeover->Stop();
     s.explorer_takeover.reset();

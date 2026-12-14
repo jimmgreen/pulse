@@ -139,6 +139,8 @@ struct MountHostCallbacks {
     std::function<void(const model::RectI& bounds, uint32_t dpi)> on_geometry_changed;
     std::function<void()> on_wallpaper_changed;
     std::function<void()> on_explorer_restarted;
+    // Include a strip reserved by the host itself, without reclaiming other AppBars.
+    std::function<void(const RECT&, RECT&)> include_host_strip;
 };
 
 class DesktopMountHost {

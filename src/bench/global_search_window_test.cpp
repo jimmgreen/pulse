@@ -250,6 +250,28 @@ int RunSelectionIdentityTests() {
         return state.selected >= 0 && static_cast<size_t>(state.selected) < state.rows.size()
             ? state.rows[static_cast<size_t>(state.selected)].path : std::wstring{};
     };
+    {
+        State state;
+        state.content_mode = true;
+        state.collapsed.push_back(L"semantic-related");
+        state.merged_rows.resize(2);
+        for (auto& row : state.merged_rows) row.cls = pulse::app::GlobalSearchRowClass::Content;
+        state.merged_rows[0].name = L"answer.txt";
+        state.merged_rows[1].name = L"suggestion.txt";
+        state.merged_rows[1].related = true;
+        state.Arrange();
+        check(state.rows.size() == 1 && state.rows.front().name == L"answer.txt" &&
+              state.groups.size() == 2 && state.groups.back().foldable && state.groups.back().count == 0,
+              "semantic suggestions stay out of the default selection");
+        state.merged_rows.erase(state.merged_rows.begin());
+        state.Arrange();
+        check(state.rows.empty() && state.groups.size() == 1 && state.groups.front().total == 1,
+              "a suggestion-only result retains its collapsed header");
+        state.collapsed.clear();
+        state.Arrange();
+        check(state.rows.size() == 1 && state.rows.front().related && state.groups.size() == 1 &&
+              state.groups.front().count == 1, "expanded semantic group restores rows exactly once");
+    }
     for (bool network_first : {false, true}) {
         State state;
         state.AcceptFilenames(network_first, state.generation, results({L"b.txt", L"c.txt"}));
@@ -553,14 +575,14 @@ bool Capture(pulse::GlobalSearchWindowTestPeer::State& state, const std::wstring
     return SUCCEEDED(result);
 }
 
-int RunProviderStatusRender(const std::filesystem::path& parent) {
+int RunProviderStatusRender(const std::filesystem::path& parent, bool related = false) {
     using State = pulse::GlobalSearchWindowTestPeer::State;
     using SetAwareness = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
     const auto set_awareness = reinterpret_cast<SetAwareness>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"));
     if (set_awareness) set_awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(initialized)) return 2;
-    pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"en-US");
+    pulse::l10n::Initialize(GetModuleHandleW(nullptr), related ? L"zh-CN" : L"en-US");
     const auto output = parent / (L"provider-status-" + std::to_wstring(GetCurrentProcessId()) +
                                   L"-" + std::to_wstring(GetTickCount64()));
     std::error_code directory_error;
@@ -595,6 +617,33 @@ int RunProviderStatusRender(const std::filesystem::path& parent) {
         state.query = L"report";
         state.Layout();
         state.ApplyAppearance();
+        if (related) {
+            state.content_mode = true;
+            state.raw_query = state.query = L"语义:远程办公";
+            SetWindowTextW(state.edit, state.raw_query.c_str());
+            state.merged_rows.resize(1);
+            auto& row = state.merged_rows.front();
+            row.cls = pulse::app::GlobalSearchRowClass::Content;
+            row.name = L"工作手册.txt";
+            row.path = (output / row.name).wstring();
+            row.snippet = L"远程接入企业网络出现故障时，检查客户端的认证证书。";
+            row.related = true;
+            state.total = 1;
+            state.collapsed.push_back(L"semantic-related");
+            state.Arrange();
+            state.BuildLayout();
+            for (bool open : {false, true}) {
+                const auto name = std::wstring(open ? L"open-" : L"folded-") +
+                    (dark ? L"dark-" : L"light-") + (scale == 1.0f ? L"100.png" : L"150.png");
+                check(Capture(state, (output / name).wstring()), "paint related group");
+                check(state.rows.size() == (open ? 1u : 0u) &&
+                      std::any_of(state.hot.begin(), state.hot.end(), [](const auto& h) {
+                          return h.kind == State::HotGroupHeader;
+                      }), "folded and expanded headers are actionable");
+                if (!open) state.ToggleGroup(0);
+            }
+            continue;
+        }
         auto text_fits = [&](float width, float height, float size) {
             Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
             Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
@@ -929,6 +978,8 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && std::wstring_view(argv[1]) == L"--open-routing") return RunOpenRoutingTests();
     if (argc > 1 && std::wstring_view(argv[1]) == L"--selection-identity") return RunSelectionIdentityTests();
     if (argc > 1 && std::wstring_view(argv[1]) == L"--reopen-state") return RunReopenStateTests();
+    if (argc > 2 && std::wstring_view(argv[1]) == L"--related-render")
+        return RunProviderStatusRender(argv[2], true);
     if (argc > 1 && std::wstring_view(argv[1]) == L"--provider-status-render")
         return RunProviderStatusRender(argc > 2 ? argv[2] : L"bench_data/global-search-provider-status");
     using SetAwareness = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);

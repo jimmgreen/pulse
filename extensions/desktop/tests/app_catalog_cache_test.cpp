@@ -150,7 +150,58 @@ int main(int argc, char** argv) {
                   !scanner.LookupCachedIcon(L"app.1", i1),
               "scanner: the saved icons are in its icon cache, nothing else");
         std::printf("       loaded %zu apps from disk in %.1f ms\n", cache.apps.size(), load_ms);
+        AppIconRequest next;
+        next.app_id = L"app.1";
+        wchar_t self[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        next.target_path = self;
+        scanner.RequestIcons(nullptr, 0, {next}, 64);
+        const bool ready = WaitFor([&] { return scanner.HasReadyIcons(); }, 5000);
+        const auto decoded = scanner.DrainReadyIcons();
+        Check(ready && decoded.size() == 1 && !decoded[0].failed && !decoded[0].pbgra.empty() &&
+                  scanner.LookupCachedIcon(next.app_id, i1) && i1.pbgra == decoded[0].pbgra,
+              "scanner: a freshly extracted icon and its cached copy have identical pixels");
         scanner.Stop();
+        AppCatalogDiskCache saved;
+        const auto matches = [&](const DecodedAppIcon& expected) {
+            for (const auto& icon : saved.icons)
+                if (icon.app_id == expected.app_id)
+                    return icon.width == expected.width && icon.height == expected.height && icon.pbgra == expected.pbgra;
+            return false;
+        };
+        Check(ReadAppCatalogCacheFile(path, saved) && saved.icons.size() == 3 && matches(cache.icons[0]) &&
+                  matches(cache.icons[1]) && matches(i1),
+              "scanner: saving preserves both restored and newly extracted pixels in the original disk format");
+        scanner.ClearIconCache();
+        Check(!scanner.LookupCachedIcon(L"app.0", i0) && !scanner.LookupCachedIcon(next.app_id, i1),
+              "scanner: clearing removes restored and new icons");
+    }
+    {
+        AppCatalogDiskCache batch;
+        for (int i = 0; i < 64; ++i) {
+            batch.apps.push_back(App(i));
+            batch.icons.push_back(Icon(batch.apps.back().app_id, 96, static_cast<uint8_t>(i)));
+        }
+        uint32_t seed = 17;
+        for (auto& byte : batch.icons.front().pbgra) {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            byte = static_cast<uint8_t>(seed);
+        }
+        AppDrawerScanner scanner;
+        const auto batch_path = (dir / L"batch.cache").wstring();
+        Check(WriteAppCatalogCacheFile(batch_path, batch), "scanner: write a mixed icon batch");
+        scanner.UseDiskCache(batch_path);
+        DecodedAppIcon restored;
+        Check(WaitFor([&] { return scanner.HasCachedApps(); }, 3000) &&
+                  scanner.LookupCachedIcon(L"app.0", restored) && restored.pbgra == batch.icons.front().pbgra,
+              "scanner: a detailed icon is immediately usable during background compression");
+        scanner.ClearIconCache();
+        scanner.Stop();
+        bool empty = true;
+        for (const auto& icon : batch.icons) if (scanner.LookupCachedIcon(icon.app_id, restored)) empty = false;
+        Check(empty, "scanner: pending work never republishes an invalidated icon");
     }
     {
         const std::wstring broken = (dir / L"broken.cache").wstring();

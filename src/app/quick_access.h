@@ -27,6 +27,9 @@ std::wstring QuickAccessRowKey(const AppState& s, const ui::WindowViewModel& vm,
                                int section, int item);
 // Drops the dragged quick-access row `key` into gap `gap` of the visible rows.
 void CommitQuickAccessDrag(AppState& s, const std::wstring& key, size_t gap);
+// Resolve both paths against the current order, even if a picker snapshot went stale.
+bool MoveQuickAccessRelative(AppState& s, const std::wstring& source,
+                             const std::wstring& anchor, bool after);
 enum class ShortcutDragSource { QuickAccess, FavoriteFolder, FavoriteFile };
 bool IsQuickAccessDropArea(const ui::HitTestResult& hit);
 // These consume collection targets even when the shortcut is ineligible or

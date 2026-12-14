@@ -30,10 +30,6 @@ using Microsoft::WRL::ComPtr;
 namespace pulse::preview {
 namespace {
 
-// Refused above this size: the UI allows one second per request, and a
-// generated SVG can be orders of magnitude larger than a useful preview. There
-// is no way to interrupt Direct2D once it starts parsing.
-constexpr uint64_t kMaxSvgBytes = 8ull * 1024ull * 1024ull;
 // Viewport of the first parse, before the document's own size is known. It is
 // replaced by the intrinsic size right after, so it only has to be parseable.
 constexpr float kProbeEdge = 1024.0f;
@@ -314,6 +310,23 @@ bool RasterizeSvgFile(const std::wstring& path, UINT max_edge,
                       UINT& width, UINT& height, UINT& stride,
                       UINT& source_width, UINT& source_height,
                       std::wstring* error, bool render_at_target) {
+    std::vector<unsigned char> bytes;
+    bool limited = false;
+    if (!ReadWholeFile(path, bytes, limited)) {
+        pixels.clear();
+        width = height = stride = source_width = source_height = 0;
+        if (error) *error = limited ? L"svg-budget-exceeded" : L"svg-unreadable";
+        return false;
+    }
+    return RasterizeSvgBytes(bytes, max_edge, pixels, width, height, stride,
+                             source_width, source_height, error, render_at_target);
+}
+
+bool RasterizeSvgBytes(const std::vector<unsigned char>& bytes, UINT max_edge,
+                       std::vector<unsigned char>& pixels,
+                       UINT& width, UINT& height, UINT& stride,
+                       UINT& source_width, UINT& source_height,
+                       std::wstring* error, bool render_at_target) {
     const auto fail = [error](const wchar_t* text) {
         if (error) *error = text;
         return false;
@@ -322,9 +335,6 @@ bool RasterizeSvgFile(const std::wstring& path, UINT max_edge,
     width = height = stride = source_width = source_height = 0;
     if (max_edge == 0) max_edge = static_cast<UINT>(kProbeEdge);
 
-    std::vector<unsigned char> bytes;
-    bool limited = false;
-    if (!ReadWholeFile(path, bytes, limited)) return fail(limited ? L"svg-budget-exceeded" : L"svg-unreadable");
     std::wstring validation_error;
     if (!IsSvgSupportedForDirect2D(bytes, validation_error)) {
         if (error) *error = std::move(validation_error);

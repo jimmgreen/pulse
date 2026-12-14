@@ -353,7 +353,7 @@ SearchBackend MakeSearchBackend(HWND owner) {
         pending->cancelled = std::make_shared<std::atomic<bool>>(false);
         pending->complete = std::move(complete);
 
-        if (app->core.index.Connected()) {
+        if (app->core.index.Enabled()) {
             index::Query q;
             q.needle = needle;
             q.path_prefix = norm_scope;

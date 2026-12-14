@@ -27,13 +27,8 @@ using Microsoft::WRL::ComPtr;
 
 constexpr float kPi = 3.14159265358979323846f;
 
-// The Dock bar's material: 流转栏 is Acrylic unless the user asked it to follow the cards (dock_flow_material);
-// with transparency off (or Solid picked for cards) it stays as resolved.
-model::CardMaterial DockBarMaterial(model::CardMaterial resolved, const model::BeautifySettings& s) noexcept {
-    if (s.dock_style == 1 && s.dock_position == 0 && s.dock_flow_material == 0 &&
-        resolved != model::CardMaterial::Solid)
-        return model::CardMaterial::Acrylic;
-    return resolved;
+bool IsFlowBar(std::string_view card_id, const model::BeautifySettings& settings) noexcept {
+    return card_id == "dock:bar" && settings.dock_style == 1 && settings.dock_position == 0;
 }
 
 D2D1_COLOR_F ColorFromArgb(uint32_t argb, float opacity_mul = 1.0f) noexcept {
@@ -2556,8 +2551,7 @@ std::vector<RECT> DesktopRenderer::CollectOccupiedRects(const model::DesktopMode
     const bool focus_scene = (state.settings.active_scene == model::DesktopScene::Focus);
     const bool present_scene = (state.settings.active_scene == model::DesktopScene::Present);
     if (!state.settings.icons_hidden && !present_scene) {
-        const model::PointI cell_sz = model::IconCellMetrics(state.settings.icon_size);
-        const int cw = std::max(cell_sz.x, model::kLooseCellW), ch = std::max(cell_sz.y, model::kLooseCellH);
+        const auto [cw, ch] = model::LooseCellMetrics(state.settings.icon_size);
         std::vector<uint8_t> grouped(state.items.size(), 0);
         if (state.settings.organize_enabled) {
             for (const auto& gv : group_views) {
@@ -2657,7 +2651,7 @@ std::vector<RECT> DesktopRenderer::CollectOccupiedRects(const model::DesktopMode
     }
     if (interaction.marquee_active && !interaction.marquee_rect.empty()) out.push_back(DipRectToPx(interaction.marquee_rect, 2));
     if (interaction.dragging_items && interaction.drag_item_count > 0) {
-        out.push_back(DipRectToPx(model::RectI{interaction.drag_cursor_pos.x + 12, interaction.drag_cursor_pos.y + 4, 74, 74}, kShadow));
+        out.push_back(DipRectToPx(interaction.drag_item_preview_rect, kShadow));
     }
     if (interaction.drop_hint_visible && !interaction.drop_hint_label.empty()) {
         out.push_back(DipRectToPx(model::RectI{interaction.drop_hint_pos.x + 16, interaction.drop_hint_pos.y + 18, 400, 30}, kShadow));
@@ -2713,7 +2707,7 @@ bool TileGlassConfigsDiffer(const TileGlassConfig& a, const TileGlassConfig& b) 
 }
 } // namespace
 
-bool DesktopRenderer::DrawSingleTileLiquidGlass(ID2D1DeviceContext* dc,
+bool DesktopRenderer::DrawSingleTileLiquidGlass(TileLiquidGlassRenderer& glass, ID2D1DeviceContext* dc, float target_scale,
                                                 const D2D1_RECT_F& rect_dip,
                                                 const TileGlassConfig& cfg,
                                                 float overall_opacity,
@@ -2752,8 +2746,8 @@ bool DesktopRenderer::DrawSingleTileLiquidGlass(ID2D1DeviceContext* dc,
         return false;
     }
 
-    const float unit_scale = (dc->GetUnitMode() == D2D1_UNIT_MODE_PIXELS) ? 1.0f : dip_scale_;
-    return tile_glass_.DrawTile(
+    const float unit_scale = (dc->GetUnitMode() == D2D1_UNIT_MODE_PIXELS) ? 1.0f : target_scale;
+    return glass.DrawTile(
         d2d_factory_.Get(), dc,
         sharp_bmp, sharp_w, sharp_h,
         logical_w, logical_h,
@@ -2944,7 +2938,7 @@ bool DesktopRenderer::SyncGlassVirtualSurface(bool force_all, const std::vector<
                 card.tile_rect_dip.top - 48.0f >= clip_dip.bottom) {
                 continue;
             }
-            if (!DrawSingleTileLiquidGlass(d2d_dc_.Get(), card.tile_rect_dip, card.tile_cfg,
+            if (!DrawSingleTileLiquidGlass(tile_glass_, d2d_dc_.Get(), dip_scale_, card.tile_rect_dip, card.tile_cfg,
                                            card.tile_opacity, card.tile_draw_rim,
                                            card.tile_light_x, card.tile_light_y)) {
                 // Hardware could not run ps_4_0 effect: force foreground fallback pass!
@@ -3115,7 +3109,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
             !present_scene && !interaction.side_drawer_open &&
             live_data.dock.HasItems() &&
             live_data.dock.pill_rect.right > live_data.dock.pill_rect.left &&
-            DockBarMaterial(ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction), state.settings) ==
+            ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction) ==
                 model::CardMaterial::LiquidGlass) {
             has_any_glass_card_ = true;
             const D2D1_RECT_F pill = live_data.dock.pill_rect;
@@ -3148,9 +3142,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                     }
                 }
                 if (!dock_occluded && !(state.settings.organize_enabled && focus_scene)) {
-                    const model::PointI cell_sz = model::IconCellMetrics(state.settings.icon_size);
-                    const int cw = std::max(cell_sz.x, model::kLooseCellW);
-                    const int ch = std::max(cell_sz.y, model::kLooseCellH);
+                    const auto [cw, ch] = model::LooseCellMetrics(state.settings.icon_size);
                     for (const auto& it : state.items) {
                         if (it.hidden_by_mapped_group || !it.mapped_owner_group_id.empty()) continue;
                         if (state.settings.organize_enabled &&
@@ -3324,8 +3316,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                     !scene_present && !interaction.side_drawer_open &&
                     live_data.dock.HasItems() &&
                     live_data.dock.pill_rect.right > live_data.dock.pill_rect.left &&
-                    DockBarMaterial(ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction),
-                                    state.settings) == model::CardMaterial::Acrylic) {
+                    ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction) == model::CardMaterial::Acrylic) {
                     need_acrylic_full = true;
                 }
                 if (!need_acrylic_full && !interaction.banner_suppressed &&
@@ -3543,6 +3534,8 @@ bool DesktopRenderer::RenderEdgeDock(const LiquidDockBarState& dock, const model
         edge_back_bmp_.Reset();
         edge_frost_bmp_.Reset();
         edge_back_serial_ = 0;
+        edge_back_luma_ = -1.0f;
+        edge_light_ink_valid_ = false;
     } else if (backdrop.serial != edge_back_serial_ || !edge_back_bmp_) {
         edge_back_bmp_.Reset();
         edge_frost_bmp_.Reset();
@@ -3600,11 +3593,17 @@ bool DesktopRenderer::RenderEdgeDock(const LiquidDockBarState& dock, const model
         edge_light_ink_valid_ = false;
     }
 
-    const model::CardMaterial mat = DockBarMaterial(ResolveMaterial(model::CardMaterial::FollowHost, settings, interaction), settings);
-    const bool glass = mat == model::CardMaterial::LiquidGlass && edge_back_bmp_ && !edge_glass_.Unavailable();
+    const model::CardMaterial mat = ResolveMaterial(model::CardMaterial::FollowHost, settings, interaction);
+    // A resident secondary flow bar has no app snapshot. Sample the desktop instead of
+    // capturing the bar itself or painting an opaque strip on every refresh.
+    const bool desktop_source = dock.flow_style && !edge_back_bmp_;
+    const bool glass = mat == model::CardMaterial::LiquidGlass && !edge_glass_.Unavailable() &&
+                       (edge_back_bmp_ || desktop_source);
     // Ink as the desktop's glass picks it: from what is behind, with the same hysteresis, else from the theme.
     bool light_ink = settings.dark_mode;
-    if (mat != model::CardMaterial::Solid && edge_back_luma_ >= 0.0f) {
+    if (desktop_source && (glass || mat == model::CardMaterial::Acrylic)) {
+        light_ink = ResolveLiquidGlassDark({}, dock.pill_rect, settings.card_opacity_percent, settings.dark_mode);
+    } else if (mat != model::CardMaterial::Solid && edge_back_luma_ >= 0.0f) {
         light_ink = text_contrast::ResolveHysteresisLightInk(edge_back_luma_, edge_light_ink_valid_, edge_light_ink_,
                                                              settings.dark_mode, 0.40f, 0.60f);
         edge_light_ink_ = light_ink;
@@ -3628,48 +3627,80 @@ bool DesktopRenderer::RenderEdgeDock(const LiquidDockBarState& dock, const model
     const D2D1_RECT_F local = D2D1::RectF(aligned.rect_dip.left - origin_dip.x, aligned.rect_dip.top - origin_dip.y,
                                           aligned.rect_dip.right - origin_dip.x, aligned.rect_dip.bottom - origin_dip.y);
     const float reveal_op = std::clamp(interaction.dock_bar_reveal * 2.2f, 0.0f, 1.0f);
+    const auto to_local = D2D1::Matrix3x2F::Translation(-static_cast<float>(origin_dip.x), -static_cast<float>(origin_dip.y));
+    const float fade = std::clamp(static_cast<float>(settings.card_opacity_percent) / 30.0f, 0.0f, 1.0f);
     bool drew_glass = false;
     if (glass) {
-        dc->SetTransform(D2D1::Matrix3x2F::Identity());
         model::BeautifySettings gs = settings;
         gs.dark_mode = light_ink;
         const TileGlassConfig cfg = MakeTileGlassConfig(gs, aligned.radius_dip, interaction.dock_bar_hovered, energy_saver_cached_);
-        const float fade = std::clamp(static_cast<float>(settings.card_opacity_percent) / 30.0f, 0.0f, 1.0f);
-        const auto bs = edge_back_bmp_->GetPixelSize();
-        const auto fs = edge_frost_bmp_ ? edge_frost_bmp_->GetPixelSize() : D2D1_SIZE_U{0, 0};
         edge_glass_.BeginFrame();
-        drew_glass = edge_glass_.DrawTile(d2d_factory_.Get(), dc, edge_back_bmp_.Get(), bs.width, bs.height, bs.width, bs.height,
-                                          backdrop.origin_x, backdrop.origin_y, scale, local, cfg,
-                                          std::max(0.05f, fade) * reveal_op, true, -1.0f, -1.0f,
-                                          edge_frost_bmp_.Get(), fs.width, fs.height);
+        if (desktop_source) {
+            dc->SetTransform(to_local);
+            drew_glass = DrawSingleTileLiquidGlass(edge_glass_, dc, scale, aligned.rect_dip, cfg,
+                                                   fade * reveal_op, true, -1.f, -1.f);
+        } else {
+            dc->SetTransform(D2D1::Matrix3x2F::Identity());
+            const auto bs = edge_back_bmp_->GetPixelSize();
+            const auto fs = edge_frost_bmp_ ? edge_frost_bmp_->GetPixelSize() : D2D1_SIZE_U{0, 0};
+            drew_glass = edge_glass_.DrawTile(d2d_factory_.Get(), dc, edge_back_bmp_.Get(), bs.width, bs.height,
+                                              bs.width, bs.height, backdrop.origin_x, backdrop.origin_y, scale, local, cfg,
+                                              std::max(0.05f, fade) * reveal_op, true, -1.0f, -1.0f,
+                                              edge_frost_bmp_.Get(), fs.width, fs.height);
+        }
         edge_glass_.EndFrame();
     }
-    dc->SetTransform(D2D1::Matrix3x2F::Translation(-static_cast<float>(origin_dip.x), -static_cast<float>(origin_dip.y)));
+    dc->SetTransform(to_local);
     const auto pill = D2D1::RoundedRect(aligned.rect_dip, aligned.radius_dip, aligned.radius_dip);
     if (!drew_glass) {
-        // Acrylic: the frosted picture of what is behind under the theme's tint; Solid, or nothing behind: the plain body.
-        const bool acrylic = mat == model::CardMaterial::Acrylic && edge_frost_bmp_;
-        if (acrylic) {
-            ComPtr<ID2D1BitmapBrush1> brush;
-            const auto fs = edge_frost_bmp_->GetPixelSize();
-            const auto bs = edge_back_bmp_->GetPixelSize();
-            if (SUCCEEDED(dc->CreateBitmapBrush(edge_frost_bmp_.Get(), &brush))) {
-                // Frost pixel -> DIP of this target: scale up to the picture, move its origin to the window's.
-                const float kx = static_cast<float>(bs.width) / fs.width / scale, ky = static_cast<float>(bs.height) / fs.height / scale;
-                brush->SetTransform(D2D1::Matrix3x2F::Scale(kx, ky) *
-                                    D2D1::Matrix3x2F::Translation(origin_dip.x - backdrop.origin_x / scale,
-                                                                  origin_dip.y - backdrop.origin_y / scale));
-                brush->SetInterpolationMode1(D2D1_INTERPOLATION_MODE_LINEAR);
-                brush->SetOpacity(reveal_op);
-                dc->FillRoundedRectangle(pill, brush.Get());
+        // Mica uses the same wallpaper sample as the desktop even over other apps.
+        const bool mica = mat == model::CardMaterial::Mica || mat == model::CardMaterial::MicaAlt;
+        auto* wallpaper = mica ? backdrop_.SampledMicaBrush(dc, mat == model::CardMaterial::MicaAlt,
+                                                          settings.dark_mode, settings.card_opacity_percent) : nullptr;
+        const bool frosted = mat == model::CardMaterial::Acrylic || mat == model::CardMaterial::LiquidGlass;
+        auto* desktop_frost = desktop_source && frosted ? backdrop_.AcrylicBrush() : nullptr;
+        const bool frost = frosted && (desktop_frost || edge_frost_bmp_);
+        const float opacity = (wallpaper || desktop_frost) ? fade * reveal_op : fade;
+        const bool faded = (wallpaper || (frost && dock.flow_style)) && opacity < 1.0f;
+        if (faded) {
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                 D2D1::IdentityMatrix(), opacity, nullptr, D2D1_LAYER_OPTIONS1_NONE), nullptr);
+        }
+        if (wallpaper) {
+            light_ink = settings.dark_mode;
+            dc->FillRoundedRectangle(pill, wallpaper);
+        } else if (frost) {
+            if (desktop_frost) {
+                dc->FillRoundedRectangle(pill, desktop_frost);
+            } else {
+                ComPtr<ID2D1BitmapBrush1> brush;
+                const auto fs = edge_frost_bmp_->GetPixelSize();
+                const auto bs = edge_back_bmp_->GetPixelSize();
+                if (SUCCEEDED(dc->CreateBitmapBrush(edge_frost_bmp_.Get(), &brush))) {
+                    // Frost pixel -> DIP of this target: scale up to the picture, move its origin to the window's.
+                    const float kx = static_cast<float>(bs.width) / fs.width / scale, ky = static_cast<float>(bs.height) / fs.height / scale;
+                    brush->SetTransform(D2D1::Matrix3x2F::Scale(kx, ky) *
+                                        D2D1::Matrix3x2F::Translation(origin_dip.x - backdrop.origin_x / scale,
+                                                                      origin_dip.y - backdrop.origin_y / scale));
+                    brush->SetInterpolationMode1(D2D1_INTERPOLATION_MODE_LINEAR);
+                    brush->SetOpacity(reveal_op);
+                    dc->FillRoundedRectangle(pill, brush.Get());
+                }
             }
-            dc->FillRoundedRectangle(pill, Brush(light_ink ? 0x8C202024u : 0x99F3F4F6u, reveal_op));
+            if (dock.flow_style) {
+                const auto profile = CardSurfaceProfile(light_ink, settings.card_opacity_percent, true);
+                dc->FillRoundedRectangle(pill, Brush(ColorToArgb(CardMaterialTint(light_ink, true)),
+                                                     profile.luminosity_opacity * (desktop_frost ? 1.0f : reveal_op)));
+            } else {
+                dc->FillRoundedRectangle(pill, Brush(light_ink ? 0x8C202024u : 0x99F3F4F6u, reveal_op));
+            }
             if (auto* nb = backdrop_.EnsureNoiseBrush(dc)) dc->FillRoundedRectangle(pill, nb);
             dc->DrawRoundedRectangle(pill, Brush(light_ink ? 0x2EFFFFFFu : 0x14000000u, reveal_op), 1.0f);
         } else {
             dc->FillRoundedRectangle(pill, Brush(settings.dark_mode ? 0xF0303034 : 0xF0EEEFF2, reveal_op));
             light_ink = settings.dark_mode;
         }
+        if (faded) dc->PopLayer();
     }
     DrawDockContents(dock, settings, interaction, light_ink);
     const HRESULT hr = dc->EndDraw();
@@ -4228,7 +4259,7 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
             const bool theme_dark = state.settings.dark_mode;
             const uint32_t accent = ResolveAccentArgb(0, state.settings, interaction);
             const model::CardMaterial mat =
-                DockBarMaterial(ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction), state.settings);
+                ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction);
             const bool dark_ink = CardInkLight(live_data.dock.pill_rect, mat, state.settings.card_opacity_percent,
                                                theme_dark, "dock:bar");
             const float dock_op = std::clamp(interaction.dock_bar_reveal * 2.2f, 0.0f, 1.0f);
@@ -4274,19 +4305,20 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
     // 4. Multi-select item drag ghost (.dghost) with top-right count badge
     if (interaction.dragging_items && interaction.drag_item_count > 0) {
         const uint32_t accent = ResolveAccentArgb(0, state.settings, interaction);
-        const float gx = static_cast<float>(interaction.drag_cursor_pos.x + 12);
-        const float gy = static_cast<float>(interaction.drag_cursor_pos.y + 12);
-        const D2D1_RECT_F ghost_rc = D2D1::RectF(gx, gy, gx + 64.0f, gy + 64.0f);
-        DrawCardMaterial(ghost_rc, 12.0f, model::CardMaterial::Acrylic, 86,
-                         state.settings.dark_mode, accent, true, true);
-        DrawVectorFileIcon(d2d_factory_.Get(), d2d_dc_.Get(), dwrite_factory_.Get(),
-                           D2D1::RectF(gx + 13.0f, gy + 13.0f, gx + 51.0f, gy + 51.0f),
-                           interaction.drag_primary_ext, interaction.drag_primary_folder, 0.96f);
+        const auto ghost_rc = ToRectF(interaction.drag_item_preview_rect);
+        const auto index = interaction.drag_source_index;
+        if (index < state.items.size() && state.items[index].path == interaction.focused_path) {
+            DrawIconCell(ghost_rc, state.items[index], false, false, state.settings.icon_size,
+                         state.settings.label_style, state.settings.dark_mode, accent, true, false, false, false);
+        } else {
+            DrawVectorFileIcon(d2d_factory_.Get(), d2d_dc_.Get(), dwrite_factory_.Get(), ghost_rc,
+                               interaction.drag_primary_ext, interaction.drag_primary_folder, 0.96f);
+        }
         if (interaction.drag_item_count > 1) {
             wchar_t cnt_buf[16]{};
             std::swprintf(cnt_buf, ARRAYSIZE(cnt_buf), L"%zu", interaction.drag_item_count);
-            const D2D1_RECT_F brc = D2D1::RectF(ghost_rc.right - 14.0f, ghost_rc.top - 7.0f,
-                                                ghost_rc.right + 9.0f, ghost_rc.top + 15.0f);
+            const D2D1_RECT_F brc = D2D1::RectF(ghost_rc.right - 23.f, ghost_rc.top,
+                                                ghost_rc.right, ghost_rc.top + 22.f);
             d2d_dc_->FillRoundedRectangle(D2D1::RoundedRect(brc, 11.0f, 11.0f), Brush(accent));
             DrawWidgetText(cnt_buf, static_cast<UINT32>(std::wcslen(cnt_buf)), fmt_pill_.Get(),
                               brc, Brush(0xFFFFFFFFu));
@@ -4498,6 +4530,12 @@ ID2D1Bitmap1* DesktopRenderer::EnsureCardShadowBitmap(float radius_dip) {
     return raw;
 }
 
+bool DesktopRenderer::UsesSampledAcrylic() const noexcept {
+    // Offscreen snapshots also use a composition swap chain, but have no HWND for a live backdrop.
+    return (!hwnd_ && !vsurf_) ||
+           (pulse::os::TrueWindowsBuild() < 22000 && native_acrylic_allowed_ && !host_backdrop_.Active());
+}
+
 void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& raw_rect, float raw_radius,
                                        model::CardMaterial material,
                                        uint8_t opacity_percent,
@@ -4544,7 +4582,7 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& raw_rect, float raw_ra
             lx = tile_hover_spring_.x;
             ly = tile_hover_spring_.y;
         }
-        if (DrawSingleTileLiquidGlass(d2d_dc_.Get(), rect, tcfg, fade * background_opacity,
+        if (DrawSingleTileLiquidGlass(tile_glass_, d2d_dc_.Get(), dip_scale_, rect, tcfg, fade * background_opacity,
                                       !emphasized_border, lx, ly)) {
             if (emphasized_border) {
                 const D2D1_RECT_F inset = D2D1::RectF(rect.left + 0.75f, rect.top + 0.75f, rect.right - 0.75f, rect.bottom - 0.75f);
@@ -4572,6 +4610,9 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& raw_rect, float raw_ra
     const auto theme = ui::MakeTheme(dark_mode, ui::HexColor(accent_argb));
     const bool mica = material == model::CardMaterial::Mica || material == model::CardMaterial::MicaAlt;
     const bool faded = fade < 0.999f;
+    const bool flow_bar = IsFlowBar(card_id, current_glass_settings_);
+    const auto profile = CardSurfaceProfile(dark_mode, opacity_percent, flow_bar);
+    const auto tint = ColorToArgb(CardMaterialTint(dark_mode, flow_bar));
     const bool live_host_backdrop =
         (material == model::CardMaterial::Acrylic && native_acrylic_allowed_ && host_backdrop_.Active());
     if (faded && fade > 0.0f && !live_host_backdrop) {
@@ -4589,24 +4630,16 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& raw_rect, float raw_ra
         d2d_dc_->FillRoundedRectangle(rr, material_brush ? static_cast<ID2D1Brush*>(material_brush)
                                                        : Brush(ColorToArgb(theme.bg)));
     } else if (material == model::CardMaterial::Acrylic && native_acrylic_allowed_ &&
-               host_backdrop_.SetMaterial(dark_mode, CardSurfaceProfile(dark_mode, opacity_percent).tint_opacity,
-                   CardSurfaceProfile(dark_mode, opacity_percent).luminosity_opacity,
-                   ColorToArgb(CardMaterialTint(dark_mode))) &&
+               host_backdrop_.SetMaterial(dark_mode, profile.tint_opacity, profile.luminosity_opacity, tint) &&
                host_backdrop_.AddCard(rect, radius, align_scale, background_opacity * fade, card_id == "dock:bar")) {
         // The OS supplies live behind-window blur in the lower WUC visual tree.
         // Tint/luminosity are part of the lower blend graph; no opaque foreground
         // wash. Noise, border and text remain in this sparse foreground surface.
-    } else if (material == model::CardMaterial::Acrylic &&
-               ((!using_dcomp_ && !vsurf_ && hwnd_ == nullptr) ||
-                (pulse::os::TrueWindowsBuild() < 22000 && native_acrylic_allowed_ && !host_backdrop_.Active())) &&
-               backdrop_.AcrylicBrush() != nullptr) {
+    } else if (material == model::CardMaterial::Acrylic && UsesSampledAcrylic() && backdrop_.AcrylicBrush()) {
         // Offscreen --render-snapshots path or Windows 10 (without DWMWA_USE_HOSTBACKDROPBRUSH):
         // sample blurred wallpaper + Acrylic tint wash with zero full-screen DWM Gaussian cost.
         d2d_dc_->FillRoundedRectangle(rr, backdrop_.AcrylicBrush());
-        const auto profile = CardSurfaceProfile(dark_mode, opacity_percent);
-        d2d_dc_->FillRoundedRectangle(
-            rr, Brush(ColorToArgb(CardMaterialTint(dark_mode)),
-                      std::clamp(profile.luminosity_opacity, 0.55f, 0.90f)));
+        d2d_dc_->FillRoundedRectangle(rr, Brush(tint, profile.luminosity_opacity));
     } else {
         // Unsupported/composition-disabled paths are explicitly solid,
         // never a static wallpaper approximation labelled as live acrylic.
@@ -5331,9 +5364,9 @@ void DesktopRenderer::DrawLooseIcons(const model::DesktopModelState& state,
     std::unordered_set<std::wstring> staged_paths;
     for (const auto& te : live_data.tray_entries) staged_paths.insert(te.path);
 
-    const model::PointI cell_sz = model::IconCellMetrics(state.settings.icon_size);
-    const float cw = static_cast<float>(std::max(cell_sz.x, model::kLooseCellW));
-    const float ch = static_cast<float>(std::max(cell_sz.y, model::kLooseCellH));
+    const model::PointI cell_sz = model::LooseCellMetrics(state.settings.icon_size);
+    const float cw = static_cast<float>(cell_sz.x);
+    const float ch = static_cast<float>(cell_sz.y);
     const uint32_t accent = ResolveAccentArgb(0, state.settings, interaction);
     const bool has_search = !interaction.search_highlight_query.empty();
 
@@ -5791,7 +5824,7 @@ text_contrast::Srgb MaterialBlend(text_contrast::Srgb background, text_contrast:
 }
 
 text_contrast::Samples DesktopRenderer::CardBackgroundSamples(const D2D1_RECT_F& rect,
-    model::CardMaterial material, uint8_t opacity_percent, bool theme_dark) const {
+    model::CardMaterial material, uint8_t opacity_percent, bool theme_dark, bool flow_bar) const {
     const auto theme = ui::MakeTheme(theme_dark, ui::HexColor(0x0078D4u));
     const text_contrast::Srgb solid{theme.bg.r, theme.bg.g, theme.bg.b};
     auto samples = backdrop_.SampleColors(rect);
@@ -5806,9 +5839,7 @@ text_contrast::Samples DesktopRenderer::CardBackgroundSamples(const D2D1_RECT_F&
     const bool liquid_glass = (material == model::CardMaterial::LiquidGlass && !tile_glass_.Unavailable());
     const bool mica = material == model::CardMaterial::Mica || material == model::CardMaterial::MicaAlt;
     const bool live_acrylic = material == model::CardMaterial::Acrylic && native_acrylic_allowed_ && host_backdrop_.Active();
-    const bool sampled_acrylic = material == model::CardMaterial::Acrylic &&
-        ((!using_dcomp_ && !vsurf_ && hwnd_ == nullptr) ||
-         (pulse::os::TrueWindowsBuild() < 22000 && native_acrylic_allowed_ && !host_backdrop_.Active()));
+    const bool sampled_acrylic = material == model::CardMaterial::Acrylic && UsesSampledAcrylic();
     text_contrast::TransformSamples(samples, [&](auto wallpaper) {
         auto surface = solid;
         if (liquid_glass) {
@@ -5822,8 +5853,8 @@ text_contrast::Samples DesktopRenderer::CardBackgroundSamples(const D2D1_RECT_F&
             surface = MaterialBlend(wallpaper, tint,
                                     CardMicaProfile(material == model::CardMaterial::MicaAlt, theme_dark));
         } else if (live_acrylic || sampled_acrylic) {
-            const auto tint = CardMaterialTint(theme_dark);
-            const auto profile = CardSurfaceProfile(theme_dark, opacity_percent);
+            const auto tint = CardMaterialTint(theme_dark, flow_bar);
+            const auto profile = CardSurfaceProfile(theme_dark, opacity_percent, flow_bar);
             if (live_acrylic) {
                 // HostBackdropLayer uses WinUI/WUC BlendEffect where `luminosity_opacity` clamps
                 // luminance and `tint_opacity` blends chroma (inverted relative to raw D2D Mica).
@@ -5835,8 +5866,7 @@ text_contrast::Samples DesktopRenderer::CardBackgroundSamples(const D2D1_RECT_F&
                     std::clamp(lum + (wallpaper.r - lum) * 1.28f, 0.0f, 1.0f),
                     std::clamp(lum + (wallpaper.g - lum) * 1.28f, 0.0f, 1.0f),
                     std::clamp(lum + (wallpaper.b - lum) * 1.28f, 0.0f, 1.0f)};
-                surface = text_contrast::SourceOver(saturated, {tint.r, tint.g, tint.b},
-                    std::clamp(profile.luminosity_opacity, 0.55f, 0.90f));
+                surface = text_contrast::SourceOver(saturated, {tint.r, tint.g, tint.b}, profile.luminosity_opacity);
             }
         }
         return text_contrast::SourceOver(wallpaper, surface, fade);
@@ -5882,8 +5912,9 @@ bool DesktopRenderer::CardInkLight(const D2D1_RECT_F& rect, model::CardMaterial 
     if (material == model::CardMaterial::LiquidGlass) {
         return ResolveLiquidGlassDark(card_id, rect, opacity_percent, theme_dark);
     }
-    return text_contrast::ChooseInk(CardBackgroundSamples(rect, material, opacity_percent, theme_dark),
-        0xFAFFFFFFu, 0xFA1B2028u, theme_dark).light;
+    const auto samples = CardBackgroundSamples(rect, material, opacity_percent, theme_dark,
+                                               IsFlowBar(card_id, current_glass_settings_));
+    return text_contrast::ChooseInk(samples, 0xFAFFFFFFu, 0xFA1B2028u, theme_dark).light;
 }
 
 text_contrast::Samples DesktopRenderer::TileBackgroundSamples(const model::DesktopTile& tile,
@@ -6803,23 +6834,25 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
     }
 
     case model::TileKind::DiskRing: {
-        mount::DriveSpaceStats ds{L"C:\\", 0, 0};
-        if (!live_data.drives.empty()) {
-            ds = live_data.drives.front();
-        } else {
-            ds = mount::QueryDriveSpaceStats(tile.target_path.empty() ? L"C:\\" : tile.target_path);
+        if (live_data.drives.empty()) {
+            draw_text(L"—", fmt_caption_.Get(), rect, text_sec);
+            break;
         }
+        const auto pinned = std::find_if(live_data.drives.begin(), live_data.drives.end(), [&](const auto& d) {
+            return !tile.target_path.empty() && _wcsnicmp(d.root_path.c_str(), tile.target_path.c_str(), 2) == 0;
+        });
+        const auto& ds = pinned != live_data.drives.end() ? *pinned : live_data.drives.front();
         const uint64_t used = (ds.total_bytes > ds.free_bytes) ? (ds.total_bytes - ds.free_bytes) : 0;
         const float ratio = ds.total_bytes > 0
                                 ? std::clamp(static_cast<float>(static_cast<double>(used) / static_cast<double>(ds.total_bytes)), 0.0f, 1.0f)
-                                : 0.76f;
+                                : 0.0f;
 
         const wchar_t drive_letter = (!ds.root_path.empty() && std::iswalpha(ds.root_path[0]))
                                          ? static_cast<wchar_t>(std::towupper(ds.root_path[0]))
                                          : (!tile.title.empty() && std::iswalpha(tile.title[0])
                                                 ? static_cast<wchar_t>(std::towupper(tile.title[0]))
                                                 : L'C');
-        const std::wstring free_compact = ds.total_bytes > 0 ? FormatBytesCompact(ds.free_bytes) : L"140 GB";
+        const std::wstring free_compact = ds.total_bytes > 0 ? FormatBytesCompact(ds.free_bytes) : L"—";
 
         const uint32_t disk_col = (ratio >= 0.86f) ? col_red : ((ratio >= 0.72f) ? col_disk : col_mem);
         if (tile.size.cols == 1) {
@@ -6864,8 +6897,9 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
             }
             if (tile.size.rows >= 2 && live_data.drives.size() > 1) {
                 float dy = rect.top + 110.0f;
-                for (size_t di = 1; di < live_data.drives.size() && dy + 24.0f <= rect.bottom - 8.0f; ++di) {
-                    const auto& drv = live_data.drives[di];
+                for (const auto& drv : live_data.drives) {
+                    if (&drv == &ds) continue;
+                    if (dy + 24.0f > rect.bottom - 8.0f) break;
                     const uint64_t du = drv.total_bytes > drv.free_bytes ? (drv.total_bytes - drv.free_bytes) : 0;
                     const float dr = drv.total_bytes > 0
                         ? std::clamp(static_cast<float>(static_cast<double>(du) / static_cast<double>(drv.total_bytes)), 0.0f, 1.0f)

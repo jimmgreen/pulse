@@ -356,6 +356,38 @@ static int TestExecuteExFlags(const std::filesystem::path& fixture) {
             native_w_input.fMask == mask && wide.hProcess == reinterpret_cast<HANDLE>(0x1234),
             "handle request outside normal foreground reuse keeps the association and real output");
     }
+    const auto geek_folder = root / L"Programs with spaces" / L"LumenPDF";
+    std::filesystem::create_directories(geek_folder);
+    const auto geek_open = opened, geek_select = sent;
+    check(DispatchDirectShellExecuteW(L"open", L"explorer", geek_folder.c_str(), nullptr, SW_SHOWNORMAL,
+        Send, OpenFolder) == DirectRevealResult::Accepted && opened == geek_open + 1 &&
+        opened_folder == geek_folder && sent == geek_select,
+        "Geek installation folder opens exactly once through extensionless explorer");
+    const auto item = (geek_folder / L"sample, 中文.txt").wstring();
+    const auto selection = L"/select, \"" + item + L"\"";
+    check(DispatchDirectShellExecuteW(nullptr, L"EXPLORER", selection.c_str(), nullptr, SW_SHOWNORMAL,
+        Send, OpenFolder) == DirectRevealResult::Accepted && sent == geek_select + 1 && selected == item &&
+        opened == geek_open + 1, "extensionless explorer preserves quoted item selection");
+    const auto prior_open = opened, prior_select = sent;
+    check(DispatchDirectShellExecuteW(L"open", L"explorer", target.c_str(), root.c_str(), SW_SHOWNORMAL,
+        Send, OpenFolder) == DirectRevealResult::NotHandled &&
+        DispatchDirectShellExecuteW(L"open", L".\\explorer", target.c_str(), nullptr, SW_SHOWNORMAL,
+        Send, OpenFolder) == DirectRevealResult::NotHandled &&
+        DispatchDirectShellExecuteW(L"open", L"explorer", nullptr, nullptr, SW_SHOWNORMAL,
+        Send, OpenFolder) == DirectRevealResult::NotHandled && opened == prior_open && sent == prior_select,
+        "explicit working directory, relative image and desktop launch stay native");
+    const auto initial_directory = std::filesystem::current_path();
+    const auto shadow = root / L"shadow" / L"explorer.cmd";
+    std::filesystem::create_directories(shadow.parent_path());
+    const HANDLE placeholder = CreateFileW(shadow.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    const bool changed = placeholder != INVALID_HANDLE_VALUE && SetCurrentDirectoryW(shadow.parent_path().c_str());
+    const bool preserved = changed && DispatchDirectShellExecuteW(L"open", L"explorer", target.c_str(),
+        nullptr, SW_SHOWNORMAL, Send, OpenFolder) == DirectRevealResult::NotHandled;
+    const bool restored = !changed || SetCurrentDirectoryW(initial_directory.c_str());
+    if (placeholder != INVALID_HANDLE_VALUE) CloseHandle(placeholder);
+    check(preserved && restored && opened == prior_open && sent == prior_select,
+        "extensionless explorer respects a competing program in the working directory");
     std::printf("RESULT checks=%u failures=%u\n", checks, failures);
     return failures ? 1 : 0;
 }

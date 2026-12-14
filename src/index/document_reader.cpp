@@ -1,4 +1,5 @@
 #include "document_reader.h"
+#include "document_formats.h"
 #include "search_pack/assets.h"
 #include "document_office_observer.h"
 #include "document_protocol.h"
@@ -8,6 +9,7 @@
 #include <psapi.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cwctype>
@@ -104,11 +106,29 @@ public:
                 view.Finish(std::uncaught_exceptions() ? ERROR_UNHANDLED_EXCEPTION : error, metrics);
             }
         } finish_office{office_, error, own_metrics};
-        const ULONGLONG deadline = GetTickCount64() + document::kTimeoutMs;
+        // Some installed CAD handlers wait indefinitely for their out-of-
+        // process server. Bound this optional provider independently, and
+        // avoid blocking the remaining document queue on the same outage.
+        const bool drawing = path.size() >= 4 && Equal(std::wstring_view(path).substr(path.size() - 4), L".dwg");
+        bool filter = drawing && !enhanced::HasAsset(L"Pulse.Drawing.dll");
+        static std::atomic<ULONGLONG> retry_dwg{0};
+        struct DrawingTimeout {
+            const bool& filter;
+            DWORD& error;
+            ~DrawingTimeout() {
+                if (filter && error == ERROR_TIMEOUT) retry_dwg.store(GetTickCount64() + 60000);
+            }
+        } timeout{filter, error};
+        auto deadline = GetTickCount64() + document::kTimeoutMs;
         auto bounded_cancelled = [&] { return (cancelled && cancelled()) || GetTickCount64() >= deadline; };
         document::Begin initial;
         DWORD initial_error = ERROR_SUCCESS;
         for (unsigned attempt = 0; attempt != 2; ++attempt) {
+            if (filter) {
+                const auto now = GetTickCount64();
+                if (now < retry_dwg.load()) { error = ERROR_TIMEOUT; filter = false; return false; }
+                deadline = (std::min)(deadline, now + 3000ull);
+            }
             if (bounded_cancelled()) {
                 error = cancelled && cancelled() ? ERROR_CANCELLED : ERROR_TIMEOUT;
                 Stop(&own_metrics); return false;
@@ -122,22 +142,28 @@ public:
                 error = cancelled && cancelled() ? ERROR_CANCELLED : ERROR_TIMEOUT;
                 Stop(&own_metrics); return false;
             }
-            if (attempt && document::PdfEngineMode() != initial.config_mode) {
+            if (attempt && !drawing && document::PdfEngineMode() != initial.config_mode) {
                 ++own_metrics.fresh_filter_skips; error = initial_error; Stop(&own_metrics); return false;
             }
             document::Begin begun;
             bool source_rejected = false;
             DocumentDigestProof received;
             const bool ok = ReadAttempt(path, maximum_bytes, output, bytes_read, error, cancelled,
-                stop_needle, case_sensitive, deadline, attempt ? &initial : nullptr,
-                begun, source_rejected, own_metrics, metrics, proof ? &received : nullptr);
+                stop_needle, case_sensitive, deadline, attempt && !drawing ? &initial : nullptr,
+                begun, source_rejected, own_metrics, metrics, proof ? &received : nullptr,
+                !drawing ? 0u : filter ? document::kDrawingFilter : document::kDrawingParser);
             if (cancelled && cancelled()) {
                 output.clear(); bytes_read = 0; error = ERROR_CANCELLED; Stop(&own_metrics); return false;
             }
             if (ok) {
                 if (proof) *proof = received;
-                if (attempt) ++own_metrics.fresh_filter_recoveries;
+                if (attempt && !drawing) ++own_metrics.fresh_filter_recoveries;
                 return true;
+            }
+            if (drawing) {
+                if (filter || error != ERROR_MOD_NOT_FOUND) return false;
+                filter = true;
+                continue;
             }
             if (attempt) {
                 if (source_rejected && error != ERROR_TIMEOUT) { ++own_metrics.fresh_filter_skips; error = initial_error; }
@@ -168,7 +194,8 @@ private:
         uint64_t& bytes_read, DWORD& error, const std::function<bool()>& cancelled,
         std::wstring_view stop_needle, bool case_sensitive, ULONGLONG deadline,
         const document::Begin* expected, document::Begin& begun, bool& source_rejected,
-        DocumentReadMetrics& own_metrics, DocumentReadMetrics* metrics, DocumentDigestProof* proof) {
+        DocumentReadMetrics& own_metrics, DocumentReadMetrics* metrics, DocumentDigestProof* proof,
+        uint32_t drawing_mode) {
         document::Request request;
         request.path_chars = static_cast<uint32_t>(path.size());
         request.maximum_bytes = (std::min)(maximum_bytes, document::kMaximumFileBytes);
@@ -179,7 +206,8 @@ private:
             request.flags |= 2;
             request.expected_version = expected->version; request.expected_config = expected->config_mode;
             request.override_engine = 2;
-        } else if (proof) request.expected_config = document::kRequestDigestProof;
+        } else if (drawing_mode) request.expected_config = drawing_mode;
+        else if (proof) request.expected_config = document::kRequestDigestProof;
         std::vector<uint8_t> payload(sizeof(request) + (path.size() + stop_needle.size()) * sizeof(wchar_t));
         memcpy(payload.data(), &request, sizeof(request));
         memcpy(payload.data() + sizeof(request), path.data(), path.size() * sizeof(wchar_t));
@@ -550,16 +578,15 @@ DocumentReadSession::~DocumentReadSession() {
     if (!--task.depth) task.worker.reset();
 }
 bool IsOfficeDocumentExtension(std::wstring_view extension) noexcept {
-    for (const auto* ext : {L".docx", L".xlsx", L".pptx", L".doc", L".xls", L".ppt", L".rtf"}) {
-        if (Equal(extension, ext)) return true;
-    }
-    return false;
+    const auto format = document::FormatFor(extension);
+    return format == document::Format::OpenXml || format == document::Format::Filter || format == document::Format::Wps;
 }
 bool IsIndexedContentExtension(std::wstring_view extension) noexcept {
     return text::IsKnownTextExtension(extension) || IsExtractedDocumentExtension(extension);
 }
 bool IsExtractedDocumentExtension(std::wstring_view extension) noexcept {
-    return IsOfficeDocumentExtension(extension) || Equal(extension, L".pdf") || enhanced::ImageExtension(extension);
+    return Equal(extension, L".pdf") || enhanced::ImageExtension(extension) ||
+        document::FormatFor(extension) != document::Format::Other;
 }
 bool ReadSearchableDocument(const std::wstring& path, uint64_t maximum_bytes,
                             std::wstring& output, uint64_t& bytes_read, DWORD* error,

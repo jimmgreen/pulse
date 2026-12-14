@@ -108,6 +108,7 @@ public:
                 it.pinned_group_id = found->second->pinned_group_id;
                 it.force_loose = found->second->force_loose;
                 it.loose_pos = found->second->loose_pos;
+                it.manual_loose_pos = found->second->manual_loose_pos;
             }
             Restore(it);
         }

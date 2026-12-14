@@ -3,9 +3,12 @@
 #include <string>
 #include <cstdint>
 namespace pulse {
+namespace app { struct DriveVerbResult; }
+namespace ops { struct LockOwner; }
 struct AppState;
 struct DriveEjectTask;
-bool StartPreparedDriveEject(AppState& state, const std::wstring& root, uint8_t type);
+bool StartPreparedDriveEject(AppState& state, const std::wstring& root, uint8_t type,
+                             const app::DriveVerbResult* previous = nullptr, const ops::LockOwner* selected = nullptr);
 void ApplyDriveEjectReady(AppState* state, LPARAM payload);
 void InheritHoverArchiveSuspension(AppState& state);
 void InheritDriveEjectSuspension(AppState& state);

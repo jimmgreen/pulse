@@ -8,6 +8,9 @@ namespace text {
 namespace {
 struct Row { Id id; const char* zh; const char* tw; const char* en; };
 constexpr Row kRows[] = {
+#define PULSE_ARCHIVE_STRING(name, zh, tw, en) {Id::name, zh, tw, en},
+#include "password_strings.inc"
+#undef PULSE_ARCHIVE_STRING
     {Id::CmdSmart, "智能解压", "智慧解壓縮", "Smart extract"},
     {Id::CmdFolder, "解压到同名文件夹", "解壓縮到同名資料夾", "Extract to folder"},
     {Id::CmdTo, "解压到…", "解壓縮到…", "Extract to…"},

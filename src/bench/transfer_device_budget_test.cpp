@@ -374,6 +374,27 @@ int main() {
         }
         check(all_same, "volume root reuse matches a fresh resolve for plain folders");
         check(root_cache.VolumePathQueries() == 1, "plain folders below a resolved folder skip the volume query");
+        TransferDeviceIdentityCache selection(false);
+        bool correct = true;
+        for (int outer = 0; outer < 8; ++outer) {
+            const auto file = tree + L"\\d" + std::to_wstring(outer) + L"\\leaf";
+            HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) { correct = false; break; }
+            CloseHandle(handle);
+            wchar_t volume[MAX_PATH + 1]{};
+            TransferDeviceIdentityCache fresh(false);
+            correct &= GetVolumePathNameW(file.c_str(), volume, MAX_PATH + 1) &&
+                selection.FileVolumeRoot(file) == volume && same(selection.Resolve(file), fresh.Resolve(file));
+            correct &= DeleteFileW(file.c_str()) != FALSE;
+        }
+        check(correct && selection.VolumePathQueries() == 1,
+            "pool sizing and admission for files in sibling folders share one volume query");
+        const auto gone = tree + L"\\d0\\leaf";
+        const auto before_gone = selection.VolumePathQueries();
+        wchar_t gone_volume[MAX_PATH + 1]{};
+        GetVolumePathNameW(gone.c_str(), gone_volume, MAX_PATH + 1);
+        check(selection.FileVolumeRoot(gone) == gone_volume && selection.VolumePathQueries() == before_gone + 1,
+            "a missing selected file cannot inherit a cached ancestor volume");
         const size_t before_missing = root_cache.VolumePathQueries();
         TransferDeviceIdentityCache fresh_missing(false);
         const std::wstring missing = tree + L"\\d0\\missing\\deeper";
@@ -395,6 +416,12 @@ int main() {
                 ++expected;
             }
             check(matches && root_cache.VolumePathQueries() == expected, label);
+            wchar_t leaf_volume[MAX_PATH + 1]{};
+            const auto count = selection.VolumePathQueries();
+            const std::wstring child = link + L"\\S0";
+            GetVolumePathNameW(child.c_str(), leaf_volume, MAX_PATH + 1);
+            check(selection.FileVolumeRoot(child) == leaf_volume && selection.VolumePathQueries() > count,
+                "a junction blocks selection volume reuse");
             RemoveDirectoryW(link.c_str());
         };
         junction_case(tree + L"\\d2", "junction on the same volume is resolved by the system");

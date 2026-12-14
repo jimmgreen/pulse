@@ -452,10 +452,14 @@ void TestSettingsLayoutAndWucBackdropInvariants() {
             const bool mono_body = cur.native_settings_content.top <= prev_top + 0.01f &&
                                    cur.native_settings_content.top >= cur.content.top - 0.01f &&
                                    cur.native_settings_content.bottom <= cur.content.bottom + 0.01f;
-            if (!content_same || !mono_body) {
+            const float shift = (std::min)(sc * scale, base.native_header_scroll_max);
+            const bool header_aligned = std::abs(cur.native_head.icon.top + shift - base.native_head.icon.top) < 0.01f &&
+                std::abs(cur.native_head.tabs[0].top + shift - base.native_head.tabs[0].top) < 0.01f &&
+                std::abs(cur.native_header_scroll_max - base.native_header_scroll_max) < 0.01f;
+            if (!content_same || !mono_body || !header_aligned) {
                 std::ostringstream os;
                 os << "scale=" << scale << " scroll=" << sc << " content_same=" << content_same
-                   << " mono_body=" << mono_body << " body_top=" << cur.native_settings_content.top;
+                   << " mono_body=" << mono_body << " header_aligned=" << header_aligned << " body_top=" << cur.native_settings_content.top;
                 detail = os.str();
                 break;
             }
@@ -1279,21 +1283,96 @@ void TestCompositorDirtyCommitAndLumaTextGlassCache() {
     DestroyWindow(hwnd);
 }
 
+
+void TestDockedWheel() {
+    HWND owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"PulseDockedScroll",
+        WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE, -32000, -32000, 900, 740, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ui::ExtensionPanel panel;
+    ui::ExtensionPanelSpec spec{};
+    spec.content_only = true;
+    spec.tree = MakeScrollableTree(24);
+    constexpr float scale = 1.5f;
+    const auto accent = ui::HexColor(0x0078D4);
+    if (!owner || !panel.ShowDocked(owner, {10, 250, 880, 720}, spec, true, accent, scale, true)) {
+        Check(false, "T6.5: create docked settings panel");
+        if (owner) DestroyWindow(owner);
+        return;
+    }
+    float offset = 0;
+    ui::SetExtensionTreeScrollChain(owner, [&](HWND, float delta, bool apply) {
+        const float next = std::clamp(offset + delta, 0.0f, 240.0f);
+        const float taken = next - offset;
+        if (apply && taken != 0) {
+            offset = next;
+            panel.UpdateDocked({10, 250 - static_cast<LONG>(std::lround(offset)), 880, 720}, true, accent, scale);
+        }
+        return taken;
+    });
+    auto wheel = [](HWND target, int notches) {
+        POINT pt{2, 2};
+        ClientToScreen(target, &pt);
+        SendMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<short>(notches * WHEEL_DELTA)), MAKELPARAM(pt.x, pt.y));
+    };
+    auto settle = [&]() {
+        for (int i = 0; i < 100 && panel.IsTreeScrolling(); ++i) {
+            Sleep(8);
+            PumpMessages();
+        }
+    };
+    PumpMessages();
+    wheel(panel.Hwnd(), -1);
+    settle();
+    Check(std::abs(offset - 72.0f) < 0.5f, "T6.5: panel inset scrolls the settings tree by 48 DIP at 150%", std::to_string(offset));
+    const HWND node = panel.TreeNodeWindow("item_0");
+    const HWND tree = node ? GetParent(node) : nullptr;
+    const float before = offset;
+    wheel(tree, -1);
+    settle();
+    Check(std::abs(offset - before - 72.0f) < 0.5f, "T6.6: content and inset use the same DPI-scaled step", std::to_string(offset - before));
+    const float peak = offset;
+    wheel(tree, -3);
+    wheel(tree, 1);
+    settle();
+    Check(std::abs(offset - (peak - 72.0f)) < 0.5f, "T6.7: reversing direction discards pending travel", std::to_string(offset));
+    // Four high-resolution packets over the header should travel exactly one notch.
+    const float start = offset;
+    bool forwarded = true;
+    for (int i = 0; i < 4; ++i) {
+        forwarded &= ui::ExtensionPanel::ForwardDockedWheel(owner, {49, 271},
+            MAKEWPARAM(0, static_cast<short>(-WHEEL_DELTA / 4)));
+    }
+    settle();
+    Check(forwarded && std::abs(offset - start - 72.0f) < 0.5f &&
+          !ui::ExtensionPanel::ForwardDockedWheel(owner, {0, 0}, MAKEWPARAM(0, WHEEL_DELTA)),
+          "T6.8: header routes fractional wheel packets only to the docked page", std::to_string(offset - start));
+    ui::SetExtensionTreeScrollChain(owner, {});
+    panel.Close();
+    DestroyWindow(owner);
+}
+
 } // namespace
 
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
     pulse::compat::EnableDpiAwareness();
     const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_WIN95_CLASSES};
     InitCommonControlsEx(&icc);
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"en-US");
 
+    if (argc == 2 && wcscmp(argv[1], L"--scroll") == 0) {
+        TestDockedWheel();
+        TestSettingsLayoutAndWucBackdropInvariants();
+        TestRootScrollViewScrollChainAndNestedCapture();
+        if (SUCCEEDED(com_hr)) CoUninitialize();
+        return g_failed ? 1 : 0;
+    }
     TestSameThemeAndStabilize();
     TestCompositorGrowOnlyAndGpuCopy();
     TestSettingsLayoutAndWucBackdropInvariants();
     TestExtensionPanelParkedZeroRenders();
     TestExtensionTreeLayoutAndScrollPreservation();
     TestRootScrollViewScrollChainAndNestedCapture();
+    TestDockedWheel();
     TestCompositorDirtyCommitAndLumaTextGlassCache();
 
     if (SUCCEEDED(com_hr)) CoUninitialize();

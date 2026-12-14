@@ -2,7 +2,9 @@
 #include "../fs/fs_watch.h"
 #include "content_config_storage.h"
 #include "content_scope.h"
+#include "../../third_party/sqlite/sqlite3.h"
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <set>
 
@@ -13,6 +15,22 @@ class ContentChangeTracker {
 public:
     std::timed_mutex mutex;
     uint64_t Sequence() const { return sequence_; }
+
+    // At most one idle reader per search session. A NOMUTEX connection has
+    // exactly one owner, even when replacement generations overlap.
+    sqlite3* TakeReader(const std::wstring& path) {
+        std::unique_lock lock(mutex, std::try_to_lock);
+        if (!lock || !reader_) return nullptr;
+        if (reader_path_ == path) return reader_.release();
+        reader_.reset();
+        return nullptr;
+    }
+    // Caller holds mutex through Prepare/Commit and has ended the snapshot.
+    void KeepReader(const std::wstring& path, sqlite3*& db) {
+        reader_path_ = path;
+        reader_.reset(db);
+        db = nullptr;
+    }
 
     bool Prepare(const ContentIndexConfig& live, const ContentIndexConfig& indexed,
                  const ContentSearchRequest& request, const std::wstring& database,
@@ -105,6 +123,8 @@ public:
     void Commit() { valid_ = !overflow_ && watch_.Armed(); }
 
 private:
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)> reader_{nullptr, sqlite3_close_v2};
+    std::wstring reader_path_;
     static constexpr size_t max_paths = 512, max_chars = 128 * 1024;
     BY_HANDLE_FILE_INFORMATION identity_{};
     bool valid_ = false, overflow_ = false;

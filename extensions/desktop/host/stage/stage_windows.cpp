@@ -111,17 +111,25 @@ ForegroundKind ClassifyForeground(HWND fg, const RECT& monitor, DWORD own_pid) n
     QUERY_USER_NOTIFICATION_STATE q{};
     if (SUCCEEDED(SHQueryUserNotificationState(&q)) && (q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE))
         return ForegroundKind::Exclusive;
-    if (!fg) return ForegroundKind::Normal;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(fg, &pid);
-    if (pid == own_pid) return ForegroundKind::Normal;   // the desktop itself fills the monitor too
-    wchar_t cls[32]{};
-    GetClassNameW(fg, cls, ARRAYSIZE(cls));
-    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0) return ForegroundKind::Normal;
-    if (IsIconic(fg) || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromRect(&monitor, MONITOR_DEFAULTTOPRIMARY))
-        return ForegroundKind::Normal;
-    if (IsFullscreenWindow(fg, monitor)) return ForegroundKind::Fullscreen;
-    return (IsZoomed(fg) || FillsMonitor(fg, monitor)) ? ForegroundKind::Covering : ForegroundKind::Normal;
+    // A ribbon popup or floating palette can become the foreground HWND. Follow
+    // its owners on this monitor so the menu inherits the main window's gate.
+    const HMONITOR target = MonitorFromRect(&monitor, MONITOR_DEFAULTTOPRIMARY);
+    for (int depth = 0; fg && depth < 8; ++depth, fg = GetWindow(fg, GW_OWNER)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        if (pid == own_pid) break;
+        wchar_t cls[32]{};
+        GetClassNameW(fg, cls, ARRAYSIZE(cls));
+        if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0) break;
+        if (IsIconic(fg) || !IsWindowVisible(fg) || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != target)
+            continue;
+        const bool zoomed = IsZoomed(fg) != FALSE;
+        if (!zoomed && !FillsMonitor(fg, monitor)) continue;
+        if (!zoomed && (GetWindowLongPtrW(fg, GWL_STYLE) & WS_CAPTION) != WS_CAPTION)
+            return ForegroundKind::Fullscreen;
+        return ForegroundKind::Covering;
+    }
+    return ForegroundKind::Normal;
 }
 
 void MinAnimateGuard::Hold(uint64_t until_ms) noexcept {

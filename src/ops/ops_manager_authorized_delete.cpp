@@ -261,14 +261,16 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         const auto current_item = item_control_.Begin(task_id, transfer_cancel_);
         diagnostics::runtime::Event("operation_item_begin", {{"task", task_id}, {"token", current_item->token},
             {"type", static_cast<uint64_t>(req.type)}, {"index", index}});
-        SetStatus([&](OpStatus& status) {
+        const auto begin_item = [&](OpStatus& status) {
             status.current_item_token = current_item->token;
             status.current_item = source;
             status.scanned_items = 0;
             status.scanned_bytes = 0;
             status.last_error.clear();
             status.phase = OpPhase::Running;
-        });
+        };
+        if (index == 0 || !permanent) SetStatus(begin_item);
+        else SetProgressStatus(begin_item);
         // After "Retry", stay on the authorization view until the attempt
         // actually deletes something or ends; the helper's "ready" signal and
         // its initial 0% progress otherwise flash the progress/estimate view
@@ -410,16 +412,19 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             return !req.source_versions || (expected && expected->Same(receipt::Read(source)));
         };
         if (permanent) {
-            const bool remote =
+            const bool unc =
                 (source.starts_with(L"\\\\") && !source.starts_with(L"\\\\?\\")) ||
-                source.starts_with(L"\\\\?\\UNC\\") || ::pulse::fs::IsRemoteLikeDrive(source);
+                source.starts_with(L"\\\\?\\UNC\\");
+            // The drive and spindle probes only choose a directory walker.
+            // For a leaf use the serial backend directly. It still reads fresh
+            // attributes on every attempt, including retries after a sharing error.
+            const auto api_source = native_delete::NativePath(source);
+            const bool directory = !unc && (GetFileAttributesW(api_source.c_str()) & FILE_ATTRIBUTE_DIRECTORY);
+            const bool remote = unc || (directory && ::pulse::fs::IsRemoteLikeDrive(source));
             const unsigned workers = remote ? 8u : 1u;
-            // Folders on a fixed disk: several at once (native_delete_stream.h).
-            // Shares keep their batches; removable media the serial walk.
-            // Local disks, removable ones included, take the parallel walk; shares keep their batches.
-            const bool fixed = !remote && [&] {
+            const bool fixed = directory && !remote && [&] {
                 std::vector<wchar_t> volume(32768);
-                if (!GetVolumePathNameW(native_delete::NativePath(source).c_str(), volume.data(),
+                if (!GetVolumePathNameW(api_source.c_str(), volume.data(),
                                         static_cast<DWORD>(volume.size()))) return false;
                 const UINT type = GetDriveTypeW(volume.data());
                 return type == DRIVE_FIXED || type == DRIVE_REMOVABLE;
@@ -428,7 +433,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             // slower at 8 (one head, more seeking); an SSD keeps gaining up to 8 and
             // loses again at 16. A FAT32 USB stick (3.4k files): 4 beat 1 and 2.
             // Unknown and removable storage get 4.
-            const unsigned parallel = fixed && IsSolidStateStorage(native_delete::NativePath(source)) ? 8u : 4u;
+            const unsigned parallel = fixed && IsSolidStateStorage(api_source) ? 8u : 4u;
             const auto delete_native = [&]() -> NativeDeleteOutcome {
                 if (req.purge_batch) {
                     NativeDeleteOutcome guarded;
@@ -553,15 +558,16 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             break;
         }
         const bool item_skipped = item_control_.Finish(current_item);
-        SetStatus([](OpStatus& status) { status.current_item_token = 0; });
         diagnostics::runtime::Event("operation_item_end", {{"task", task_id}, {"token", current_item->token},
             {"hr", static_cast<uint32_t>(result.hr)}, {"skip", item_skipped}, {"cancel", transfer_cancel_.load()},
             {"mutated", result.mutated || native_mutated}});
         if (native_mutated) result.mutated = true;
-        diagnostics::deletion::Item(task_id, index, source, result.hr,
-            std::any_of(result.sources.begin(), result.sources.end(), [&](const auto& actual) {
-                return diagnostics::deletion::Key(actual) == diagnostics::deletion::Key(source);
-            }), result.cancelled, result.mutated);
+        if (index < diagnostics::deletion::kItemLimit && diagnostics::runtime::Enabled()) {
+            diagnostics::deletion::Item(task_id, index, source, result.hr,
+                std::any_of(result.sources.begin(), result.sources.end(), [&](const auto& actual) {
+                    return actual == source || diagnostics::deletion::Key(actual) == diagnostics::deletion::Key(source);
+                }), result.cancelled, result.mutated);
+        }
         if (!permanent) {
             // Some Shell/elevated backends return no receipt. Keep the positions
             // aligned, so an unknown payload cannot be assigned to another source.
@@ -583,6 +589,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         else selection_eta.RootSettledWithoutSample();
         if (permanent) completed_roots.insert(result.sources.begin(), result.sources.end());
         const auto finish_item = [&](OpStatus& status) {
+            status.current_item_token = 0;
             // A retried attempt on a reused elevated session never invokes the
             // authorization callback, so leave the Requesting view explicitly.
             status.authorization = AuthorizationState::None;

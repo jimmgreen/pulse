@@ -3,14 +3,16 @@
 #include "../common/picker_tray_consume.h"
 #include "../common/localization.h"
 #include "folder_picker_model.h"
+#include "browser_sidebar_items.h"
 #include "ui_view_model.h"
 #include "drag_drop.h"
 #include <algorithm>
 
 namespace pulse::ui {
+inline constexpr int kPickerQuickSection = 1;
 inline constexpr int kPickerAppCommonSection = 2;   // 「{程序} 常用」
 inline constexpr int kPickerFavoritesSection = 7;
-inline constexpr int kPickerWorkspacesSection = 8;
+inline constexpr int kPickerWorkspacesSection = 8; // reserved in saved section order
 inline constexpr int kPickerNetworksSection = 9;
 inline constexpr int kPickerTraySection = 50;
 inline constexpr wchar_t kPickerGroupPrefix[] = L"pulse:star-group:";
@@ -31,114 +33,39 @@ inline void FilterPickerHiddenPlaces(WindowViewModel& vm, const std::vector<std:
     }
 }
 
-template<class LeafName>
-inline void AppendPickerSharedPlaces(WindowViewModel& vm, const picker_places::Snapshot& data,
-    bool favorites_collapsed, bool workspaces_collapsed, const std::unordered_set<std::wstring>& folded,
-    LeafName leaf_name) {
-    SidebarGroup favorites;
-    favorites.id = kPickerFavoritesSection;
-    favorites.header = l10n::Get(l10n::StringId::StarredItems);
-    favorites.collapsed = favorites_collapsed;
-    const auto append = [&](const picker_places::StarredItem& entry, int indent) {
-        SidebarItem item;
-        item.path = entry.path;
-        item.label = leaf_name(entry.path);
-        item.icon_glyph = entry.kind == 2 ? L"\xE8B7" : L"\xE8A5";
-        item.indent = indent;
-        item.starred_child = true;
-        favorites.items.push_back(std::move(item));
-    };
-    std::unordered_set<std::wstring> emitted;
-    const auto append_group = [&](const picker_places::StarredGroup& group) {
-        if (group.id.empty() || !emitted.insert(group.id).second) return;
-        SidebarItem heading;
-        heading.path = std::wstring(kPickerGroupPrefix) + group.id;
-        heading.label = group.name;
-        heading.icon_glyph = L"\xE8B7";
-        heading.expandable = true;
-        heading.expanded = !folded.contains(group.id);
-        favorites.items.push_back(std::move(heading));
-        if (!folded.contains(group.id))
-            for (const auto& member : data.starred_items) if (member.group == group.id) append(member, 1);
-    };
-    for (const auto& entry : data.starred_items) {
-        const auto group = std::find_if(data.starred_groups.begin(), data.starred_groups.end(),
-            [&](const auto& candidate) { return candidate.id == entry.group; });
-        if (entry.group.empty() || group == data.starred_groups.end()) { append(entry, 0); continue; }
-        append_group(*group);
+struct PickerKnownFolder {
+    std::wstring path;
+    const BrowserFolder* folder;
+};
+
+inline void ApplyPickerFolderIcon(SidebarItem& item, const std::vector<PickerKnownFolder>& known) {
+    for (const auto& place : known) {
+        if (!SamePickerPath(place.path, item.path)) continue;
+        item.icon_glyph = place.folder->glyph;
+        item.fallback_text = place.folder->fallback;
+        item.icon_color = HexColor(place.folder->color);
+        if (item.label.empty()) item.label = l10n::Get(place.folder->label);
+        return;
     }
-    // Keep occupied groups in their existing first-member position; expose empty
-    // groups afterwards, in catalog order, so they remain valid drop targets.
-    for (const auto& group : data.starred_groups) append_group(group);
-    vm.sidebar.push_back(std::move(favorites));
-    SidebarGroup workspaces;
-    workspaces.id = kPickerWorkspacesSection;
-    workspaces.header = l10n::Get(l10n::StringId::SidebarWorkspaces);
-    workspaces.collapsed = workspaces_collapsed;
-    for (const auto& workspace : data.workspaces) {
-        SidebarItem item;
-        item.path = workspace.root;
-        item.label = workspace.name.empty() ? leaf_name(workspace.root) : workspace.name;
-        item.icon_glyph = L"\xE8F1";
-        workspaces.items.push_back(std::move(item));
-    }
-    vm.sidebar.push_back(std::move(workspaces));
 }
 
-// Favorites for the redesigned sidebar: workspaces first, then the starred items; what
-// 常用 already shows is skipped (grouped members stay). Pulse's quick-access pins are
-// 此电脑's everyday folders, not favorites.
 template<class LeafName, class Skip>
-inline void AppendPickerFavoritesMerged(WindowViewModel& vm, const picker_places::Snapshot& data,
+inline void AppendPickerFavorites(WindowViewModel& vm, const picker_places::Snapshot& data,
     bool collapsed, const std::unordered_set<std::wstring>& folded, LeafName leaf_name, Skip skip) {
     SidebarGroup favorites;
     favorites.id = kPickerFavoritesSection;
     favorites.header = l10n::Get(l10n::StringId::StarredItems);
     favorites.rail_header = l10n::Get(l10n::StringId::PickerRailFavorites);
     favorites.collapsed = collapsed;
-    const auto shown = [&](const std::wstring& path) {
-        return std::any_of(favorites.items.begin(), favorites.items.end(), [&](const auto& item) { return SamePickerPath(item.path, path); });
-    };
-    for (const auto& workspace : data.workspaces) {
-        if (workspace.root.empty() || skip(workspace.root) || shown(workspace.root)) continue;
-        SidebarItem item;
-        item.path = workspace.root;
-        item.label = workspace.name.empty() ? leaf_name(workspace.root) : workspace.name;
-        item.icon_glyph = L"\xE8F1";
-        favorites.items.push_back(std::move(item));
-    }
-    const auto append = [&](const picker_places::StarredItem& entry, int indent) {
-        SidebarItem item;
-        item.path = entry.path;
-        item.label = leaf_name(entry.path);
-        item.icon_glyph = entry.kind == 2 ? L"\xE8B7" : L"\xE8A5";
-        item.indent = indent;
-        item.starred_child = true;
-        favorites.items.push_back(std::move(item));
-    };
-    std::unordered_set<std::wstring> emitted;
-    const auto append_group = [&](const picker_places::StarredGroup& group) {
-        if (group.id.empty() || !emitted.insert(group.id).second) return;
-        SidebarItem heading;
-        heading.path = std::wstring(kPickerGroupPrefix) + group.id;
-        heading.label = group.name;
-        heading.icon_glyph = L"\xE8B7";
-        heading.expandable = true;
-        heading.expanded = !folded.contains(group.id);
-        favorites.items.push_back(std::move(heading));
-        if (!folded.contains(group.id))
-            for (const auto& member : data.starred_items) if (member.group == group.id) append(member, 1);
-    };
-    for (const auto& entry : data.starred_items) {
-        const auto group = std::find_if(data.starred_groups.begin(), data.starred_groups.end(),
-            [&](const auto& candidate) { return candidate.id == entry.group; });
-        if (entry.group.empty() || group == data.starred_groups.end()) {
-            if (!skip(entry.path) && !shown(entry.path)) append(entry, 0);
-            continue;
-        }
-        append_group(*group);
-    }
-    for (const auto& group : data.starred_groups) append_group(group);
+    // An empty group remains a valid drop target. Only ungrouped rows can
+    // be omitted when the same path already appears in the app's recent list.
+    AppendBrowserFavorites(favorites, data.starred_items, data.starred_groups,
+        {.show_empty_groups = true}, leaf_name,
+        [&](const auto& group) { return folded.contains(group.id); },
+        [&](const auto& path) {
+            return skip(path) || std::any_of(favorites.items.begin(), favorites.items.end(),
+                [&](const auto& item) { return SamePickerPath(item.path, path); });
+        });
     vm.sidebar.push_back(std::move(favorites));
 }
 
@@ -148,7 +75,9 @@ inline void AppendPickerNetworkPlaces(WindowViewModel& vm, const picker_places::
     SidebarGroup network;
     network.id = kPickerNetworksSection;
     network.header = l10n::Get(l10n::StringId::SidebarNetworkLocations);
+    network.rail_header = l10n::Get(l10n::StringId::SidebarRailNetworks);
     network.collapsed = collapsed;
+    if (data.shared_available && data.sidebar_actions_available) network.add_action = SidebarAddAction::AddNetwork;
     for (const auto& entry : data.networks) {
         if (!picker_places::detail::DiskPath(entry.path) ||
             std::any_of(network.items.begin(), network.items.end(), [&](const auto& item) {
@@ -158,14 +87,77 @@ inline void AppendPickerNetworkPlaces(WindowViewModel& vm, const picker_places::
         item.path = entry.path;
         item.label = entry.label.empty() ? leaf_name(entry.path) : entry.label;
         item.icon_glyph = L"\xE968";
+        item.icon_color = HexColor(0x38BDF8);
+        item.fallback_text = L"Net";
+        item.ellipsize = true;
         network.items.push_back(std::move(item));
     }
     vm.sidebar.push_back(std::move(network));
 }
 
+struct PickerShortcutDrop {
+    picker_places::ManagePlacesRequest change;
+    bool add_favorite = false, reorder = false;
+    explicit operator bool() const { return add_favorite || reorder || !change.paths.empty(); }
+};
+// Sidebar rows carry links only. Resolve by section and stable path, never by
+// an index in an earlier snapshot, and never fall through to a file transfer.
+inline PickerShortcutDrop ResolvePickerShortcutDrop(const picker_places::Snapshot& data,
+        const HitTestResult& source, const HitTestResult& target, bool after) {
+    using Action = picker_places::ManagePlacesAction;
+    if (!data.shared_available || !data.sidebar_actions_available) return {};
+    const bool row = target.region == HitTestResult::SidebarItem || target.region == HitTestResult::SidebarItemExpand;
+    const bool header = target.region == HitTestResult::SidebarHeader || target.region == HitTestResult::SidebarHeaderAction;
+    if (!row && !header) return {};
+    if (source.path.starts_with(L"pulse:tag:")) {
+        if (!row || source.sidebar_section != static_cast<int>(app::SidebarSectionId::Tags) ||
+            target.sidebar_section != source.sidebar_section || source.path == target.path ||
+            (!target.path.starts_with(L"pulse:tag:") && !app::IsTagGroupPath(target.path))) return {};
+        const auto id = source.path.substr(std::wstring_view(L"pulse:tag:").size());
+        return {{after ? Action::TagAfter : Action::TagBefore, {}, id, target.path}, false, true};
+    }
+    if (!picker_places::detail::DiskPath(source.path)) return {};
+    const auto star = [&](const std::wstring& path) -> const picker_places::StarredItem* {
+        for (const auto& item : data.starred_items) if (SamePickerPath(path, item.path)) return &item;
+        return nullptr;
+    };
+    const auto pinned = [&](const std::wstring& path) {
+        return std::any_of(data.quick_access.begin(), data.quick_access.end(), [&](const auto& item) {
+            return item.pinned && SamePickerPath(path, item.path);
+        });
+    };
+    const auto* item = star(source.path);
+    const bool quick = source.sidebar_section == kPickerQuickSection;
+    if (quick ? !pinned(source.path) : source.sidebar_section != kPickerFavoritesSection || !item) return {};
+    if (target.sidebar_section == kPickerQuickSection) {
+        if (!quick) {
+            if (item->kind != 2 || pinned(source.path)) return {};
+            return {{Action::PinQuickAccess, {source.path}, {}, {}}};
+        }
+        if (!row || !pinned(target.path) || SamePickerPath(source.path, target.path)) return {};
+        return {{after ? Action::QuickAfter : Action::QuickBefore, {source.path, target.path}, {}, {}}, false, true};
+    }
+    if (target.sidebar_section != kPickerFavoritesSection) return {};
+    const bool group = row && target.path.starts_with(kPickerGroupPrefix);
+    const auto* anchor = row && !group ? star(target.path) : nullptr;
+    if (row && !group && !anchor) return {};
+    const auto group_id = group ? target.path.substr(std::size(kPickerGroupPrefix) - 1) :
+        anchor ? anchor->group : std::wstring{};
+    if (quick) {
+        if (item) return {};
+        return {{Action::SetGroup, {source.path}, group_id, {}}, true};
+    }
+    if (item->kind == 2 && item->group != group_id)
+        return {{Action::SetGroup, {source.path}, group_id, {}}};
+    if (!anchor || anchor == item || item->kind != anchor->kind || item->group != anchor->group) return {};
+    return {{after ? Action::FavoriteAfter : Action::FavoriteBefore, {source.path, target.path}, {}, {}}, false, true};
+}
+
 struct PickerPlacesDrop {
     bool favorite = false;
     bool tray = false;
+    bool quick = false;
+    bool tag = false;
     bool pin = false;   // folders dropped on 「{程序} 常用」: pin them to the program
     DWORD effect = DROPEFFECT_NONE;
     std::wstring destination, group;
@@ -186,7 +178,7 @@ inline PickerPlacesDrop ResolvePickerPlacesDrop(const WindowViewModel& vm,
     const std::vector<picker_places::StarredItem>& items, DWORD keys) {
     PickerPlacesDrop result;
     if (items.empty()) return result;
-    const bool header = hit.region == HitTestResult::SidebarHeader;
+    const bool header = hit.region == HitTestResult::SidebarHeader || hit.region == HitTestResult::SidebarHeaderAction;
     const bool item = hit.region == HitTestResult::SidebarItem || hit.region == HitTestResult::SidebarItemExpand;
     const bool tray_header = header && hit.index >= 0 && hit.index < static_cast<int>(vm.sidebar.size()) &&
         vm.sidebar[hit.index].id == kPickerTraySection;
@@ -194,6 +186,20 @@ inline PickerPlacesDrop ResolvePickerPlacesDrop(const WindowViewModel& vm,
     if (tray_header || tray_item) {
         result.tray = true;
         if (!data.shared_available || items.size() > picker_places::kMaxStageTrayItems) return result;
+        result.effect = DROPEFFECT_LINK;
+        return result;
+    }
+    const bool quick_header = header && hit.index >= 0 && hit.index < static_cast<int>(vm.sidebar.size()) &&
+        vm.sidebar[hit.index].id == kPickerQuickSection;
+    const bool tag_row = item && hit.path.starts_with(L"pulse:tag:");
+    if (quick_header || tag_row) {
+        result.quick = quick_header;
+        result.tag = tag_row;
+        if (!data.shared_available || !data.sidebar_actions_available || items.size() > 64) return result;
+        if (tag_row) result.group = hit.path.substr(std::wstring_view(L"pulse:tag:").size());
+        if ((tag_row && result.group.empty()) || std::any_of(items.begin(), items.end(), [&](const auto& entry) {
+            return (entry.kind != 2 && (quick_header || entry.kind != 1)) || !picker_places::detail::DiskPath(entry.path);
+        })) return result;
         result.effect = DROPEFFECT_LINK;
         return result;
     }

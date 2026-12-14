@@ -492,12 +492,87 @@ double MeasureScreenFps(Recorder& rec, const RECT& mon) {
     return moved * 1000.0 / kMs;
 }
 
+void CheckMenuWindows() {
+    MONITORINFO info{sizeof(info)};
+    Check(GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &info) != FALSE, "menu: monitor");
+    const RECT m = info.rcMonitor;
+    const auto popup = [](HWND owner) {
+        return CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"menu", WS_POPUP | WS_VISIBLE,
+                               120, 32, 300, 64, owner, nullptr, nullptr, nullptr);
+    };
+    const auto check = [&](HWND w, st::ForegroundKind expected, const char* label) {
+        st::RevealInput in;
+        // The fixture is the foreground application. Use a different PID for the desktop host.
+        in.foreground = st::ClassifyForeground(w, m, 0);
+        const auto result = expected == st::ForegroundKind::Normal ? st::Reveal::Shown : st::Reveal::Hidden;
+        Check(w && in.foreground == expected && st::DecideReveal(in) == result, label);
+    };
+    const HWND app = CreateWindowW(L"STATIC", L"app", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                   80, 60, 480, 320, nullptr, nullptr, nullptr, nullptr);
+    if (app) {
+        const HWND menu = popup(app);
+        const HWND sub = menu ? popup(menu) : nullptr;
+        ShowWindow(app, SW_MAXIMIZE);
+        check(menu, st::ForegroundKind::Covering, "menu: maximized owner keeps strip hidden");
+        check(sub, st::ForegroundKind::Covering, "menu: nested popup inherits maximized owner");
+        ShowWindow(app, SW_RESTORE);
+        check(sub, st::ForegroundKind::Normal, "menu: restored owner allows ordinary desktop behavior");
+        DestroyWindow(app);
+    } else Check(false, "menu: create app");
+    const HWND full = CreateWindowW(L"STATIC", L"fullscreen", WS_POPUP | WS_VISIBLE,
+                                    m.left, m.top, m.right - m.left, m.bottom - m.top, nullptr, nullptr, nullptr, nullptr);
+    if (full) {
+        check(popup(full), st::ForegroundKind::Fullscreen, "menu: borderless owner still requires edge push");
+        DestroyWindow(full);
+    } else Check(false, "menu: create fullscreen app");
+}
+
+// Input services can keep windows alive on helper threads. Run the fixture in
+// its own process, then check that the private desktop closes after it exits.
+int CheckMenuReveal() {
+    wchar_t exe[32768]{};
+    const DWORD n = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    if (!n || n >= ARRAYSIZE(exe)) return 2;
+    auto name = L"PulseStageMenus-" + std::to_wstring(GetCurrentProcessId());
+    HDESK desk = nullptr;
+    std::thread creator([&] { desk = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr); });
+    creator.join();
+    if (!desk) return 2;
+    STARTUPINFOW start{sizeof(start)};
+    start.lpDesktop = name.data();
+    PROCESS_INFORMATION process{};
+    auto cmd = L"\"" + std::wstring(exe) + L"\" --menus-child " + name;
+    DWORD result = 2;
+    if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &process)) {
+        CloseHandle(process.hThread);
+        if (WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0)
+            GetExitCodeProcess(process.hProcess, &result);
+        CloseHandle(process.hProcess);
+    }
+    Check(result == 0, "menu: isolated popup tests");
+    Check(CloseDesktop(desk) != FALSE, "menu: private desktop closed");
+    return g_fail ? 1 : 0;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 6 && std::wstring(argv[1]) == L"--fixture")
         return RunFixture(argv[2], argv[3], _wtoi(argv[4]), static_cast<COLORREF>(wcstoul(argv[5], nullptr, 16)));
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (argc == 3 && std::wstring(argv[1]) == L"--menus-child") {
+        wchar_t name[128]{};
+        DWORD size = 0;
+        if (!GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, name, sizeof(name), &size) ||
+            !std::wstring(name).starts_with(L"PulseStageMenus-") || std::wstring(name) != argv[2]) return 2;
+        CheckMenuWindows();
+        return g_fail ? 1 : 0;
+    }
+    // Reject split or misspelled test flags before entering the interactive check.
+    if (argc > 1 && std::wstring(argv[1]) == L"--menus")
+        return argc == 2 ? CheckMenuReveal() : 2;
+    for (int i = 1; i < argc; ++i)
+        if (argv[i][0] == L'-' && std::wstring(argv[i]) != L"--no-record") return 2;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     PrintAdapters();
     // --no-record: no Desktop Duplication (its 4K copies share the GPU with the compositor), for timings alone.

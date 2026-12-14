@@ -262,8 +262,9 @@ add_executable(pulse_archive_plugin_migration_test
 target_link_libraries(pulse_archive_plugin_migration_test PRIVATE user32)
 add_executable(pulse_index_security_test src/bench/index_security_test.cpp src/index/index_migration.cpp src/index/index_config.cpp)
 target_link_libraries(pulse_index_security_test PRIVATE advapi32)
-# Search master switch: machine config and toolbar without the search field.
-add_executable(pulse_search_switch_test src/bench/search_switch_test.cpp src/index/index_migration.cpp src/index/index_config.cpp)
+# Search master switch: config, toolbar visibility and safe index cleanup.
+add_executable(pulse_search_switch_test src/bench/search_switch_test.cpp src/index/index_migration.cpp
+    src/index/index_config.cpp src/index/index_purge.cpp)
 target_link_libraries(pulse_search_switch_test PRIVATE advapi32)
 add_executable(pulse_ffmpeg_process_audit_test src/bench/ffmpeg_process_audit_test.cpp)
 target_link_libraries(pulse_ffmpeg_process_audit_test PRIVATE shell32)
@@ -855,7 +856,9 @@ if(PULSE_APP_SOURCES)
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/empty.jpg"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/app/pulse.ico"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings.rcinc"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings_zh_tw.rcinc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings_zh_tw.rcinc")
+    # Both resource scripts embed the same icons. Ninja does not track RCDATA inputs.
+    set_property(SOURCE src/app/pulse.rc src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/cut_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/copy_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/clipboard_paste_24_color.svg"
@@ -870,7 +873,12 @@ if(PULSE_APP_SOURCES)
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/folder_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/globe_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/search_visual_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/image_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/video_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/headphones_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/document_text_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/apps_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/workspace_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/panel_right_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/panel_right_contract_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/add_circle_24_color.svg"
@@ -906,6 +914,7 @@ endif()
 # ---- Pulse.Index.exe: index + query host (session helper or Windows service) ----
 add_executable(pulse_index WIN32
     src/index/index_host.cpp
+    src/index/index_purge.cpp
     src/index/index_path_service.cpp
     src/index/index_migration.cpp
     src/index/network_agent_main.cpp
@@ -1445,6 +1454,7 @@ add_executable(pulse_app_controllers_test
     src/app/startup_launch.cpp
     src/ui/view_layout.cpp
     src/index/index_client.cpp
+    src/index/index_purge.cpp
     src/index/network_agent_client.cpp)
 target_compile_definitions(pulse_app_controllers_test PRIVATE PULSE_INTEGRATION_TEST=1)
 target_include_directories(pulse_app_controllers_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
@@ -1518,6 +1528,7 @@ add_executable(pulse_change_tracking_memory_test src/bench/change_tracking_memor
 add_executable(pulse_change_feed_memory_test src/bench/change_feed_memory_test.cpp)
 add_executable(pulse_usn_packet_queue_test src/bench/usn_packet_queue_test.cpp)
 add_executable(pulse_change_tracking_client_test src/bench/change_tracking_client_test.cpp)
+target_link_libraries(pulse_change_tracking_client_test PRIVATE pulse_fs_watch)
 add_executable(pulse_global_search_hotkey_test src/bench/global_search_hotkey_test.cpp src/app/global_search_hotkey.cpp)
 target_link_libraries(pulse_global_search_hotkey_test PRIVATE user32)
 add_executable(pulse_quick_jump_test src/bench/quick_jump_test.cpp src/app/double_ctrl.cpp src/app/jump_match.cpp src/app/jump_history.cpp src/app/app_catalog.cpp
@@ -3573,7 +3584,7 @@ add_executable(pulse_extension_store_layout_test
     src/ui/preview_format_catalog.cpp src/common/localization.cpp src/common/zh_hant.cpp
     src/bench/localization_test.rc)
 target_compile_options(pulse_extension_store_layout_test PRIVATE /W4 /WX /permissive- /utf-8 /Gy /wd4505)
-target_link_options(pulse_extension_store_layout_test PRIVATE /OPT:REF)
+target_link_options(pulse_extension_store_layout_test PRIVATE /OPT:REF /STACK:8388608)
 target_link_libraries(pulse_extension_store_layout_test PRIVATE d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs user32 gdi32 shell32 advapi32 comctl32)
 pulse_enable_lumatext(pulse_extension_store_layout_test)
 

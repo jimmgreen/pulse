@@ -1,4 +1,5 @@
 #include "favorites_bar.h"
+#include "sidebar_visibility.h"
 #include "app_commands.h"
 #include "app_navigation.h"
 #include "quick_access.h"
@@ -579,7 +580,8 @@ bool FavoritesBarShown(const AppState& s) {
 
 uint32_t SidebarHiddenMaskWithBar(const AppState& s) {
     const uint32_t starred = 1u << static_cast<int>(app::SidebarSectionId::Starred);
-    return s.sidebarHiddenMask | (FavoritesBarShown(s) ? starred : 0u);
+    return app::EffectiveSidebarHidden(s.sidebarHiddenMask, s.appPrefs.ui_sidebar_lite) |
+           (FavoritesBarShown(s) ? starred : 0u);
 }
 
 void ToggleFavoritesBar(AppState& s) {

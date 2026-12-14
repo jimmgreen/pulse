@@ -486,13 +486,9 @@ TransportResult WarmRemoteServer::AcceptNext(Channel& output, DWORD& client_pid,
     if (const DWORD sent = RawTransfer(pipe_.Get(), &units, sizeof(units), true, 2000)) return {sent};
     if (const DWORD sent = RawTransfer(pipe_.Get(), const_cast<wchar_t*>(priv_name.data()),
                                        units * sizeof(wchar_t), true, 2000)) return {sent};
-    FlushFileBuffers(pipe_.Get());
-
-    // Immediately disconnect rendezvous pipe so it stays armed for the next dialog while
-    // completing the private channel handshake.
-    DisconnectNamedPipe(pipe_.Get());
-    disconnect.h = nullptr;
-
+    // Connecting to the private pipe proves the client read its name. Keep the
+    // redirect alive until then. FlushFileBuffers can block forever on a client
+    // that stopped reading, even after the application signalled shutdown.
     if (const auto accepted = private_server.Accept(client.Get(), output, {wait.cancel, 5000}); !accepted) {
         return accepted;
     }

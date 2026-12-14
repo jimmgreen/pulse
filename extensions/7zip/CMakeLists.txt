@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
 project(Pulse7Zip LANGUAGES CXX RC)
+
+# Match pulse.exe. An older system MSVCP140 can load successfully and then
+# crash on the first std::mutex lock, before the archive provider registers.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # The official Pulse 7-Zip extension. Build in an x64 MSVC environment:
 #   cmake -S extensions/7zip -B build-extensions/7zip -G Ninja -DPULSE_7ZIP_DIR=C:/path/with/7z.dll
 #   cmake --build build-extensions/7zip
@@ -35,14 +40,13 @@ if(PULSE_7ZIP_RUST AND PULSE_CARGO)
     set(_rust_target "${CMAKE_CURRENT_BINARY_DIR}/rust-target")
     set(_native_lib "${_rust_target}/release/pulse_native.lib")
     file(GLOB _rust_srcs CONFIGURE_DEPENDS "${_native_dir}/*/src/*.rs" "${_native_dir}/*/Cargo.toml")
-    # This project links the dynamic CRT (/MD); native/.cargo/config.toml asks
-    # for the static one that pulse.exe uses, and RUSTFLAGS overrides it.
+    # Keep the Rust static library on the same runtime as the C++ worker.
     add_custom_command(OUTPUT "${_native_lib}"
-        COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-Ctarget-feature=-crt-static"
+        COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-Ctarget-feature=+crt-static"
                 "${PULSE_CARGO}" build --release --locked -p pulse_native --target-dir "${_rust_target}"
         WORKING_DIRECTORY "${_native_dir}"
         DEPENDS ${_rust_srcs} "${_native_dir}/Cargo.toml" "${_native_dir}/Cargo.lock"
-        COMMENT "cargo build native/ (dynamic CRT)"
+        COMMENT "cargo build native/ (static CRT)"
         VERBATIM)
     add_custom_target(pulse_7zip_rust DEPENDS "${_native_lib}")
     add_dependencies(pulse_7zip_engine pulse_7zip_rust)
@@ -68,7 +72,8 @@ target_link_options(pulse_7zip_worker PRIVATE /INCREMENTAL:NO /OPT:REF)
 target_link_libraries(pulse_7zip_worker PRIVATE pulse_7zip_engine pulse_7zip_ipc)
 
 # Host-facing UI/command/preview/task extension DLL (zero 7z.dll linkage).
-set(PLUGIN_SOURCES plugin.cpp text.cpp settings.cpp association.cpp jobs.cpp dialogs.cpp vfs_mount.cpp worker_client.cpp)
+set(PLUGIN_SOURCES plugin.cpp text.cpp settings.cpp association.cpp jobs.cpp dialogs.cpp
+    password_dialogs.cpp password_vault.cpp zip_names_dialog.cpp vfs_mount.cpp worker_client.cpp)
 add_library(pulse_7zip SHARED ${PLUGIN_SOURCES} plugin.rc)
 set_source_files_properties(${PLUGIN_SOURCES} PROPERTIES OBJECT_DEPENDS "${PULSE_PUBLIC_HEADERS}")
 file(GLOB_RECURSE PULSE_7ZIP_ICONS CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/icons/*.ico")
@@ -78,11 +83,20 @@ target_compile_features(pulse_7zip PRIVATE cxx_std_20)
 target_compile_options(pulse_7zip PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 target_compile_definitions(pulse_7zip PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_options(pulse_7zip PRIVATE /INCREMENTAL:NO /OPT:REF)
-target_link_libraries(pulse_7zip PRIVATE pulse_7zip_ipc user32 shell32 ole32 shlwapi advapi32)
+target_link_libraries(pulse_7zip PRIVATE pulse_7zip_ipc user32 shell32 ole32 shlwapi advapi32 crypt32 uuid)
 add_dependencies(pulse_7zip pulse_7zip_worker)
 
 option(PULSE_7ZIP_TESTS "Build the engine and worker isolation tests" ON)
 if(PULSE_7ZIP_TESTS)
+    add_executable(pulse_7zip_password_test EXCLUDE_FROM_ALL password_test.cpp dialogs.cpp
+        password_dialogs.cpp password_vault.cpp zip_names_dialog.cpp text.cpp worker_client.cpp worker.manifest
+        ../../src/app/extensions/native/ui_model.cpp ../../src/app/extensions/ui_tree.cpp ../../src/common/json_value.cpp)
+    target_compile_features(pulse_7zip_password_test PRIVATE cxx_std_20)
+    target_include_directories(pulse_7zip_password_test PRIVATE "${PULSE_SDK_INCLUDE}")
+    target_compile_options(pulse_7zip_password_test PRIVATE /W4 /permissive- /utf-8)
+    target_link_libraries(pulse_7zip_password_test PRIVATE pulse_7zip_ipc shell32 ole32 crypt32 uuid)
+    add_dependencies(pulse_7zip_password_test pulse_7zip pulse_7zip_worker)
+
     add_executable(pulse_7zip_engine_test engine_test.cpp worker.manifest)
     target_compile_options(pulse_7zip_engine_test PRIVATE /W4 /permissive- /utf-8)
     target_link_options(pulse_7zip_engine_test PRIVATE /INCREMENTAL:NO /OPT:REF)

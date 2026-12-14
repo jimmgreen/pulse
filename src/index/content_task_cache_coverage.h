@@ -18,7 +18,7 @@ public:
                     return ContentPathUnder(path, key) || (query_.recursive && ContentPathUnder(key, path));
                 })) continue;
             if (std::any_of(live_.begin(), live_.end(), [&](const auto& live) {
-                    return live.encoding == root.encoding &&
+                    return live.encoding == root.encoding && live.mount_device == root.mount_device &&
                         (ContentPathUnder(live.path, key) || ContentPathUnder(key, live.path));
                 })) indexed_.push_back({root.path, key, root.encoding});
         }

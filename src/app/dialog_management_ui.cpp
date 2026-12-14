@@ -216,7 +216,6 @@ void RestoreOthers(AppState& s,DialogManagementUiState& current) {
     // Reuse the same ownership-aware restoration as the folder master switch.
     s.settings.IntegrationAction(6);
     s.appPrefs.take_over_explorer_windows=false;
-    s.appPrefs.integration_folders_compat=false;
     s.appPrefs.shell_tag_menu=false;
     current.restore_other_ok=!s.settings.IntegrationCanRetry() && s.settings.IntegrationState()==0;
     current.restore_other_ok=s.appPrefs.Save() && current.restore_other_ok;

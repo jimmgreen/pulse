@@ -1,4 +1,5 @@
 #include "host/video/video_prober.h"
+#include "host/video/video_decode_format_policy.h"
 #include "host/video/video_wallpaper_controller.h"
 
 #include <wincodec.h>
@@ -7,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <vector>
 
@@ -23,6 +25,7 @@ struct VideoWallpaperControllerTestPeer {
         bool request_matches = false;
         bool open_ok = false;
         bool poster_ok = false;
+        uint32_t accent = 0;
         bool player_started = false;
         std::wstring poster_path;
     };
@@ -31,8 +34,34 @@ struct VideoWallpaperControllerTestPeer {
         controller.cache_ = WallpaperCacheManager(path);
     }
 
+    // Hold one worker in flight so queue behavior does not depend on disk or decoder speed.
+    static bool SupersedePending(VideoWallpaperController& controller, const std::wstring& clip,
+                                 bool deactivate) {
+        std::promise<void> entered, release;
+        auto start = entered.get_future();
+        auto finish = release.get_future();
+        bool waited = false;
+        controller.QueueProbe([&](VideoProbeJob&) {
+            entered.set_value();
+            waited = finish.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+        });
+        const bool started = start.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        const auto attempts = VideoProbeDeviceCreationAttempts();
+        if (started) {
+            for (int i = 0; i < 16; ++i) controller.SetVideoWallpaper(clip, true, 1280 + i, 720, 1);
+            controller.SetVideoWallpaper(clip, true, 3840, 2160, 2);
+            if (deactivate) controller.SetIconTakeoverActive(false);
+        }
+        release.set_value();
+        const auto result = JoinAndTake(controller, clip);
+        if (!started || !waited || VideoProbeJobsHoldingDevice()) return false;
+        if (deactivate) return result.probe_count == 0 && VideoProbeDeviceCreationAttempts() == attempts;
+        return result.probe_count == 1 && result.generation_matches && result.request_matches &&
+               result.open_ok && result.poster_ok && VideoProbeDeviceCreationAttempts() == attempts + 1;
+    }
+
     static Outcome JoinAndTake(VideoWallpaperController& controller, const std::wstring& source) {
-        controller.JoinProbeThread();
+        controller.WaitForProbes();
         Outcome result;
         result.player_started = controller.player_started_;
         std::lock_guard<std::mutex> lock(controller.ev_mtx_);
@@ -47,6 +76,7 @@ struct VideoWallpaperControllerTestPeer {
                 event.probe.target_w == 3840 && event.probe.target_h == 2160 && event.probe.glass_rate == 2;
             result.open_ok = event.probe.probe.open_ok;
             result.poster_ok = event.probe.poster_ok;
+            result.accent = event.probe.accent_argb;
             result.poster_path = event.probe.poster_path;
         }
         return result;
@@ -126,6 +156,134 @@ int ControllerImport(const std::wstring& clip, const fs::path& out) {
     return failures ? 1 : 0;
 }
 
+uint64_t PosterFileId(const fs::path& path) {
+    HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                              FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool ok = !!GetFileInformationByHandle(file, &info);
+    CloseHandle(file);
+    return ok ? (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow : 0;
+}
+
+int PosterCache(const std::wstring& clip, const fs::path& out) {
+    const auto cache = out / L"controller-cache";
+    const auto source = out / L"source.mp4";
+    if (!fs::create_directory(cache) || !fs::copy_file(clip, source)) return 2;
+    VideoWallpaperController controller;
+    VideoWallpaperControllerTestPeer::UseCache(controller, cache.wstring());
+    Check(controller.Initialize(nullptr, 0, nullptr, {}), "isolated controller for repeated imports");
+    auto request = [&](const char* label, const fs::path& path) {
+        const auto start = std::chrono::steady_clock::now();
+        controller.SetVideoWallpaper(path.wstring(), true, 3840, 2160, 2);
+        const auto result = VideoWallpaperControllerTestPeer::JoinAndTake(controller, path.wstring());
+        const double elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        std::printf("CACHE request=%s ms=%.3f poster=%d accent=%08X\n", label, elapsed, result.poster_ok, result.accent);
+        Check(result.event_count == 1 && result.probe_count == 1 && result.generation_matches &&
+              result.request_matches && !VideoProbeJobsHoldingDevice(), "latest request completes with no retained device");
+        return result;
+    };
+    const auto first = request("first", source);
+    const fs::path poster = first.poster_path;
+    if (!first.open_ok || !first.poster_ok || poster.parent_path() != cache ||
+        !ReadableJpeg(poster, 1920, 1080)) {
+        Check(false, "real first import creates the private test JPEG");
+        return 1;
+    }
+    const auto bytes = Read(poster);
+    const auto id = PosterFileId(poster);
+    for (int i = 0; i < 3; ++i) {
+        const auto hit = request("repeat", source);
+        Check(hit.open_ok && hit.poster_ok && hit.poster_path == first.poster_path && hit.accent == first.accent &&
+              id && PosterFileId(poster) == id && Read(poster) == bytes,
+              "unchanged video reuses the exact same JPEG and accent without an atomic rewrite");
+    }
+    const auto alt = request("other", clip);
+    Check(alt.poster_ok && alt.poster_path != first.poster_path, "a different source gets its own poster");
+    const auto back = request("back", source);
+    Check(back.poster_ok && back.poster_path == first.poster_path && PosterFileId(poster) == id,
+          "returning to the previous source reuses its original poster");
+
+    const auto write_time = fs::last_write_time(poster);
+    {
+        std::fstream damage(poster, std::ios::binary | std::ios::out | std::ios::in);
+        damage.put('!');
+        if (!damage.good()) return 2;
+    }
+    fs::last_write_time(poster, write_time);
+    const auto repaired = request("damaged", source);
+    Check(repaired.poster_ok && repaired.poster_path == first.poster_path && Read(poster) == bytes,
+          "an in-place JPEG edit with restored mtime and size is repaired");
+
+    const auto old_id = PosterFileId(poster);
+    const auto replacement = out / L"replacement.mp4";
+    if (!fs::copy_file(clip, replacement)) return 2;
+    fs::last_write_time(replacement, fs::last_write_time(source));
+    if (!MoveFileExW(replacement.c_str(), source.c_str(), MOVEFILE_REPLACE_EXISTING)) return 2;
+    const auto replaced = request("replaced", source);
+    Check(replaced.poster_ok && replaced.poster_path == first.poster_path && old_id &&
+          PosterFileId(poster) != old_id && Read(poster) == bytes,
+          "same-size same-time replacement invalidates the original file identity");
+    fs::rename(poster, out / L"saved.jpg");
+    const auto restored = request("missing_poster", source);
+    Check(restored.poster_ok && restored.poster_path == first.poster_path && Read(poster) == bytes,
+          "missing cached JPEG is regenerated");
+    fs::rename(source, out / L"moved.mp4");
+    const auto missing = request("missing_video", source);
+    Check(!missing.open_ok && !missing.poster_ok && missing.poster_path.empty(),
+          "missing source cannot reuse a previous success");
+    controller.Shutdown();
+    std::printf("POSTER_CACHE failures=%d\n", failures);
+    return failures ? 1 : 0;
+}
+
+int SwitchDuringProbe(const std::wstring& clip, const fs::path& out) {
+    using Clock = std::chrono::steady_clock;
+    VideoWallpaperController controller;
+    VideoWallpaperControllerTestPeer::UseCache(controller, out.wstring());
+    Check(controller.Initialize(nullptr, 0, nullptr, {}), "initialize isolated controller for rapid video changes");
+    const auto start_probe = [&] {
+        const auto attempts = VideoProbeDeviceCreationAttempts();
+        controller.SetVideoWallpaper(clip, true, 1920, 1080, 1);
+        const auto deadline = Clock::now() + std::chrono::seconds(5);
+        while (VideoProbeDeviceCreationAttempts() == attempts && Clock::now() < deadline) Sleep(1);
+        Check(VideoProbeDeviceCreationAttempts() > attempts, "real background device creation has started");
+    };
+    const auto attempts = VideoProbeDeviceCreationAttempts();
+    start_probe();
+    const auto begin = Clock::now();
+    for (int i = 0; i < 24; ++i) controller.SetVideoWallpaper(clip, true, 1280 + i, 720, 1);
+    controller.SetVideoWallpaper(clip, true, 3840, 2160, 2);
+    const auto submitted = Clock::now();
+    const auto latest = VideoWallpaperControllerTestPeer::JoinAndTake(controller, clip);
+    const auto finished = Clock::now();
+    const auto count = VideoProbeDeviceCreationAttempts() - attempts;
+    Check(latest.probe_count == 1 && latest.generation_matches && latest.request_matches &&
+          latest.open_ok && latest.poster_ok && ReadableJpeg(latest.poster_path, 1920, 1080),
+          "only final selection publishes a usable poster for the requested surface");
+    Check(!VideoProbeJobsHoldingDevice(), "switch burst releases all probe devices");
+    start_probe();
+    const auto stop_start = Clock::now();
+    controller.StopVideoWallpaper();
+    const auto stop_returned = Clock::now();
+    const auto stopped = VideoWallpaperControllerTestPeer::JoinAndTake(controller, clip);
+    Check(stopped.probe_count == 0 && !controller.IsVideoActive() && !VideoProbeJobsHoldingDevice(),
+          "stopping during import discards the suspended result and releases its device");
+    Check(VideoWallpaperControllerTestPeer::SupersedePending(controller, clip, false),
+          "a burst behind a busy worker opens only the latest source and creates one device");
+    Check(VideoWallpaperControllerTestPeer::SupersedePending(controller, clip, true),
+          "disabling desktop takeover discards a queued source before any decoder is created");
+    start_probe();
+    controller.Shutdown();
+    Check(!VideoProbeJobsHoldingDevice(), "shutdown drains an in-flight import");
+    const auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
+    std::printf("SWITCH requests=26 devices=%llu submit_ms=%.3f poster_ms=%.3f stop_ms=%.3f failures=%d\n",
+                static_cast<unsigned long long>(count), ms(submitted - begin), ms(finished - begin),
+                ms(stop_returned - stop_start), failures);
+    return failures ? 1 : 0;
+}
+
 int MeasureImport(const std::wstring& clip, const fs::path& out, bool use_job) {
     PROCESS_MEMORY_COUNTERS_EX before{};
     before.cb = sizeof(before);
@@ -183,7 +341,9 @@ int MeasureImport(const std::wstring& clip, const fs::path& out, bool use_job) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc != 3 && argc != 4) return 2;
-    const bool controller_mode = argc == 4 && std::wstring(argv[1]) == L"--controller";
+    const bool switch_mode = argc == 4 && std::wstring(argv[1]) == L"--switch";
+    const bool cache_mode = argc == 4 && std::wstring(argv[1]) == L"--poster-cache";
+    const bool controller_mode = argc == 4 && (switch_mode || cache_mode || std::wstring(argv[1]) == L"--controller");
     const bool measure_job = argc == 4 && std::wstring(argv[3]) == L"--measure-job";
     const bool measure_legacy = argc == 4 && std::wstring(argv[3]) == L"--measure-legacy";
     const int expected_depth = argc == 4 && std::wstring(argv[3]) == L"--expect-bit-depth=8" ? 8 :
@@ -200,7 +360,8 @@ int wmain(int argc, wchar_t** argv) {
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(co)) return 3;
     if (controller_mode) {
-        const int result = ControllerImport(source_arg, out);
+        const int result = cache_mode ? PosterCache(source_arg, out) :
+            switch_mode ? SwitchDuringProbe(source_arg, out) : ControllerImport(source_arg, out);
         CoUninitialize();
         return result;
     }
@@ -211,6 +372,24 @@ int wmain(int argc, wchar_t** argv) {
     }
     const auto attempts_before = VideoProbeDeviceCreationAttempts();
     const auto owners_before = VideoProbeJobsHoldingDevice();
+    constexpr PosterCpuTimes start{200, 500};
+    Check(PosterCpuTimes{240, 600}.HasHeadroomSince(start) &&
+          !PosterCpuTimes{239, 600}.HasHeadroomSince(start) && !start.HasHeadroomSince(start) &&
+          !start.HasHeadroomSince({}) && !PosterCpuTimes{199, 600}.HasHeadroomSince(start) &&
+          !PosterCpuTimes{301, 600}.HasHeadroomSince(start),
+          "single-frame decode requires CPU headroom and valid time deltas");
+    Check(!UseSingleFrameForSize(1920, 1088) && !UseSingleFrameForSize(1080, 1920) &&
+          UseSingleFrameForSize(3840, 2160) && UseSingleFrameForSize(2160, 3840) &&
+          !UseSingleFrameForSize(7680, 4320) && !UseSingleFrameForSize(UINT32_MAX, UINT32_MAX),
+          "poster routing keeps padded HD and above-4K sources on the device decoder");
+    constexpr uint8_t vp9_profile0[]{0x82, 0x49, 0x83, 0x42};
+    constexpr uint8_t vp9_profile2[]{0x92, 0x49, 0x83, 0x42};
+    constexpr uint8_t vp9_inter[]{0x86, 0x49, 0x83, 0x42};
+    Check(IsVp9ProfileZeroKeyframe(vp9_profile0, sizeof(vp9_profile0)) &&
+          !IsVp9ProfileZeroKeyframe(vp9_profile2, sizeof(vp9_profile2)) &&
+          !IsVp9ProfileZeroKeyframe(vp9_inter, sizeof(vp9_inter)) &&
+          !IsVp9ProfileZeroKeyframe(vp9_profile0, 3) && !IsVp9ProfileZeroKeyframe(nullptr, 0),
+          "VP9 requires a complete profile-zero keyframe header for NV12-first decoding");
     unsigned factory_calls = 0;
     const auto missing = (out / L"missing.mp4").wstring();
     const auto output = (out / L"unused.jpg").wstring();

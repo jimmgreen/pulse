@@ -319,14 +319,17 @@ void SyncTaskbarProgress(AppState& any, bool force) {
         c.hwnd = s.hwnd;
     }
 
-    const std::vector<ops::OpStatus> statuses = s.ops.ActiveStatuses(true);
+    // Waiting tasks contribute a count and make the remaining time unknown.
+    // One representative also covers the transition with no running task.
+    const auto snapshot = s.ops.TaskList(1);
+    const auto& statuses = snapshot.tasks;
     std::vector<app::TaskbarTask> tasks;
     for (const auto& st : statuses)
         if ((st.active || st.phase == ops::OpPhase::Queued) && !QuickType(st.type)) tasks.push_back(ToTask(st, now));
     const ops::OpStatus presented = tasks.empty() ? s.ops.Status() : ops::OpStatus{};
     const uint64_t card_task = s.operationUiTaskId ? s.operationUiTaskId : (tasks.empty() ? 0 : tasks.front().task_id);
     const app::TaskbarView view = c.model.Update(tasks, card_task, tasks.empty() ? EndOf(presented) : app::TaskbarEnd::None,
-                                                 now, InFront(s.hwnd));
+                                                 now, InFront(s.hwnd), snapshot.omitted_queued);
     const ops::OpStatus* shown = nullptr;
     for (const auto& st : statuses) if (st.task_id == view.task_id) { shown = &st; break; }
 

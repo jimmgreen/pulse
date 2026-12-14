@@ -112,6 +112,7 @@ public:
     void OnMoveSize(bool start, HWND window) noexcept;
 
 private:
+    friend struct StageManagerTestAccess;
     void Run(const Plan& plan, uint64_t now_ms, const std::vector<WinId>& arriving = {},
              const std::vector<RECT>& arriving_from = {});
     void Bring(uint32_t group, uint64_t now_ms, Plan (StageModel::*how)(uint32_t, uint64_t));   // a card's windows fly out
@@ -120,13 +121,14 @@ private:
     uint32_t FocusGroup() const;               // the stage group with the foreground window, or 0
     std::wstring GroupName(const Group& g, size_t max_apps = 2);
     void ArrangeNow(uint64_t now_ms);
+    void CompactPictures(uint64_t now_ms);
     bool TakePictures(bool any_window);   // true: a card's picture changed
     void AskPictures(uint64_t now_ms);
     void AskStagePictures(uint64_t now_ms);   // the pointer is on its way to a card
     void AskBehind(uint64_t now_ms);          // the pointer nears the edge over a window: what is under the band
     void ShowCardMenu(uint32_t group, POINT screen);
     bool DesktopInFront() const noexcept;
-    std::shared_ptr<const StageImage> Capture(HWND w);
+    std::shared_ptr<StageImage> Capture(HWND w);
     std::shared_ptr<const StageImage> IconFor(const std::wstring& app);
     std::wstring NameFor(const std::wstring& app);
     void InstallHooks() noexcept;
@@ -166,7 +168,7 @@ private:
 
     // Pictures and icons. A window's picture is taken as it leaves when nothing covers it; otherwise the one
     // the worker took ahead of time (when the user left the window, or when it had none) flies.
-    std::unordered_map<WinId, std::shared_ptr<const StageImage>> shots_;
+    std::unordered_map<WinId, std::shared_ptr<StageImage>> shots_;
     std::unordered_map<WinId, uint64_t> shot_time_;   // when each was taken
     std::unordered_map<WinId, uint64_t> asked_;       // when the worker was last asked for one
     // Each window's invisible resize borders (window rect less its visible frame) when it last left: a

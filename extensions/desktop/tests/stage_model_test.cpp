@@ -426,6 +426,25 @@ int main() {
 
     // --- Reveal gates -----------------------------------------------------------------------
     {
+        for (bool right : {false, true}) {
+            const auto hit = [right](int x, int y) { return HitSide(x, y, 3840, 2068, right, 1.5f); };
+            const int side = right ? 3839 : 0;
+            const int step = right ? -1 : 1;
+            Check(hit(1200, 48) == SideHit::Away && hit(side, 0) == SideHit::Away &&
+                  hit(side, 143) == SideHit::Away, "side: title, menu and top corners do not arm reveal");
+            Check(hit(side, 144) == SideHit::Edge && hit(side + step, 600) == SideHit::Edge &&
+                  hit(side + 2 * step, 600) == SideHit::Near && hit(side + 32 * step, 600) == SideHit::Away,
+                  "side: only the outer two pixels start dwell");
+            Check(hit(side - step, 600) == SideHit::Away && hit(3839 - side, 600) == SideHit::Away &&
+                  hit(side, -1) == SideHit::Away && hit(side, 2068) == SideHit::Away,
+                  "side: adjacent monitor, opposite edge and rows outside work area are excluded");
+        }
+        Check(HitSide(0, 95, 1920, 1040, false, 1.0f) == SideHit::Away &&
+              HitSide(0, 96, 1920, 1040, false, 1.0f) == SideHit::Edge &&
+              HitSide(0, 100, 640, 400, false, 2.0f) == SideHit::Edge,
+              "side: menu guard scales with DPI but leaves room on short screens");
+    }
+    {
         RevealInput in;
         Check(DecideReveal(in) == Reveal::Shown, "reveal: nothing covers the band, the strip is there");
         in.strip_covered = true;

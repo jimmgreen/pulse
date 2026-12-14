@@ -13,6 +13,8 @@
 #include "layout_pane_selection.h"
 #include "network_sidebar.h"
 #include "browser_sidebar.h"
+#include "../ui/browser_sidebar_items.h"
+#include "../ui/browser_sidebar_tags.h"
 #include "pane_banner.h"
 #include "../common/config_json.h"
 #include "search_query.h"
@@ -2032,15 +2034,9 @@ bool StagingTray::RestoreFullSnapshotJson(const std::wstring& in) {
 // Sidebar model
 // ---------------------------------------------------------------------------
 static const KNOWNFOLDERID* BuiltinQuickAccessFolderId(int builtin) {
-    switch (static_cast<BuiltinQuickAccess>(builtin)) {
-    case BuiltinQuickAccess::Desktop: return &FOLDERID_Desktop;
-    case BuiltinQuickAccess::Downloads: return &FOLDERID_Downloads;
-    case BuiltinQuickAccess::Documents: return &FOLDERID_Documents;
-    case BuiltinQuickAccess::Pictures: return &FOLDERID_Pictures;
-    case BuiltinQuickAccess::Music: return &FOLDERID_Music;
-    case BuiltinQuickAccess::Videos: return &FOLDERID_Videos;
-    default: return nullptr;
-    }
+    for (const auto& folder : ui::kBrowserFolders)
+        if (static_cast<int>(folder.builtin) == builtin) return folder.id;
+    return nullptr;
 }
 
 bool IsBuiltinQuickAccessFolder(int builtin) {
@@ -2292,52 +2288,23 @@ std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recy
     recent.path = MakeRecentPath();
     recent.builtin = static_cast<int>(BuiltinQuickAccess::Recent);
     entries.push_back(std::move(recent));
-    SidebarEntry desktop = MakeKnownEntry(ResolveBuiltinQuickAccessFolder(static_cast<int>(BuiltinQuickAccess::Desktop)),
-        L"\xE7F4", L"Desktop",
-        ui::HexColor(0x38BDF8), l10n::Get(l10n::StringId::Desktop).c_str());
-    desktop.badge = l10n::Get(l10n::StringId::Desktop);
-    desktop.badge_rgb = 0x0078D4;
-    desktop.builtin = static_cast<int>(BuiltinQuickAccess::Desktop);
-    entries.push_back(std::move(desktop));
-    // Explorer shows the localized name ("下载"), not the folder name on disk.
-    SidebarEntry downloads = MakeKnownEntry(ResolveBuiltinQuickAccessFolder(static_cast<int>(BuiltinQuickAccess::Downloads)),
-        L"\xE896", L"Downloads",
-        ui::HexColor(0xC084FC), l10n::Get(l10n::StringId::Downloads).c_str());
-    downloads.builtin = static_cast<int>(BuiltinQuickAccess::Downloads);
-    entries.push_back(std::move(downloads));
-    // The library folders Explorer lists next to them, in Explorer's order.
-    // Documents and Music start hidden (kDefaultQuickAccessHiddenMask); a
-    // folder the profile does not have is left out, section menu included.
-    const struct {
-        const wchar_t* glyph;
-        const wchar_t* fallback;
-        uint32_t rgb;
-        l10n::StringId label;
-        BuiltinQuickAccess builtin;
-    } libraries[] = {
-        // Documents: \xE7C3 (Page), not the file glyph, so the sidebar gives it
-        // its color document icon (FluentSvgIdForGlyph).
-        {L"\xE7C3", L"Docs", 0x60A5FA, l10n::StringId::PickerDocuments,
-         BuiltinQuickAccess::Documents},
-        {L"\xE91B", L"Pics", 0x34D399, l10n::StringId::PickerPictures,
-         BuiltinQuickAccess::Pictures},
-        {L"\xE8D6", L"Music", 0xF472B6, l10n::StringId::Music,
-         BuiltinQuickAccess::Music},
-        {L"\xE714", L"Video", 0xF59E0B, l10n::StringId::Videos,
-         BuiltinQuickAccess::Videos},
-    };
-    for (const auto& library : libraries) {
-        SidebarEntry entry = MakeKnownEntry(ResolveBuiltinQuickAccessFolder(static_cast<int>(library.builtin)),
-            library.glyph, library.fallback,
-            ui::HexColor(library.rgb), l10n::Get(library.label).c_str());
-        if (entry.path.empty()) continue;
-        entry.builtin = static_cast<int>(library.builtin);
+    for (const auto& folder : ui::kBrowserFolders) {
+        const int id = static_cast<int>(folder.builtin);
+        SidebarEntry entry = MakeKnownEntry(ResolveBuiltinQuickAccessFolder(id), folder.glyph,
+            folder.fallback, ui::HexColor(folder.color), l10n::Get(folder.label).c_str());
+        if (folder.builtin == BuiltinQuickAccess::Desktop) {
+            entry.badge = l10n::Get(folder.label);
+            entry.badge_rgb = 0x0078D4;
+        } else if (entry.path.empty() && folder.builtin != BuiltinQuickAccess::Downloads) {
+            continue;
+        }
+        entry.builtin = id;
         // The Windows library (库) Explorer keeps for it: more than one folder
         // and the row expands to list them (see BuildWindowViewModel).
         shell_libraries::Library shell_library;
         if (const GUID* library_id = BuiltinQuickAccessLibraryId(entry.builtin);
             library_id && shell_libraries::Load(*library_id, shell_library)) {
-            for (auto& folder : shell_library.folders) folder = fs::NormalizePath(folder);
+            for (auto& path : shell_library.folders) path = fs::NormalizePath(path);
             entry.library_folders = std::move(shell_library.folders);
             entry.expandable = entry.library_folders.size() > 1;
         }
@@ -3075,6 +3042,17 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
         out.banner_actions[1] = banner.actions[1];
         out.banner_dismissible = banner.dismissible;
     }
+    if (out.is_search && out.banner_message.empty() && tab->content_results &&
+        !tab->search_content_active && tab->content_results->RelatedCount()) {
+        wchar_t message[192]{};
+        swprintf_s(message, l10n::Get(l10n::StringId::ContentRelatedCount).c_str(),
+                   tab->content_results->RelatedCount());
+        out.banner_title = l10n::Get(l10n::StringId::ContentRelated);
+        out.banner_message = message;
+        out.banner_kind = 4;
+        out.banner_actions[0] = tab->content_results->RelatedExpanded()
+            ? ui::PaneBannerAction::CollapseRelated : ui::PaneBannerAction::ExpandRelated;
+    }
     out.content_results = tab->content_results;
     out.search_snippets = tab->search_snippets;
     out.recent_filter = tab->recent_filter;
@@ -3393,71 +3371,6 @@ void FillWindowTabStrip(ui::WindowViewModel& vm, const WindowTabs& tabs) {
 // other tags under their groups (or every tag by group, or favorites only),
 // and 所有标签 › last. A group header row folds its tags; without groups the
 // tags list flat as before.
-static void AppendSidebarTags(ui::SidebarGroup& out, const PlacesCatalog& places) {
-    const auto tag_row = [&](size_t index, int indent) {
-        const auto& t = places.tags[index];
-        ui::SidebarItem tag;
-        tag.label = t.name;
-        tag.path = MakeTagPath(t.id);
-        tag.is_tag = true;
-        tag.show_count = true;
-        tag.count = static_cast<int>(t.paths.size());
-        tag.tag_dot = ui::HexColor(t.rgb);
-        tag.indent = indent;
-        return tag;
-    };
-    const auto header_row = [](const std::wstring& id, const std::wstring& name,
-                               bool expandable, bool expanded, int count) {
-        ui::SidebarItem item;
-        item.label = name;
-        item.path = MakeTagGroupPath(id);
-        item.icon_glyph = L"\xE8B7";
-        item.expandable = expandable;
-        item.expanded = expanded;
-        item.show_count = true;
-        item.count = count;
-        return item;
-    };
-    const TagSidebarMode mode = places.tag_sidebar_mode;
-    if (mode != TagSidebarMode::AllByGroup) {
-        for (int slot = 1; slot <= kMaxFavoriteTags; ++slot) {
-            if (const int index = places.FavoriteTagIndex(slot); index >= 0)
-                out.items.push_back(tag_row(static_cast<size_t>(index), 0));
-        }
-    }
-    if (mode != TagSidebarMode::FavoritesOnly) {
-        const bool skip_favorites = mode == TagSidebarMode::FavoritesAndGroups;
-        std::vector<size_t> loose;
-        for (size_t i = 0; i < places.tags.size(); ++i) {
-            const auto& t = places.tags[i];
-            if (!(skip_favorites && t.favorite > 0) && places.TagGroupOf(t).empty()) loose.push_back(i);
-        }
-        for (const auto& group : places.tag_groups) {
-            std::vector<size_t> members;
-            for (size_t i = 0; i < places.tags.size(); ++i) {
-                const auto& t = places.tags[i];
-                if (!(skip_favorites && t.favorite > 0) && places.TagGroupOf(t) == group.id)
-                    members.push_back(i);
-            }
-            out.items.push_back(header_row(group.id, group.name, true, !group.collapsed,
-                                           static_cast<int>(members.size())));
-            if (group.collapsed) continue;
-            for (size_t i : members) out.items.push_back(tag_row(i, 1));
-        }
-        const bool grouped = !places.tag_groups.empty();
-        if (grouped && !loose.empty()) {
-            out.items.push_back(header_row(L"", l10n::Get(l10n::StringId::TagUngrouped), false, true,
-                                           static_cast<int>(loose.size())));
-        }
-        for (size_t i : loose) out.items.push_back(tag_row(i, grouped ? 1 : 0));
-    }
-    ui::SidebarItem all;
-    all.label = l10n::Get(l10n::StringId::TagAllTags);
-    all.path = MakeTagManagerPath();
-    all.icon_glyph = L"\xE8FD";
-    out.items.push_back(std::move(all));
-}
-
 ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
                                          const SidebarModel& sidebar, bool focused,
                                          bool maximized, bool dark, const PlacesCatalog* places,
@@ -3604,59 +3517,9 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
         starred_section.items[0].expanded = starred_expanded;
     }
     if (places && starred_expanded) {
-        size_t starred_insert = starred_section.items.size();
-        const auto add = [&](ui::SidebarItem row) {
-            starred_section.items.insert(
-                starred_section.items.begin() + static_cast<std::ptrdiff_t>(starred_insert),
-                std::move(row));
-            ++starred_insert;
-        };
-        const auto starred_row = [](const StarredItem& entry, int indent) {
-            ui::SidebarItem child;
-            child.label = TabTitle(entry.path);
-            child.path = entry.path;
-            child.indent = indent;
-            child.starred_child = true;
-            child.icon_glyph = entry.kind == PlaceItemKind::File ? L"\xE8A5" : L"\xE8B7";
-            child.fallback_text = entry.kind == PlaceItemKind::File ? L"File" : L"Dir";
-            child.icon_color = ui::HexColor(0xFBBF24);
-            child.badge = entry.badge;
-            child.badge_color = ui::HexColor(entry.badge_rgb);
-            return child;
-        };
-        // 收藏夹分组与分隔线: a group folds its folders under one row; a
-        // separator is a line above the next row.
-        bool line = false;
-        for (const auto& row : places->StarredRows(false)) {
-            if (row.kind == StarredRow::Kind::Separator) {
-                line = true;
-                continue;
-            }
-            if (row.kind == StarredRow::Kind::Group) {
-                const StarredGroup* group = places->FindStarredGroup(row.group);
-                if (!group) continue;
-                ui::SidebarItem header;
-                header.label = group->name;
-                header.path = MakeStarredGroupPath(group->id);
-                header.indent = 1;
-                header.starred_child = true;
-                header.icon_glyph = L"\xE8F1";
-                header.fallback_text = L"Grp";
-                header.icon_color = ui::HexColor(0xFBBF24);
-                header.expandable = true;
-                header.expanded = !group->collapsed;
-                header.show_count = true;
-                header.count = static_cast<int>(row.members.size());
-                header.divider_above = std::exchange(line, false);
-                add(std::move(header));
-                if (group->collapsed) continue;
-                for (size_t member : row.members) add(starred_row(places->starred_items[member], 2));
-                continue;
-            }
-            ui::SidebarItem child = starred_row(places->starred_items[row.index], 1);
-            child.divider_above = std::exchange(line, false);
-            add(std::move(child));
-        }
+        ui::AppendBrowserFavorites(starred_section, places->starred_items, places->starred_groups,
+            {.indent = 1}, [](const auto& path) { return TabTitle(path); },
+            [](const auto& group) { return group.collapsed; }, [](const auto&) { return false; });
     }
     const std::wstring& gitRoot = tab->git_root;
     // A pinned repository already has its row.
@@ -3707,7 +3570,14 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
 
     tags.header = l10n::Get(l10n::StringId::SidebarTags);
     tags.add_action = ui::SidebarAddAction::CreateTag;
-    if (places) AppendSidebarTags(tags, *places);
+    if (places) {
+        ui::AppendBrowserTags(tags, *places);
+        ui::SidebarItem manage_tags;
+        manage_tags.label = l10n::Get(l10n::StringId::TagAllTags);
+        manage_tags.path = app::MakeTagManagerPath();
+        manage_tags.icon_glyph = L"\xE8FD";
+        tags.items.push_back(std::move(manage_tags));
+    }
     // Emit the sections in the user's order. Ids and the collapse/hide bits are
     // re-applied here because ConvertGroup builds fresh groups.
     vm.sidebar.reserve(sections.size());

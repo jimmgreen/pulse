@@ -39,8 +39,10 @@ int RunPointerMonitorTests() {
                 info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom, state.scale,
                 actual.left, actual.top, actual.right, actual.bottom);
             const int width = actual.right - actual.left, height = actual.bottom - actual.top;
+            const int expected_h = std::min(state.Px(500), static_cast<int>(info.rcWork.bottom - info.rcWork.top) - state.Px(32));
+            check(height == state.Px(state.Header()), "empty summon shows only the header");
             check(actual.left == info.rcWork.left + (info.rcWork.right - info.rcWork.left - width) / 2 &&
-                actual.top == info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - height) / 2,
+                actual.top == info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - expected_h) / 2,
                 "stale or other-screen coordinates center on the pointer monitor instead of clamping to its edge");
             check(MonitorFromWindow(state.hwnd, MONITOR_DEFAULTTONEAREST) == monitor,
                 "native search HWND belongs to pointer-selected physical monitor");
@@ -48,14 +50,74 @@ int RunPointerMonitorTests() {
                 actual.right <= info.rcWork.right && actual.bottom <= info.rcWork.bottom,
                 "native search rectangle fits real work area");
             const int expected_w = std::min(state.Px(800), static_cast<int>(info.rcWork.right - info.rcWork.left) - state.Px(32));
-            const int expected_h = std::min(state.Px(500), static_cast<int>(info.rcWork.bottom - info.rcWork.top) - state.Px(32));
-            check(width == expected_w && height == expected_h, "actual HWND size preserves DIP preference at target monitor DPI");
+            SendMessageW(state.hwnd, WM_EXITSIZEMOVE, 0, 0);
+            check(state.context.height == 500, "moving a compact bar retains the expanded DIP height");
+            const auto clipped_height = [&]() -> int {
+                HRGN clip = CreateRectRgn(0, 0, 0, 0);
+                RECT bounds{};
+                if (GetWindowRgn(state.hwnd, clip) != ERROR) GetRgnBox(clip, &bounds);
+                DeleteObject(clip);
+                return bounds.bottom;
+            };
+            check(clipped_height() == height, "native clipping follows the whole search bar");
+            state.animations = true;
+            const auto started = pulse::ui::motion::NowMs();
+            SetWindowTextW(state.edit, L">");
+            RECT expanded{}; GetWindowRect(state.hwnd, &expanded);
+            check(!state.commands.empty() && expanded.left == actual.left && expanded.top == actual.top &&
+                width == expected_w && expanded.right == actual.right && expanded.bottom - expanded.top == expected_h,
+                "commands expand in place and preserve DIP preference at target monitor DPI");
+            int previous = height, steps = 0;
+            bool steady = true;
+            while (const int clip = clipped_height()) {
+                const auto elapsed = pulse::ui::motion::NowMs() - started;
+                RECT current{}; GetWindowRect(state.hwnd, &current);
+                steady &= EqualRect(&current, &expanded) && clip >= previous && clip <= expected_h;
+                if (clip > previous) {
+                    std::printf("REVEAL elapsed=%llu height=%d\n", static_cast<unsigned long long>(elapsed), clip);
+                    ++steps;
+                }
+                previous = clip;
+                if (elapsed > 500) break;
+                Pump(1);
+            }
+            std::printf("REVEAL finished=%llu steps=%d\n",
+                static_cast<unsigned long long>(pulse::ui::motion::NowMs() - started), steps);
+            check(steady && !clipped_height() && (pulse::ui::IsHighContrast() ? steps == 0 : steps > 0),
+                "reveal advances downwards without resizing the result surface, then releases its clip");
+            SetWindowTextW(state.edit, L">");
+            check(!clipped_height(), "repeated results skip the entrance animation");
+            SetWindowTextW(state.edit, L"");
+            SetWindowTextW(state.edit, L">");
+            SetWindowTextW(state.edit, L"");
+            Pump(140);
+            check(clipped_height() == height, "clearing mid-reveal leaves the rounded bar after the old deadline");
             window.Hide();
             context.x = info.rcWork.left + 24; context.y = info.rcWork.top + 24;
             window.SetContext(context);
             check(window.Show(nullptr, true, 1, L""), "reopen cached search HWND on the same pointer monitor");
             GetWindowRect(state.hwnd, &actual);
             check(actual.left == context.x && actual.top == context.y, "same-monitor reopen retains user placement");
+            check(actual.bottom - actual.top == state.Px(state.Header()) && GetWindowTextLengthW(state.edit) == 0,
+                "reopening without a supplied query does not replay the last search");
+            state.animations = false;
+            SetWindowTextW(state.edit, L">");
+            check(!clipped_height(), "disabled animations display the complete results immediately");
+            GetWindowRect(state.hwnd, &expanded);
+            check(expanded.left == context.x && expanded.top == context.y && expanded.bottom - expanded.top == expected_h,
+                "same-monitor expansion keeps the user position and height");
+            SetWindowTextW(state.edit, L"");
+            SetWindowPos(state.hwnd, nullptr, context.x, info.rcWork.bottom - state.Px(state.Header()),
+                0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowTextW(state.edit, L"1+2");
+            GetWindowRect(state.hwnd, &expanded);
+            check(expanded.top >= info.rcWork.top && expanded.bottom == info.rcWork.bottom &&
+                expanded.bottom - expanded.top == expected_h, "expansion near the bottom fits the monitor work area");
+            window.Hide();
+            check(window.Show(nullptr, true, 1, L"", true, L"1+2"), "reopen with a forwarded calculation");
+            GetWindowRect(state.hwnd, &expanded);
+            check(state.raw_query == L"1+2" && state.calculation && expanded.bottom - expanded.top == expected_h,
+                "a supplied query with an instant result opens expanded");
             window.Hide();
         }
         window.Shutdown();

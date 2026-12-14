@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <deque>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -88,7 +89,9 @@ public:
 private:
     void ScanWorkerLoop();
     void IconWorkerLoop();
-    void PutCachedIconLocked(DecodedAppIcon icon);
+    struct CachedIcon;
+    using IconPtr = std::shared_ptr<const CachedIcon>;
+    void PutCachedIconLocked(IconPtr icon);
     void LoadDiskCacheOnWorker();
     void SaveDiskCache();
 
@@ -126,9 +129,9 @@ private:
     std::deque<DecodedAppIcon> ready_icons_;
     std::atomic<bool> icon_notify_posted_{false};
 
-    // Bounded CPU-side decoded icon LRU (256 max)
+    // Immutable entries can be expanded after dropping the LRU lock.
     struct LruEntry {
-        DecodedAppIcon icon;
+        IconPtr icon;
         std::list<std::wstring>::iterator lru_it;
     };
     std::list<std::wstring> icon_lru_order_;

@@ -17,6 +17,9 @@ struct TextStreamStamp {
     uint64_t size = 0;
     uint32_t write_low = 0;
     uint32_t write_high = 0;
+    // A replacement can preserve both size and mtime but change encoding.
+    uint32_t volume = 0;
+    uint64_t file_index = 0;
     bool operator==(const TextStreamStamp&) const = default;
 };
 

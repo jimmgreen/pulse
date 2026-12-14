@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 #include <windows.h>
 
@@ -26,6 +27,7 @@ struct NetworkRootInfo {
     std::wstring error;
 };
 
+// May call MPR for a mapped drive. Use network_share::ResolveSharePath on the UI thread.
 std::wstring NormalizeNetworkRoot(std::wstring path);
 std::wstring NetworkConfigPath();
 bool LoadNetworkRootsFile(const std::wstring& path, std::vector<std::wstring>& roots,
@@ -35,7 +37,8 @@ bool SaveNetworkRootsFile(const std::wstring& path, const std::vector<std::wstri
 bool LoadNetworkRoots(std::vector<std::wstring>& roots, std::wstring* error = nullptr);
 bool SaveNetworkRoots(const std::vector<std::wstring>& roots, std::wstring* error = nullptr);
 
-// Per-user SMB index. It intentionally runs in Pulse.Index.exe's
+// Per-user SMB index and explicitly requested in-memory mount snapshots.
+// It intentionally runs in Pulse.Index.exe's
 // --network-agent mode so Windows can use the interactive user's existing SMB
 // session without the SYSTEM service storing credentials.
 class NetworkIndex {
@@ -68,6 +71,8 @@ private:
     void SeedChanges(const std::wstring& owner);
     void SeedPendingChanges();
     void ObserveChanges(const std::wstring& root, const BYTE* data, DWORD bytes);
+    void RestrictCachedPathLocked(const std::wstring& path);
+    void RetryMetadata();
     void NoteRootChanged(const std::wstring& root);
     struct Shard;
     // Changes seen by the directory watch since the shard was built; lets
@@ -78,6 +83,11 @@ private:
         NetworkRootInfo info;
         std::shared_ptr<Shard> shard;
         std::shared_ptr<Overlay> overlay;
+        // Nonzero only for user-requested, agent-lifetime mounted snapshots.
+        // Replacing the ticket cancels outstanding work without touching SMB.
+        uint64_t mount_ticket = 0;
+        std::wstring device_key;
+        bool DeviceCurrent() const;
         // Crawl scheduling (network_crawl_schedule.h); epoch = not set.
         std::chrono::steady_clock::time_point startup_due{};
         std::chrono::steady_clock::time_point last_crawl_end{};
@@ -101,12 +111,13 @@ private:
 
     void CrawlLoop();
     void WatchLoop();
-    void SetWatching(const std::wstring& path, bool watching);
+    void SetWatching(const std::wstring& path, bool watching, DWORD error = ERROR_SUCCESS);
     bool ReloadConfigurationLocked(std::wstring* error);
+    void QueueMountedLocked(RootState& root);
     void SearchLoop();
     void BuildRoot(const std::wstring& path, uint64_t generation);
     void NotifyStatus() const;
-    bool RootStillCurrent(const std::wstring& path, uint64_t generation) const;
+    bool RootStillCurrent(const std::wstring& path, uint64_t generation, uint64_t mount_ticket = 0) const;
 
     HWND notify_ = nullptr;
     UINT status_msg_ = 0;
@@ -120,11 +131,14 @@ private:
     std::wstring config_error_;
     std::unordered_set<std::wstring> dirty_roots_;
     uint64_t generation_ = 1;
+    uint64_t next_mount_ticket_ = 0;
+    uint64_t access_generation_ = 0;
     Query pending_query_;
     uint32_t pending_id_ = 0;
     bool have_pending_search_ = false;
     uint32_t result_id_ = 0;
     SearchResult result_;
+    std::vector<std::pair<std::wstring, std::wstring>> result_devices_;
     std::thread crawl_thread_;
     std::thread watch_thread_;
     std::thread search_thread_;

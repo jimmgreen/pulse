@@ -8,6 +8,7 @@
 #include "tile_liquid_glass_ps.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <execution>
@@ -552,6 +553,8 @@ void TileLiquidGlassRenderer::Reset() noexcept {
     slots_.clear();
     next_slot_ = 0;
     shadow_cache_.clear();
+    shadow_brush_.Reset();
+    std::vector<uint8_t>().swap(shadow_alpha_);
     shadow_clock_ = 0;
     frame_start_shadow_clock_ = 0;
     bound_dc_ = nullptr;
@@ -562,6 +565,8 @@ void TileLiquidGlassRenderer::TrimCaches() noexcept {
     slots_.clear();
     next_slot_ = 0;
     shadow_cache_.clear();
+    shadow_brush_.Reset();
+    std::vector<uint8_t>().swap(shadow_alpha_);
     frame_start_shadow_clock_ = shadow_clock_;
 }
 
@@ -615,8 +620,8 @@ TileLiquidGlassRenderer::EffectSlot* TileLiquidGlassRenderer::AcquireSlot(
     }
 }
 
-bool BuildAmbientShadowTexels(int w_dip, int h_dip, int radius_q, int blur_q, int offset_q,
-                              int& out_tw, int& out_th, std::vector<uint32_t>& px) {
+bool BuildAmbientShadowAlpha(int w_dip, int h_dip, int radius_q, int blur_q, int offset_q,
+                            int& out_tw, int& out_th, std::vector<uint8_t>& px) {
     if (w_dip <= 0 || h_dip <= 0 || radius_q < 0 || blur_q <= 0) return false;
     const float kSigma = static_cast<float>(blur_q) * 0.25f;
     const float kOffsetY = static_cast<float>(offset_q) * 0.25f;
@@ -633,47 +638,57 @@ bool BuildAmbientShadowTexels(int w_dip, int h_dip, int radius_q, int blur_q, in
 
     const float inv_sig1 = 1.0f / (kSigma * 1.41421356f);
     const float inv_sig2 = 1.0f / ((kSigma * 0.30f) * 1.41421356f);
-    std::vector<float> ax1(static_cast<size_t>(tw)), ax2(static_cast<size_t>(tw)), fade_x(static_cast<size_t>(tw));
-    std::vector<float> ay1(static_cast<size_t>(th)), ay2(static_cast<size_t>(th)), fade_y(static_cast<size_t>(th));
-    std::vector<float> local_x(static_cast<size_t>(tw)), local_y(static_cast<size_t>(th));
+    struct Column { float local_x, ambient, contact, fade; };
+    std::vector<Column> columns(static_cast<size_t>(tw));
+    int flat_left = tw, flat_right = -1;
     for (int x = 0; x < tw; ++x) {
         const float ex = (static_cast<float>(x) + 0.5f) * step_x;
         const float fx = ex - kShadowPadSideDip;
-        local_x[static_cast<size_t>(x)] = fx - hw;
-        ax1[static_cast<size_t>(x)] = 0.5f * (std::erf(fx * inv_sig1) - std::erf((fx - w) * inv_sig1));
-        ax2[static_cast<size_t>(x)] = 0.5f * (std::erf(fx * inv_sig2) - std::erf((fx - w) * inv_sig2));
-        fade_x[static_cast<size_t>(x)] = std::clamp(std::min(ex, ext_w - ex) / 4.0f, 0.0f, 1.0f);
-    }
-    for (int y = 0; y < th; ++y) {
-        const float ey = (static_cast<float>(y) + 0.5f) * step_y;
-        const float fy = ey - kShadowPadTopDip;
-        local_y[static_cast<size_t>(y)] = fy - hh;
-        ay1[static_cast<size_t>(y)] = 0.5f * (std::erf((fy - kOffsetY) * inv_sig1) - std::erf((fy - h - kOffsetY) * inv_sig1));
-        ay2[static_cast<size_t>(y)] = 0.5f * (std::erf((fy - kOffsetY * 0.25f) * inv_sig2) -
-                                              std::erf((fy - h - kOffsetY * 0.25f) * inv_sig2));
-        fade_y[static_cast<size_t>(y)] = std::clamp(std::min(ey, ext_h - ey) / 4.0f, 0.0f, 1.0f);
+        auto& c = columns[static_cast<size_t>(x)];
+        c.local_x = fx - hw;
+        c.ambient = 0.5f * (std::erf(fx * inv_sig1) - std::erf((fx - w) * inv_sig1));
+        c.contact = 0.5f * (std::erf(fx * inv_sig2) - std::erf((fx - w) * inv_sig2));
+        c.fade = std::clamp(std::min(ex, ext_w - ex) / 4.0f, 0.0f, 1.0f);
+        if (c.ambient == 1.0f && c.contact == 1.0f && c.fade == 1.0f && std::fabs(c.local_x) <= hw - kRad) {
+            flat_left = std::min(flat_left, x);
+            flat_right = x;
+        }
     }
     px.assign(static_cast<size_t>(tw) * static_cast<size_t>(th), 0u);
-    // One texel exactly as before; false when it lies in the hollow (alpha 0, left untouched).
-    auto texel = [&](size_t yi, size_t xi) {
-        const float sdf = RoundedRectSdf(local_x[xi], local_y[yi], hw, hh, kRad);
-        if (sdf <= -0.5f * aa_span) return false;
-        const float outside = std::clamp((sdf + 0.5f * aa_span) / aa_span, 0.0f, 1.0f);
-        const float a = std::clamp((ax1[xi] * ay1[yi] + 0.45f * ax2[xi] * ay2[yi]) *
-                                   fade_x[xi] * fade_y[yi] * outside, 0.0f, 1.0f);
-        px[yi * static_cast<size_t>(tw) + xi] = static_cast<uint32_t>(std::lround(a * 255.0f)) << 24;
-        return true;
-    };
-    // Along a row local_x increases, so |local_x| falls then rises, and every float operation in
-    // RoundedRectSdf is monotone in |local_x|: the hollow texels of a row form one run. Walking in
-    // from both ends until the first hollow texel computes everything outside it; the run between
-    // the two stops is hollow throughout and keeps alpha 0.
     auto row = [&](int y) {
-        const size_t yi = static_cast<size_t>(y);
+        auto* dst = px.data() + static_cast<size_t>(y) * tw;
+        const float ey = (static_cast<float>(y) + 0.5f) * step_y;
+        const float fy = ey - kShadowPadTopDip;
+        const float local_y = fy - hh;
+        const float ay1 = 0.5f * (std::erf((fy - kOffsetY) * inv_sig1) - std::erf((fy - h - kOffsetY) * inv_sig1));
+        const float ay2 = 0.5f * (std::erf((fy - kOffsetY * 0.25f) * inv_sig2) -
+                                   std::erf((fy - h - kOffsetY * 0.25f) * inv_sig2));
+        const float fade_y = std::clamp(std::min(ey, ext_h - ey) / 4.0f, 0.0f, 1.0f);
+        const auto texel = [&](int x) {
+            const auto& c = columns[static_cast<size_t>(x)];
+            const float sdf = RoundedRectSdf(c.local_x, local_y, hw, hh, kRad);
+            if (sdf <= -0.5f * aa_span) return false;
+            const float outside = std::clamp((sdf + 0.5f * aa_span) / aa_span, 0.0f, 1.0f);
+            const float a = std::clamp((c.ambient * ay1 + 0.45f * c.contact * ay2) *
+                                       c.fade * fade_y * outside, 0.0f, 1.0f);
+            const float scaled = a * 255.0f;
+            const int whole = static_cast<int>(scaled);
+            dst[x] = static_cast<uint8_t>(whole + (scaled - static_cast<float>(whole) >= 0.5f));
+            return true;
+        };
+        // Above and below the straight edge, distance is independent of x
+        // wherever both Gaussian integrals and the fade are exactly one.
+        if (flat_left < flat_right && std::fabs(local_y) >= hh - kRad) {
+            for (int x = 0; x <= flat_left; ++x) texel(x);
+            std::fill(dst + flat_left + 1, dst + flat_right + 1, dst[flat_left]);
+            for (int x = flat_right + 1; x < tw; ++x) texel(x);
+            return;
+        }
+        // The hollow interior is a single span as distance is monotone in |x|.
         int left = 0;
-        while (left < tw && texel(yi, static_cast<size_t>(left))) ++left;
+        while (left < tw && texel(left)) ++left;
         if (left >= tw) return;
-        for (int right = tw - 1; right > left && texel(yi, static_cast<size_t>(right)); --right) {}
+        for (int right = tw - 1; right > left && texel(right); --right) {}
     };
     // Rows are independent: spread bands of rows over the system thread pool for large textures.
     const unsigned cores = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
@@ -681,15 +696,23 @@ bool BuildAmbientShadowTexels(int w_dip, int h_dip, int radius_q, int blur_q, in
     if (bands == 1) {
         for (int y = 0; y < th; ++y) row(y);
     } else {
-        std::vector<int> ids(static_cast<size_t>(bands));
-        for (int b = 0; b < bands; ++b) ids[static_cast<size_t>(b)] = b;
-        std::for_each(std::execution::par, ids.begin(), ids.end(), [&](int b) {
+        constexpr std::array<int, 8> ids{0, 1, 2, 3, 4, 5, 6, 7};
+        std::for_each(std::execution::par, ids.begin(), ids.begin() + bands, [&](int b) {
             const int y0 = th * b / bands, y1 = th * (b + 1) / bands;
             for (int y = y0; y < y1; ++y) row(y);
         });
     }
     out_tw = tw;
     out_th = th;
+    return true;
+}
+
+bool BuildAmbientShadowTexels(int w_dip, int h_dip, int radius_q, int blur_q, int offset_q,
+                              int& out_tw, int& out_th, std::vector<uint32_t>& px) {
+    std::vector<uint8_t> alpha;
+    if (!BuildAmbientShadowAlpha(w_dip, h_dip, radius_q, blur_q, offset_q, out_tw, out_th, alpha)) return false;
+    px.resize(alpha.size());
+    std::transform(alpha.begin(), alpha.end(), px.begin(), [](uint32_t a) { return a << 24; });
     return true;
 }
 
@@ -714,16 +737,21 @@ ID2D1Bitmap1* TileLiquidGlassRenderer::EnsureAmbientShadow(ID2D1DeviceContext* d
     // Separable erf Gaussian ambient + tight contact shadow with the rounded-rect interior baked
     // directly to alpha = 0 (eliminates per-frame D2D PushLayer + 3 COM geometries per card!).
     int tw = 0, th = 0;
-    std::vector<uint32_t>& px = shadow_texels_;
-    if (!BuildAmbientShadowTexels(w_dip, h_dip, radius_q, blur_q, offset_q, tw, th, px)) return nullptr;
-    const D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+    if (!BuildAmbientShadowAlpha(w_dip, h_dip, radius_q, blur_q, offset_q, tw, th, shadow_alpha_)) return nullptr;
+    // Premultiplied black needs only alpha. Keep the BGRA path for devices
+    // that cannot create a single-channel bitmap.
+    auto bp = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_NONE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
         96.0f, 96.0f);
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
-    if (FAILED(dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(tw), static_cast<UINT32>(th)), px.data(),
-                                static_cast<UINT32>(tw) * 4u, &bp, &bitmap)) || !bitmap) {
-        return nullptr;
+    const auto size = D2D1::SizeU(static_cast<UINT32>(tw), static_cast<UINT32>(th));
+    if (!shadow_brush_) dc->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), &shadow_brush_);
+    if (!shadow_brush_ || FAILED(dc->CreateBitmap(size, shadow_alpha_.data(), size.width, &bp, &bitmap)) || !bitmap) {
+        bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        std::vector<uint32_t> bgra(shadow_alpha_.size());
+        std::transform(shadow_alpha_.begin(), shadow_alpha_.end(), bgra.begin(), [](uint32_t a) { return a << 24; });
+        if (FAILED(dc->CreateBitmap(size, bgra.data(), size.width * 4u, &bp, &bitmap)) || !bitmap) return nullptr;
     }
     if (shadow_cache_.size() >= kShadowCacheMax) {
         auto oldest = std::min_element(shadow_cache_.begin(), shadow_cache_.end(),
@@ -750,7 +778,16 @@ void TileLiquidGlassRenderer::DrawHollowedAmbientShadow(ID2D1DeviceContext* dc,
 
     const D2D1_RECT_F outer = D2D1::RectF(rect_dip.left - kShadowPadSideDip, rect_dip.top - kShadowPadTopDip,
                                           rect_dip.right + kShadowPadSideDip, rect_dip.bottom + kShadowPadBottomDip);
-    dc->DrawBitmap(shadow, outer, std::clamp(opacity, 0.0f, 0.85f), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    const float alpha = std::clamp(opacity, 0.0f, 0.85f);
+    if (shadow->GetPixelFormat().format == DXGI_FORMAT_A8_UNORM) {
+        const auto aa = dc->GetAntialiasMode();
+        dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        shadow_brush_->SetOpacity(alpha);
+        dc->FillOpacityMask(shadow, shadow_brush_.Get(), &outer, nullptr);
+        dc->SetAntialiasMode(aa);
+    } else {
+        dc->DrawBitmap(shadow, outer, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
 }
 
 bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,

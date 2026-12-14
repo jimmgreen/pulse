@@ -2,6 +2,7 @@
 #include "search_response.h"
 #include "../fs/device_path.h"
 #include "../index/content_scope.h"
+#include "../index/content_folders.h"
 #include "../index/content_search_protocol.h"
 #include "search_query.h"
 #include "../common/localization.h"
@@ -169,6 +170,7 @@ void ExitAddressSearch(AppState& s) {
 
 void ShowAddressSearch(AppState& s) {
     if (!s.appPrefs.search_enabled) return;   // search off: only the folder filter remains
+    if (!s.index.Connected()) s.index.RefreshVolumesAsync();
     if (s.addressSearching && s.hwndAddressEdit) {
         SetForegroundWindow(GetAncestor(s.hwndAddressEdit, GA_ROOT));
         SetFocus(s.hwndAddressEdit);
@@ -607,7 +609,12 @@ bool TickAddressSearch(AppState& s, ULONGLONG now) {
                  tab->banner_title == l10n::Get(l10n::StringId::ContentIndexEmpty))) {
                 index::ContentSearchRequest scope_request;
                 scope_request.root = app::SplitSearchQueryText(rest).path_prefix;
-                if (!index::ContentTaskRoots(s.contentSearch.GetConfig(), scope_request).empty()) {
+                auto config = s.contentSearch.GetConfig();
+                if (s.contentSearch.InstantMode()) {
+                    index::content_remote::Normalize(scope_request.root);
+                    index::IncludeScopedFolders(config, s.contentSearch.GetContentFolders(), scope_request.root);
+                }
+                if (!index::ContentTaskRoots(config, scope_request).empty()) {
                     RequestSearchPage(s, *tab, rest, true);
                     content_busy = tab->search_content_active;
                     searched = true;

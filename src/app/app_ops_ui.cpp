@@ -1992,9 +1992,13 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     }
     if (s.operationWindow) {
         s.operationWindow->Update(status);
-        // Everything else running or queued, listed under the shown task.
-        s.operationWindow->SetOtherTasks(status.active || s.operationWindow->CanFollowNextTask()
-            ? s.ops.ActiveStatuses(true) : std::vector<ops::OpStatus>{});
+        // Allow one extra row in case the card itself is in the snapshot.
+        if (status.active || s.operationWindow->CanFollowNextTask()) {
+            auto list = s.ops.TaskList(s.operationWindow->kTaskExpandedRows + 1);
+            s.operationWindow->SetOtherTasks(std::move(list.tasks), list.omitted_queued);
+        } else {
+            s.operationWindow->SetOtherTasks({});
+        }
     }
 
 

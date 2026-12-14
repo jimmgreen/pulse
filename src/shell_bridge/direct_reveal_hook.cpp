@@ -57,6 +57,18 @@ std::wstring SystemExplorerPath() {
     return std::wstring(windows, length) + L"\\explorer.exe";
 }
 
+bool HasNoAppPathOverride(const wchar_t* key_name) noexcept {
+    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        for (REGSAM view : {KEY_WOW64_32KEY, KEY_WOW64_64KEY}) {
+            HKEY key = nullptr;
+            const LSTATUS status = RegOpenKeyExW(root, key_name, 0, KEY_READ | view, &key);
+            if (key) RegCloseKey(key);
+            if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) return false;
+        }
+    }
+    return true;
+}
+
 bool IsSystemExplorerFile(const wchar_t* file, const wchar_t* directory) noexcept {
     try {
         if (!file || !*file) return false;
@@ -66,22 +78,28 @@ bool IsSystemExplorerFile(const wchar_t* file, const wchar_t* directory) noexcep
         StripMatchingQuotes(raw);
         if (raw.empty() || raw.find(L'"') != raw.npos) return false;
         std::wstring candidate(raw);
-        if (_wcsicmp(candidate.c_str(), L"explorer.exe") == 0) {
+        const bool extensionless = _wcsicmp(candidate.c_str(), L"explorer") == 0;
+        if (extensionless || _wcsicmp(candidate.c_str(), L"explorer.exe") == 0) {
             if (directory && *directory) return false;
             // ShellExecute additionally consults App Paths, unlike SearchPath.
             // Any override (including unreadable keys) keeps the call native.
-            for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
-                for (REGSAM view : {KEY_WOW64_32KEY, KEY_WOW64_64KEY}) {
-                    HKEY key = nullptr;
-                    const LSTATUS status = RegOpenKeyExW(root,
-                        L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\explorer.exe",
-                        0, KEY_READ | view, &key);
-                    if (key) RegCloseKey(key);
-                    if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) return false;
-                }
+            if (!HasNoAppPathOverride(L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\explorer.exe"))
+                return false;
+            if (extensionless) {
+                // Geek passes "explorer" and a separate directory. Resolve the
+                // literal name and competing Shell extensions before assuming .exe.
+                if (!HasNoAppPathOverride(L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\explorer"))
+                    return false;
+                wchar_t cwd[MAX_PATH]{};
+                const DWORD n = GetCurrentDirectoryW(ARRAYSIZE(cwd), cwd);
+                if (!n || n >= ARRAYSIZE(cwd) || !IsLocalDrivePath(cwd)) return false;
+                const wchar_t* dirs[] = {cwd, nullptr};
+                wchar_t program[MAX_PATH] = L"explorer";
+                if (!PathResolve(program, dirs, PRF_TRYPROGRAMEXTENSIONS) ||
+                    _wcsicmp(program, executable.c_str()) != 0) return false;
             }
             wchar_t resolved[32768]{};
-            const DWORD found = SearchPathW(nullptr, candidate.c_str(), nullptr, 32768, resolved, nullptr);
+            const DWORD found = SearchPathW(nullptr, L"explorer.exe", nullptr, 32768, resolved, nullptr);
             return found && found < 32768 &&
                 CompareStringOrdinal(resolved, -1, executable.c_str(), -1, TRUE) == CSTR_EQUAL;
         }

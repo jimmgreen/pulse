@@ -32,6 +32,7 @@ struct DesktopDockPowerTestPeer {
 namespace {
 struct DesktopGroupHostTestPeer {
 #include "dock_front_test.inc"
+#include "flow_work_area_checks.h"
     static int RunFullscreenDock() {
         int failed = 0;
         auto check = [&](bool ok, const char* name) {
@@ -207,11 +208,57 @@ struct DesktopGroupHostTestPeer {
             check(!host.edge_dock_.Window(), "lock drops the popup immediately");
         }
         host.state_.settings.dock_position = 0;
-        host.state_.settings.dock_enabled = false; tick(bottom, 6000); tick(bottom, 6700);
+        host.state_.settings.dock_style = 1;
+        host.state_.settings.dock_hide_mode = 0;
+        tick(middle, 5600);
+        const HWND flow_popup = host.edge_dock_.Window();
+        for (double t = 5616; t < 6190; t += 16) host.EdgeDockFrame(t, &middle);
+        tick(middle, 6300);
+        bool above_cover = false;
+        for (HWND w = GetWindow(cover, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+            if (w == flow_popup) { above_cover = true; break; }
+        check(flow_popup && IsWindowVisible(flow_popup) && host.edge_dock_layout_.flow_style &&
+                  host.edge_motion_.reveal >= 0.999f && above_cover && !host.edge_dock_.Leaving() &&
+                  GetForegroundWindow() == foreground && host.renderer_.ActivitySuspended(),
+              "always-visible flow bar appears over fullscreen without edge dwell or focus change");
+        tick(middle, 7500);
+        check(flow_popup && flow_popup == host.edge_dock_.Window() && !host.edge_dock_.Leaving(),
+              "flow bar stays visible while pointer remains in the application");
+        host.display_off_ = true; tick(middle, 7540); host.display_off_ = false;
+        check(!host.edge_dock_.Window(), "display off removes the fullscreen flow bar immediately");
+        for (const uint8_t mode : {uint8_t{1}, uint8_t{2}}) {
+            host.state_.settings.dock_hide_mode = mode;
+            tick(middle, 7600); tick(bottom, 7700); tick(bottom, 7949);
+            check(!host.edge_dock_.Window(), "smart and auto hide still require edge dwell");
+            tick(bottom, 7950);
+            check(host.edge_dock_.Window() && host.edge_dock_layout_.flow_style,
+                  "smart and auto hide reveal a real flow bar at the bottom edge");
+            host.CloseEdgeDock();
+        }
+        host.state_.settings.dock_hide_mode = 0;
+        // The borderless fixture deliberately occupies the physical monitor,
+        // even after Explorer has reserved the Flow Bar strip.
+        host.flow_work_areas_.Begin();
+        host.flow_work_areas_.Reserve(mon, 92, &FlowShell::Send);
+        host.flow_work_areas_.End();
+        tick(middle, 7960);
+        check(!host.edge_dock_.Window(), "a borderless window bypassing rcWork has no permanent obstruction");
+        tick(bottom, 7980); tick(bottom, 8230);
+        check(host.edge_dock_.Window() && host.edge_dock_layout_.flow_style,
+              "the bottom edge still reveals Flow Bar over a borderless fullscreen window");
+        host.CloseEdgeDock();
+        host.flow_work_areas_.Clear();
+        host.state_.settings.dock_enabled = false; tick(bottom, 8300); tick(bottom, 8500);
         check(!host.edge_dock_.Window(), "disabled Dock stays hidden");
         host.state_.settings.dock_enabled = true;
+        tick(middle, 8550);
+        check(host.edge_dock_.Window() != nullptr, "re-enabling the flow bar restores it above the fullscreen app");
         SetWindowPos(cover, nullptr, mon.left+80, mon.top+80, 400, 300, SWP_NOACTIVATE | SWP_NOZORDER);
-        tick(bottom, 7000); tick(bottom, 7600);
+        tick(middle, 8600); tick(bottom, 8700); tick(bottom, 9300);
+        check(!host.edge_dock_.Window(), "normal windows do not promote the always-visible flow bar");
+        host.state_.settings.dock_style = 0;
+        host.state_.settings.dock_hide_mode = 2;
+        tick(bottom, 9400); tick(bottom, 9900);
         check(!host.edge_dock_.Window(), "ordinary window does not arm fullscreen reveal");
 
         // The OS minimize notification often arrives after the app is iconic. Feed the same cached
@@ -227,7 +274,13 @@ struct DesktopGroupHostTestPeer {
         check(host.dock_genie_.IsActive(), "iconic fullscreen app starts real Genie using cached frame while suspended");
         bool handled = false;
         host.OnSurfaceMessage(nullptr, kMsgAnimFrame, 0, 0, handled);
-        host.dock_genie_.Tick(NowAnimMs()+2000);
+        // The animation worker presents on its own clock. Advancing only the UI timestamp
+        // cannot complete its final frame.
+        const ULONGLONG genie_deadline = GetTickCount64() + 3500;
+        while (host.dock_genie_.IsActive() && GetTickCount64() < genie_deadline) {
+            Sleep(5);
+            host.dock_genie_.Tick(NowAnimMs());
+        }
         check(!host.dock_genie_.IsActive() && IsIconic(cover), "Genie completes with target minimized");
         // 通知 in the 日历 panel: the host's own shell-hook path, with the fixture as the app asking.
         {
@@ -365,6 +418,173 @@ struct DesktopGroupHostTestPeer {
 
     // 台前调度 on a private desktop with real windows of separate fixture processes (one exe per app):
     // the real catalog, model and switcher minimise and restore them. The user's windows are never seen.
+    static int RunDriveSync(const char* output) {
+        int failures = 0;
+        const auto check = [&](bool ok, const char* name) {
+            std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
+            failures += !ok;
+        };
+        DesktopHostSession host({}, 0);
+        if (!mount::DesktopMountTestAccess::Create(host.mount_)) return 2;
+        host.state_.monitors = host.MonitorsInDip();
+        auto& cfg = host.state_.settings;
+        cfg.dock_enabled = cfg.stage_manager = cfg.pause_on_fullscreen_or_battery = false;
+        cfg.tiles_enabled = true;
+        cfg.widgets.system_refresh_s = 1;
+        host.tile_board_rect_ = host.PrimaryWorkAreaClient();
+        host.last_sys_wallpaper_token_ = render::WallpaperBackdrop::QuerySystemWallpaperChangeToken();
+        model::DesktopTile disk, system;
+        disk.id = "disk"; disk.kind = model::TileKind::DiskRing;
+        wchar_t dir[MAX_PATH]{};
+        if (GetWindowsDirectoryW(dir, MAX_PATH) < 3) return 2;
+        disk.target_path = std::wstring(dir, 3);
+        system.id = "sys"; system.kind = model::TileKind::System;
+        host.state_.tiles = {disk, system};
+        const auto& data = host.live_data_;
+        const auto stale = [&] {
+            host.live_data_.drives = {{disk.target_path, 39ull << 30, 512ull << 30}};
+            host.live_data_.system.disk_free = 88ull << 30;
+        };
+        auto current = [&]() -> mount::DriveSpaceStats {
+            for (const auto& d : data.drives)
+                if (!_wcsicmp(d.root_path.c_str(), disk.target_path.c_str())) return d;
+            return {};
+        };
+        const auto receive = [&] {
+            const auto deadline = GetTickCount64() + 2500;
+            do {
+                MSG msg{};
+                if (PeekMessageW(&msg, host.mount_.Hwnd(), kMsgDrivesReady, kMsgDrivesReady, PM_REMOVE)) {
+                    bool handled = false;
+                    host.OnSurfaceMessage(msg.hwnd, msg.message, msg.wParam, msg.lParam, handled);
+                    return handled;
+                }
+                Sleep(5);
+            } while (GetTickCount64() < deadline);
+            return false;
+        };
+        const auto tick = [&] {
+            bool handled = false;
+            host.OnSurfaceMessage(host.mount_.Hwnd(), WM_TIMER, kTimerHeartbeat, 0, handled);
+            check(handled && receive(), "heartbeat delivers a background capacity sample");
+        };
+        const auto matches_disk = [&] {
+            const auto d = current();
+            const auto now = mount::QueryDriveSpaceStats(disk.target_path);
+            const auto delta = std::max(now.free_bytes, d.free_bytes) - std::min(now.free_bytes, d.free_bytes);
+            return now.total_bytes && now.total_bytes == d.total_bytes && delta < (512ull << 20);
+        };
+        stale();
+        tick();
+        const auto drive = current();
+        check(data.system.valid && matches_disk(), "heartbeat replaces stale drive ring with the local volume sample");
+        check(drive.total_bytes && drive.free_bytes == data.system.disk_free &&
+              data.system.disk_used_pct == static_cast<int>(std::lround(100.0 * static_cast<double>(drive.total_bytes -
+                  std::min(drive.free_bytes, drive.total_bytes)) / static_cast<double>(drive.total_bytes))),
+              "system monitor and disk ring publish the same bytes and usage");
+        const auto detail = host.MakeWidgetDetail(model::TileKind::DiskRing);
+        check(matches_disk() && std::any_of(detail.drives.begin(), detail.drives.end(), [&](const auto& d) {
+            return d.root_path == drive.root_path && d.free_bytes == detail.system.disk_free;
+        }), "detail card uses the same live drive snapshot");
+        if (output) {
+            constexpr int unit = model::kTileUnitPx, gap = model::kTileGapPx;
+            const int w = 4 * unit + 3 * gap, h = 2 * unit + gap;
+            render::DesktopRenderer renderer;
+            model::DesktopModelState scene;
+            scene.settings.organize_enabled = scene.settings.tiles_enabled = true;
+            disk.size = {1, 1}; disk.free_placed = true; disk.x = 20; disk.y = 20; disk.w = disk.h = unit;
+            system.size = {4, 2}; system.free_placed = true; system.x = 20 + unit + gap; system.y = 20;
+            system.w = w; system.h = h;
+            scene.tiles = {disk, system};
+            std::filesystem::create_directories(output);
+            if (!renderer.InitializeOffscreen(40 + unit + gap + w, 40 + h)) return 2;
+            for (const bool dark : {false, true}) {
+                scene.settings.dark_mode = dark;
+                scene.settings.wallpaper_preset = dark ? model::WallpaperPreset::Dusk : model::WallpaperPreset::Forest;
+                const auto path = std::filesystem::path(output) / (dark ? L"drive-dark.png" : L"drive-light.png");
+                check(renderer.RenderCompositePng(path.wstring(), scene, {}, {}, data, {}),
+                      "render disk and system widgets from the sampled host data");
+            }
+        }
+        host.ApplyDriveSample({{disk.target_path, 0, 0}});
+        check(current().free_bytes == drive.free_bytes && current().total_bytes == drive.total_bytes &&
+              data.system.disk_free == drive.free_bytes, "failed volume query retains the last good capacity");
+        host.state_.tiles = {disk};
+        stale();
+        tick();
+        check(matches_disk(), "a disk ring alone refreshes without any desktop file changes");
+        host.display_off_ = true;
+        host.UpdateDesktopActivity();
+        stale();
+        host.RequestDriveSample();
+        check(host.renderer_.ActivitySuspended(), "display off suspends desktop sampling");
+        host.display_off_ = false;
+        host.UpdateDesktopActivity();
+        check(!host.drive_sampler_.Request(host.mount_.Hwnd(), kMsgDrivesReady, true),
+              "duplicate refresh requests coalesce while a sample awaits dispatch");
+        check(receive() && matches_disk(), "desktop resume updates capacity before the next scheduled tick");
+        host.state_.tiles = {system};
+        stale();
+        tick();
+        check(matches_disk() && data.system.disk_free == current().free_bytes && data.drives.size() == 1,
+              "system-only monitoring reads only the Windows volume");
+        return failures ? 1 : 0;
+    }
+
+    static int RunStageEdge() {
+        int failed = 0;
+        const auto check = [&](bool ok, const char* name) {
+            std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
+            failed += !ok;
+        };
+        DesktopHostSession host({}, 0);
+        if (!mount::DesktopMountTestAccess::Create(host.mount_)) return 2;
+        host.state_.monitors = host.MonitorsInDip();
+        host.stage_.SetSystemAnimationGuard(false);
+        auto& settings = host.state_.settings;
+        settings.dock_enabled = settings.tiles_enabled = false;
+        settings.organize_enabled = true;
+        settings.stage_manager = false;
+        const auto wa = host.PrimaryWorkAreaClient();
+        model::DesktopGroup group;
+        group.id = "movable"; group.title = L"Movable";
+        group.cols = 3; group.visible_rows = 3;
+        group.x = wa.x + 360; group.y = wa.y + 72;
+        host.state_.groups.push_back(group);
+        const auto drag_left = [&] {
+            host.state_.groups[0].x = wa.x + 360;
+            host.RecomputeLayout();
+            const int x = host.state_.groups[0].x + 30, y = host.state_.groups[0].y + 15;
+            host.BeginGroupDrag(0, x, y, false);
+            host.UpdateGroupDrag(wa.x + 1, y, GetTickCount64());
+            const bool active = host.group_drag_session_.Active();
+            host.FinishGroupDrag(wa.x + 1, y);
+            host.RecomputeLayout();
+            return active ? host.state_.groups[0].x : wa.right();
+        };
+        const int normal = drag_left();
+        check(normal >= wa.x && normal < wa.x + 32, "ordinary drag reaches the first usable desktop column");
+        settings.stage_manager = true;
+        host.ApplyStageSettings();
+        check(host.stage_.Enabled() && host.state_.groups[0].x == normal,
+              "enabling Stage does not push a group away from the edge");
+        check(drag_left() == normal && !host.test_saved_model_.empty(),
+              "drag and layout commit reach the same left edge with Stage on");
+        host.RecomputeLayout();
+        check(host.state_.groups[0].x == normal, "a later reflow keeps the group at the edge");
+        settings.stage_manager = false;
+        host.ApplyStageSettings();
+        check(!host.stage_.Enabled() && host.state_.groups[0].x == normal, "disabling Stage keeps the manually placed group");
+
+        // This standalone Win32 test has no package identity or borderless capability.
+        stage::PictureWorker worker;
+        worker.Request({host.mount_.Hwnd()});
+        worker.RequestMonitor(MonitorFromPoint({}, MONITOR_DEFAULTTOPRIMARY), RECT{0, 0, 32, 32});
+        check(!stage::PictureWorker::Available() && worker.Idle() && worker.Batches() == 0,
+              "a host without a borderless grant queues no window or monitor capture sessions");
+        return failed ? 1 : 0;
+    }
+
     static int RunStage() {
         int failures = 0;
         auto check = [&](bool ok, const char* name) {
@@ -565,9 +785,8 @@ struct DesktopGroupHostTestPeer {
         host.ApplyStageSettings();
         settle_ticks();
         {
-            const auto wa = host.PrimaryWorkAreaClient();
             const auto f = model::ComputeGroupFrame(host.state_.groups.back(), host.state_.settings.icon_size);
-            check(f.x >= wa.x + static_cast<int>(stage::kStripBandDip), "desk: a group under the strip's column moves clear of it");
+            check(f.x == edge_x0, "desk: enabling the strip leaves the group at its chosen edge position");
         }
         check(sm.Seats() == 3 && sm.StageGroups().size() == 3 && sm.Strip().size() == 1 && down(sm.Strip().front()),
               "seats: on with three seats, three apps stay up and the fourth waits");
@@ -1567,7 +1786,10 @@ int main(int argc, char** argv) {
     const bool front = argc == 2 && std::string_view(argv[1]) == "--dock-front";
     const bool power = argc == 2 && std::string_view(argv[1]) == "--dock-power";
     const bool stage = argc == 2 && std::string_view(argv[1]) == "--stage";
-    if (front || power || stage || (argc == 2 && std::string_view(argv[1]) == "--fullscreen-dock")) {
+    const bool stage_edge = argc == 2 && std::string_view(argv[1]) == "--stage-edge";
+    const bool drives = (argc == 2 || argc == 3) && std::string_view(argv[1]) == "--drive-sync";
+    const bool flow_work = argc == 2 && std::string_view(argv[1]) == "--flow-work-area";
+    if (front || power || stage || stage_edge || drives || flow_work || (argc == 2 && std::string_view(argv[1]) == "--fullscreen-dock")) {
         // Never switch input desktops or move the user's actual cursor.
         const auto name = (front ? L"PulseDockFrontTest-" : power ? L"PulseDockPowerTest-" : stage ? L"PulseStageTest-" : L"PulseEdgeDockTest-") +
                           std::to_wstring(GetCurrentProcessId());
@@ -1578,6 +1800,9 @@ int main(int argc, char** argv) {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         const int result = front ? DesktopGroupHostTestPeer::RunDockFront()
                          : power ? DesktopGroupHostTestPeer::RunDockPower()
+                         : flow_work ? DesktopGroupHostTestPeer::RunFlowWorkArea()
+                         : drives ? DesktopGroupHostTestPeer::RunDriveSync(argc == 3 ? argv[2] : nullptr)
+                         : stage_edge ? DesktopGroupHostTestPeer::RunStageEdge()
                          : stage ? DesktopGroupHostTestPeer::RunStage()
                                  : DesktopGroupHostTestPeer::RunFullscreenDock();
         CoUninitialize();

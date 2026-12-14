@@ -171,10 +171,76 @@ static int Fixture(const fs::path& dir) {
     std::printf("fixture written\n");
     return 0;
 }
+static void CheckExtractPlan(const fs::path& root) {
+    const auto src = root / L"src";
+    const auto out = root / L"out";
+    fs::create_directories(out);
+    Write(src / L"first", "one");
+    Write(src / L"spare", "two");
+    Write(src / L"other" / L"inside", "three");
+    engine::CreateOptions zip;
+    zip.format = engine::Format::Zip;
+    const auto made = engine::Create({(src / L"first").wstring(), (src / L"spare").wstring(), (src / L"other").wstring()},
+        out.wstring(), L"good.zip", zip, {}, {});
+    Check(made.status == engine::Status::Ok, "preflight fixture uses the real ZIP writer");
+    if (made.status != engine::Status::Ok) return;
+    const auto good = out / L"good.zip";
+    for (const auto* original : {"spare", "other"}) {
+        auto bytes = Read(good);
+        // Same length keeps local and central offsets intact.
+        for (size_t at = 0; (at = bytes.find(original, at)) != std::string::npos; at += 5)
+            bytes.replace(at, 5, "FIRST");
+        const auto collision = out / L"collision.zip";
+        Write(collision, bytes);
+        for (uint32_t page : {0u, 936u}) {
+            engine::Budget budget;
+            budget.zip_code_page = page;
+            auto dest = Fresh(root, L"dest");
+            auto result = engine::Extract(collision.wstring(), dest.wstring(), false, {}, {}, {}, budget);
+            Check(result.status == engine::Status::InvalidInput && result.error.starts_with("Conflicting archive paths: ") &&
+                  fs::is_empty(dest), "case-insensitive file/file and file/subtree conflicts fail before writes");
+            const std::wstring safe = *original == 's' ? L"other\\inside" : L"spare";
+            result = engine::ExtractSelected(collision.wstring(), {safe}, {}, dest.wstring(), {}, {}, {}, budget);
+            Check(result.status == engine::Status::Ok && Read(dest / safe) == (*original == 's' ? "three" : "two"),
+                  "conflicts outside the selection do not prevent extracting the chosen file");
+        }
+    }
+    for (uint32_t page : {0u, 936u}) {
+        auto dest = Fresh(root, L"disk");
+        engine::Budget budget;
+        budget.zip_code_page = page;
+        budget.min_free_disk_bytes = UINT64_MAX / 2;
+        const auto result = engine::Extract(good.wstring(), dest.wstring(), false, {}, {}, {}, budget);
+        Check(result.status == engine::Status::LimitReached && result.error.starts_with("Insufficient free disk space: ") &&
+              fs::is_empty(dest), "insufficient free disk space reports shortfall with no output");
+    }
+    for (bool rar : {false, true}) {
+        auto first = root / (rar ? L"示例.part01.rar" : L"示例.7z.001");
+        auto last = root / (rar ? L"示例.part03.rar" : L"示例.7z.003");
+        Write(first, "a");
+        Write(last, "b");
+        const auto cancelled = engine::Extract(first.wstring(), {}, true, [] { return true; }, {}, {});
+        Check(cancelled.status == engine::Status::Cancelled, "cancellation wins over missing volume diagnostics");
+        const auto gap = engine::Extract(first.wstring(), {}, true, {}, {}, {});
+        Check(gap.status == engine::Status::InvalidInput &&
+              gap.error == (rar ? "Missing archive volume: 示例.part02.rar" : "Missing archive volume: 示例.7z.002"),
+              "gaps in numbered sets preserve the width, name and extension");
+        Write(root / (rar ? L"示例.part02.rar" : L"示例.7z.002"), "c");
+        const auto complete = engine::Extract(first.wstring(), {}, true, {}, {}, {});
+        Check(!complete.error.starts_with("Missing archive volume: "), "a damaged set with no gap is not labelled incomplete");
+    }
+}
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && std::wstring(argv[1]) == L"--fixture") return Fixture(argv[2]);
     try {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--extract-plan") {
+            const auto root = fs::temp_directory_path() /
+                (L"pulse-extract-plan-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+            if (!fs::create_directory(root)) return 2;
+            CheckExtractPlan(root);
+            return failures ? 1 : 0;
+        }
         if (argc == 2 && std::wstring_view(argv[1]) == L"--archive-output-names") {
             const auto root = fs::temp_directory_path() /
                 (L"pulse-archive-names-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -202,6 +268,7 @@ static int Run() {
     const engine::Report quiet = [](const engine::Progress&) {};
 
     CheckArchiveOutputNames(root / L"output-names");
+    CheckExtractPlan(root / L"extract-plan");
     Check(!engine::SupportedFormats().empty(), "7z.dll lists its formats");
     Check(engine::ArchiveExtensions().size() <= 32, "context menu extension list fits the SDK limit");
 

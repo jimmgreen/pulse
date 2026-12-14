@@ -80,6 +80,8 @@ std::vector<uint8_t> RequestPayload(const ContentSearchRequest& request) {
     // it back as a scope and drop the other folders.
     if (request.mode == ContentSearchMode::Content && request.root.empty() && !request.roots.empty()) flags |= 16u;
     if (request.allow_uncovered_root) flags |= 32u;
+    // Task result stores and opted-in windows understand removal rows.
+    if (request.task_scan && (request.paged_results || request.progressive_hits)) flags |= 64u | 128u;
     writer.PutU32(flags);
     writer.PutU64(request.maximum_file_bytes);
     writer.PutU32(static_cast<uint32_t>(request.maximum_hits));
@@ -437,6 +439,9 @@ void ContentSearchClient::Control(const Command& command) {
         ipc::PayloadReader reader(bytes.data(), bytes.size()); ContentIndexStatus status; ContentIndexConfig config;
         ok = content::GetStatus(reader, status) && content::GetConfig(reader, config);
         if (ok) {
+            // Device bindings live in the private configuration file, not
+            // in the versioned agent protocol. Read them on this worker.
+            if (managing) config = ReadContentFolders();
             { std::lock_guard lock(state_mu_);
               if (managing) {
                   // A per-document error need not stop the rest of the build.

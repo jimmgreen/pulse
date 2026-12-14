@@ -77,12 +77,19 @@ ChangeRecord Fixture(uint64_t i) {
     if (i % 5 == 0) r.old_path = L"\\\\server\\share\\旧目录\\" + std::wstring(60, L'y') + std::to_wstring(i);
     return r;
 }
-template<class Feed> void Benchmark(const char* label, bool short_paths) {
+template<class Feed> void Benchmark(const char* label, std::string_view profile) {
+    const bool mixed = profile == "mixed";
+    const bool short_paths = !profile.empty() && !mixed;
     std::vector<ChangeRecord> input;
     input.reserve(200000);
     for (uint64_t i = 1; i <= 200000; ++i) {
         auto r = Fixture(i);
         if (short_paths) { r.path = L"C:\\x"; r.old_path.clear(); }
+        if (mixed) {
+            r.path = std::wstring(1, static_cast<wchar_t>(L'C' + i % 4)) + L":\\work\\项目-" +
+                std::to_wstring(i * 7919 % 107) + L"\\src\\components\\views\\row-" + std::to_wstring(i) + L".cpp";
+            if (!r.old_path.empty()) r.old_path = r.path + L".old";
+        }
         input.push_back(std::move(r));
     }
     const size_t base = live_bytes.load(), begin_allocs = allocations.load();
@@ -135,8 +142,9 @@ int main(int argc, char** argv) {
         std::putchar('\n');
         return ok ? 0 : 1;
     }
-    if (argc > 1 && std::string_view(argv[1]) == "--legacy") { Benchmark<LegacyFeed>("legacy", argc > 2); return 0; }
-    if (argc > 1 && std::string_view(argv[1]) == "--packed") { Benchmark<ChangeFeedHistory>("packed", argc > 2); return 0; }
+    const std::string_view profile = argc > 2 ? argv[2] : "";
+    if (argc > 1 && std::string_view(argv[1]) == "--legacy") { Benchmark<LegacyFeed>("legacy", profile); return 0; }
+    if (argc > 1 && std::string_view(argv[1]) == "--packed") { Benchmark<ChangeFeedHistory>("packed", profile); return 0; }
     bool ok = true;
     auto check = [&](bool valid, const char* label) { std::printf("[%s] %s\n", valid ? "PASS" : "FAIL", label); ok &= valid; };
     for (size_t limit : {size_t(0), size_t(1), size_t(61), size_t(1000)}) {
@@ -161,11 +169,43 @@ int main(int argc, char** argv) {
         check(SamePage(packed, legacy, 0, 512), "append after clear preserves IDs and metadata");
     }
     {
+        // Read after the event that supplied a page's literal path has expired.
+        // New and old names may even diverge between UTF-16 surrogate halves.
+        ChangeFeedHistory packed(73);
+        LegacyFeed legacy(73);
+        bool same = true;
+        uint64_t id = 0;
+        for (unsigned i = 0; i < 3200; ++i) {
+            auto r = Fixture(i);
+            if (i % 127 == 0) r.path.assign(32700, L'目');
+            if (i % 251 == 0) r.path.assign(65537, L'长');
+            r.path += std::wstring{L'\0', 0xd83d, 0xde00};
+            r.old_path = r.path;
+            r.old_path.back() = 0xde03;
+            if (i % 3 == 1) r.path[0] = L'c';
+            if (i % 7 == 3) std::swap(r.old_path, r.path);
+            if (i % 29 == 11) r.path.clear();
+            id += 1 + i % 13;
+            packed.Append(r, id);
+            legacy.Append(r, id);
+            if (i % 19 == 0 || i % 127 < 2 || i % 251 < 2) {
+                same &= SamePage(packed, legacy, 0, 100) &&
+                    SamePage(packed, legacy, id - 1, 1) &&
+                    SamePage(packed, legacy, packed.FirstId(), 13);
+            }
+        }
+        check(same, "literal eviction, page rollover, case, NUL, long prefixes and UTF-16 round-trip exactly");
+    }
+    {
         ChangeFeedHistory packed; LegacyFeed legacy;
         for (uint64_t i = 1; i <= 200500; ++i) { auto r = Fixture(i); packed.Append(r, i); legacy.Append(r, i); }
         check(packed.Size() == 100000 && packed.FirstId() == 100501 &&
             SamePage(packed, legacy, 100500, 512) && SamePage(packed, legacy, 200490, 512),
             "default retention remains exactly 100000 events across repeated page recycling");
+        check(packed.PageCapacityBytes() < 20 * 1024 * 1024,
+            "repeated long directories use less than 20 MiB for the full history");
+        packed.Clear();
+        check(packed.PageCapacityBytes() == 0, "clear releases all page storage");
     }
     return ok ? 0 : 1;
 }

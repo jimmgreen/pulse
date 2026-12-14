@@ -2,6 +2,7 @@
 #include "explorer_window_takeover.h"
 #include "explorer_takeover_targets.h"
 #include "shell_window_plan.h"
+#include "shell_integration_policy.h"
 
 #include <cstdio>
 #include <functional>
@@ -56,6 +57,26 @@ bool TestWake() {
 
 int main() {
     bool ok = TestWake<ExplorerHandoff>();
+    AppPrefs prefs;
+    bool routes_ok = true;
+    for (unsigned mask = 0; mask < 256; ++mask) {
+        prefs.integration_enabled = (mask & 1) != 0;
+        prefs.integration_folders = (mask & 2) != 0;
+        prefs.open_folders_in_pulse = (mask & 4) != 0;
+        prefs.take_over_explorer_windows = (mask & 8) != 0;
+        prefs.integration_this_pc = (mask & 16) != 0;
+        prefs.integration_recycle_bin = (mask & 32) != 0;
+        prefs.integration_win_e = (mask & 64) != 0;
+        prefs.take_over_win_e = (mask & 128) != 0;
+        const auto policy = ShellPolicyFor(prefs);
+        routes_ok &= policy.folders == ((mask & 3) == 3) &&
+            policy.direct_folders == ((mask & 7) == 7) &&
+            policy.observe_folders == ((mask & 9) == 9) &&
+            policy.this_pc == ((mask & 17) == 17) &&
+            policy.recycle_bin == ((mask & 33) == 33) &&
+            policy.win_e == ((mask & 193) == 193);
+    }
+    ok &= Check(routes_ok, "all 256 shell setting combinations respect scope and stale registrations");
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ok &= Check(SUCCEEDED(initialized), "initialize Shell STA");
     auto check_location = [&](const wchar_t* display, const wchar_t* expected) {

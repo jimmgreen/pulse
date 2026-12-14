@@ -125,9 +125,18 @@ bool PressSettingsPage(AppState* s, HWND hwnd, const ui::HitTestResult& hit) {
     }
     if (hit.region == ui::HitTestResult::SettingsNav ||
         hit.region == ui::HitTestResult::SettingsCtxPivot) {
-        OpenSettingsTab(*s, hit.index);
+        app::SelectSettingsPlace(*s, hit.index);
         return true;
     }
+    struct TrackSettingsClick {
+        AppState& state;
+        std::vector<std::pair<int, int>> before;
+        ~TrackSettingsClick() {
+            if (!before.empty()) app::ObserveSettingsChanges(state, before);
+        }
+    } changes{*s, IsSettingsTab(ActiveTab(*s)) && hit.region != ui::HitTestResult::SettingsHub &&
+        hit.region != ui::HitTestResult::SettingsSearchResult && hit.region != ui::HitTestResult::SettingsFind
+        ? app::SettingsSnapshot(*s) : std::vector<std::pair<int, int>>{}};
     if (HandleSettingsControl(*s, hit)) {
         return true;
     }

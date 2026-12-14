@@ -44,6 +44,8 @@
 #include "host/wallpaper_follow.h"
 #include "host/live_wallpaper_watcher.h"
 #include "host/live/widget_data.h"
+#include "host/live/drive_sampler.h"
+#include "host/live/flow_work_area.h"
 #include "host/live/widget_live_extras.h"
 #include "host/live/dock_attention.h"
 #include "host/live/app_volume.h"
@@ -89,6 +91,7 @@
 #include "host/render/dock_frame_policy.h"
 #include "host/render/dock_damage.h"
 #include "host/render/dock_genie.h"
+#include "host/render/dock_snapshot_cache.h"
 #include "host/overlays/edge_dock.h"
 #include "host/dock_app_handoff.h"
 #include "host/overlays/dock_stack_popup.h"
@@ -213,6 +216,7 @@ constexpr UINT kMsgDrainIpc = WM_APP + 41;
 constexpr UINT kMsgFolderChanged = WM_APP + 42;
 constexpr UINT kMsgDirectoryReady = WM_APP + 65;
 constexpr UINT kMsgDockTipReady = WM_APP + 67;
+constexpr UINT kMsgDrivesReady = WM_APP + 68;
 constexpr UINT_PTR kTimerApplyDirectories = 124;
 constexpr UINT kMsgAiPlanReady = WM_APP + 43;
 constexpr UINT kMsgIconsReady = WM_APP + 44;
@@ -1273,7 +1277,7 @@ int RunRenderSnapshotsMode(const std::wstring& out_dir_str) {
             export_png(L"18_dock_hover.png", dock_st, dock_gvs, dock_br, dock_inter, false);
 
             // 18_flow_bar*.png: the same items as 流转栏 — the full-width bar with the system capsule at
-            // the right end; resting (indicator on the app in front) and hovered (indicator on the pointer).
+            // the right end, at rest and with the hovered item name visible.
             {
                 model::DesktopModelState flow_st = dock_st;
                 flow_st.settings.dock_style = 1;
@@ -1291,8 +1295,8 @@ int RunRenderSnapshotsMode(const std::wstring& out_dir_str) {
                 flow_inter.force_opaque_wallpaper = true;
                 export_png(L"18_flow_bar.png", flow_st, dock_gvs, dock_br, flow_inter, false);
                 const float hover_x = live.dock.items[static_cast<size_t>(focus_idx)].rest_cx;
-                live.dock.flow_blob = {};
                 live.dock.ComputeGeometry(wa, flow_st.settings, hover_x, 1.0f, 0.0);
+                live.dock.flow_feedback.Advance(focus_idx, .1f, 0.);
                 flow_inter.dock_bar_hovered = true;
                 flow_inter.dock_bar_tooltip_index = focus_idx;
                 flow_inter.dock_bar_tooltip_alpha = 1.0f;
@@ -1308,12 +1312,10 @@ int RunRenderSnapshotsMode(const std::wstring& out_dir_str) {
                     live.dock.items[2].windows.clear();
                     for (const auto& p : pills) live.dock.items[2].windows.push_back(p.hwnd);   // three marks under it
                     live.dock.OpenFlowPills(live.dock.items[2].key, std::move(pills), 0.0);
-                    live.dock.flow_blob = {};
                     live.dock.ComputeGeometry(wa, flow_st.settings, live.dock.items[2].rest_cx, 1.0f, 0.0);
                     if (live.dock.flow_pills.size() > 1) {
                         const auto& r = live.dock.flow_pills[1].rect;
                         live.dock.flow_hot_pill = 1;
-                        live.dock.flow_blob = {};
                         live.dock.ComputeGeometry(wa, flow_st.settings, (r.left + r.right) * 0.5f, 1.0f, 0.0);
                     }
                     flow_inter.dock_bar_tooltip_index = 2;
@@ -1706,6 +1708,9 @@ public:
         ApplySystemAppearance();
 
         mount::MountHostCallbacks mcb{};
+        mcb.include_host_strip = [this](const RECT& monitor, RECT& work) {
+            flow_work_areas_.IncludeStrip(monitor, work);
+        };
         mcb.on_message = [this](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool& handled) {
             return OnSurfaceMessage(hwnd, msg, wp, lp, handled);
         };
@@ -1723,7 +1728,7 @@ public:
             RefreshLiveWallpaperState();
             renderer_.ReloadWallpaper(state_.settings.wallpaper_preset, state_.settings.dark_mode);
             renderer_.Tick(state_, group_views_, tile_board_rect_, live_data_, interaction_);
-            video_ctrl_.SetGlassConsumers(renderer_.HasLiveGlassConsumers(), overlays_.IsOpen());
+            video_ctrl_.SetGlassConsumers(renderer_.HasLiveGlassConsumers(), overlays_.NeedsLiveVideoFrame());
             SyncHoverGlassTimer();
         };
         mcb.on_wallpaper_changed = [this]() {
@@ -1742,7 +1747,7 @@ public:
             SyncSecondaryVideoMonitors();
             renderer_.InvalidateAll();
             renderer_.Tick(state_, group_views_, tile_board_rect_, live_data_, interaction_);
-            video_ctrl_.SetGlassConsumers(renderer_.HasLiveGlassConsumers(), overlays_.IsOpen());
+            video_ctrl_.SetGlassConsumers(renderer_.HasLiveGlassConsumers(), overlays_.NeedsLiveVideoFrame());
             SyncHoverGlassTimer();
         };
 
@@ -1821,6 +1826,7 @@ public:
         SetTimer(mount_.Hwnd(), kTimerDockAutoHide, 120, nullptr);
         taskbar_control_allowed_ = TaskbarControlAllowed();
         SyncTaskbarForDock(false);
+        SyncFlowWorkAreas();
 #ifndef PULSE_DESKTOP_DRAG_TEST
         media_monitor_.Start(mount_.Hwnd(), kMsgMediaReady);
         media_monitor_.SetEnabled(WantMediaSessions());
@@ -1937,7 +1943,7 @@ public:
             }
             if (taken_over_) break;
             renderer_.Tick(state_, group_views_, tile_board_rect_, live_data_, interaction_);
-            video_ctrl_.SetGlassConsumers(renderer_.HasLiveGlassConsumers(), overlays_.IsOpen());
+            video_ctrl_.SetGlassConsumers(renderer_.HasLiveGlassConsumers(), overlays_.NeedsLiveVideoFrame());
             SyncHoverGlassTimer();
         }
 
@@ -2118,11 +2124,24 @@ private:
                             static_cast<int>(std::lround((r.bottom - r.top) / s))};
     }
 
+    // Explorer reports the space left for applications. The desktop surface
+    // and both Dock layouts also need the part we reserved for the Flow Bar.
+    std::vector<model::MonitorWorkArea> DesktopMonitors() const {
+        auto monitors = mount::QueryMonitorWorkAreas();
+        for (auto& m : monitors) {
+            const RECT bounds{m.bounds.x, m.bounds.y, m.bounds.right(), m.bounds.bottom()};
+            RECT work{m.work_area.x, m.work_area.y, m.work_area.right(), m.work_area.bottom()};
+            flow_work_areas_.IncludeStrip(bounds, work);
+            m.work_area.h = work.bottom - work.top;
+        }
+        return monitors;
+    }
+
     // The screens again (start, a display change): a Dock on a screen that went away is on the primary for now
     // and goes back when that screen returns, as its id is still saved.
     void RefreshDockDisplays() {
         std::vector<live::MonitorRects> rects;
-        for (const auto& m : mount::QueryMonitorWorkAreas()) {
+        for (const auto& m : DesktopMonitors()) {
             rects.push_back({m.device_name, RECT{m.bounds.x, m.bounds.y, m.bounds.right(), m.bounds.bottom()},
                              RECT{m.work_area.x, m.work_area.y, m.work_area.right(), m.work_area.bottom()}, m.primary});
         }
@@ -2640,8 +2659,21 @@ private:
     }
 
     render::dock_motion::HoverTarget DockHoverTarget() const noexcept {
-        return render::dock_motion::Target(dock_bar_pointer_inside_, dock_bar_sys_hover_, dock_bar_reveal_,
-                                            dock_bar_target_x_, dock_bar_hovered_idx_, dock_preview_.IsOpen());
+        auto target = render::dock_motion::Target(dock_bar_pointer_inside_, dock_bar_sys_hover_, dock_bar_reveal_,
+                                                 dock_bar_target_x_, dock_bar_hovered_idx_, dock_preview_.IsOpen());
+        if (live_data_.dock.flow_style) {
+            target.tracking = false; // Exact hit, no fisheye cursor chase.
+            target.presence = 0.f;
+            if (target.tip >= 0 && state_.settings.dock_window_preview &&
+                static_cast<size_t>(target.tip) < live_data_.dock.items.size() &&
+                !live_data_.dock.items[static_cast<size_t>(target.tip)].windows.empty()) target.tip = -1;
+        }
+        return target;
+    }
+
+    int FlowHighlightTarget() const noexcept {
+        return dock_bar_pointer_inside_ && !dock_bar_sys_hover_ && dock_bar_reveal_ > .7f &&
+               !interaction_.dock_bar_drag.active ? dock_bar_hovered_idx_ : -1;
     }
 
     bool DockEffectsActive(double now_ms) const noexcept {
@@ -2654,6 +2686,7 @@ private:
     bool HasActiveDockBarMotion(double now_ms) const noexcept {
         if (TargetDockReveal() != dock_bar_reveal_ || dock_genie_.IsActive()) return true;
         if (!state_.settings.dock_enabled || dock_bar_reveal_ == 0.f) return false;
+        if (live_data_.dock.flow_style && live_data_.dock.flow_feedback.Pending(FlowHighlightTarget())) return true;
         return DockHoverTarget().Pending(dock_bar_smooth_x_, dock_bar_hover_presence_,
                                          interaction_.dock_bar_tooltip_alpha, interaction_.dock_bar_tooltip_index) ||
                dock_bar_finish_frame_ || DockEffectsActive(now_ms);
@@ -2720,6 +2753,21 @@ private:
 
     enum class DockTipRefresh { Verify, Motion };
 
+    bool widget_resources_attempted_ = false;
+    void PrepareIdleWidgetResources() {
+        if (widget_resources_attempted_ || !state_.settings.tiles_enabled || state_.tiles.empty() ||
+            session_locked_ || display_off_ || overlays_.IsOpen() || interaction_.side_drawer_open ||
+            state_.settings.active_scene == model::DesktopScene::Present || dock_bar_pointer_inside_ ||
+            interaction_.dragging_items || pending_item_drag_ || pending_tile_idx_ || group_drag_session_.Pending() ||
+            dragging_tile_idx_ || resizing_tile_idx_ || GetCapture() || renderer_.ActivitySuspended() ||
+            !renderer_.Metrics().total_presents || renderer_.HasDirtyWork() || vsync_active_.load() ||
+            !IsWindowVisible(mount_.Hwnd()) || (GetQueueStatus(QS_INPUT) >> 16)) return;
+        LASTINPUTINFO last{sizeof(LASTINPUTINFO)};
+        if (!GetLastInputInfo(&last) || GetTickCount() - last.dwTime < 1000) return;
+        widget_resources_attempted_ = true;
+        overlays_.PrepareWidgetResources(); // Normal show retries if setup failed.
+    }
+
     void PrepareIdleDockTip() {
         // Reuse the low-priority Dock timer, after the first frame. Do not create
         // graphics resources or wake a timer just for the label.
@@ -2760,6 +2808,11 @@ private:
             }
         } else if (dock_bar_hovered_idx_ >= 0 && static_cast<size_t>(dock_bar_hovered_idx_) < dock.items.size()) {
             const auto& item = dock.items[static_cast<size_t>(dock_bar_hovered_idx_)];
+            // Do not flash a name bubble just before a grouped thumbnail strip.
+            if ((dock.flow_style || item.windows.size() > 1) && DockPreviewTargetIndex() == dock_bar_hovered_idx_) {
+                dock_name_tip_.Hide();
+                return;
+            }
             if (!item.is_ghost && item.kind != render::DockBarItemKind::Divider) {
                 const float half = item.draw_size * 0.5f;
                 anchor = {item.draw_cx - half, item.draw_cy - half, item.draw_cx + half, item.draw_cy + half};
@@ -2879,7 +2932,7 @@ private:
         live_data_.dock.ComputeGeometry(wa, state_.settings, dock_bar_smooth_x_,
                                         dock_bar_hover_presence_, now_ms, nullptr, 0.016f, dock_bar_reveal_);
         if (live_data_.dock.HasActiveSlotMotion(now_ms) ||
-            live_data_.dock.HasActiveFlowMotion(now_ms)) {   // 流转栏's indicator gliding to the new front app
+            live_data_.dock.HasActiveFlowMotion(now_ms)) {
             StartAnimClock();
         }
         if (!shell_attention_.Empty() || !live_data_.dock.item_attention.empty()) {
@@ -3862,6 +3915,54 @@ private:
         return FillsDockMonitor(frame);
     }
 
+    bool WantsFlowWorkArea() const noexcept {
+        const auto& cfg = state_.settings;
+        return cfg.dock_enabled && cfg.dock_style == 1 && cfg.dock_position == 0 && cfg.dock_hide_mode == 0 &&
+               cfg.active_scene != model::DesktopScene::Present;
+    }
+
+    // Use the final painted top edge, including the bottom inset and any
+    // shrink-to-fit on a narrow screen. Hover and slide frames never resize apps.
+    void SyncFlowWorkAreas(live::FlowWorkAreas::Message send = SHAppBarMessage) {
+        if (!taskbar_control_allowed_ || !instance_id_.empty() || !WantsFlowWorkArea()) {
+            flow_work_areas_.Clear();
+            return;
+        }
+        if (dock_bar_resizing_ || display_off_ || session_locked_) return;
+        const auto reserve = [&](int display, const render::LiquidDockBarState& dock) {
+            if (display < 0 || static_cast<size_t>(display) >= dock_displays_.size() ||
+                !dock.flow_style || !dock.HasItems() || dock.pill_rect.bottom <= dock.pill_rect.top) return;
+            const auto& screen = dock_displays_[static_cast<size_t>(display)];
+            // Round outwards in physical pixels, including the first antialiased row.
+            const LONG top = mount_.SurfaceBounds().y + static_cast<LONG>(std::floor(dock.flow_rest_top * mount_.DipScale()));
+            flow_work_areas_.Reserve(screen.bounds, screen.work.bottom - top, send);
+        };
+        flow_work_areas_.Begin();
+        reserve(DockDisplayIndex(), live_data_.dock);
+        if (state_.settings.dock_display_mode == live::kDockDisplayAll) {
+            for (const auto& sd : screen_docks_)
+                reserve(live::FindDockDisplay(dock_displays_, sd->id), sd->layout);
+        }
+        flow_work_areas_.End();
+    }
+
+    // A maximized window ending at the reserved strip leaves the desktop
+    // Flow Bar visible. Keep it interactive and avoid painting a second copy.
+    bool FlowBarExposed(HWND fg, const RECT& monitor) const noexcept {
+        const auto* strip = flow_work_areas_.Strip(monitor);
+        if (!strip || !fg || !WantsFlowWorkArea()) return false;
+        RECT frame{};
+        if (FAILED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
+            !GetWindowRect(fg, &frame)) return false;
+        if (frame.bottom <= strip->top + 1) return true;
+        // Maximized non-client resize borders can extend past the visible frame.
+        if (!IsZoomed(fg)) return false;
+        RECT client{};
+        if (!GetClientRect(fg, &client)) return false;
+        POINT bottom{0, client.bottom};
+        return ClientToScreen(fg, &bottom) && bottom.y <= strip->top + 1;
+    }
+
     // This tick is independent of wallpaper suspension. The real screen edge can be a taskbar's
     // width away from the Dock's work area. Keep the path between the edge and the capsule open.
     void UpdateEdgeDock(HWND fg, POINT cursor, double now) {
@@ -3888,13 +3989,34 @@ private:
         if (side == 1) corridor.left = monitor.left;
         else if (side == 2) corridor.right = monitor.right;
         else corridor.bottom = monitor.bottom;
-        if ((!at_edge && !edge_dock_.Window()) ||
-            !video::IsWindowCoveringDesktop(fg, mount_.Hwnd(), overlays_.OverlayHwnd(), GetCurrentProcessId())) {
+        // Only promote the flow bar on a covered Dock monitor. Ordinary windows
+        // keep the desktop layer, and both hide modes still require edge dwell.
+        const bool flow = state_.settings.dock_style == 1 && side == 0;
+        const bool exposed = FlowBarExposed(fg, monitor);
+        // Borderless full-screen apps can intentionally bypass rcWork. The edge
+        // still summons the bar there, without permanently covering their controls.
+        const bool persistent = WantsFlowWorkArea() && (exposed || !flow_work_areas_.Strip(monitor));
+        if (exposed && !renderer_.ActivitySuspended()) {
             CloseEdgeDock();
             return;
         }
+        if ((!persistent && !at_edge && !edge_dock_.Window()) ||
+            !video::IsWindowCoveringDesktop(fg, mount_.Hwnd(), overlays_.OverlayHwnd(), GetCurrentProcessId(),
+                                             MonitorFromRect(&monitor, MONITOR_DEFAULTTONULL))) {
+            CloseEdgeDock();
+            return;
+        }
+        if (persistent) {
+            SyncEdgeLine(false, 0.0f, cursor, monitor);
+            if (edge_dock_.Window() && (edge_motion_.fg != fg || !edge_dock_layout_.flow_style)) CloseEdgeDock();
+            const bool opening = !edge_dock_.Window();
+            if (opening) OpenEdgeDock(now, cursor, fg);
+            if (!edge_dock_.Window()) return;
+            edge_dock_.Adopt(fg, side, now);
+            if (!opening) EdgeDockFrame(now, &cursor);
+            return;
+        }
         // 流转栏: a shorter rest (250 ms), shown as a line of light growing from under the pointer.
-        const bool flow = state_.settings.dock_style == 1 && side == 0;
         const double dwell = flow ? 250.0 : 420.0;
         const bool was_open = edge_dock_.Window() != nullptr;
         const bool ready = edge_dock_.Ready(fg, side, at_edge, PtInRect(&corridor, cursor) != FALSE, now, dwell);
@@ -3953,15 +4075,14 @@ private:
     struct EdgeDockMotion;
     struct ScreenDock;
 
-    // Snapshot changes (badges, running apps) are shared. Paging, the hover
-    // indicator and the expanded window row belong to a single Dock.
+    // Snapshot changes (badges, running apps) are shared. Paging and the
+    // expanded window row belong to a single Dock.
     void RefreshDockWindowLayout(render::LiquidDockBarState& layout, bool opening = false) {
         const int page = opening ? live_data_.dock.app_page : layout.app_page;
-        const auto blob = opening ? render::LiquidDockBarState::FlowBlob{} : layout.flow_blob;
+        const auto previous_feedback = layout.flow_feedback;
         layout = live_data_.dock;
         layout.app_page = page;
-        layout.flow_blob = blob;
-        layout.flow_ripple = {};
+        layout.flow_feedback = opening ? render::LiquidDockBarState::FlowFeedback{} : previous_feedback;
         layout.CloseFlowPills();
         layout.flow_open_key.clear();
         layout.flow_pills.clear();
@@ -4099,17 +4220,29 @@ private:
         m.sys_hover = slot != nullptr;
         m.sys_kind = sys_kind;
         m.sys_tray = sys_tray;
+        if (dock.flow_style) {
+            auto& f = dock.flow_feedback;
+            if (m.pressed >= 0 && !win.Pressed()) { f.released = m.pressed; f.released_ms = now; }
+            const int next = m.reveal > .7f ? hovered : -1;
+            changed |= f.Pending(next);
+            f.Advance(next, dt, now);
+        }
         m.hovered = hovered;
         m.pressed = pressed;
         const float axis = dock.IsVertical() ? y : x;
         if (m.inside && !was_inside) m.smooth_x = axis;
-        const auto target = render::dock_motion::Target(m.inside, m.sys_hover, m.reveal, axis, hovered);
+        auto target = render::dock_motion::Target(m.inside, m.sys_hover, m.reveal, axis, hovered);
+        if (dock.flow_style) {
+            target.tracking = false;
+            target.presence = 0.f;
+        }
         changed |= target.Advance(dt, m.smooth_x, m.presence, m.tip_alpha, m.tip_index);
         const bool effects = dock.HasActiveBounce(now) || dock.HasActivePoof(now) || dock.HasActiveSlotMotion(now) ||
                              dock.HasActiveAttentionPulse(now) || dock.HasActiveFlowMotion(now);
         changed |= m.moving || m.page_dirty || effects;
         m.page_dirty = false;
-        m.moving = target.Pending(m.smooth_x, m.presence, m.tip_alpha, m.tip_index) || effects;
+        m.moving = target.Pending(m.smooth_x, m.presence, m.tip_alpha, m.tip_index) || effects ||
+                   (dock.flow_style && dock.flow_feedback.Pending(m.reveal > .7f ? hovered : -1));
         if (!changed) return true;
         dock.ComputeGeometry(DisplayWorkAreaClient(display), state_.settings, m.smooth_x, m.presence, now, nullptr,
                              std::max(dt, 0.001f), m.reveal);
@@ -4383,7 +4516,7 @@ private:
 
     struct RecentWindowSnap {
         HWND hwnd = nullptr;
-        render::DockWindowSnapshot snap;
+        render::CachedDockSnapshot snap;
         RECT normal_rect{};
         bool was_maximized = false;
         double captured_ms = 0.0;
@@ -4400,20 +4533,42 @@ private:
         if (!target || !snap.Valid()) return;
         const RECT rect = snap.screen_rect;
         if (auto* existing = FindRecentSnap(target)) {
-            existing->snap = std::move(snap);
+            existing->snap = render::CachedDockSnapshot(std::move(snap));
             existing->normal_rect = rect;
             existing->was_maximized = was_max;
             existing->captured_ms = now_ms;
             return;
         }
-        if (recent_win_snaps_.size() >= 8) {   // ~3.6 MB each at 1200 px: the windows last used
+        if (recent_win_snaps_.size() >= 8) {
             auto oldest = std::min_element(recent_win_snaps_.begin(), recent_win_snaps_.end(),
                                            [](const RecentWindowSnap& a, const RecentWindowSnap& b) {
                                                return a.captured_ms < b.captured_ms;
                                            });
             if (oldest != recent_win_snaps_.end()) recent_win_snaps_.erase(oldest);
         }
-        recent_win_snaps_.push_back(RecentWindowSnap{target, std::move(snap), rect, was_max, now_ms});
+        recent_win_snaps_.push_back(RecentWindowSnap{target, render::CachedDockSnapshot(std::move(snap)),
+                                                    rect, was_max, now_ms});
+    }
+
+    void AgeDockSnapshots(double now_ms) {
+        if (dock_genie_.IsActive()) return;
+        const auto& settings = state_.settings;
+        if (!settings.dock_enabled || settings.dock_minimize_effect == 0) {
+            if (dock_genie_ready_) {
+                dock_genie_.Shutdown();
+                dock_genie_ready_ = false;
+            }
+            if (!settings.dock_enabled || !settings.dock_window_preview) {
+                recent_win_snaps_.clear();
+                return;
+            }
+        }
+        std::erase_if(recent_win_snaps_, [](const RecentWindowSnap& e) { return !IsWindow(e.hwnd); });
+        // Compress at most one older frame per heartbeat, leaving new captures ready for immediate use.
+        for (const auto& e : recent_win_snaps_) if (e.snap.Packing()) return;
+        for (auto& e : recent_win_snaps_) {
+            if (now_ms - e.captured_ms >= 2000.0 && e.snap.CompactAsync()) break;
+        }
     }
 
     void SampleForegroundWindowSnapshot(double now_ms) {
@@ -4421,15 +4576,6 @@ private:
             fg_snap_in_caption_ = false;
             fg_snap_caption_hwnd_ = nullptr;
             return;
-        }
-
-        // Prune dead HWNDs occasionally without touching live foreground apps.
-        if ((now_ms - last_fg_snap_prune_ms_) >= 5000.0) {
-            last_fg_snap_prune_ms_ = now_ms;
-            recent_win_snaps_.erase(
-                std::remove_if(recent_win_snaps_.begin(), recent_win_snaps_.end(),
-                               [](const RecentWindowSnap& e) { return !e.hwnd || !IsWindow(e.hwnd); }),
-                recent_win_snaps_.end());
         }
 
         // NEVER poll PrintWindow on an active foreground app (calling PrintWindow on apps such as
@@ -4666,8 +4812,8 @@ private:
         render::DockWindowSnapshot snap;
         bool have_snap = false;
         if (edge_dock_.Window() && before_minimize && before_minimize->snap.Valid()) {
-            snap = before_minimize->snap;
-            have_snap = true;
+            snap = before_minimize->snap.Restore();
+            have_snap = snap.Valid();
         } else if (!IsIconic(target) && render::CaptureWindowSnapshotForDock(
                                      target, snap, 1280,
                                      render::WindowCaptureMode::PreferScreenFallbackPrint,
@@ -4675,8 +4821,8 @@ private:
             RememberWindowSnap(target, snap, IsZoomed(target) != FALSE, now_ms);
             have_snap = true;
         } else if (auto* cached = FindRecentSnap(target); cached && cached->snap.Valid()) {
-            snap = cached->snap;
-            have_snap = true;
+            snap = cached->snap.Restore();
+            have_snap = snap.Valid();
             // A frame from before a maximise / restore still flies from where the window really was.
             WINDOWPLACEMENT place{sizeof(place)};
             if (IsIconic(target) && GetWindowPlacement(target, &place) &&
@@ -4732,7 +4878,11 @@ private:
         if (slot_idx < 0) slot_idx = live_data_.dock.FindItemIndexForHwnd(target);
         const RECT slot_rect = DockItemScreenRectPx(slot_idx);
         const RECT dst_rect = ComputeWindowRestoreRect(target, cached);
-        const render::DockWindowSnapshot snap = cached->snap;
+        const render::DockWindowSnapshot snap = cached->snap.Restore();
+        if (!snap.Valid()) {
+            ActivateWindowReliably(target, source);
+            return;
+        }
         suppress_genie_hwnd_ = target;
         suppress_genie_until_ms_ = NowAnimMs() + 750.0;
 
@@ -4987,23 +5137,7 @@ private:
         if (rq.windows.empty()) return false;
         const overlays::DockStackRequest geo = BuildDockStackRequest(idx);
         rq.icon_screen = geo.icon_screen;
-        if (!picker && dock_preview_one_) {   // 流转栏: a capsule previews its own window, large, right above it
-            if (std::find(rq.windows.begin(), rq.windows.end(), dock_preview_one_) == rq.windows.end()) return false;
-            rq.windows = {dock_preview_one_};
-            rq.key = FlowPreviewKey(item.key, dock_preview_one_);
-            rq.thumb_factor = 1.8f;
-            for (const auto& p : live_data_.dock.flow_pills) {
-                if (p.hwnd != dock_preview_one_) continue;
-                const POINT tl = mount_.ClientDipToScreenPx(POINT{static_cast<LONG>(p.rect.left),
-                                                                  static_cast<LONG>(live_data_.dock.flow_pills_above
-                                                                      ? live_data_.dock.flow_pills_clip.top
-                                                                      : live_data_.dock.pill_rect.top)});
-                const POINT br = mount_.ClientDipToScreenPx(POINT{static_cast<LONG>(p.rect.right),
-                                                                  static_cast<LONG>(live_data_.dock.pill_rect.bottom)});
-                rq.icon_screen = RECT{tl.x, tl.y, std::max(tl.x + 1, br.x), std::max(tl.y + 1, br.y)};
-                break;
-            }
-        }
+
         rq.work_screen = geo.work_screen;
         rq.scale = geo.scale;
         rq.dock_edge = geo.dock_edge;
@@ -5012,11 +5146,7 @@ private:
         // A minimised window's card shows the frame captured before it went down (the 神奇效果 snapshot).
         rq.snapshot_fn = [this](HWND h, overlays::DockPreviewImage& out) {
             const RecentWindowSnap* recent = FindRecentSnap(h);
-            if (!recent || !recent->snap.Valid()) return false;
-            out.width = recent->snap.width;
-            out.height = recent->snap.height;
-            out.bgra = recent->snap.pixels;
-            return true;
+            return recent && recent->snap.ShareTo(out.width, out.height, out.shared);
         };
 #ifdef PULSE_DESKTOP_DRAG_TEST
         rq.headless = true;
@@ -5086,23 +5216,9 @@ private:
             DismissDockPreview();
             return;
         }
-        dock_preview_one_ = nullptr;
-        {
-            const auto& d = live_data_.dock;
-            const int open = d.flow_style ? d.FlowOpenItemIndex() : -1;
-            if (open >= 0 && d.flow_open_target) {
-                if (d.flow_hot_pill >= 0 && static_cast<size_t>(d.flow_hot_pill) < d.flow_pills.size() &&
-                    dock_bar_pointer_inside_ && state_.settings.dock_window_preview) {
-                    idx = open;
-                    dock_preview_one_ = d.flow_pills[static_cast<size_t>(d.flow_hot_pill)].hwnd;
-                    if (!dock_preview_one_) idx = -1;
-                } else if (idx == open) {
-                    idx = -1;   // the icon itself: its capsules are the list
-                }
-            }
-        }
-        std::wstring key = idx >= 0 ? live_data_.dock.items[static_cast<size_t>(idx)].key : std::wstring{};
-        if (dock_preview_one_) key = FlowPreviewKey(key, dock_preview_one_);
+        // Flow and the regular Dock both preview the complete group from the icon.
+        // The preview preference never selects an inline row or changes hit geometry.
+        const std::wstring key = idx >= 0 ? live_data_.dock.items[static_cast<size_t>(idx)].key : std::wstring{};
         switch (dock_preview_hover_.Update(key, dock_preview_.IsOpen() && PointerOverDockPreview(), now,
                                           dock_bar_reveal_ >= 0.85f)) {
         case overlays::DockPreviewHover::Action::Show: {
@@ -5121,140 +5237,11 @@ private:
         default:
             break;
         }
-        if (!dock_bar_pointer_inside_ && live_data_.dock.flow_open_target) SyncFlowPills(-100000, -100000);
+
         SetDockPreviewTimer(dock_preview_hover_.NeedsTick());
     }
 
-    static std::wstring FlowPreviewKey(const std::wstring& key, HWND h) {
-        return key + L"\x1F" + std::to_wstring(reinterpret_cast<uintptr_t>(h));
-    }
 
-    // 流转栏 capsule titles: the window's own title, less a trailing " - App" (the icon already says which app).
-    std::vector<render::LiquidDockBarState::FlowPill> BuildFlowPills(const render::DockBarItem& item,
-                                                                     const std::vector<HWND>& wins) const {
-        std::vector<render::LiquidDockBarState::FlowPill> out;
-        const HWND fg = GetForegroundWindow();
-        for (HWND h : wins) {
-            render::LiquidDockBarState::FlowPill p;
-            if (out.size() + 1 == render::LiquidDockBarState::kFlowMaxPills && wins.size() > out.size() + 1) {
-                p.overflow = wins.size() - out.size();
-                p.title = L"+" + std::to_wstring(p.overflow);
-                out.push_back(std::move(p));
-                break;
-            }
-            p.hwnd = h;
-#ifndef PULSE_DESKTOP_DRAG_TEST
-            wchar_t buf[256]{};
-            GetWindowTextW(h, buf, 256);
-            p.title = buf;
-#endif
-            for (const wchar_t* sep : {L" - ", L" \u2014 ", L" \u2013 "}) {
-                const size_t at = p.title.rfind(sep);
-                if (at != std::wstring::npos && at > 0 && p.title.size() - at <= 40) {
-                    p.title.resize(at);
-                    break;
-                }
-            }
-            while (!p.title.empty() && (p.title.back() == L' ' || p.title.back() == L'*')) p.title.pop_back();
-            if (p.title.empty()) p.title = item.title + L" " + std::to_wstring(out.size() + 1);
-            p.focused = h == fg;
-            out.push_back(std::move(p));
-        }
-        return out;
-    }
-
-    // 流转栏: pointing at an app with two or more windows unfolds them as capsules beside its icon; they stay
-    // while the pointer is on them (or on the big preview of one) and fold away when it leaves.
-    void SyncFlowPills(int x, int y) {
-        overlays::dock_trace::Scope flow_time(overlays::dock_trace::Stage::Flow);
-        auto& d = live_data_.dock;
-        if (!d.flow_style && d.flow_open_key.empty()) return;
-        const int prev_hot = d.flow_hot_pill;
-        const bool prev_open = d.flow_open_target;
-        const std::wstring prev_key = d.flow_open_key;
-        const size_t prev_n = d.flow_pills.size();
-        const bool busy = session_locked_ || display_off_ || interaction_.side_drawer_open ||
-                          state_.settings.active_scene == model::DesktopScene::Present ||
-                          interaction_.dock_bar_drag.active || dock_bar_resizing_ || dock_sys_pressed_ ||
-                          dock_stack_.IsOpen() || interaction_.dragging_items ||
-                          (overlays_.IsOpen() && overlays_.ActiveKind() != overlays::OverlayKind::ToastCapsule &&
-                           overlays_.ActiveKind() != overlays::OverlayKind::DockVolumeOsd);
-        if (!d.flow_style || busy || !state_.settings.dock_enabled) {
-            if (d.flow_open_target) d.CloseFlowPills(NowAnimMs());
-        } else if (!dock_bar_pointer_inside_) {
-            if (d.flow_open_target && flow_pill_pressed_ < 0 && !(dock_preview_.IsOpen() && PointerOverDockPreview()))
-                d.CloseFlowPills(NowAnimMs());
-        } else {
-            const float fx = static_cast<float>(x), fy = static_cast<float>(y);
-            const int hot = d.HitTestFlowPill(fx, fy);
-            const D2D1_RECT_F& c = d.flow_pills_clip;
-            const bool in_row = d.flow_open_target && c.right > c.left && fx >= c.left && fx < c.right + 6.0f &&
-                                fy >= c.top - 4.0f &&
-                                fy < (d.flow_pills_above ? d.pill_rect.top + 3.0f : d.pill_rect.bottom + 8.0f);
-            d.flow_hot_pill = hot;
-            if (!in_row && hot < 0) {
-                const int idx = dock_bar_hovered_idx_;
-                std::vector<HWND> wins;
-                if (idx >= 0 && static_cast<size_t>(idx) < d.items.size()) {
-                    const auto& it = d.items[static_cast<size_t>(idx)];
-                    if (it.kind == render::DockBarItemKind::App && !it.is_ghost) wins = DockPreviewWindows(it);
-                }
-                if (wins.size() >= 2) {
-                    const auto& it = d.items[static_cast<size_t>(idx)];
-                    bool same = d.flow_open_target && it.key == d.flow_open_key &&
-                                d.flow_pills.size() == std::min(wins.size(), render::LiquidDockBarState::kFlowMaxPills);
-                    for (size_t i = 0; same && i < d.flow_pills.size(); ++i) {
-                        const auto& pill = d.flow_pills[i];
-                        same = pill.overflow ? pill.overflow == wins.size() - i : pill.hwnd == wins[i];
-                    }
-                    if (!same) d.OpenFlowPills(it.key, BuildFlowPills(it, wins), NowAnimMs());
-                } else if (d.flow_open_target) {
-                    d.CloseFlowPills(NowAnimMs());
-                }
-            }
-        }
-        if (prev_open != d.flow_open_target || prev_key != d.flow_open_key || prev_n != d.flow_pills.size() ||
-            prev_hot != d.flow_hot_pill) {
-            // Coalesce row changes and title crossings into the same motion frame.
-            // Preview dwell already sees the new target, even before this frame is drawn.
-            if (vsync_wake_event_ && !renderer_.ActivitySuspended() && d.flow_style &&
-                interaction_.external_dock_name_tip && !busy && dock_bar_reveal_ == 1.f) {
-                dock_bar_finish_frame_ = true;
-                StartDockInputClock(true);
-                // A row opening or folding can change the layout without hitting a title.
-                // Reuse any pending frame for the final state of this input batch.
-                QueueAnimationFrame(mount_.Hwnd());
-            } else {
-                RecomputeDockSysLayout();
-            }
-        }
-    }
-
-    void ActivateFlowPill(int i) {
-        auto& d = live_data_.dock;
-        if (i < 0 || static_cast<size_t>(i) >= d.flow_pills.size()) return;
-        const HWND h = d.flow_pills[static_cast<size_t>(i)].hwnd;
-        const int slot = d.FlowOpenItemIndex();
-        if (d.flow_pills[static_cast<size_t>(i)].overflow) {
-            DismissDockPreview();
-            dock_preview_one_ = nullptr;
-            if (slot >= 0) ShowDockPreview(static_cast<size_t>(slot), true);
-            return;
-        }
-        const std::wstring key = slot >= 0 ? d.items[static_cast<size_t>(slot)].key : std::wstring{};
-        dock_preview_.Close();
-        dock_preview_hover_.Dismissed(FlowPreviewKey(key, h));   // no big preview again until another capsule
-        SetDockPreviewTimer(false);
-#ifdef PULSE_DESKTOP_DRAG_TEST
-        test_dock_activations_.push_back(L"pill:" + std::to_wstring(reinterpret_cast<uintptr_t>(h)));
-#else
-        if (!render::LiquidDockBarState::IsWindowLiveForActivation(h)) return;
-        if (IsIconic(h)) RestoreWindowWithGenie(h, slot);
-        else ActivateWindowReliably(h);
-#endif
-        for (auto& p : d.flow_pills) p.focused = p.hwnd == h;
-        InvalidateDockBar();
-    }
 
     void PinPathsToDock(const std::vector<std::wstring>& raw_paths) {
         if (raw_paths.empty()) return;
@@ -5470,7 +5457,7 @@ private:
         stage_.SetExcluded(state_.settings.stage_excluded_apps, GetTickCount64());
         const bool was_on = stage_.Enabled();
         stage_.SetEnabled(state_.settings.stage_manager && (stage_auto_start_ || stage_turned_on_), DockMonitorPx(), GetTickCount64());
-        if (stage_.Enabled() != was_on && mount_.Hwnd()) {   // the strip's column opens or closes on the desktop
+        if (stage_.Enabled() != was_on && mount_.Hwnd()) {   // reflow loose icons and widgets around the strip
             RecomputeLayout();
             renderer_.InvalidateAll();
         }
@@ -5501,11 +5488,7 @@ private:
     // 神奇效果's last frame of a window, for a card whose window was covered when it left.
     bool StageSnapshotFallback(HWND w, stage::StageImage& out) {
         const auto* recent = FindRecentSnap(w);
-        if (!recent || !recent->snap.Valid()) return false;
-        out.width = recent->snap.width;
-        out.height = recent->snap.height;
-        out.bgra = recent->snap.pixels;
-        return true;
+        return recent && out.UseWindowSnapshot(recent->snap);
     }
     void SyncStage() {
         if (!stage_.Enabled() || session_locked_) return;
@@ -6216,11 +6199,13 @@ private:
             fg, mount_.Hwnd(), overlays_.OverlayHwnd(), GetCurrentProcessId());
         const bool automatic_pause = state_.settings.pause_on_fullscreen_or_battery &&
             (render::DesktopRenderer::ShouldPauseLiveActivity(true, fg_is_desktop) ||
-             video::IsWindowCoveringDesktop(fg, mount_.Hwnd(), overlays_.OverlayHwnd(), GetCurrentProcessId()));
+             (video::IsWindowCoveringDesktop(fg, mount_.Hwnd(), overlays_.OverlayHwnd(), GetCurrentProcessId()) &&
+              !FlowBarExposed(fg, DockMonitorPx())));
         const bool suspended = session_locked_ || display_off_ || automatic_pause;
         if (suspended != renderer_.ActivitySuspended()) {
             renderer_.SetActivitySuspended(suspended);
             if (suspended) dock_name_tip_.Hide();
+            else RequestDriveSample();
             suspended_since_ms_ = suspended ? GetTickCount64() : 0;
             suspended_resources_trimmed_ = false;
             if (suspended && !dock_genie_.IsActive()) StopAnimClock();
@@ -6431,10 +6416,13 @@ private:
             // Timed effects need a final clean frame even if the last tick was delayed
             // until after their deadline. A stationary pointer alone needs no clock.
             const bool effects = DockEffectsActive(now_ms);
+            const bool finish_effects = dock_bar_finish_frame_;
             const bool stable = renderer_.CanClipDockMotion(interaction_.dock_bar_hovered);
-            const bool magnifies = live_data_.dock.flow_style || state_.settings.dock_magnification;
+            const bool magnifies = !live_data_.dock.flow_style && state_.settings.dock_magnification;
+            const bool tint = live_data_.dock.flow_style && live_data_.dock.flow_feedback.Pending(FlowHighlightTarget());
             bool bar_changed = render::dock_motion::NeedsBody(reveal, effects || dock_bar_finish_frame_, hover, tip,
                 interaction_.external_dock_name_tip, stable, magnifies);
+            bar_changed |= tint;
             dock_bar_finish_frame_ = effects;
             if (!effects && !live_data_.dock.leaving_ghosts.empty()) {
                 RefreshLiquidDockBar(false, false);
@@ -6456,7 +6444,9 @@ private:
                 render::DockMotionBounds motion;
                 if (clip) motion.Add(dock);
                 interaction_.dock_now_ms = now_ms;
-                {
+                if (dock.flow_style) live_data_.dock.flow_feedback.Advance(FlowHighlightTarget(), hover_dt, now_ms);
+                // A tint-only frame never changes positions, hit boxes or ordering.
+                if (!dock.flow_style || reveal || effects || finish_effects || dock.reveal_progress != dock_bar_reveal_ || !tint) {
                     overlays::dock_trace::Scope geometry_time(overlays::dock_trace::Stage::Geometry);
                     live_data_.dock.ComputeGeometry(
                         wa, state_.settings, dock_bar_smooth_x_, dock_bar_hover_presence_, now_ms,
@@ -6621,8 +6611,8 @@ private:
     }
 
     // Monitors as the host sees them: screen DIPs at the primary monitor's scale (the layer's scale).
-    static std::vector<model::MonitorWorkArea> MonitorsInDip() {
-        std::vector<model::MonitorWorkArea> mons = mount::QueryMonitorWorkAreas();
+    std::vector<model::MonitorWorkArea> MonitorsInDip() const {
+        auto mons = DesktopMonitors();
         uint32_t dpi = 96;
         for (const auto& m : mons) {
             if (m.primary && m.dpi) dpi = m.dpi;
@@ -6669,6 +6659,7 @@ private:
     }
 
     void StopTimersAndHooksForExit() noexcept {
+        flow_work_areas_.Clear();
         // Every window 台前调度 tucked away comes back before the host goes.
         try { stage_.SetEnabled(false, DockMonitorPx(), GetTickCount64()); } catch (...) {}
         screen_docks_.clear();
@@ -7358,19 +7349,7 @@ private:
         }
         live_data_.recycle_bin = mount::QueryRecycleBinStats();
 
-        live_data_.drives.clear();
-        const DWORD mask = GetLogicalDrives();
-        for (int d = 0; d < 26; ++d) {
-            if ((mask & (1u << d)) == 0) continue;
-            wchar_t root[4] = {static_cast<wchar_t>(L'A' + d), L':', L'\\', 0};
-            if (GetDriveTypeW(root) == DRIVE_FIXED) {
-                auto st = mount::QueryDriveSpaceStats(root);
-                if (st.total_bytes > 0) live_data_.drives.push_back(std::move(st));
-            }
-        }
-        if (live_data_.drives.empty()) {
-            live_data_.drives = {mount::QueryDriveSpaceStats(L"C:\\")};
-        }
+        RequestDriveSample();
         RefreshDockRunningApps(false);
         RefreshLiquidDockBar(false);
     }
@@ -7414,13 +7393,11 @@ private:
             const model::RectI dock_rc = live_data_.dock.RestingObstacleRect();
             if (!dock_rc.empty()) rects.push_back(dock_rc);
         }
-        if (const model::RectI strip = StageStripObstacle(PrimaryWorkAreaClient()); !strip.empty()) rects.push_back(strip);
         return rects;
     }
 
-    // 台前调度's strip takes a column at the work area's left edge (the right one when the Dock is on the left):
-    // groups, icons and widgets keep out of it as they keep out of the Dock. The whole column, whatever the cards,
-    // so nothing on the desktop moves each time a card comes or goes.
+    // Only automatically placed widgets and loose icons reserve the strip.
+    // Desktop groups can be positioned beneath it, including at either edge.
     model::RectI StageStripObstacle(const model::RectI& wa) const noexcept {
         if (!stage_.Enabled() || wa.empty()) return {};
         const int w = static_cast<int>(stage::kStripBandDip);
@@ -7559,7 +7536,7 @@ private:
     void UpdateGroupDrag(int x, int y, uint64_t now) {
         if (!group_drag_session_.Pending()) return;
         if (locked_press_) {
-            if (std::abs(x - locked_press_->x) >= 6 || std::abs(y - locked_press_->y) >= 6) ShowGroupLockedHint();
+            if (pulse::desktop::interaction::DragStarted(*locked_press_, {x, y})) ShowGroupLockedHint();
             return;
         }
         const auto before = CaptureDragDamage();
@@ -7729,7 +7706,6 @@ private:
             const model::RectI dock_rc = live_data_.dock.RestingObstacleRect();
             if (!dock_rc.empty()) tile_obs.push_back(dock_rc);
         }
-        if (const model::RectI strip = StageStripObstacle(wa); !strip.empty()) tile_obs.push_back(strip);
         model::ResolveGroupCollisions(state_.groups, std::nullopt, wa, model::RectI{}, state_.settings.icon_size, tile_obs);
         group_views_ = model::ComputeGroupViews(state_, NowUnixMs(), &interaction_.group_pages);
         for (const auto& gv : group_views_) {
@@ -7739,6 +7715,7 @@ private:
                 interaction_.group_pages[gv.group_id] = gv.page_index;
             }
         }
+        if (const model::RectI strip = StageStripObstacle(wa); !strip.empty()) tile_obs.push_back(strip);
         model::SettleLooseIcons(state_.items, group_views_, wa, model::RectI{},
                                 state_.settings.icon_size,
                                 state_.settings.organize_enabled,
@@ -8022,6 +7999,84 @@ private:
             interaction_.drop_insert_caret = slot->caret;
         }
         return false;
+    }
+
+    // Keep preview and release hit testing identical, even with coalesced mouse moves.
+    void UpdateItemDragTarget(int x, int y) {
+        interaction_.drag_cursor_pos = {x, y};
+        interaction_.drag_item_preview_rect = ItemDragRect(x, y);
+        interaction_.drop_target_group_id.clear();
+        interaction_.drop_insert_caret = {};
+        drop_insert_index_.reset();
+        interaction_.drop_target_tile_id.clear();
+        interaction_.drop_target_dock = 0;
+        dock_drop_key_.clear();
+        interaction_.drop_hint_visible = false;
+        if (state_.settings.dock_enabled && !interaction_.side_drawer_open &&
+            state_.settings.active_scene != model::DesktopScene::Present &&
+            live_data_.dock.HitTestBar(static_cast<float>(x), static_cast<float>(y), true)) {
+            const int hit = live_data_.dock.HitTestItem(static_cast<float>(x), static_cast<float>(y));
+            if (hit >= 0 && static_cast<size_t>(hit) < live_data_.dock.items.size() &&
+                live_data_.dock.items[static_cast<size_t>(hit)].kind == render::DockBarItemKind::Trash) {
+                interaction_.drop_target_dock = 2;
+                interaction_.drop_hint_visible = true;
+                interaction_.drop_hint_pos = {x, y};
+                interaction_.drop_hint_label = L"移入回收站";
+            } else if (hit >= 0 && static_cast<size_t>(hit) < live_data_.dock.items.size() &&
+                       DockItemOpensFiles(live_data_.dock.items[static_cast<size_t>(hit)])) {
+                const auto& app = live_data_.dock.items[static_cast<size_t>(hit)];
+                interaction_.drop_target_dock = 3;
+                dock_drop_key_ = app.key;
+                interaction_.drop_hint_visible = true;
+                interaction_.drop_hint_pos = {x, y};
+                interaction_.drop_hint_label = DockOpenWithLabel(app);
+            } else {
+                interaction_.drop_target_dock = 1;
+                interaction_.drop_hint_visible = true;
+                interaction_.drop_hint_pos = {x, y};
+                interaction_.drop_hint_label = L"固定到程序坞";
+            }
+            return;
+        }
+        bool on_pager = false;
+        for (const size_t gi : state_.settings.organize_enabled ? GroupHitOrder() : std::vector<size_t>{}) {
+            if (group_views_[gi].frame.contains(x, y)) {
+                interaction_.drop_target_group_id = state_.groups[gi].id;
+                on_pager = UpdateItemDropSlot(gi, x, y);
+                break;
+            }
+        }
+        if (!on_pager) DisarmDragPageFlip();
+        if (interaction_.drop_target_group_id.empty() &&
+            state_.settings.tiles_enabled && !interaction_.side_drawer_open) {
+            for (const auto& t : state_.tiles) {
+                const model::RectI tr = render::DesktopRenderer::ComputeTileRectInline(tile_board_rect_, t);
+                if (!tr.contains(x, y)) continue;
+                const auto vk = model::ActiveTileView(t).kind;
+                if (vk == model::TileKind::StagingTray || vk == model::TileKind::RecycleBin ||
+                    (vk == model::TileKind::Apps && std::any_of(state_.items.begin(), state_.items.end(),
+                        [&](const auto& it) { return it.is_shortcut && interaction_.selected_paths.contains(it.path); }))) {
+                    interaction_.drop_target_tile_id = t.id;
+                    break;
+                }
+            }
+        }
+    }
+
+    void CancelItemDrag() {
+        if (!pending_item_drag_ && !interaction_.dragging_items) return;
+        pending_item_drag_ = false;
+        interaction_.dragging_items = false;
+        interaction_.drag_item_count = 0;
+        interaction_.drop_target_group_id.clear();
+        interaction_.drop_insert_caret = {};
+        drop_insert_index_.reset();
+        DisarmDragPageFlip();
+        interaction_.drop_target_tile_id.clear();
+        interaction_.drop_target_dock = 0;
+        interaction_.drop_hint_visible = false;
+        dock_drop_key_.clear();
+        renderer_.InvalidateAll();
     }
 
     void DisarmDragPageFlip() {
@@ -9371,27 +9426,28 @@ private:
         const bool is_uri = (colon != std::wstring::npos) && !(target.size() >= 2 && target[1] == L':');
 
         std::wstring work_dir = directory;
-        if (work_dir.empty() && !is_uri && target.size() > 4 &&
-            _wcsicmp(target.c_str() + target.size() - 4, L".exe") == 0) {
-            std::wstring lower_path = target;
-            for (auto& ch : lower_path) ch = static_cast<wchar_t>(std::towlower(ch));
-            // Do not set CWD inside WindowsApps (restricted ACL AppExecutionAliases) or System32.
-            if (lower_path.find(L"\\windowsapps\\") == std::wstring::npos &&
-                lower_path.find(L"\\windows\\system32\\") == std::wstring::npos &&
-                lower_path.find(L"\\windows\\explorer.exe") == std::wstring::npos) {
-                const size_t slash = target.find_last_of(L"\\/");
-                if (slash != std::wstring::npos && slash > 2) {
-                    const std::wstring parent = target.substr(0, slash);
-                    const DWORD attr = GetFileAttributesW(parent.c_str());
-                    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-                        work_dir = parent;
+        const bool should_deelevate = IsCurrentProcessElevated() && !is_uri;
+        std::thread([path = target, args = arguments, dir = std::move(work_dir), should_deelevate, is_uri, receipt = std::move(receipt)]() mutable {
+            // The parent may be on a sleeping disk or network share. Probe only on this worker.
+            if (dir.empty() && !is_uri && path.size() > 4 &&
+                _wcsicmp(path.c_str() + path.size() - 4, L".exe") == 0) {
+                std::wstring lower_path = path;
+                for (auto& ch : lower_path) ch = static_cast<wchar_t>(std::towlower(ch));
+                // Do not set CWD inside WindowsApps (restricted ACL AppExecutionAliases) or System32.
+                if (lower_path.find(L"\\windowsapps\\") == std::wstring::npos &&
+                    lower_path.find(L"\\windows\\system32\\") == std::wstring::npos &&
+                    lower_path.find(L"\\windows\\explorer.exe") == std::wstring::npos) {
+                    const size_t slash = path.find_last_of(L"\\/");
+                    if (slash != std::wstring::npos && slash > 2) {
+                        const std::wstring parent = path.substr(0, slash);
+                        const DWORD attr = GetFileAttributesW(parent.c_str());
+                        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                            dir = parent;
+                        }
                     }
                 }
             }
-        }
 
-        const bool should_deelevate = IsCurrentProcessElevated() && !is_uri;
-        std::thread([path = target, args = arguments, dir = std::move(work_dir), should_deelevate, is_uri, receipt = std::move(receipt)]() mutable {
             const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
             if (dir.empty() && !is_uri && SUCCEEDED(com))
                 dir = pulse::ops::ProgramShortcutDirectory(path);
@@ -9844,7 +9900,6 @@ private:
         } else if (cmd == "dock-all-windows") {
             const int slot = ResolveLiveDockItemIndex(spec);
             DismissDockPreview();
-            dock_preview_one_ = nullptr;
             if (slot >= 0) ShowDockPreview(static_cast<size_t>(slot), true);
         } else if (cmd == "dock-open" || cmd == "dock-new-instance") {
             const int slot = ResolveLiveDockItemIndex(spec);
@@ -9992,14 +10047,6 @@ private:
             InvalidateDockBar(old_dmg);
             renderer_.InvalidateAll();
             ShowUndoToast(state_.settings.dock_system_area ? L"已开启程序坞系统状态与托盘区" : L"已隐藏程序坞系统状态与托盘区");
-        } else if (cmd.starts_with("dock-flow-mat:")) {
-            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
-            state_.settings.dock_flow_material = static_cast<uint8_t>(std::clamp(std::atoi(cmd.c_str() + 14), 0, 1));
-            SaveModel();
-            SyncSettingsToPlugin();
-            InvalidateDockBar(old_dmg);
-            renderer_.InvalidateAll();
-            ShowUndoToast(state_.settings.dock_flow_material == 0 ? L"流转栏已换成亚克力背景" : L"流转栏背景已跟随卡片材质");
         } else if (cmd.starts_with("dock-style:")) {
             const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
             const uint8_t style = static_cast<uint8_t>(std::clamp(std::atoi(cmd.c_str() + 11), 0, 1));
@@ -10942,8 +10989,56 @@ private:
         last_bt_sample_ms_ = 0;
         last_battery_sample_ms_ = 0;  // sample again on the next tick
     }
+    void RequestDriveSample() {
+        if (renderer_.ActivitySuspended() || !state_.settings.tiles_enabled) return;
+        const bool all = model::BoardHasKind(state_.tiles, model::TileKind::DiskRing) ||
+                         model::BoardHasKind(state_.tiles, model::TileKind::ThisPC) ||
+                         overlays_.WidgetDetailShows(model::TileKind::DiskRing);
+        if (all || model::BoardHasKind(state_.tiles, model::TileKind::System) ||
+            overlays_.WidgetDetailShows(model::TileKind::System))
+            drive_sampler_.Request(mount_.Hwnd(), kMsgDrivesReady, all);
+    }
+
+    void ApplyDriveSample(live::DriveSampler::Drives drives) {
+        auto& previous = live_data_.drives;
+        // A transient volume error must not turn a healthy disk into a 0 GB reading.
+        // Removed drive letters are absent from the enumeration and fall out naturally.
+        for (auto& d : drives) {
+            if (d.total_bytes) continue;
+            const auto old = std::find_if(previous.begin(), previous.end(),
+                                          [&](const auto& v) { return v.root_path == d.root_path; });
+            if (old != previous.end()) d = *old;
+        }
+        std::erase_if(drives, [](const auto& d) { return !d.total_bytes; });
+        if (drives.empty()) return;
+        auto& system = live_data_.system;
+        bool system_changed = false;
+        for (const auto& d : drives) {
+            if (d.root_path != live::DriveSampler::SystemRoot()) continue;
+            const int used = live::DiskUsedPercent(d.free_bytes, d.total_bytes);
+            system_changed = system.disk_free != d.free_bytes || system.disk_used_pct != used;
+            system.disk_free = d.free_bytes;
+            system.disk_used_pct = used;
+            break;
+        }
+        const bool changed = !std::equal(drives.begin(), drives.end(), previous.begin(), previous.end(),
+            [](const auto& a, const auto& b) {
+                return a.root_path == b.root_path && a.free_bytes == b.free_bytes && a.total_bytes == b.total_bytes;
+            });
+        if (!changed && !system_changed) return;
+        previous = std::move(drives);
+        for (const auto& t : state_.tiles) {
+            const auto kind = model::ActiveTileView(t).kind;
+            if ((changed && (kind == model::TileKind::DiskRing || kind == model::TileKind::ThisPC)) ||
+                (system_changed && kind == model::TileKind::System))
+                renderer_.InvalidateRect(render::DesktopRenderer::ComputeTileRectInline(tile_board_rect_, t));
+        }
+        if (changed) RefreshWidgetDetail(model::TileKind::DiskRing);
+        if (system_changed) RefreshWidgetDetail(model::TileKind::System);
+    }
+
     void SampleSystemMetrics() {
-        const auto s = system_sampler_.Sample();
+        const auto s = system_sampler_.Sample(false);
         auto& v = live_data_.system;
         v.valid = s.valid;
         v.cpu_pct = s.cpu_pct;
@@ -10958,8 +11053,6 @@ private:
         v.vram_used_gb = s.vram_used_gb;
         v.vram_total_gb = s.vram_total_gb;
         v.gpu_name = s.gpu_name;
-        v.disk_used_pct = s.disk_used_pct;
-        v.disk_free = s.disk_free;
         v.net_down_bps = s.net_down_bps;
         v.net_up_bps = s.net_up_bps;
         v.cpu_history = s.cpu_history;
@@ -10974,18 +11067,24 @@ private:
     overlays::WidgetDetailData MakeWidgetDetail(model::TileKind kind) const {
         overlays::WidgetDetailData d;
         d.kind = kind;
-        d.weather = live_data_.weather;
-        d.system = live_data_.system;
-        d.battery = live_data_.battery;
-        d.todos = state_.todos;
-        d.weather_city = state_.settings.weather_city;
-        d.drives = live_data_.drives;
-        for (const auto& t : state_.tiles) {
-            if (t.id == detail_tile_id_) {
+        // Match DrawWidgetDetail: a battery refresh must not copy the calendar or disk inventory.
+        using Kind = model::TileKind;
+        if (kind == Kind::Weather || kind == Kind::Clock) {
+            d.weather = live_data_.weather;
+            d.weather_city = state_.settings.weather_city;
+        }
+        if (kind == Kind::System || kind == Kind::DiskRing) d.system = live_data_.system;
+        if (kind == Kind::Battery) d.battery = live_data_.battery;
+        if (kind == Kind::Calendar) d.todos = state_.todos;
+        if (kind == Kind::DiskRing) d.drives = live_data_.drives;
+        if (kind == Kind::Clock || kind == Kind::Countdown) {
+            for (const auto& t : state_.tiles) {
+                if (t.id != detail_tile_id_) continue;
                 const auto tv = model::ActiveTileView(t);
                 d.analog_clock = tv.analog_clock;
                 d.countdown_title = tv.title;
                 d.countdown_date = tv.countdown_date;
+                break;
             }
         }
         return d;
@@ -10999,15 +11098,12 @@ private:
         mount_.ClientToScreenDip(&tl);
         mount_.ClientToScreenDip(&br);
         overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
-        if (kind == model::TileKind::System) SampleSystemMetrics();
-        if (kind == model::TileKind::Battery) {
-            live_data_.battery = live::SampleBatteryPower(true);
-            last_battery_sample_ms_ = GetTickCount64();
-            last_bt_sample_ms_ = last_battery_sample_ms_;
-        }
+        // Paint the last snapshot first. The heartbeat already refreshes open details;
+        // never enumerate Bluetooth devices or sample GPU counters in button-up.
         detail_tile_id_ = tile.id;
         overlays_.OpenWidgetDetail(RECT{tl.x, tl.y, br.x, br.y}, tile.id, MakeWidgetDetail(kind));
         SyncOverlayInteractionFlags();
+        if (kind == model::TileKind::System || kind == model::TileKind::DiskRing) RequestDriveSample();
     }
 
     void SetTileEditMode(bool on) {
@@ -11040,14 +11136,18 @@ private:
         press_from_ = interaction_.tile_press;
         press_to_ = down ? 1.0f : 0.0f;
         press_start_ms_ = GetTickCount64();
+        if (down && press_from_ < 0.35f) {
+            interaction_.tile_press = press_from_ = 0.35f;
+            StepTilePress();
+        }
         SetTimer(mount_.Hwnd(), kTimerTilePress, 15, nullptr);
     }
     void ReleaseTilePress() {
         if (!interaction_.pressed_tile_id.empty()) AnimateTilePress(interaction_.pressed_tile_id, false);
         if (interaction_.pressed_app_index >= 0) {
             interaction_.pressed_app_index = -1;
-            renderer_.InvalidateRect(model::RectI{tile_board_rect_.x - 16, tile_board_rect_.y - 16,
-                                                  tile_board_rect_.w + 32, tile_board_rect_.h + 32});
+            InvalidateDockTile(pressed_app_tile_id_);
+            pressed_app_tile_id_.clear();
         }
     }
     void StepTilePress() {
@@ -11506,7 +11606,7 @@ private:
                                        : t.target_path, &tr);
             break;
         case model::TileKind::RecycleBin:
-            ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL);
+            LaunchAsync(L"shell:RecycleBinFolder");
             break;
         case model::TileKind::ThisPC:
             OpenPathInPulseOrShell(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", &tr);
@@ -12753,6 +12853,11 @@ private:
             OnAiPlanReady();
             return 0;
 
+        case kMsgDrivesReady:
+            handled = true;
+            ApplyDriveSample(drive_sampler_.Take());
+            return 0;
+
         case kMsgWeatherReady:
             handled = true;
             ApplyWeather(std::unique_ptr<live::WeatherResult>(reinterpret_cast<live::WeatherResult*>(lp)));
@@ -12888,6 +12993,7 @@ private:
                     const auto profile = layout_monitor_.Observe(state_, GetTickCount64());
                     if (!profile.empty() && profile != state_.active_layout_profile) ApplyNamedLayout(profile);
                 }
+                AgeDockSnapshots(NowAnimMs());
                 SyncStage();   // a fallback: windows also report through their own events
                 UpdateDesktopActivity();
                 TickDockCalendarDay();
@@ -12958,10 +13064,11 @@ private:
                         }
                     }
                     last_clock_minute_ = st.wMinute;
-                    if ((model::BoardHasKind(state_.tiles, model::TileKind::System) ||
-                         overlays_.WidgetDetailShows(model::TileKind::System)) &&
-                        heartbeat_tick_ % std::max<uint8_t>(state_.settings.widgets.system_refresh_s, 1) == 0) {
-                        SampleSystemMetrics();
+                    if (heartbeat_tick_ % std::max<uint8_t>(state_.settings.widgets.system_refresh_s, 1) == 0) {
+                        RequestDriveSample();
+                        if (model::BoardHasKind(state_.tiles, model::TileKind::System) ||
+                            overlays_.WidgetDetailShows(model::TileKind::System))
+                            SampleSystemMetrics();
                     }
                     if (live_data_.pomodoro.running) {
                         bool finished_focus = false;
@@ -13067,11 +13174,13 @@ private:
                     dock_follow_ = {};
                 }
                 SyncScreenDocks(NowAnimMs());
+                SyncFlowWorkAreas();
                 if (renderer_.ActivitySuspended()) { handled = true; return 0; }
                 handled = true;
                 const double now_ms = NowAnimMs();
                 EvaluateDockAutoHide(now_ms);
                 PrepareIdleDockTip();
+                PrepareIdleWidgetResources();
                 if (state_.settings.dock_enabled && !interaction_.dock_bar_drag.active) {
                     const HWND fg_now = GetForegroundWindow();
                     if (fg_now != last_dock_fg_hwnd_) {
@@ -13238,15 +13347,7 @@ private:
                         PageDockApps(turn);
                         return 0;
                     }
-                    const int pill = live_data_.dock.HitTestFlowPill(static_cast<float>(x), static_cast<float>(y));
-                    if (pill >= 0) {   // 流转栏 window capsule: brought forward on release
-                        flow_pill_pressed_ = pill;
-                        live_data_.dock.flow_hot_pill = pill;
-                        live_data_.dock.flow_pill_pressed = true;
-                        SetCapture(hwnd);
-                        InvalidateDockBar();
-                        return 0;
-                    }
+
                 }
                 int hit = live_data_.dock.HitTestItem(static_cast<float>(x), static_cast<float>(y));
                 if (on_badge && hit < 0) hit = live_data_.dock.FindItemIndexByKey(live_data_.dock.badge_drag.key);
@@ -13256,10 +13357,7 @@ private:
                     ? live_data_.dock.items[static_cast<size_t>(hit)].key
                     : std::wstring{};
                 interaction_.dock_bar_pressed_index = hit;
-                if (hit >= 0 && live_data_.dock.flow_style) {   // 流转栏: the press ripple
-                    live_data_.dock.StartFlowRipple(hit, static_cast<float>(x), static_cast<float>(y), NowAnimMs());
-                    StartAnimClock();
-                }
+                if (hit >= 0 && live_data_.dock.flow_style) live_data_.dock.flow_feedback.released = -1;
                 if (hit >= 0 || on_badge) {   // one SetCapture: a second one would cancel the press (WM_CAPTURECHANGED)
                     SetCapture(hwnd);
                     InvalidateDockBar();
@@ -13400,8 +13498,11 @@ private:
                 }
             }
 
-            // 2. Check desktop items (both inside groups and loose)
-            if (auto hit = HitTestItem(x, y)) {
+            // Capture the original grab point; the pointer is not the cell's top-left.
+            model::RectI grabbed_cell{};
+            if (auto hit = HitTestItem(x, y, &grabbed_cell)) {
+                item_grab_offset_ = {x - grabbed_cell.x, y - grabbed_cell.y};
+                interaction_.drag_source_index = *hit;
                 const std::wstring& p = state_.items[*hit].path;
                 if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
                     if (interaction_.selected_paths.contains(p)) interaction_.selected_paths.erase(p);
@@ -13531,6 +13632,7 @@ private:
                              ListTileRowAt(state_.tiles[i], tr, x, y) >= 0);
                         if (app_cell >= 0) {
                             interaction_.pressed_app_index = app_cell;
+                            pressed_app_tile_id_ = state_.tiles[i].id;
                             renderer_.InvalidateRect(tr);
                         }
                         if (!inner_control) AnimateTilePress(state_.tiles[i].id, true);
@@ -13651,9 +13753,10 @@ private:
                 return 0;
             }
 
+            const bool was_item_drag = interaction_.dragging_items;
             // Start internal item drag ghost (.dghost) after >= 6px threshold
             if (pending_item_drag_ && (wp & MK_LBUTTON) != 0 &&
-                (std::abs(x - drag_start_pt_.x) >= 6 || std::abs(y - drag_start_pt_.y) >= 6)) {
+                pulse::desktop::interaction::DragStarted(drag_start_pt_, {x, y})) {
                 pending_item_drag_ = false;
                 if ((GetKeyState(VK_MENU) & 0x8000) != 0) {
                     if (GetCapture() == hwnd) ReleaseCapture();
@@ -13697,66 +13800,31 @@ private:
                     overlays::DesktopDropManager::StartFileDragOut(paths, DROPEFFECT_COPY | DROPEFFECT_MOVE);
                     return 0;
                 }
-                interaction_.drag_cursor_pos = {x, y};
-                interaction_.drop_target_group_id.clear();
-                interaction_.drop_insert_caret = {};
-                drop_insert_index_.reset();
-                interaction_.drop_target_tile_id.clear();
-                interaction_.drop_target_dock = 0;
-                interaction_.drop_hint_visible = false;
-                if (state_.settings.dock_enabled && !interaction_.side_drawer_open &&
-                    state_.settings.active_scene != model::DesktopScene::Present &&
-                    live_data_.dock.HitTestBar(static_cast<float>(x), static_cast<float>(y), true)) {
-                    const int hit = live_data_.dock.HitTestItem(static_cast<float>(x), static_cast<float>(y));
-                    if (hit >= 0 && static_cast<size_t>(hit) < live_data_.dock.items.size() &&
-                        live_data_.dock.items[static_cast<size_t>(hit)].kind == render::DockBarItemKind::Trash) {
-                        interaction_.drop_target_dock = 2;
-                        interaction_.drop_hint_visible = true;
-                        interaction_.drop_hint_pos = {x, y};
-                        interaction_.drop_hint_label = L"移入回收站";
-                    } else if (hit >= 0 && static_cast<size_t>(hit) < live_data_.dock.items.size() &&
-                               DockItemOpensFiles(live_data_.dock.items[static_cast<size_t>(hit)])) {
-                        const auto& app = live_data_.dock.items[static_cast<size_t>(hit)];
-                        interaction_.drop_target_dock = 3;
-                        dock_drop_key_ = app.key;
-                        interaction_.drop_hint_visible = true;
-                        interaction_.drop_hint_pos = {x, y};
-                        interaction_.drop_hint_label = DockOpenWithLabel(app);
-                    } else {
-                        interaction_.drop_target_dock = 1;
-                        interaction_.drop_hint_visible = true;
-                        interaction_.drop_hint_pos = {x, y};
-                        interaction_.drop_hint_label = L"固定到程序坞";
-                    }
+                const auto previous_preview = interaction_.drag_item_preview_rect;
+                const auto previous_group = interaction_.drop_target_group_id;
+                const auto previous_tile = interaction_.drop_target_tile_id;
+                const auto previous_caret = interaction_.drop_insert_caret;
+                const bool from_dock = interaction_.drop_target_dock != 0 || interaction_.drop_hint_visible;
+                UpdateItemDragTarget(x, y);
+                if (interaction_.drop_target_dock != 0) {
                     renderer_.InvalidateAll();
                     return 0;
                 }
-                bool on_pager = false;
-                for (const size_t gi : state_.settings.organize_enabled ? GroupHitOrder() : std::vector<size_t>{}) {
-                    if (group_views_[gi].frame.contains(x, y)) {
-                        interaction_.drop_target_group_id = state_.groups[gi].id;
-                        on_pager = UpdateItemDropSlot(gi, x, y);
-                        break;
+                // Like group drags, union old and new bounds; target changes can affect whole cards.
+                if (!was_item_drag || from_dock || previous_group != interaction_.drop_target_group_id ||
+                    previous_tile != interaction_.drop_target_tile_id || renderer_.NativeAcrylicVisualCount() > 0) {
+                    renderer_.InvalidateAll();
+                } else {
+                    model::DragDamageSnapshot before, after;
+                    before.preview = previous_preview;
+                    after.preview = interaction_.drag_item_preview_rect;
+                    if (previous_caret != interaction_.drop_insert_caret) {
+                        before.frames.push_back(previous_caret);
+                        after.frames.push_back(interaction_.drop_insert_caret);
                     }
+                    const auto dirty = model::ComputeDragDamage(before, after);
+                    if (!dirty.empty()) renderer_.InvalidateRect(dirty);
                 }
-                if (!on_pager) DisarmDragPageFlip();
-                if (interaction_.drop_target_group_id.empty() &&
-                    state_.settings.tiles_enabled && !interaction_.side_drawer_open) {
-                    for (const auto& t : state_.tiles) {
-                        const model::RectI tr = render::DesktopRenderer::ComputeTileRectInline(tile_board_rect_, t);
-                        const auto vk = model::ActiveTileView(t).kind;
-                        bool shortcuts = false;
-                        for (const auto& it : state_.items)
-                            if (it.is_shortcut && interaction_.selected_paths.contains(it.path)) shortcuts = true;
-                        if (tr.contains(x, y) &&
-                            (vk == model::TileKind::StagingTray || vk == model::TileKind::RecycleBin ||
-                             (vk == model::TileKind::Apps && shortcuts))) {
-                            interaction_.drop_target_tile_id = t.id;
-                            break;
-                        }
-                    }
-                }
-                renderer_.InvalidateAll();
                 return 0;
             }
 
@@ -13768,7 +13836,7 @@ private:
             }
             // Start live tile drag ONLY when cursor moves >= 6px from press!
             if (pending_tile_idx_ && (wp & MK_LBUTTON) != 0 && !tile_long_pressed_ &&
-                (std::abs(x - drag_start_pt_.x) >= 6 || std::abs(y - drag_start_pt_.y) >= 6)) {
+                pulse::desktop::interaction::DragStarted(drag_start_pt_, {x, y})) {
                 KillTimer(hwnd, kTimerLongPress);
                 ReleaseTilePress();
                 const auto& picked = state_.tiles[*pending_tile_idx_];
@@ -13906,7 +13974,7 @@ private:
                 if (over_dock) {
                     const int previous_icon = dock_bar_hovered_idx_;
                     const float previous_axis = dock_bar_target_x_;
-                    const bool fresh = !dock_bar_pointer_inside_ || dock_bar_hover_presence_ < 0.02f;
+                    const bool fresh = !dock_bar_pointer_inside_ || (!live_data_.dock.flow_style && dock_bar_hover_presence_ < 0.02f);
                     dock_bar_pointer_inside_ = true;
                     dock_bar_should_hide_ = false;
                     dock_bar_last_reveal_touch_ms_ = NowAnimMs();
@@ -13969,7 +14037,7 @@ private:
                 StartAnimClock();
             }
 
-            SyncFlowPills(x, y);
+
             if (dock_bar_pointer_inside_ || dock_preview_hover_.NeedsTick())
                 TickDockPreview(GetTickCount64());
             else
@@ -14160,7 +14228,7 @@ private:
             }
             if (dock_preview_hover_.NeedsTick()) TickDockPreview(GetTickCount64());
             else if (!dock_bar_pointer_inside_) dock_preview_hover_.Reset();
-            if (!dock_bar_pointer_inside_) SyncFlowPills(-100000, -100000);
+
             return 0;
         }
 
@@ -14172,16 +14240,7 @@ private:
             releasing_capture_ = true;
             if (GetCapture() == hwnd) ReleaseCapture();
             releasing_capture_ = false;
-            if (flow_pill_pressed_ >= 0) {
-                const int pressed = flow_pill_pressed_;
-                flow_pill_pressed_ = -1;
-                live_data_.dock.flow_pill_pressed = false;
-                if (live_data_.dock.HitTestFlowPill(static_cast<float>(x), static_cast<float>(y)) == pressed)
-                    ActivateFlowPill(pressed);
-                else
-                    InvalidateDockBar();
-                return 0;
-            }
+
             if (dock_bar_resizing_) {
                 dock_bar_resizing_ = false;
                 RecomputeLayout();
@@ -14199,6 +14258,12 @@ private:
                 const int prev = dock_bar_pressed_idx_;
                 const std::wstring prev_key = dock_bar_pressed_key_;
                 const model::PointI press_pt = dock_bar_press_pt_;
+                if (live_data_.dock.flow_style && !interaction_.dock_bar_drag.active) {
+                    auto& feedback = live_data_.dock.flow_feedback;
+                    feedback.released = prev;
+                    feedback.released_ms = interaction_.dock_now_ms = NowAnimMs();
+                    StartAnimClock();
+                }
                 dock_bar_pressed_idx_ = -1;
                 dock_bar_pressed_key_.clear();
                 interaction_.dock_bar_pressed_index = -1;
@@ -14253,6 +14318,8 @@ private:
             if (interaction_.dragging_items) {
                 const std::vector<std::wstring> paths(interaction_.selected_paths.begin(),
                                                       interaction_.selected_paths.end());
+                // As for FinishGroupDrag, the button-up point is authoritative.
+                UpdateItemDragTarget(x, y);
                 const std::string dst_grp = interaction_.drop_target_group_id;
                 const std::string dst_tile = interaction_.drop_target_tile_id;
                 const int dst_dock = interaction_.drop_target_dock;
@@ -14325,16 +14392,20 @@ private:
                     }
                 } else {
                     PushUndo(L"放到桌面");
+                    const auto drop = interaction_.drag_item_preview_rect;
+                    const auto work = PrimaryWorkAreaClient();
                     const auto dest_keys = EvacuateMappedItemsToDesktop(paths);
-                    int idx = 0;
+                    // Pack additional icons inward at the right and bottom edges.
+                    const int dx = drop.right() + 2 * drop.w > work.right() ? -drop.w : drop.w;
+                    const int dy = drop.bottom() + drop.h > work.bottom() ? -drop.h : drop.h;
+                    int idx = dest_keys.contains(NormalizeFolderKey(interaction_.focused_path)) ? 1 : 0;
                     for (auto& it : state_.items) {
-                        if (dest_keys.contains(NormalizeFolderKey(it.path))) {
-                            it.pinned_group_id.clear();
-                            it.force_loose = true;
-                            it.loose_pos = {x + (idx % 3) * model::kLooseCellW,
-                                            y + (idx / 3) * model::kLooseCellH};
-                            ++idx;
-                        }
+                        if (!dest_keys.contains(NormalizeFolderKey(it.path))) continue;
+                        const int slot = it.path == interaction_.focused_path ? 0 : idx++;
+                        it.pinned_group_id.clear();
+                        it.force_loose = true;
+                        it.manual_loose_pos = true;
+                        it.loose_pos = {drop.x + (slot % 3) * dx, drop.y + (slot / 3) * dy};
                     }
                     RecomputeLayout();
                     SaveModel();
@@ -14599,6 +14670,10 @@ private:
 
         case WM_CANCELMODE:
             CancelHoverPreview();
+            if (pending_item_drag_ || interaction_.dragging_items) {
+                CancelItemDrag();
+                if (GetCapture() == hwnd) ReleaseCapture();
+            }
             if (dock_sys_pressed_ || live_data_.dock.sys_drag.active) CancelDockSysPress();
             if (dock_badge_press_) CancelDockBadgeDrag();
             if (dock_bar_pressed_idx_ >= 0 || interaction_.dock_bar_drag.active || dock_bar_resizing_) {
@@ -14651,12 +14726,7 @@ private:
                 }
                 if (group_drag_session_.Pending()) CancelGroupDrag();
                 pending_tile_idx_.reset();
-                pending_item_drag_ = false;
-                interaction_.dragging_items = false;
-                interaction_.drop_target_group_id.clear();
-                interaction_.drop_insert_caret = {};
-                drop_insert_index_.reset();
-                DisarmDragPageFlip();
+                CancelItemDrag();
                 interaction_.marquee_active = false;
                 if (need_recompute) {
                     RecomputeLayout();
@@ -15000,7 +15070,10 @@ private:
                     renderer_.InvalidateAll();
                 }
             } else if (wp == VK_ESCAPE) {
-                if (group_drag_session_.Pending()) {
+                if (pending_item_drag_ || interaction_.dragging_items) {
+                    CancelItemDrag();
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                } else if (group_drag_session_.Pending()) {
                     CancelGroupDrag();
                     if (GetCapture() == hwnd) ReleaseCapture();
                 } else if (tile_drag_session_.Active()) {
@@ -15088,6 +15161,7 @@ private:
     bool restore_on_exit_ = true;
     WORD last_clock_minute_ = 0xFFFFu;
 
+    live::FlowWorkAreas flow_work_areas_;
     mount::DesktopMountHost mount_;
     pulse::desktop::refresh::GroupRefresh directory_refresh_;
     overlays::DesktopQuickAccess quick_access_;
@@ -15140,9 +15214,17 @@ private:
     std::string drag_flip_group_;                // a group whose pager a dragged file is held on
     int drag_flip_step_ = 0;
     bool pending_item_drag_ = false;
+    model::PointI item_grab_offset_{};
+    model::RectI ItemDragRect(int x, int y) const noexcept {
+        const auto work = PrimaryWorkAreaClient();
+        const auto cell = model::LooseCellMetrics(state_.settings.icon_size);
+        return model::DragFrameAt({x, y}, item_grab_offset_, {0, 0, cell.x, cell.y}, work);
+    }
+    std::string pressed_app_tile_id_;
     std::optional<size_t> pending_tile_idx_;
     bool tile_long_pressed_ = false;
     live::SystemSampler system_sampler_;
+    live::DriveSampler drive_sampler_;
     live::MediaSessionMonitor media_monitor_;
     live::DockSystemMonitor dock_sys_monitor_;
     live::ShellHookWindow shell_hook_window_;
@@ -15310,8 +15392,7 @@ private:
     overlays::DockWindowPreview dock_preview_{};       // 窗口预览 above a running app
     overlays::DockPreviewHover dock_preview_hover_{};
     bool dock_preview_timer_armed_ = false;
-    HWND dock_preview_one_ = nullptr;   // 流转栏: the capsule's window the big preview is for
-    int flow_pill_pressed_ = -1;        // 流转栏: the window capsule held down
+
     bool flow_hotkeys_ = false;         // Alt + ` registered
     std::wstring spring_key_;                          // 弹簧文件夹: the Dock folder a file drag rests on
     uint64_t spring_due_ = 0;
@@ -15320,7 +15401,6 @@ private:
 #endif
     std::vector<RecentWindowSnap> recent_win_snaps_;
     double last_fg_snap_ms_ = 0.0;
-    double last_fg_snap_prune_ms_ = 0.0;
     bool fg_snap_in_caption_ = false;
     HWND fg_snap_caption_hwnd_ = nullptr;
     HWND zoom_resample_hwnd_ = nullptr;

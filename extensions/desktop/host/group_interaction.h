@@ -1,10 +1,16 @@
 #pragma once
 #include "host/model/group_tabs.h"
+#include "host/model/drag_motion.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
 
 namespace pulse::desktop::interaction {
+
+// Host coordinates are already in DIPs, including on scaled monitors.
+inline bool DragStarted(model::PointI start, model::PointI at) noexcept {
+    return std::abs(at.x - start.x) >= 6 || std::abs(at.y - start.y) >= 6;
+}
 
 class GroupHoverSession {
 public:
@@ -61,7 +67,7 @@ public:
     }
     bool Update(std::vector<model::DesktopGroup>& groups, model::PointI point, uint64_t now) {
         if (!Pending()) return false;
-        if (!active_ && std::abs(point.x - start_.x) < 6 && std::abs(point.y - start_.y) < 6) return false;
+        if (!active_ && !DragStarted(start_, point)) return false;
         active_ = true;
         last_ = point;
         groups = original_; // Always replay from press, never accumulate collision pushes.
@@ -82,11 +88,10 @@ public:
             const std::string next = MergeTargetAt(point);
             if (next != target_) { target_ = next; merge_at_ = now + 600; }
             // Dragged file group follows the pointer smoothly 1:1 while all stationary groups remain calm.
-            const auto frame = EffectiveFrame();
-            const int x = std::clamp(source.x + point.x - start_.x, work_.x, std::max(work_.x, work_.right() - frame.w));
-            const int y = std::clamp(source.y + point.y - start_.y, work_.y, std::max(work_.y, work_.bottom() - frame.h));
-            for (const size_t member : members_) { groups[member].x = x; groups[member].y = y; }
-            UpdateDropTargetRect(x, y, now);
+            const auto frame = model::DragFrameAt(point, {start_.x - source.x, start_.y - source.y},
+                                                  EffectiveFrame(), work_);
+            for (const size_t member : members_) { groups[member].x = frame.x; groups[member].y = frame.y; }
+            UpdateDropTargetRect(frame.x, frame.y, now);
         }
         return true;
     }
@@ -95,10 +100,9 @@ public:
         if (!Pending() || !active_ || resizing_) return false;
         const model::RectI prev = target_rect_;
         const auto& source = original_[index_];
-        const auto frame = EffectiveFrame();
-        const int x = std::clamp(source.x + last_.x - start_.x, work_.x, std::max(work_.x, work_.right() - frame.w));
-        const int y = std::clamp(source.y + last_.y - start_.y, work_.y, std::max(work_.y, work_.bottom() - frame.h));
-        UpdateDropTargetRect(x, y, now);
+        const auto frame = model::DragFrameAt(last_, {start_.x - source.x, start_.y - source.y},
+                                              EffectiveFrame(), work_);
+        UpdateDropTargetRect(frame.x, frame.y, now);
         return target_rect_ != prev;
     }
     bool Commit(std::vector<model::DesktopGroup>& groups, uint64_t now, bool& merged) {

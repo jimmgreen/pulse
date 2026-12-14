@@ -3,6 +3,7 @@
 #include "ui_compositor.h"
 
 namespace pulse::ui {
+inline constexpr UINT_PTR kEditCaretTimer = 71;
 // Explicit non-layered presentation of the existing Pulse edit bitmap. Native
 // EDIT remains the input/IME model. Optional native raster fallback is drawn
 // offscreen into the same parent frame, never onto a separate child surface.

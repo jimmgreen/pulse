@@ -59,6 +59,7 @@ struct Budget {
     size_t max_path_bytes = 64u << 20;
     uint32_t max_duration_ms = 0;
     bool expand_wrappers = true;
+    uint32_t zip_code_page = 0;  // Explicit legacy filename override for this operation only.
 
     static constexpr Budget PreviewBudget() noexcept {
         Budget budget;

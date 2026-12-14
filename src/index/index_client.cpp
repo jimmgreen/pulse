@@ -1,8 +1,10 @@
 // index_client.cpp — Connect to Pulse.Index (service or spawned helper).
 #include "../common/command_line.h"
+#include "../ipc/overlapped_pipe.h"
 #include "index_client.h"
 #include "index_config.h"
 #include "index_executable.h"
+#include "index_purge.h"
 #include "search_trace.h"
 #include <chrono>
 #include <algorithm>
@@ -48,11 +50,15 @@ void IndexClient::Start(HWND notify, UINT status_msg, UINT search_msg, std::wstr
     notify_ = notify;
     status_msg_ = status_msg;
     search_msg_ = search_msg;
-    running_ = true;
+    interrupt_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    read_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!interrupt_ || !read_event_) { Stop(); return; }
     {
         std::lock_guard<std::mutex> lock(mu_);
         status_ = L"索引未连接";
         scope_ready_ = false;
+        volume_refresh_requested_ = false;
+        running_ = true;
     }
     worker_ = std::thread([this] { Worker(); });
     writer_ = std::thread([this] { Writer(); });
@@ -63,17 +69,19 @@ void IndexClient::Stop() {
         // Under mu_ so Writer cannot miss the wake between its check and wait.
         std::lock_guard<std::mutex> lock(mu_);
         running_ = false;
+        if (interrupt_) SetEvent(interrupt_);
     }
     pinyin_ready_ = false;
     pending_cv_.notify_all();
-    HANDLE pipe = INVALID_HANDLE_VALUE;
     {
         std::lock_guard<std::mutex> lock(pipe_mu_);
-        pipe = pipe_;
+        if (pipe_ != INVALID_HANDLE_VALUE) CancelIoEx(pipe_, nullptr);
     }
-    if (pipe != INVALID_HANDLE_VALUE) CancelIoEx(pipe, nullptr);
     if (worker_.joinable()) worker_.join();
     if (writer_.joinable()) writer_.join();
+    if (interrupt_) CloseHandle(interrupt_);
+    if (read_event_) CloseHandle(read_event_);
+    interrupt_ = read_event_ = nullptr;
     {
         std::lock_guard<std::mutex> lock(pipe_mu_);
         if (pipe_ != INVALID_HANDLE_VALUE) CloseHandle(pipe_);
@@ -88,13 +96,19 @@ void IndexClient::Stop() {
         child_thread_ = nullptr;
     }
     connected_ = false;
+    ready_ = false;
+    service_start_tick_ = 0;
+    std::lock_guard lock(mu_);
+    subscribed_searches_.clear();
+    pending_searches_.clear();
+    session_requests_.clear();
+    results_.clear();
+    cancelled_sessions_.clear();
+    have_pending_ = false;
 }
 
-// The service is installed but its host is gone: it crashed, setup ended it,
-// or it quit with an error. SCM restarts crashed hosts only after a minute and
-// never restarts one that stopped "cleanly", so start it from here, at most
-// every 30 s. Interactive users have SERVICE_START (InstallService); with an
-// older service DACL this is denied and Pulse keeps waiting as before.
+// The host normally stops between searches. Throttle failed starts only
+// until a successful handshake. Interactive users have SERVICE_START.
 void IndexClient::StartStoppedService() {
     const ULONGLONG now = GetTickCount64();
     if (service_start_tick_ && now - service_start_tick_ < 30000) return;
@@ -159,45 +173,12 @@ bool IndexClient::SetServiceSearch(bool enabled, bool purge_index, DWORD* error)
     return ok;
 }
 
-namespace {
-void RemoveTree(const std::wstring& root) {
-    WIN32_FIND_DATAW data{};
-    HANDLE find = FindFirstFileExW((root + L"\\*").c_str(), FindExInfoBasic, &data,
-                                   FindExSearchNameMatch, nullptr, 0);
-    if (find == INVALID_HANDLE_VALUE) return;
-    do {
-        const std::wstring name = data.cFileName;
-        if (name == L"." || name == L"..") continue;
-        const std::wstring path = root + L"\\" + name;
-        if (data.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
-            SetFileAttributesW(path.c_str(), data.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
-        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) RemoveTree(path);
-            RemoveDirectoryW(path.c_str());
-        } else {
-            DeleteFileW(path.c_str());
-        }
-    } while (FindNextFileW(find, &data));
-    FindClose(find);
-}
-}
-
 void IndexClient::PurgeIndexFolder(const std::wstring& root) {
-    if (root.size() < 4) return;
-    // A helper still finishing its idle exit holds the files for a moment.
+    if (root.empty()) return;
+    // A helper still exiting may hold index files. Other profile data is not a retry condition.
     for (int attempt = 0; attempt < 3; ++attempt) {
-        RemoveTree(root);
-        WIN32_FIND_DATAW data{};
-        HANDLE find = FindFirstFileExW((root + L"\\*").c_str(), FindExInfoBasic, &data,
-                                       FindExSearchNameMatch, nullptr, 0);
-        bool empty = true;
-        if (find != INVALID_HANDLE_VALUE) {
-            do { if (wcscmp(data.cFileName, L".") && wcscmp(data.cFileName, L"..")) empty = false; }
-            while (empty && FindNextFileW(find, &data));
-            FindClose(find);
-        }
-        if (empty) return;
-        Sleep(1000);
+        if (PurgeIndexArtifacts(root, IndexPurgeScope::User)) return;
+        if (attempt < 2) Sleep(1000);
     }
 }
 
@@ -250,11 +231,23 @@ bool IndexClient::EnsureConnected() {
     if (h == INVALID_HANDLE_VALUE) {
         SpawnHelper();
         const ULONGLONG deadline = GetTickCount64() + 8000;
+        auto retry = GetTickCount64() + 250;
         while (running_ && h == INVALID_HANDLE_VALUE && GetTickCount64() < deadline) {
             DWORD err = GetLastError();
             if (err == ERROR_PIPE_BUSY) WaitNamedPipeW(pipe_name_.c_str(), 200);
             else Sleep(50);
+            {
+                std::lock_guard lock(mu_);
+                if (!running_ || (!live_updates_ && !volume_refresh_requested_ && subscribed_searches_.empty()))
+                    return false;
+            }
             h = try_open();
+            // A request can cross the previous host's clean shutdown. Retry
+            // once its service stops or the old helper releases its mutex.
+            if (h == INVALID_HANDLE_VALUE && pipe_name_ == kPipeName && GetTickCount64() >= retry) {
+                if (!child_proc_ || WaitForSingleObject(child_proc_, 0) == WAIT_OBJECT_0) SpawnHelper();
+                retry = GetTickCount64() + 500;
+            }
         }
     }
     if (h == INVALID_HANDLE_VALUE) {
@@ -271,10 +264,16 @@ bool IndexClient::EnsureConnected() {
     }
     {
         std::lock_guard<std::mutex> lock(mu_);
-        scope_ready_ = false; pending_searches_=subscribed_searches_; have_pending_=!pending_searches_.empty();
+        if (!running_) return false;
+        ResetEvent(interrupt_);
+        service_start_tick_ = 0;
+        scope_ready_ = false;
+        pending_searches_ = subscribed_searches_;
+        have_pending_ = !pending_searches_.empty();
+        volume_refresh_requested_ = true;
         connected_ = true;
     }
-    pending_cv_.notify_one();
+    pending_cv_.notify_all();
     return true;
 }
 
@@ -302,13 +301,15 @@ bool IndexClient::ReadMsg(ipc::MsgHeader& hdr, std::vector<uint8_t>& payload) {
         pipe = pipe_;
     }
     if (pipe == INVALID_HANDLE_VALUE) return false;
-    if (!ipc::PipeRead(pipe, reinterpret_cast<uint8_t*>(&hdr), sizeof(hdr))) return false;
+    const auto read = [&](void* bytes, DWORD size) {
+        DWORD error = 0;
+        return ipc::ReadAllOverlapped(pipe, read_event_, interrupt_, nullptr, bytes, size,
+            ~ULONGLONG{0}, INFINITE, [this] { return !running_ || !connected_; }, error);
+    };
+    if (!read(&hdr, sizeof(hdr))) return false;
     if (hdr.magic != kIndexMagic || hdr.payload_size > kIndexMaxPayload) return false;
     payload.resize(hdr.payload_size);
-    if (hdr.payload_size &&
-        !ipc::PipeRead(pipe, payload.data(), hdr.payload_size))
-        return false;
-    return true;
+    return !hdr.payload_size || read(payload.data(), hdr.payload_size);
 }
 
 void IndexClient::HandleStatus(const uint8_t* p, size_t n) {
@@ -359,7 +360,17 @@ void IndexClient::HandleSearch(uint32_t id, const uint8_t* p, size_t n) {
     }
     {
         std::lock_guard<std::mutex> lock(mu_);
+        auto session = std::find_if(session_requests_.begin(), session_requests_.end(),
+            [id](const auto& value) { return value.second == id; });
+        if (session == session_requests_.end()) return;
         r.GetU64(sr.revision);
+        uint32_t partial = 0;
+        sr.partial = r.GetU32(partial) && partial != 0;
+        auto active = subscribed_searches_.find(session->first);
+        if (!sr.partial && active != subscribed_searches_.end() && !active->second.second.subscribe) {
+            subscribed_searches_.erase(active);
+            pending_cv_.notify_all();
+        }
         TraceSearch("filename_received", sr.revision);
         results_[id] = std::move(sr);
     }
@@ -463,16 +474,22 @@ void IndexClient::Writer() {
     while (running_) {
         {
             std::unique_lock<std::mutex> lock(mu_);
-            // Every change that can satisfy this is made under mu_ and
-            // notified, so the idle writer sleeps instead of polling.
-            pending_cv_.wait(lock,
-                [this] { return !running_ || (connected_ &&
-                    (have_pending_ || !cancelled_sessions_.empty() || volume_refresh_requested_)); });
+            const auto work = [&] {
+                return have_pending_ || !cancelled_sessions_.empty() || volume_refresh_requested_;
+            };
+            const auto passive = [&] { return !live_updates_ && subscribed_searches_.empty(); };
+            while (running_ && (!connected_ || !work())) {
+                if (!connected_ || !passive()) {
+                    pending_cv_.wait(lock);
+                } else if (!pending_cv_.wait_for(lock, std::chrono::seconds(5),
+                        [&] { return !running_ || !connected_ || work() || !passive(); })) {
+                    // Interrupt even a read that has not been issued yet. A
+                    // racing new request remains queued for the next pipe.
+                    connected_ = false;
+                    if (interrupt_) SetEvent(interrupt_);
+                }
+            }
             if (!running_) return;
-            // Queued work must survive an outage without keeping this thread
-            // runnable. Worker notifies us after reconnecting.
-            if (!connected_) continue;
-            if (!have_pending_ && cancelled_sessions_.empty() && !volume_refresh_requested_) continue;
         }
         if (connected_) {
             std::vector<uint64_t> cancelled;
@@ -495,18 +512,23 @@ void IndexClient::Writer() {
 
 void IndexClient::Worker() {
     while (running_) {
+        {
+            std::unique_lock lock(mu_);
+            pending_cv_.wait(lock, [&] {
+                return !running_ || live_updates_ || volume_refresh_requested_ || !subscribed_searches_.empty();
+            });
+            if (!running_) return;
+        }
         if (!EnsureConnected()) {
-            {
-                std::lock_guard<std::mutex> lock(mu_);
-                if (status_ != L"找不到 Pulse.Index.exe")
-                    status_ = L"索引未连接";
-            }
-            for (int i = 0; i < 10 && running_; ++i) Sleep(100);
+            std::unique_lock lock(mu_);
+            if (status_ != L"找不到 Pulse.Index.exe") status_ = L"索引未连接";
+            // An unsuccessful one-shot prewarm must not retry forever.
+            volume_refresh_requested_ = false;
+            if (live_updates_ || !subscribed_searches_.empty())
+                pending_cv_.wait_for(lock, std::chrono::seconds(1));
             continue;
         }
         WriteMsg(REQ_IDX_STATUS, 0, {});
-        WriteMsg(REQ_IDX_VOLUMES, 0, {});
-        pending_cv_.notify_one();
         while (running_) {
             ipc::MsgHeader hdr{};
             std::vector<uint8_t> payload;
@@ -517,12 +539,14 @@ void IndexClient::Worker() {
                     CloseHandle(pipe_);
                     pipe_ = INVALID_HANDLE_VALUE;
                 }
-                connected_ = false;
-                pinyin_ready_ = false;
                 {
                     std::lock_guard<std::mutex> lock(mu_);
-                    status_ = L"索引连接已断开，正在重新连接…";
+                    const bool unexpected = connected_.exchange(false) && running_;
+                    pinyin_ready_ = false;
+                    ready_ = false;
+                    if (unexpected) status_ = L"索引连接已断开，正在重新连接…";
                 }
+                pending_cv_.notify_all();
                 if (notify_ && status_msg_) PostMessageW(notify_, status_msg_, 0, 0);
                 break;
             }
@@ -542,10 +566,10 @@ std::wstring IndexClient::Status() const {
 }
 
 void IndexClient::SearchAsync(const Query& q, uint32_t id) {
-    if (!running_) return;
-    latest_search_id_.store(id);
     {
         std::lock_guard<std::mutex> lock(mu_);
+        if (!running_) return;
+        latest_search_id_.store(id);
         auto previous = session_requests_.find(q.session_id);
         if (previous != session_requests_.end()) results_.erase(previous->second);
         session_requests_[q.session_id] = id;
@@ -553,7 +577,7 @@ void IndexClient::SearchAsync(const Query& q, uint32_t id) {
         subscribed_searches_[q.session_id] = {id,q};
         have_pending_ = true;
     }
-    pending_cv_.notify_one();
+    pending_cv_.notify_all();
 }
 
 std::wstring IndexClient::IndexPath() const {
@@ -596,7 +620,16 @@ void IndexClient::RefreshVolumesAsync() {
         std::lock_guard<std::mutex> lock(mu_);
         volume_refresh_requested_ = true;
     }
-    pending_cv_.notify_one();
+    pending_cv_.notify_all();
+}
+
+void IndexClient::SetLiveUpdates(bool enabled) {
+    {
+        std::lock_guard lock(mu_);
+        if (live_updates_ == enabled) return;
+        live_updates_ = enabled;
+    }
+    pending_cv_.notify_all();
 }
 
 bool IndexClient::TakeResult(uint32_t id, SearchResult& out) {
@@ -609,10 +642,17 @@ bool IndexClient::TakeResult(uint32_t id, SearchResult& out) {
 }
 void IndexClient::CancelSession(uint64_t session_id) {
     if(!session_id) return;
-    {std::lock_guard lock(mu_);
-     if(auto it=session_requests_.find(session_id);it!=session_requests_.end()) {results_.erase(it->second);session_requests_.erase(it);}
-     pending_searches_.erase(session_id);subscribed_searches_.erase(session_id);cancelled_sessions_.push_back(session_id);
-     have_pending_=!pending_searches_.empty();}
+    {
+        std::lock_guard lock(mu_);
+        const auto it = session_requests_.find(session_id);
+        if (it == session_requests_.end()) return;
+        results_.erase(it->second);
+        session_requests_.erase(it);
+        pending_searches_.erase(session_id);
+        subscribed_searches_.erase(session_id);
+        cancelled_sessions_.push_back(session_id);
+        have_pending_ = !pending_searches_.empty();
+    }
     pending_cv_.notify_all();
 }
 

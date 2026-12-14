@@ -75,7 +75,9 @@ bool CopyAuthorizationProperties(const std::filesystem::path& source, const std:
                 mixed.back() = folders.front();
                 const auto needs = [&](const auto& from, const auto& where, DWORD expected, const auto& name) {
                     ++scenarios;
-                    return NeedsShellTransfer(from, where, false, name) == ((denied & expected) != 0);
+                    const bool required = (denied & expected) != 0;
+                    return NeedsShellTransfer(from, where, false, name) == required &&
+                        NeedsShellTransfer(from, where, true, name) == required;
                 };
                 const std::wstring no_rename;
                 if (!needs(selected, target.wstring(), FILE_ADD_FILE, no_rename) ||
@@ -91,8 +93,14 @@ bool CopyAuthorizationProperties(const std::filesystem::path& source, const std:
             return false;
         }
     }
-    std::cout << "[INFO] copy ACL scenarios=" << scenarios << '\n';
-    return scenarios == 80 && fs::is_empty(source / L"dir-0") && !fs::exists(absent);
+    std::cout << "[INFO] copy and move ACL scenarios per operation=" << scenarios << '\n';
+    const bool protected_source = WithDeniedDirectoryRights(source, FILE_DELETE_CHILD, [&] {
+        return WithDeniedDirectoryRights(files.back(), DELETE, [&] {
+            return !NeedsShellTransfer(files, target.wstring(), false) &&
+                NeedsShellTransfer(files, target.wstring(), true);
+        });
+    });
+    return scenarios == 80 && protected_source && fs::is_empty(source / L"dir-0") && !fs::exists(absent);
 }
 }
 
@@ -122,7 +130,7 @@ int wmain() {
             return TargetNeedsElevation(denied.wstring()) &&
                    TargetNeedsElevation((denied / L"absent" / L"nested").wstring());
         }), "read-only access probe detects denied directory and missing descendants");
-        check(CopyAuthorizationProperties(source, denied), "copy authorization fallback across masks, merges and batch boundaries");
+        check(CopyAuthorizationProperties(source, denied), "copy and move access checks cover both endpoints, merges and batch boundaries");
         const auto file = source / L"sample.txt";
         { std::ofstream output(file); output << "shell transfer regression"; }
         check(!TargetNeedsElevation(copied.wstring()), "writable temporary destination probe");

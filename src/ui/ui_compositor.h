@@ -86,6 +86,7 @@ public:
     static void PrefetchSharedDevice();
     const std::wstring& InitializationError() const { return initialization_error_; }
     void Shutdown();
+    void TrimIdleTextCaches() noexcept;
     void HibernateHiddenSurface() noexcept;
     void EnsureAwake() noexcept;
     static void TrimThreadGraphicsForBackground() noexcept;

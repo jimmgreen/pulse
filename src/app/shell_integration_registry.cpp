@@ -15,7 +15,7 @@ void SetIntegrationWriteHookForTesting(IntegrationWriteHook hook) { write_hook =
 #endif
 namespace {
 
-// Only ApplyShellIntegration records; the first failure explains the result.
+// Only integration mutations record failures. The first failure explains the result.
 thread_local bool t_recording = false;
 thread_local ShellIntegrationFailure t_failure;
 
@@ -30,6 +30,11 @@ void Fail(ShellIntegrationFailureKind kind, const std::wstring& key = {}, const 
 
 constexpr wchar_t kBackupRoot[] = L"Software\\Pulse\\ShellIntegration\\Backups\\v1\\";
 constexpr DWORD kSnapshotMagic = 0x31534950; // PIS1; one atomic REG_BINARY value per group.
+
+struct Recording {
+    Recording() { t_recording = true; }
+    ~Recording() { t_recording = false; }
+};
 
 struct Value {
     bool known = true;
@@ -266,14 +271,61 @@ bool Flush(const std::wstring& key, bool missing_ok = false) {
 // the first other verb instead - Visual Studio's AnyCode in #228. Stock
 // Windows has no Directory\shell\open or Drive\shell\open, so there they
 // only ever hide Pulse's command: taking over removes them, and while one is
-// present the takeover is not in effect. Kept out of Bindings(): the
-// snapshot format is fixed by its count.
+// present the takeover is not in effect. Folder and drive snapshots keep
+// their existing shape. Desktop namespace bindings also track these values.
 // Tools also set NeverDefault, Extended (Shift only), OnlyInBrowserWindow or
 // AppliesTo. With NeverDefault, a double-click on the desktop opened
 // Explorer through Folder\shell\open. The others hide the verb in the same
 // way.
 constexpr const wchar_t* kHideMarkers[] = {L"HideBasedOnVelocityId", L"LegacyDisable", L"ProgrammaticAccessOnly",
                                            L"NeverDefault", L"Extended", L"OnlyInBrowserWindow", L"AppliesTo"};
+
+bool IsDesktopNamespace(std::wstring_view group) {
+    return group == L"ThisPc" || group == L"RecycleBin";
+}
+
+// Keep the old three bindings (and orphan repair signature) intact. Only the
+// desktop namespaces need to restore pre-existing visibility values on release.
+constexpr size_t kNamespaceBaseCount = 3;
+// The order of kHideMarkers followed by CommandFlags is part of the snapshot format.
+constexpr size_t kNamespaceCount = kNamespaceBaseCount + std::size(kHideMarkers) + 1;
+constexpr DWORD kHiddenCommandFlag = 0x8;
+
+bool IsVisibilitySlot(size_t count, size_t index) {
+    return count == kNamespaceCount && index >= kNamespaceBaseCount;
+}
+
+std::vector<Binding> RegistrationBindings(const std::wstring& group, const std::wstring& exe) {
+    auto bindings = Bindings(group, exe);
+    if (IsDesktopNamespace(group)) {
+        const auto verb = bindings.back().key + L"\\open";
+        bindings.reserve(kNamespaceCount);
+        for (const auto* name : kHideMarkers) bindings.push_back({verb, name, {}});
+        bindings.push_back({verb, L"CommandFlags", {}});
+    }
+    return bindings;
+}
+
+void PreserveCommandFlags(std::vector<Binding>& bindings, const std::vector<Value>& current) {
+    if (bindings.size() != kNamespaceCount) return;
+    auto& desired = bindings.back().desired;
+    desired = current.back();
+    if (desired.type != REG_DWORD || desired.bytes.size() != sizeof(DWORD)) return;
+    DWORD flags = 0;
+    std::memcpy(&flags, desired.bytes.data(), sizeof(flags));
+    flags &= ~kHiddenCommandFlag;
+    std::memcpy(desired.bytes.data(), &flags, sizeof(flags));
+}
+
+bool DecodeRegistration(const Value& stored, size_t count, Snapshot& snapshot) {
+    if (Decode(stored, count, snapshot)) return true;
+    if (count != kNamespaceCount || !Decode(stored, kNamespaceBaseCount, snapshot)) return false;
+    // Old versions never touched the markers. A present marker cannot match
+    // these absent slots, so disabling an old registration leaves it alone.
+    snapshot.before.resize(count);
+    snapshot.written.resize(count);
+    return true;
+}
 
 bool HasDefaultOpenVerb(const std::wstring& group) { return group == L"Directory" || group == L"Drive"; }
 
@@ -386,9 +438,13 @@ bool DecodeUpgrade(const Value& encoded, size_t count, UpgradeJournal& journal) 
     Snapshot envelope;
     if (!Decode(encoded, 2, envelope)) return false;
     journal.stored = envelope.before[0];
-    return Decode(envelope.before[1], count, journal.changes) &&
-        Decode(envelope.written[0], count, journal.original) &&
-        Decode(envelope.written[1], count, journal.next);
+    const auto unpack = [&](size_t slots) {
+        return Decode(envelope.before[1], slots, journal.changes) &&
+            Decode(envelope.written[0], slots, journal.original) &&
+            Decode(envelope.written[1], slots, journal.next);
+    };
+    // An interrupted pre-marker upgrade must re-encode to exactly its original proof.
+    return unpack(count) || (count == kNamespaceCount && unpack(kNamespaceBaseCount));
 }
 
 bool JournalForExecutable(const UpgradeJournal& journal, const std::wstring& exe) {
@@ -396,8 +452,18 @@ bool JournalForExecutable(const UpgradeJournal& journal, const std::wstring& exe
            ShellCommandTargetsExecutable(Text(journal.next.written[0]), exe);
 }
 
+bool FlushBindings(const std::vector<Binding>& bindings) {
+    std::wstring_view last;
+    for (const auto& binding : bindings) {
+        if (binding.key != last && !Flush(binding.key, true)) return false;
+        last = binding.key;
+    }
+    return true;
+}
+
 bool FinishUpgrade(const std::wstring& group, const UpgradeJournal& journal, bool restore) {
-    const auto bindings = Bindings(group, L"");
+    auto bindings = RegistrationBindings(group, L"");
+    bindings.resize(journal.changes.before.size());
     const auto key = std::wstring(kBackupRoot) + group;
     // A previous journal write may have failed to flush. Never mutate Classes
     // until this invocation has confirmed that the recovery proof is durable.
@@ -435,8 +501,7 @@ bool FinishUpgrade(const std::wstring& group, const UpgradeJournal& journal, boo
             !SameValue(current, journal.changes.written[i])) return false;
         if (!Write(bindings[i].key, bindings[i].name, target[i])) return false;
     }
-    for (const auto& binding : bindings)
-        if (!Flush(binding.key, true)) return false;
+    if (!FlushBindings(bindings)) return false;
     if (restore && !WriteDurable(key, L"Snapshot", Value{})) return false;
     if (!WriteDurable(key, L"PendingUpgrade", Value{})) return false;
     if (!WriteDurable(key, L"UpgradeJournal", Value{})) return false;
@@ -444,7 +509,8 @@ bool FinishUpgrade(const std::wstring& group, const UpgradeJournal& journal, boo
 }
 
 void RollbackUpgrade(const std::wstring& group, const UpgradeJournal& journal) {
-    const auto bindings = Bindings(group, L"");
+    auto bindings = RegistrationBindings(group, L"");
+    bindings.resize(journal.changes.before.size());
     const auto key = std::wstring(kBackupRoot) + group;
     Value proof;
     // Once the journal has been removed, the new Snapshot is already durable.
@@ -460,20 +526,28 @@ void RollbackUpgrade(const std::wstring& group, const UpgradeJournal& journal) {
         restored = Write(bindings[i].key, bindings[i].name, journal.changes.before[i]) && restored;
     }
     if (!restored) return;
-    for (const auto& binding : bindings)
-        if (!Flush(binding.key, true)) return;
+    if (!FlushBindings(bindings)) return;
     if (WriteDurable(key, L"Snapshot", journal.stored))
         WriteDurable(key, L"UpgradeJournal", Value{});
 }
 
-bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on, bool require_absent = false) {
+enum class ApplyScope { Normal, Unclaimed, LegacyNamespace };
+
+bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on, ApplyScope scope = ApplyScope::Normal) {
+    const bool require_absent = scope == ApplyScope::Unclaimed;
+    const bool legacy_namespace = scope == ApplyScope::LegacyNamespace;
+    auto bindings = RegistrationBindings(group, exe);
     const auto journal_key = std::wstring(kBackupRoot) + group;
     Value pending_journal;
     if (!Read(journal_key, L"UpgradeJournal", pending_journal)) return false;
-    if (require_absent && pending_journal.exists) return false;
+    if ((require_absent || legacy_namespace) && pending_journal.exists) return false;
+    if (legacy_namespace) {
+        Value pending;
+        if (!Read(journal_key, L"PendingUpgrade", pending) || pending.exists) return false;
+    }
     if (pending_journal.exists) {
         UpgradeJournal journal;
-        if (!DecodeUpgrade(pending_journal, Bindings(group, exe).size(), journal) ||
+        if (!DecodeUpgrade(pending_journal, bindings.size(), journal) ||
             !JournalForExecutable(journal, exe) ||
             (on && !ShellCommandTargetsExecutable(Text(journal.next.written[0]), exe))) {
             Fail(ShellIntegrationFailureKind::PendingUpgrade, journal_key, L"UpgradeJournal");
@@ -485,17 +559,31 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on, boo
         }
         if (!on) return true;
     }
-    const auto bindings = Bindings(group, exe);
     std::vector<Value> current(bindings.size());
     for (size_t i = 0; i < bindings.size(); ++i)
         if (!Read(bindings[i].key, bindings[i].name, current[i])) return false;
     const std::wstring backup_key = std::wstring(kBackupRoot) + group;
     Value stored;
     if (!Read(backup_key, L"Snapshot", stored)) return false;
+    PreserveCommandFlags(bindings, current);
     if (require_absent && (stored.exists || std::any_of(current.begin(), current.end(),
             [](const Value& value) { return value.exists; }))) return false;
     Snapshot previous;
-    const bool valid = Decode(stored, bindings.size(), previous);
+    if (legacy_namespace) {
+        // Automatic migration only repairs an unchanged registration of this
+        // executable, never a newer snapshot or another handler's command.
+        if (!IsDesktopNamespace(group) || !Decode(stored, kNamespaceBaseCount, previous)) return false;
+        for (size_t i = 0; i < kNamespaceBaseCount; ++i) {
+            if (!SameValue(current[i], previous.written[i]) ||
+                (!SameValue(current[i], bindings[i].desired) &&
+                 (i != 0 || !SameValue(current[i], Bindings(group, exe, true).front().desired)))) return false;
+        }
+        if (std::equal(current.begin() + kNamespaceBaseCount, current.end(),
+                       bindings.begin() + kNamespaceBaseCount,
+                       [](const Value& value, const Binding& binding) { return SameValue(value, binding.desired); }))
+            return false;
+    }
+    const bool valid = DecodeRegistration(stored, bindings.size(), previous);
     // Explore companions never existed without a backup. A matching
     // executable is not enough to claim another program's verb.
     if (IsExploreCompanion(group) && !valid && !on) {
@@ -526,7 +614,8 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on, boo
             if ((owned || removed_anchor) &&
                 (SameValue(current[i], previous.written[i]) || (removed_anchor && i == 0)))
                 next.before[i] = previous.before[i];
-            else if (!valid && command_ours && (i == 0 || SameValue(current[i], bindings[i].desired))) {
+            else if (!valid && command_ours && !IsVisibilitySlot(bindings.size(), i) &&
+                     (i == 0 || SameValue(current[i], bindings[i].desired))) {
                 next.before[i].known = false; // legacy state is not an original-value backup
                 next.before[i].exists = false;
                 next.before[i].bytes.clear();
@@ -592,6 +681,8 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on, boo
     for (size_t i = bindings.size(); i-- > 0;) {
         if (i == 0 && write_failed) break; // retain the anchor so a failed restore can be retried
         Value anchor;
+        if (IsVisibilitySlot(bindings.size(), i) &&
+            (!valid || SameValue(previous.before[i], previous.written[i]))) continue;
         if (!Read(bindings[0].key, bindings[0].name, anchor) || !SameValue(anchor, current[0])) {
             ok = false;
             break;
@@ -618,6 +709,44 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on, boo
     return ok;
 }
 
+bool NamespaceVerbVisible(const std::wstring& verb) {
+    // Check both the user registration and Windows' merged view. Never edit
+    // machine policy. Open each key once, without reading marker payloads.
+    for (const auto root : {HKEY_CURRENT_USER, HKEY_CLASSES_ROOT}) {
+        const auto* key = verb.c_str();
+        if (root == HKEY_CLASSES_ROOT) key += std::size(L"Software\\Classes\\") - 1;
+        HKEY handle = nullptr;
+        const auto opened = RegOpenKeyExW(root, key, 0, KEY_QUERY_VALUE, &handle);
+        if (opened == ERROR_FILE_NOT_FOUND || opened == ERROR_PATH_NOT_FOUND) continue;
+        if (opened != ERROR_SUCCESS) {
+            Fail(ShellIntegrationFailureKind::ReadError, verb, L"", opened);
+            return false;
+        }
+        for (const auto* name : kHideMarkers) {
+            DWORD size = 0;
+            const auto status = RegQueryValueExW(handle, name, nullptr, nullptr, nullptr, &size);
+            if (status == ERROR_FILE_NOT_FOUND) continue;
+            RegCloseKey(handle);
+            Fail(status == ERROR_SUCCESS ? ShellIntegrationFailureKind::Reverted :
+                ShellIntegrationFailureKind::ReadError, verb, name, status);
+            return false;
+        }
+        DWORD flags = 0, type = 0, size = sizeof(flags);
+        const auto status = RegQueryValueExW(handle, L"CommandFlags", nullptr, &type,
+                                             reinterpret_cast<BYTE*>(&flags), &size);
+        RegCloseKey(handle);
+        if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND && status != ERROR_MORE_DATA) {
+            Fail(ShellIntegrationFailureKind::ReadError, verb, L"CommandFlags", status);
+            return false;
+        }
+        if (status == ERROR_SUCCESS && type == REG_DWORD && size == sizeof(flags) && (flags & kHiddenCommandFlag)) {
+            Fail(ShellIntegrationFailureKind::Reverted, verb, L"CommandFlags");
+            return false;
+        }
+    }
+    return true;
+}
+
 bool GroupActive(const std::wstring& group, const std::wstring& exe) {
     const auto bindings = Bindings(group, exe);
     for (size_t i = 0; i < bindings.size(); ++i) {
@@ -627,6 +756,7 @@ bool GroupActive(const std::wstring& group, const std::wstring& exe) {
         if (!SameValue(actual, binding.desired) &&
             (i != 0 || !SameValue(actual, Bindings(group, exe, true).front().desired))) return false;
     }
+    if (IsDesktopNamespace(group)) return NamespaceVerbVisible(bindings.back().key + L"\\open");
     return !DefaultOpenVerbHidden(group);
 }
 
@@ -696,7 +826,7 @@ bool EnableDirectoryExplore(const std::wstring& exe) {
         Fail(ShellIntegrationFailureKind::ChangedByOther, verb);
         return false;
     }
-    return ApplyGroup(kDirectoryExploreGroup, exe, true, true);
+    return ApplyGroup(kDirectoryExploreGroup, exe, true, ApplyScope::Unclaimed);
 }
 
 } // namespace
@@ -755,10 +885,7 @@ bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, b
         t_failure.kind = ShellIntegrationFailureKind::LegacyResidue;
         return false;
     }
-    struct Recording {
-        Recording() { t_recording = true; }
-        ~Recording() { t_recording = false; }
-    } recording;
+    Recording recording;
     if (kind == ShellIntegrationKind::DirectoryExplore && on) {
         if (compatibility_upgrade) {
             Fail(ShellIntegrationFailureKind::ChangedByOther, std::wstring(kBackupRoot) + kDirectoryExploreGroup);
@@ -778,7 +905,8 @@ bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, b
             }
         }
         if (compatibility_upgrade && on && GroupActive(group, exe)) continue;
-        const bool applied = ApplyGroup(group, exe, on) && (!on || UnhideDefaultOpenVerb(group));
+        const bool applied = ApplyGroup(group, exe, on) && (!on || (IsDesktopNamespace(group)
+            ? GroupActive(group, exe) : UnhideDefaultOpenVerb(group)));
         if (!applied && t_failure.kind == ShellIntegrationFailureKind::None) {
             t_failure.kind = ShellIntegrationFailureKind::Unknown;
             t_failure.key = std::wstring(kBackupRoot) + group;
@@ -811,6 +939,16 @@ const wchar_t* ShellIntegrationFailureName(ShellIntegrationFailureKind kind) noe
     return L"unknown";
 }
 
+bool ReconcileLegacyNamespaceOpen(ShellIntegrationKind kind, const std::wstring& exe) {
+    t_failure = {};
+    if (exe.empty() || (kind != ShellIntegrationKind::ThisPc && kind != ShellIntegrationKind::RecycleBin))
+        return false;
+    const auto group = Groups(kind).front();
+    Recording recording;
+    if (!ApplyGroup(group, exe, true, ApplyScope::LegacyNamespace)) return false;
+    return GroupActive(group, exe);
+}
+
 bool MigrateLegacyWinECommand(const std::wstring& exe) {
     if (exe.empty()) return false;
     const auto bindings = Bindings(L"WinE", exe);
@@ -831,7 +969,7 @@ bool MigrateDriveExplore(const std::wstring& exe, bool folder_scope, bool& chang
     if (!KeyAbsent(HKEY_CURRENT_USER, std::wstring(kBackupRoot) + L"DriveExplore") ||
         !KeyAbsent(HKEY_CURRENT_USER, verb) || !KeyAbsent(HKEY_LOCAL_MACHINE, verb) ||
         !KeyAbsent(HKEY_CURRENT_USER, inherited) || !MachineFolderExploreIsStock(inherited)) return true;
-    changed = ApplyGroup(L"DriveExplore", exe, true, true);
+    changed = ApplyGroup(L"DriveExplore", exe, true, ApplyScope::Unclaimed);
     return changed;
 }
 
@@ -846,7 +984,7 @@ bool ReadShellIntegration(ShellIntegrationKind kind, const std::wstring& exe) {
 bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring& exe) {
     if (exe.empty()) return false;
     for (const auto& group : IntegrationMaintenanceGroups(kind)) {
-        const auto bindings = Bindings(group, exe);
+        const auto bindings = RegistrationBindings(group, exe);
         Value pending;
         UpgradeJournal journal;
         if (Read(std::wstring(kBackupRoot) + group, L"UpgradeJournal", pending) && pending.exists &&
@@ -858,7 +996,7 @@ bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring&
         Value stored;
         Snapshot snapshot;
         const bool proven = Read(std::wstring(kBackupRoot) + group, L"Snapshot", stored) &&
-            Decode(stored, bindings.size(), snapshot);
+            DecodeRegistration(stored, bindings.size(), snapshot);
         // Another copy of Pulse wrote it (ApplyGroup): this copy restores it.
         if (actual.exists) {
             if (proven && SameValue(actual, snapshot.written[0])) return true;
@@ -869,8 +1007,8 @@ bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring&
         // A previous restore may have removed the command first. Keep repair
         // available while a snapshot-proven override still masks Explorer.
         for (size_t i = 1; i < bindings.size(); ++i) {
-            if (Read(bindings[i].key, bindings[i].name, actual) && actual.exists &&
-                SameValue(actual, snapshot.written[i]) &&
+            if (Read(bindings[i].key, bindings[i].name, actual) &&
+                (actual.exists || IsVisibilitySlot(bindings.size(), i)) && SameValue(actual, snapshot.written[i]) &&
                 !SameValue(actual, snapshot.before[i])) return true;
         }
     }
@@ -938,7 +1076,7 @@ bool PrepareShellIntegrationUpgrade(ShellIntegrationKind kind, const std::wstrin
         return ApplyShellIntegration(kind, exe, false);
     bool ok = true;
     for (const auto& group : IntegrationMaintenanceGroups(kind)) {
-        const auto bindings = Bindings(group, exe);
+        auto bindings = RegistrationBindings(group, exe);
         Value pending_journal;
         if (!Read(std::wstring(kBackupRoot) + group, L"UpgradeJournal", pending_journal)) { ok = false; continue; }
         if (pending_journal.exists) {
@@ -946,17 +1084,20 @@ bool PrepareShellIntegrationUpgrade(ShellIntegrationKind kind, const std::wstrin
             ok = DecodeUpgrade(pending_journal, bindings.size(), journal) && JournalForExecutable(journal, exe) && ok;
             continue; // The durable journal already owns this upgrade's backup.
         }
+        const std::wstring key = std::wstring(kBackupRoot) + group;
+        Value stored;
+        if (!Read(key, L"Snapshot", stored)) { ok = false; continue; }
+        // The old uninstaller still has to be able to read its own snapshot.
+        Snapshot snapshot;
+        if (IsDesktopNamespace(group) && (!stored.exists || Decode(stored, kNamespaceBaseCount, snapshot)))
+            bindings.resize(kNamespaceBaseCount);
         std::vector<Value> current(bindings.size());
         bool readable = true;
         for (size_t i = 0; i < bindings.size(); ++i)
             readable = Read(bindings[i].key, bindings[i].name, current[i]) && readable;
         if (!readable) { ok = false; continue; }
         if (!ShellCommandTargetsExecutable(Text(current[0]), exe)) continue;
-        const std::wstring key = std::wstring(kBackupRoot) + group;
-        Value stored;
-        if (!Read(key, L"Snapshot", stored)) { ok = false; continue; }
         if (IsExploreCompanion(group) && !stored.exists) continue;
-        Snapshot snapshot;
         const bool valid = Decode(stored, bindings.size(), snapshot);
         if (stored.exists && (!valid || !SameValue(current[0], snapshot.written[0]))) { ok = false; continue; }
         if (!valid) {
@@ -988,8 +1129,8 @@ bool UpgradeShellIntegration(ShellIntegrationKind kind, const std::wstring& prev
         return ApplyShellIntegration(kind, previous_exe, false);
     bool ok = true;
     for (const auto& group : IntegrationMaintenanceGroups(kind)) {
-        const auto old = Bindings(group, previous_exe);
-        const auto wanted = Bindings(group, exe);
+        const auto old = RegistrationBindings(group, previous_exe);
+        auto wanted = RegistrationBindings(group, exe);
         const std::wstring backup_key = std::wstring(kBackupRoot) + group;
         Value pending_journal;
         if (!Read(backup_key, L"UpgradeJournal", pending_journal)) { ok = false; continue; }
@@ -1017,7 +1158,7 @@ bool UpgradeShellIntegration(ShellIntegrationKind kind, const std::wstring& prev
         // Never acquire an explore companion during installer/portable moves.
         if (IsExploreCompanion(group) && !stored.exists) continue;
         Snapshot snapshot;
-        const bool valid = Decode(stored, old.size(), snapshot);
+        const bool valid = DecodeRegistration(stored, old.size(), snapshot);
         if (stored.exists && !valid) { ok = false; continue; }
         Value pending;
         if (!Read(backup_key, L"PendingUpgrade", pending)) { ok = false; continue; }
@@ -1037,7 +1178,8 @@ bool UpgradeShellIntegration(ShellIntegrationKind kind, const std::wstring& prev
             snapshot.before = current;
             for (size_t i = 0; i < old.size(); ++i) {
                 // A pre-snapshot uninstaller may already have erased these.
-                if (!current[i].exists || i == 0 || SameValue(current[i], old[i].desired)) {
+                if (!IsVisibilitySlot(old.size(), i) &&
+                    (!current[i].exists || i == 0 || SameValue(current[i], old[i].desired))) {
                     snapshot.before[i].known = false;
                     snapshot.before[i].exists = false;
                     snapshot.before[i].bytes.clear();
@@ -1046,17 +1188,28 @@ bool UpgradeShellIntegration(ShellIntegrationKind kind, const std::wstring& prev
                 snapshot.written.push_back(old[i].desired);
             }
         }
-        const auto previous_written = snapshot.written;
+        // A v1 namespace snapshot predates the marker slots. Capture the exact
+        // marker values still present at rebind, including their registry types.
+        Snapshot legacy;
+        const bool old_namespace = IsDesktopNamespace(group) && valid &&
+            Decode(stored, kNamespaceBaseCount, legacy);
+        if (old_namespace) {
+            for (size_t i = kNamespaceBaseCount; i < old.size(); ++i) snapshot.before[i] = current[i];
+        }
+        PreserveCommandFlags(wanted, current);
         UpgradeJournal journal;
         journal.stored = stored;
         journal.original = snapshot;
         journal.changes.before = current;
         journal.changes.written = current;
-        for (size_t i = 0; i < wanted.size(); ++i) snapshot.written[i] = wanted[i].desired;
         journal.next = snapshot;
         for (size_t i = 0; i < wanted.size(); ++i) {
-            if (current[i].exists && !SameValue(current[i], previous_written[i]) &&
-                !(restored_by_uninstaller && SameValue(current[i], snapshot.before[i]))) continue;
+            const bool visibility = IsVisibilitySlot(wanted.size(), i);
+            const bool drifted = !SameValue(current[i], snapshot.written[i]) &&
+                !(restored_by_uninstaller && SameValue(current[i], snapshot.before[i]));
+            if (visibility && drifted && valid && !old_namespace) continue;
+            journal.next.written[i] = wanted[i].desired;
+            if (!visibility && current[i].exists && drifted) continue;
             journal.changes.written[i] = wanted[i].desired;
         }
         if (!WriteDurable(backup_key, L"UpgradeJournal", EncodeUpgrade(journal))) { ok = false; continue; }

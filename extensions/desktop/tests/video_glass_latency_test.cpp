@@ -1,9 +1,11 @@
 #include "host/render/live_wallpaper_source.h"
+#include "host/render/text_contrast.h"
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -88,6 +90,13 @@ void TestContention() {
     };
     Check(import() && source.HasFrame() && source.FrostBitmap(), "initial frame and frost imported");
     Check(ReadPixel(consumer, source.SharpBitmap(), first), "initial GPU pixel matches producer");
+    const auto matches_luminance = [&](uint32_t color) {
+        const float expected = pulse::desktop::render::text_contrast::RelativeLuminance({
+            ((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f});
+        std::printf("LUMINANCE expected=%.5f actual=%.5f\n", expected, source.AverageLuminance());
+        return std::abs(source.AverageLuminance() - expected) < 0.001f;
+    };
+    Check(import() && matches_luminance(first), "completed shared frame supplies glass text luminance");
     const auto count = source.Stats().frames_imported;
     const bool locked = mutex->AcquireSync(0, 1000) == S_OK;
     Check(locked, "producer holds texture while UI imports");
@@ -114,7 +123,26 @@ void TestContention() {
     Check(import() && ReadPixel(consumer, source.SharpBitmap(), second), "next available frame recovers with correct pixels");
     source.ReleaseDeviceResources();
     Check(!source.HasFrame(), "device release discards imported frame");
+    Check(source.AverageLuminance() < 0, "device release clears glass text luminance");
     Check(import() && ReadPixel(consumer, source.SharpBitmap(), second), "shared frame reopens after device resource release");
+    Check(import() && matches_luminance(second), "reopened device samples new content immediately");
+    const auto snapshot = [&](uint32_t color) {
+        std::fill(pixels.begin(), pixels.end(), color);
+        return source.ImportBgraSnapshot(consumer.d3d.Get(), consumer.dc.Get(),
+            reinterpret_cast<const uint8_t*>(pixels.data()), 64, 36, 64 * 4, 256, 144, true);
+    };
+    Check(snapshot(0xffffffffu) && matches_luminance(0xffffffffu), "white poster is sampled on its only frame");
+    Check(snapshot(0xff000000u) && matches_luminance(0xff000000u), "black poster replaces prior white immediately");
+    Check(!source.ImportBgraSnapshot(consumer.d3d.Get(), consumer.dc.Get(),
+          reinterpret_cast<const uint8_t*>(pixels.data()), 64, 36, 64 * 4 - 1, 256, 144, true) &&
+          matches_luminance(0xff000000u), "short snapshot pitch rejected without losing existing sample");
+    std::vector<uint32_t> padded(12 * 8, 0xff000000u);
+    for (size_t y = 1; y < 8; y += 2) {
+        for (size_t x = 1; x < 8; x += 2) padded[y * 12 + x] = first;
+    }
+    Check(source.ImportBgraSnapshot(consumer.d3d.Get(), consumer.dc.Get(),
+          reinterpret_cast<const uint8_t*>(padded.data()), 8, 8, 12 * 4, 256, 144, false) &&
+          matches_luminance(first), "distributed BGRA samples respect padded row pitch");
     source.ReleaseDeviceResources();
     CloseHandle(handle);
 }

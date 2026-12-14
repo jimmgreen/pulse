@@ -34,7 +34,7 @@
 #include "jpeg_dc_preview.h"
 #include "jpeg_embedded_preview.h"
 #include "tiff_reduce.h"
-#include "utf32_text.h"
+#include "text_stream_decode.h"
 #include "raw_pack.h"
 #include "raw_preview.h"
 #include "media_pack.h"
@@ -47,6 +47,7 @@
 #include "text_stream_index.h"
 #include "shared_image_file.h"
 #include "portable_raster.h"
+#include "wuffs_raster.h"
 #include "psd_raster.h"
 #include "shell_bitmap.h"
 #include "svg_fallback.h"
@@ -195,231 +196,165 @@ bool ReadPrefix(const std::wstring& path, DWORD limit, std::vector<uint8_t>& byt
     return true;
 }
 
-bool LooksBinary(const std::vector<uint8_t>& bytes) {
-    if (preview::Utf32Bom(bytes) != ipc::PreviewTextEncoding::Unknown) return false;
-    if (bytes.size() >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) ||
-                             (bytes[0] == 0xFE && bytes[1] == 0xFF))) return false;
-    size_t controls = 0;
-    for (uint8_t c : bytes) {
-        if (c == 0) return true;
-        if (c < 0x09 || (c > 0x0D && c < 0x20)) ++controls;
+namespace stream = preview::text_stream;
+
+bool LooksBinary(stream::Bytes bytes, bool& ascii) {
+    size_t bom = 0;
+    ascii = false;
+    if (stream::UnitWidth(stream::Detect(bytes, bom)) > 1) return false;
+    // Most logs have only printable characters, tabs and line breaks.
+    // Detect high bits and the exceptional C0 bytes in the same pass.
+    size_t controls = 0, i = 0;
+    const auto zero = _mm_setzero_si128();
+    auto combined = zero;
+    for (; i + 16 <= bytes.size(); i += 16) {
+        const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes.data() + i));
+        combined = _mm_or_si128(combined, v);
+        const auto low = _mm_cmpeq_epi8(_mm_subs_epu8(v, _mm_set1_epi8(31)), zero);
+        const auto spaces = _mm_cmpeq_epi8(
+            _mm_subs_epu8(_mm_sub_epi8(v, _mm_set1_epi8(9)), _mm_set1_epi8(4)), zero);
+        if (!_mm_movemask_epi8(_mm_andnot_si128(spaces, low))) continue;
+        for (const uint8_t c : bytes.subspan(i, 16)) {
+            if (!c) return true;
+            if (c < 9 || (c > 13 && c < 32)) ++controls;
+        }
+    }
+    ascii = _mm_movemask_epi8(combined) == 0;
+    for (const uint8_t c : bytes.subspan(i)) {
+        if (!c) return true;
+        if (c >= 128) ascii = false;
+        if (c < 9 || (c > 13 && c < 32)) ++controls;
     }
     return !bytes.empty() && controls * 20 > bytes.size();
 }
 
-bool DecodeText(const std::vector<uint8_t>& bytes, std::wstring& text, bool& truncated,
-                ipc::PreviewTextEncoding* encoding = nullptr) {
-    if (encoding) *encoding = ipc::PreviewTextEncoding::Utf8;
-    if (bytes.empty()) { text.clear(); return true; }
-    size_t offset = 0;
-    const auto utf32 = preview::Utf32Bom(bytes);
-    if (utf32 != ipc::PreviewTextEncoding::Unknown) {
-        if (encoding) *encoding = utf32;
-        preview::AppendUtf32(bytes, utf32, truncated, text);
-    } else if (bytes.size() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
-        if (encoding) *encoding = ipc::PreviewTextEncoding::Utf16Le;
-        offset = 2;
-        text.reserve((bytes.size() - offset) / 2);
-        for (size_t i = offset; i + 1 < bytes.size(); i += 2)
-            text.push_back(static_cast<wchar_t>(bytes[i] | (bytes[i + 1] << 8)));
-    } else if (bytes.size() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
-        if (encoding) *encoding = ipc::PreviewTextEncoding::Utf16Be;
-        offset = 2;
-        text.reserve((bytes.size() - offset) / 2);
-        for (size_t i = offset; i + 1 < bytes.size(); i += 2)
-            text.push_back(static_cast<wchar_t>((bytes[i] << 8) | bytes[i + 1]));
-    } else {
-        if (bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
-            offset = 3;
-            if (encoding) *encoding = ipc::PreviewTextEncoding::Utf8Bom;
-        }
-        const char* raw = reinterpret_cast<const char*>(bytes.data() + offset);
-        int raw_size = static_cast<int>(bytes.size() - offset);
-        if (truncated && raw_size > 0) {
-            // A byte budget may cut a valid UTF-8 character. Exclude only an
-            // incomplete final sequence; the remaining prefix still undergoes
-            // strict validation before choosing UTF-8 over the system encoding.
-            int lead = raw_size - 1;
-            while (lead > 0 && (static_cast<unsigned char>(raw[lead]) & 0xC0) == 0x80) --lead;
-            const auto c = static_cast<unsigned char>(raw[lead]);
-            const int width = c >= 0xC2 && c <= 0xDF ? 2 :
-                c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 1;
-            if (raw_size - lead < width) raw_size = lead;
-        }
-        if (!raw_size) { text.clear(); return true; }
-        int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw, raw_size,
-                                        nullptr, 0);
-        UINT code_page = CP_UTF8;
-        DWORD flags = MB_ERR_INVALID_CHARS;
-        if (chars <= 0) {
-            code_page = CP_ACP;
-            flags = 0;
-            if (encoding) *encoding = ipc::PreviewTextEncoding::Ansi;
-            chars = MultiByteToWideChar(code_page, flags, raw, raw_size, nullptr, 0);
-        }
-        if (chars <= 0) return false;
-        text.resize(chars);
-        MultiByteToWideChar(code_page, flags, raw, raw_size, text.data(), chars);
-    }
-    for (wchar_t& c : text) {
-        if (c < 0x20 && c != L'\r' && c != L'\n' && c != L'\t') c = L'\xFFFD';
-    }
-    constexpr size_t kMaxChars = 12000;
-    if (text.size() > kMaxChars) {
-        text.resize(kMaxChars);
-        truncated = true;
-    }
-    if (truncated && !text.empty() && text.back() >= 0xD800 && text.back() <= 0xDBFF)
-        text.pop_back();
-    return true;
-}
-
-std::wstring MakeHex(const std::vector<uint8_t>& bytes) {
-    return preview::rich_serialization::FormatHexDump(bytes.data(), bytes.size());
-}
-
-bool GetTextStamp(const std::wstring& path, preview::TextStreamStamp& stamp) {
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
-    stamp.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-    stamp.write_low = data.ftLastWriteTime.dwLowDateTime;
-    stamp.write_high = data.ftLastWriteTime.dwHighDateTime;
-    return true;
-}
-
 preview::TextStreamIndex g_stream_index;
 
-size_t TrimIncompleteUtf8Tail(const uint8_t* raw, size_t len) {
-    if (len == 0) return 0;
-    size_t lead = len - 1;
-    while (lead > 0 && (raw[lead] & 0xC0u) == 0x80u) --lead;
-    const uint8_t c = raw[lead];
-    const size_t width = c >= 0xC2 && c <= 0xDF ? 2 :
-        c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 1;
-    return (len - lead < width) ? lead : len;
-}
+// Keep a single shared handle while locating a chunk. A rename during a jump
+// must not mix offsets computed from one file with bytes read from another.
+struct TextReader {
+    preview::SharedImageFile file;
+    preview::TextStreamStamp stamp;
+    std::vector<uint8_t> buffer;
+    std::vector<uint8_t> expanded;
 
-bool ReadTextStreamSlice(const std::wstring& path, uint64_t offset, DWORD max_bytes,
-                         bool align_paragraph, ipc::PreviewTextEncoding encoding,
-                         std::wstring& text_out, uint64_t& next_offset_out,
-                         uint64_t& file_size_out, bool& eof_out) {
-    text_out.clear();
-    next_offset_out = offset;
-    file_size_out = 0;
-    eof_out = true;
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 0) { CloseHandle(file); return false; }
-    file_size_out = static_cast<uint64_t>(sz.QuadPart);
-    if (offset >= file_size_out) { CloseHandle(file); return true; }
-    LARGE_INTEGER seek{};
-    seek.QuadPart = static_cast<LONGLONG>(offset);
-    if (!SetFilePointerEx(file, seek, nullptr, FILE_BEGIN)) { CloseHandle(file); return false; }
-    const DWORD want = static_cast<DWORD>((std::min<uint64_t>)(file_size_out - offset, max_bytes));
-    std::vector<uint8_t> raw(want);
-    DWORD got = 0;
-    const BOOL ok = ReadFile(file, raw.data(), want, &got, nullptr);
-    CloseHandle(file);
-    if (!ok) return false;
-    raw.resize(got);
-    eof_out = (offset + got) >= file_size_out;
-    size_t use = raw.size();
-    if (!eof_out && use > 0) {
-        if (align_paragraph && use > 256) {
-            // Prefer cutting at a blank line (\n\n or \r\n\r\n) so Markdown blocks stay intact.
-            size_t cut = 0;
-            for (size_t i = use - 1; i >= 2; --i) {
-                if (raw[i] == '\n' && (raw[i - 1] == '\n' || (raw[i - 1] == '\r' && i >= 2 && raw[i - 2] == '\n'))) {
-                    cut = i + 1;
-                    break;
-                }
-            }
-            if (cut >= use / 4) {
-                use = cut;
-            } else {
-                size_t nl = use;
-                while (nl > 0 && raw[nl - 1] != '\n') --nl;
-                if (nl >= use / 4) use = nl;
-            }
-        } else if (use > 64) {
-            size_t nl = use;
-            while (nl > 0 && raw[nl - 1] != '\n') --nl;
-            if (nl >= use / 2) use = nl;
+    bool Open(const std::wstring& path, bool svgz = false) {
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (FAILED(file.Open(path)) || !GetFileInformationByHandle(file.Get(), &info)) return false;
+        stamp.size = (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+        stamp.write_low = info.ftLastWriteTime.dwLowDateTime;
+        stamp.write_high = info.ftLastWriteTime.dwHighDateTime;
+        stamp.volume = info.dwVolumeSerialNumber;
+        stamp.file_index = (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+        if (svgz) {
+            if (stamp.size > preview::kMaxSvgBytes || !Read(0, static_cast<DWORD>(preview::kMaxSvgBytes)) ||
+                !preview::DecodeGzip(buffer, preview::kMaxSvgBytes, expanded)) return false;
+            // Source-fallback offsets refer to expanded XML. Keep it only
+            // for this request and never write a temporary uncompressed file.
+            stamp.size = expanded.size();
+            std::vector<uint8_t>().swap(buffer);
+            file.Reset();
         }
-        if (encoding == ipc::PreviewTextEncoding::Utf8 || encoding == ipc::PreviewTextEncoding::Utf8Bom) {
-            use = TrimIncompleteUtf8Tail(raw.data(), use);
-        }
-    }
-    if (use == 0) { eof_out = true; return true; }
-    const UINT cp = encoding == ipc::PreviewTextEncoding::Ansi ? CP_ACP : CP_UTF8;
-    DWORD flags = cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
-    int chars = MultiByteToWideChar(cp, flags, reinterpret_cast<const char*>(raw.data()),
-                                    static_cast<int>(use), nullptr, 0);
-    UINT actual_cp = cp;
-    if (chars <= 0 && cp == CP_UTF8) {
-        actual_cp = CP_ACP;
-        flags = 0;
-        chars = MultiByteToWideChar(actual_cp, flags, reinterpret_cast<const char*>(raw.data()),
-                                    static_cast<int>(use), nullptr, 0);
-    }
-    if (chars <= 0) return false;
-    text_out.resize(static_cast<size_t>(chars));
-    MultiByteToWideChar(actual_cp, flags, reinterpret_cast<const char*>(raw.data()),
-                        static_cast<int>(use), text_out.data(), chars);
-    for (wchar_t& c : text_out) {
-        if (c < 0x20 && c != L'\r' && c != L'\n' && c != L'\t') c = L'\xFFFD';
-    }
-    next_offset_out = offset + use;
-    eof_out = next_offset_out >= file_size_out;
-    return true;
-}
-
-bool MakeTextOrHex(const std::wstring& path, DWORD attrs, ipc::PreviewContentKind& kind,
-                   std::wstring& text, uint32_t& bytes_read, bool& truncated,
-                   ipc::PreviewTextEncoding* encoding = nullptr) {
-    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) || IsOfflinePlaceholder(attrs)) return false;
-    const bool known_text = IsKnownText(ExtensionOf(path));
-    std::vector<uint8_t> bytes;
-    uint64_t file_size = 0;
-    const DWORD initial = known_text ? 32u * 1024u : 256u;
-    if (!ReadPrefix(path, initial, bytes, file_size)) return false;
-    if (!known_text && LooksBinary(bytes)) {
-        kind = ipc::PreviewContentKind::Hex;
-        text = MakeHex(bytes);
-        bytes_read = static_cast<uint32_t>(bytes.size());
-        truncated = file_size > bytes.size();
         return true;
     }
-    if (!known_text && file_size > bytes.size()) {
-        if (!ReadPrefix(path, 32u * 1024u, bytes, file_size)) return false;
+
+    bool Read(uint64_t offset, DWORD limit) {
+        if (offset > stamp.size) return false;
+        const DWORD want = static_cast<DWORD>((std::min<uint64_t>)(stamp.size - offset, limit));
+        if (!expanded.empty()) {
+            const auto* start = expanded.data() + static_cast<size_t>(offset);
+            buffer.assign(start, start + want);
+            return true;
+        }
+        if (offset != 0 || !buffer.empty()) {
+            LARGE_INTEGER seek{};
+            seek.QuadPart = static_cast<LONGLONG>(offset);
+            if (!SetFilePointerEx(file.Get(), seek, nullptr, FILE_BEGIN)) return false;
+        }
+        buffer.resize(want);
+        DWORD got = 0;
+        return !want || (ReadFile(file.Get(), buffer.data(), want, &got, nullptr) && got == want);
     }
-    truncated = file_size > bytes.size();
-    ipc::PreviewTextEncoding local_enc = ipc::PreviewTextEncoding::Utf8;
-    if (LooksBinary(bytes) || !DecodeText(bytes, text, truncated, &local_enc)) return false;
-    if (encoding) *encoding = local_enc;
-    kind = ipc::PreviewContentKind::Text;
-    bytes_read = static_cast<uint32_t>(bytes.size());
-    if (truncated && (local_enc == ipc::PreviewTextEncoding::Utf8 ||
-                      local_enc == ipc::PreviewTextEncoding::Utf8Bom ||
-                      local_enc == ipc::PreviewTextEncoding::Ansi)) {
-        // Record exact consumed byte offset so stream continuation appends seamlessly without gaps.
-        const UINT cp = local_enc == ipc::PreviewTextEncoding::Ansi ? CP_ACP : CP_UTF8;
-        const int consumed = text.empty() ? 0 :
-            WideCharToMultiByte(cp, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-        const uint64_t bom = local_enc == ipc::PreviewTextEncoding::Utf8Bom ? 3ull : 0ull;
-        if (consumed > 0) {
-            preview::TextStreamStamp stamp{};
-            GetTextStamp(path, stamp);
-            const uint64_t end_off = (std::min<uint64_t>)(file_size, bom + static_cast<uint64_t>(consumed));
-            g_stream_index.RecordBootstrap(path, stamp, false, local_enc, bom, end_off, end_off >= file_size);
-            bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(end_off, 0xFFFFFFFFull));
+
+    bool First(const std::wstring& path, bool markdown, bool known_text, preview::DecodeResult& result) {
+        bool ascii = false;
+        if (!known_text && !markdown) {
+            if (!Read(0, 256)) return false;
+            if (LooksBinary(buffer, ascii)) {
+                result.kind = ipc::PreviewContentKind::Hex;
+                result.text = preview::rich_serialization::FormatHexDump(buffer.data(), buffer.size());
+                result.bytes_read = static_cast<uint32_t>(buffer.size());
+                result.truncated = stamp.size > buffer.size();
+                return true;
+            }
+        }
+        if ((buffer.empty() || buffer.size() < stamp.size) && !Read(0, markdown ? 65536u : 32768u))
+            return false;
+        if (LooksBinary(buffer, ascii)) return false;
+        size_t bom = 0;
+        auto enc = stream::Detect(buffer, bom);
+        auto bytes = stream::Bytes(buffer).subspan(bom);
+        if (ascii && !markdown && bytes.size() > stream::kTextPreviewChars)
+            bytes = bytes.first(stream::kTextPreviewChars);
+        const bool cut = buffer.size() < stamp.size;
+        const auto prefix_size = [&] {
+            if (!cut) return bytes.size();
+            return markdown ? stream::SliceSize(bytes, enc, true) : stream::CompletePrefix(bytes, enc);
+        };
+        const size_t n = prefix_size();
+        size_t consumed = 0;
+        const size_t limit = markdown ? bytes.size() : stream::kTextPreviewChars;
+        if (!stream::Decode(bytes.first(n), enc, cut, limit, result.text, consumed)) return false;
+        if (cut && enc == stream::Encoding::Ansi) {
+            // The UTF-8 probe may have cut a system-code-page character.
+            const size_t adjusted = prefix_size();
+            if (adjusted != n && !stream::Decode(bytes.first(adjusted), enc, cut, limit, result.text, consumed))
+                return false;
+        }
+        result.kind = ipc::PreviewContentKind::Text;
+        result.text_encoding = enc;
+        result.bytes_read = static_cast<uint32_t>(bom + consumed);
+        result.truncated = result.bytes_read < stamp.size;
+        if (result.truncated) {
+            g_stream_index.RecordBootstrap(path, stamp, markdown, enc, bom, result.bytes_read, false);
+        }
+        return true;
+    }
+
+    bool Continuation(const std::wstring& path, bool markdown, uint32_t token, preview::DecodeResult& result) {
+        using Lookup = preview::TextStreamIndex::LookupKind;
+        auto hit = g_stream_index.LookupOffset(path, stamp, markdown, token);
+        if (hit.kind == Lookup::Miss) {
+            preview::DecodeResult first;
+            if (!First(path, markdown, IsKnownText(ExtensionOf(path)), first) ||
+                first.kind != ipc::PreviewContentKind::Text || !first.truncated) return false;
+            hit = g_stream_index.LookupOffset(path, stamp, markdown, token);
+        }
+        if (hit.kind != Lookup::Hit && hit.kind != Lookup::ExtendFrom) return false;
+        uint64_t offset = hit.offset;
+        for (uint32_t index = hit.token; ; ++index) {
+            if (preview::IsCurrentRequestCancelled() || !Read(offset, 128u * 1024u) || buffer.empty())
+                return false;
+            const bool eof = offset + buffer.size() == stamp.size;
+            const size_t used = eof ? buffer.size() : stream::SliceSize(buffer, hit.encoding, markdown);
+            if (!used) return false;
+            offset += used;
+            if (index == token) {
+                size_t consumed = 0;
+                auto enc = hit.encoding;
+                if (!stream::Decode(stream::Bytes(buffer).first(used), enc, !eof, used, result.text, consumed) ||
+                    used != consumed) return false;
+                result.bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(offset, UINT32_MAX));
+                result.truncated = !eof;
+                result.text_encoding = enc;
+                result.kind = ipc::PreviewContentKind::Text;
+            }
+            if (!g_stream_index.RecordNextOffset(path, stamp, markdown, index, offset, eof)) return false;
+            if (index == token) return true;
+            if (eof) return false;
         }
     }
-    return true;
-}
+};
 
 } // namespace
 
@@ -998,8 +933,9 @@ static bool DwgHeaderThumbnailInto(const DecodeRequest& q, DecodeResult& r) {
 }
 
 static bool TextOrHexInto(const DecodeRequest& q, DecodeResult& r) {
-    return MakeTextOrHex(q.path, q.request.attrs, r.kind, r.text, r.bytes_read, r.truncated,
-                         &r.text_encoding);
+    if (q.is_directory || q.offline) return false;
+    TextReader reader;
+    return reader.Open(q.path) && reader.First(q.path, false, IsKnownText(q.extension), r);
 }
 
 // ---- Image extras: animated WebP / APNG, icon sizes, missing codecs --------
@@ -1853,6 +1789,21 @@ static bool AcceptsVector(const DecodeRequest& q) {
     return !q.is_directory && preview::IsVectorExtension(q.extension);
 }
 static DecodeStep RunVector(const DecodeRequest& q, DecodeResult& r) {
+    if (q.extension == L".svgz") {
+        if (q.offline) return DecodeStep::Failed;
+        TextReader reader;
+        if (!reader.Open(q.path, true)) {
+            r.error = L"svg-unreadable";
+            return DecodeStep::Failed;
+        }
+        if (preview::IsCurrentRequestCancelled()) return DecodeStep::Failed;
+        r.scalable_raster = preview::RasterizeSvgBytes(reader.expanded, q.cap, r.pixels, r.width, r.height,
+            r.stride, r.source_width, r.source_height, &r.error, !q.grid);
+        if (r.scalable_raster) return MadeBitmap(r);
+        if (q.request.flags & ipc::kPreviewRequestFlagGrid) return DecodeStep::Failed;
+        // Preserve the Direct2D subset warning and show XML, never the gzip bytes.
+        return reader.First(q.path, false, true, r) ? DecodeStep::Made : DecodeStep::Failed;
+    }
     return preview::ResolveSvgDecode(
         q, r,
         [](const DecodeRequest& req, DecodeResult& out) {
@@ -2771,57 +2722,12 @@ static DecodeStep RunAppPackage(const DecodeRequest& q, DecodeResult& r) {
 }
 
 static DecodeStep RunMarkdown(const DecodeRequest& q, DecodeResult& r) {
-    preview::TextStreamStamp stamp{};
-    // Large Markdown (>32 KB): stream the first 64 KB aligned on paragraph boundary
-    // so long docs open instantly and continue seamlessly on scroll without truncation.
-    if (GetTextStamp(q.path, stamp) && stamp.size > 32u * 1024u) {
-        std::vector<uint8_t> probe;
-        uint64_t fsz = 0;
-        if (ReadPrefix(q.path, 4096u, probe, fsz) && !LooksBinary(probe)) {
-            ipc::PreviewTextEncoding enc = ipc::PreviewTextEncoding::Utf8;
-            uint64_t start_off = 0;
-            if (probe.size() >= 3 && probe[0] == 0xEF && probe[1] == 0xBB && probe[2] == 0xBF) {
-                enc = ipc::PreviewTextEncoding::Utf8Bom;
-                start_off = 3;
-            } else if (preview::Utf32Bom(probe) == ipc::PreviewTextEncoding::Unknown &&
-                       !(probe.size() >= 2 && ((probe[0] == 0xFF && probe[1] == 0xFE) ||
-                                               (probe[0] == 0xFE && probe[1] == 0xFF)))) {
-                const size_t valid_len = TrimIncompleteUtf8Tail(probe.data(), probe.size());
-                if (valid_len > 0 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                        reinterpret_cast<const char*>(probe.data()), static_cast<int>(valid_len), nullptr, 0) <= 0) {
-                    enc = ipc::PreviewTextEncoding::Ansi;
-                }
-            } else {
-                start_off = UINT64_MAX;  // UTF-16/UTF-32 falls through to standard decoder
-            }
-            if (start_off != UINT64_MAX) {
-                std::wstring chunk_text;
-                uint64_t next_off = 0, total_sz = 0;
-                bool eof = true;
-                if (ReadTextStreamSlice(q.path, start_off, 64u * 1024u, true, enc,
-                                        chunk_text, next_off, total_sz, eof)) {
-                    std::wstring payload;
-                    if (preview::MakeMarkdownDocument(chunk_text, payload)) {
-                        r.text = std::move(payload);
-                        r.kind = ipc::PreviewContentKind::Markdown;
-                        r.bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(next_off, 0xFFFFFFFFull));
-                        r.truncated = !eof;
-                        r.text_encoding = enc;
-                        if (!eof) {
-                            g_stream_index.RecordBootstrap(q.path, stamp, true, enc, start_off, next_off, false);
-                        }
-                        return DecodeStep::Made;
-                    }
-                }
-            }
-        }
-    }
-    if (!TextOrHexInto(q, r) || r.kind != ipc::PreviewContentKind::Text) return DecodeStep::Next;
+    TextReader reader;
+    if (!reader.Open(q.path) || !reader.First(q.path, true, true, r)) return DecodeStep::Next;
     std::wstring payload;
-    if (preview::MakeMarkdownDocument(r.text, payload)) {
-        r.text = std::move(payload);
-        r.kind = ipc::PreviewContentKind::Markdown;
-    }
+    if (!preview::MakeMarkdownDocument(r.text, payload)) return DecodeStep::Next;
+    r.text = std::move(payload);
+    r.kind = ipc::PreviewContentKind::Markdown;
     return DecodeStep::Made;
 }
 
@@ -3231,108 +3137,23 @@ static DecodeStep RunStreamChunk(const DecodeRequest& q, DecodeResult& r) {
         r.kind = ipc::PreviewContentKind::Markdown;
         return DecodeStep::Made;
     }
-    auto resolve_stream_slice = [&](bool align_paragraph, uint32_t target_token,
-                                    ipc::PreviewTextEncoding& enc_out, uint64_t& offset_out) -> bool {
-        if (target_token == 0) return false;
-        preview::TextStreamStamp stamp{};
-        if (!GetTextStamp(q.path, stamp)) return false;
-        auto hit = g_stream_index.LookupOffset(q.path, stamp, align_paragraph, target_token);
-        if (hit.kind == preview::TextStreamIndex::LookupKind::Miss) {
-            if (align_paragraph) {
-                DecodeResult boot;
-                if (RunMarkdown(q, boot) != DecodeStep::Made) return false;
-            } else {
-                ipc::PreviewContentKind k{};
-                std::wstring boot_txt;
-                uint32_t br = 0;
-                bool tr = false;
-                if (!MakeTextOrHex(q.path, q.request.attrs, k, boot_txt, br, tr, nullptr) ||
-                    k != ipc::PreviewContentKind::Text) {
-                    return false;
-                }
-            }
-            hit = g_stream_index.LookupOffset(q.path, stamp, align_paragraph, target_token);
-        }
-        while (hit.kind == preview::TextStreamIndex::LookupKind::ExtendFrom) {
-            if (preview::IsCurrentRequestCancelled()) return false;
-            std::wstring skip;
-            uint64_t next_off = 0, total_sz = 0;
-            bool eof = true;
-            if (!ReadTextStreamSlice(q.path, hit.offset, 128u * 1024u, align_paragraph,
-                                     hit.encoding, skip, next_off, total_sz, eof)) {
-                return false;
-            }
-            g_stream_index.RecordNextOffset(q.path, stamp, align_paragraph, hit.token, next_off, eof);
-            if (eof) return false;
-            hit = g_stream_index.LookupOffset(q.path, stamp, align_paragraph, target_token);
-        }
-        if (hit.kind != preview::TextStreamIndex::LookupKind::Hit) return false;
-        enc_out = hit.encoding;
-        offset_out = hit.offset;
-        return true;
-    };
-
-    // 6. HTML documents render full page up front (no chunk stream).
-    if (preview::IsHtmlDocumentExtension(q.extension)) {
+    // 6. HTML renders the complete document up front. Markdown and plain
+    // text share the same byte-offset index and encoding-aware slice reader.
+    if (!token || preview::IsHtmlDocumentExtension(q.extension)) return DecodeStep::Failed;
+    const bool markdown = IsOneOf(q.extension, {L".md", L".markdown", L".mdown", L".mkd", L".mkdn"});
+    TextReader reader;
+    if (!reader.Open(q.path, q.extension == L".svgz") || !reader.Continuation(q.path, markdown, token, r))
         return DecodeStep::Failed;
-    }
-    // 6b. Markdown streaming continuation block batch
-    if (IsOneOf(q.extension, {L".md", L".markdown", L".mdown", L".mkd", L".mkdn"})) {
-        preview::TextStreamStamp stamp{};
-        ipc::PreviewTextEncoding enc = ipc::PreviewTextEncoding::Utf8;
-        uint64_t offset = 0;
-        if (!GetTextStamp(q.path, stamp) || !resolve_stream_slice(true, token, enc, offset)) {
+    if (markdown) {
+        // The view only consumes block records here. Avoid serializing a source
+        // copy and then reparsing the entire document to discard it.
+        std::wstring payload = L"PULSEMDCHUNK\t1\nH\t" + std::to_wstring(token) +
+            (r.truncated ? L"\t1\n" : L"\t0\n");
+        if (!preview::AppendMarkdownBlocks(r.text, payload, ipc::kPreviewMaxTableChars))
             return DecodeStep::Failed;
-        }
-        std::wstring md_slice;
-        uint64_t next_off = 0, total_sz = 0;
-        bool eof = true;
-        if (!ReadTextStreamSlice(q.path, offset, 128u * 1024u, true,
-                                 enc, md_slice, next_off, total_sz, eof))
-            return DecodeStep::Failed;
-        g_stream_index.RecordNextOffset(q.path, stamp, true, token, next_off, eof);
-        std::wstring doc_payload;
-        if (!preview::MakeMarkdownDocument(md_slice, doc_payload)) return DecodeStep::Failed;
-        // Strip PULSEMD header and trailing S source record; emit pure incremental block/table records.
-        std::wstring body;
-        size_t pos = doc_payload.find(L'\n');
-        if (pos != std::wstring::npos) {
-            ++pos;
-            while (pos < doc_payload.size()) {
-                size_t end = doc_payload.find(L'\n', pos);
-                if (end == std::wstring::npos) end = doc_payload.size();
-                const std::wstring_view line(doc_payload.data() + pos, end - pos);
-                pos = end < doc_payload.size() ? end + 1 : doc_payload.size();
-                if (!line.empty() && (line[0] == L'B' || line[0] == L'T' || line[0] == L'R' || line[0] == L'E')) {
-                    body.append(line);
-                    body.push_back(L'\n');
-                }
-            }
-        }
-        r.truncated = !eof;
-        r.bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(next_off, 0xFFFFFFFFull));
-        r.text_encoding = enc;
-        r.text = L"PULSEMDCHUNK\t1\nH\t" + std::to_wstring(token) + L"\t" + (eof ? L"0" : L"1") + L"\n" + body;
+        r.text = std::move(payload);
         r.kind = ipc::PreviewContentKind::Markdown;
-        return DecodeStep::Made;
     }
-    // 7. Plain text / code / log unbounded continuation chunk (128 KB per chunk)
-    preview::TextStreamStamp stamp{};
-    ipc::PreviewTextEncoding enc = ipc::PreviewTextEncoding::Utf8;
-    uint64_t offset = 0;
-    if (!GetTextStamp(q.path, stamp) || !resolve_stream_slice(false, token, enc, offset)) {
-        return DecodeStep::Failed;
-    }
-    uint64_t next_off = 0, total_sz = 0;
-    bool eof = true;
-    if (!ReadTextStreamSlice(q.path, offset, 128u * 1024u, false,
-                             enc, r.text, next_off, total_sz, eof))
-        return DecodeStep::Failed;
-    g_stream_index.RecordNextOffset(q.path, stamp, false, token, next_off, eof);
-    r.truncated = !eof;
-    r.bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(next_off, 0xFFFFFFFFull));
-    r.text_encoding = enc;
-    r.kind = ipc::PreviewContentKind::Text;
     return DecodeStep::Made;
 }
 

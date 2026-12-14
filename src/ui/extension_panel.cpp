@@ -584,6 +584,9 @@ struct ExtensionPanel::Impl {
             InvalidateRect(window, nullptr, FALSE);
             return 0;
         case WM_MOUSEWHEEL:
+            // The inset around docked settings belongs to the same scroll surface.
+            if (Embedded() && spec.tree && tree.Hwnd())
+                return SendMessageW(tree.Hwnd(), message, wparam, lparam);
             scroll = std::clamp(scroll - static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * 48.0f * scale,
                 0.0f, MaxScroll());
             InvalidateRect(window, nullptr, FALSE);
@@ -736,6 +739,16 @@ bool ExtensionPanel::ShowDocked(HWND parent, const RECT& bounds, ExtensionPanelS
     bool dark, D2D1_COLOR_F accent, float scale, bool visible) {
     return bounds.right > bounds.left && bounds.bottom > bounds.top &&
         impl_->Create(parent, std::move(spec), dark, accent, scale, visible, &bounds);
+}
+bool ExtensionPanel::ForwardDockedWheel(HWND owner, POINT point, WPARAM wheel) {
+    // Resolve inside the owner even when another window covers the sampled point.
+    // Never send WM_MOUSEWHEEL to arbitrary children: DefWindowProc bubbles it back up.
+    const HWND target = ChildWindowFromPointEx(owner, point, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
+    wchar_t name[64]{};
+    if (!target || target == owner || !GetClassNameW(target, name, ARRAYSIZE(name)) ||
+        wcscmp(name, kWindowClass) != 0 || !ClientToScreen(owner, &point)) return false;
+    SendMessageW(target, WM_MOUSEWHEEL, wheel, MAKELPARAM(point.x, point.y));
+    return true;
 }
 bool ExtensionPanel::IsDocked() const { return IsOpen() && impl_->docked; }
 void ExtensionPanel::UpdateDocked(const RECT& bounds, bool dark, D2D1_COLOR_F accent, float scale) {

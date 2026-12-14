@@ -11,11 +11,14 @@
 // This target exercises staging and task reporting, not the archive engine or UI.
 // Unused Jobs closures retain linker references; unexpected execution fails hard.
 namespace engine {
+std::wstring FormatExtension(Format) { std::abort(); }
 ExtractResult Extract(const std::wstring&, const std::wstring&, bool, const Cancelled&, const Report&, const AskPassword&, const Budget&) { std::abort(); }
 CreateResult Create(const std::vector<std::wstring>&, const std::wstring&, const std::wstring&, const CreateOptions&, const Cancelled&, const Report&) { std::abort(); }
 std::vector<HashResult> Hash(const std::vector<std::wstring>&, const Cancelled&, const Report&) { std::abort(); }
 }
-void Dialogs::AskPassword(const std::wstring&, bool, bool, std::function<void(bool, std::wstring, bool)>) { std::abort(); }
+void Dialogs::AskPassword(const std::wstring&, bool, bool, std::function<void(bool, std::wstring, bool)>, PendingSave) { std::abort(); }
+pulse::seven_zip::PasswordAction::~PasswordAction() = default;
+void Dialogs::SaveAfterExtraction(PendingSave) { std::abort(); }
 void Dialogs::ShowChecksums(const std::vector<engine::HashResult>&, std::function<void(bool)>) { std::abort(); }
 void Dialogs::ShowTestResult(const std::wstring&, uint64_t, uint64_t, uint64_t, bool, std::function<void(bool)>) { std::abort(); }
 
@@ -106,6 +109,15 @@ void Check(bool pass, const char* label) {
 }
 
 int main() {
+    for (const auto* language : {"zh-CN", "zh-TW", "en-US"}) {
+        text::SetHostLanguage(language);
+        Check(Headline(engine::Status::InvalidInput, "Missing archive volume: 样本.7z.002").find("样本.7z.002") != std::string::npos,
+              "localized missing-part error identifies the exact volume");
+        Check(Headline(engine::Status::InvalidInput, "Conflicting archive paths: images\\A.jpg").find("images\\A.jpg") != std::string::npos,
+              "localized path-conflict error identifies the entry");
+        Check(Headline(engine::Status::LimitReached, "Insufficient free disk space: 2097152").find(SizeText(2097152)) != std::string::npos,
+              "localized storage error includes the remaining shortfall");
+    }
     for (int scenario = 0; scenario < 5; ++scenario) {
         StageHost host;
         if (scenario == 0) host.accepted = PULSE_ERROR_PERMISSION;
@@ -164,6 +176,18 @@ int main() {
             "commit get refusal records numeric status");
         if (scenario == 2) Check(capture.log.find(host.error) != std::string::npos && capture.log.find("id=41") != std::string::npos,
             "commit terminal snapshot error retained in Diagnostics");
+    }
+    {
+        StageHost host;
+        host.error.clear();
+        ReportCapture capture;
+        const auto context = capture.Context();
+        Reporter report(context);
+        Stage stage(host.Api());
+        Check(stage.Create("C:\\fixture"), "empty failure detail stage created");
+        Check(stage.Commit([] { return false; }, report, 0, {}) == PULSE_TASK_FAILED &&
+              capture.error == text::Get(T::ErrCommit) && capture.log.find("stage.commit terminal") != std::string::npos,
+              "failed publication without host detail still explains the failure");
     }
     return failed ? 1 : 0;
 }

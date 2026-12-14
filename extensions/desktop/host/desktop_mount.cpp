@@ -1176,6 +1176,7 @@ void DesktopMountHost::ComputeBounds() {
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
+    if (callbacks_.include_host_strip) callbacks_.include_host_strip(mi.rcMonitor, mi.rcWork);
     bounds_ = {mi.rcWork.left, mi.rcWork.top, mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top};
     UINT dx = 96, dy = 96;
     if (FAILED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) || dx == 0) dx = 96;

@@ -825,8 +825,12 @@ void Compositor::Resize(int width, int height) {
     ResizeSwapChain();
 }
 
-void Compositor::HibernateHiddenSurface() noexcept {
+void Compositor::TrimIdleTextCaches() noexcept {
     if (lumaText_) lumaText_->TrimCaches();
+}
+
+void Compositor::HibernateHiddenSurface() noexcept {
+    TrimIdleTextCaches();
     frameCopy_.reset();
     held_.reset();
     if (!hwnd_ || IsWindowVisible(hwnd_) || !swapChain_.get() || !dc_.get()) return;

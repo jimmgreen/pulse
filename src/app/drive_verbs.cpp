@@ -1,5 +1,6 @@
 // drive_verbs.cpp — see drive_verbs.h.
 #include "drive_verbs.h"
+#include "drive_eject_reason.h"
 #include "../common/virtual_disk_eject.h"
 #include "../ops/elevated_transfer_client.h"
 #include <winioctl.h>
@@ -150,10 +151,10 @@ bool Removable(DEVINST node) {
 
 // Safely Remove Hardware: the nearest removable node from the disk up (the
 // USB device for a USB stick), else the disk's parent, as Explorer does.
-DWORD EjectDevice(const std::wstring& root, std::wstring& veto_name) {
+DWORD FindEjectTarget(const std::wstring& root, DEVINST& target) {
+    target = 0;
     const DEVINST disk = DiskDevInst(root);
     if (!disk) return ERROR_FILE_NOT_FOUND;
-    DEVINST target = 0;
     for (DEVINST node = disk; node && !target;) {
         if (Removable(node)) target = node;
         DEVINST parent = 0;
@@ -161,15 +162,37 @@ DWORD EjectDevice(const std::wstring& root, std::wstring& veto_name) {
         node = parent;
     }
     if (!target && CM_Get_Parent(&target, disk, 0) != CR_SUCCESS) return ERROR_NOT_SUPPORTED;
+    return target ? NO_ERROR : ERROR_NOT_SUPPORTED;
+}
+
+DWORD EjectDevice(const std::wstring& root, DriveVerbResult& result) {
+    DEVINST target{};
+    const DWORD lookup = FindEjectTarget(root, target);
+    if (lookup != NO_ERROR) return lookup;
+    wchar_t device[MAX_DEVICE_ID_LEN]{};
+    if (CM_Get_Device_IDW(target, device, ARRAYSIZE(device), 0) != CR_SUCCESS) device[0] = 0;
+    if (!result.device.empty() && _wcsicmp(result.device.c_str(), device)) return ERROR_MEDIA_CHANGED;
+    result.device = device;
     PNP_VETO_TYPE veto = PNP_VetoTypeUnknown;
     wchar_t name[MAX_PATH]{};
+    const auto since = eject_detail::Clock();
     const CONFIGRET cr = CM_Request_Device_EjectW(target, &veto, name, MAX_PATH, 0);
     if (cr == CR_SUCCESS && veto == PNP_VetoTypeUnknown && !name[0]) return NO_ERROR;
-    // A program or service is worth naming; for an open handle the name is
-    // only the volume's device instance path (STORAGE\Volume\{...}).
-    if (veto == PNP_VetoWindowsApp || veto == PNP_VetoWindowsService) veto_name = name;
-    return cr == CR_SUCCESS || cr == CR_REMOVE_VETOED ? ERROR_DEVICE_IN_USE
-                                                     : CM_MapCrToWin32Err(cr, ERROR_NOT_READY);
+    if (cr != CR_SUCCESS && cr != CR_REMOVE_VETOED) return CM_MapCrToWin32Err(cr, ERROR_NOT_READY);
+    const DWORD error = eject_detail::ExplainVeto(veto, name, result);
+    if (*device && (result.block == EjectBlock::Handles || result.block == EjectBlock::Device ||
+                    result.block == EjectBlock::Unknown || result.block == EjectBlock::Pending ||
+                    result.block == EjectBlock::App || result.block == EjectBlock::Explorer)) {
+        // The event can reach the System channel just after the API returns.
+        // Retry the read only, never the hardware request.
+        try {
+            if (!eject_detail::ReadBlocker(device, since, eject_detail::Clock(), result)) {
+                Sleep(120);
+                eject_detail::ReadBlocker(device, since, eject_detail::Clock(), result);
+            }
+        } catch (...) {} // Diagnostics must not prevent reporting the original veto.
+    }
+    return error;
 }
 
 // Optical drives: open the tray (Explorer's 弹出).
@@ -324,9 +347,9 @@ DWORD EjectVirtualDiskWithAuthorization(const storage::VirtualDiskIdentity& iden
 }
 
 bool StartDriveEject(HWND notify, UINT msg, const std::wstring& root, uint8_t drive_type,
-                     const std::wstring& expected_volume) {
+                     const std::wstring& expected_volume, const DriveEjectRetry& retry) {
     try {
-        std::thread([notify, msg, root, drive_type, expected_volume] {
+        std::thread([notify, msg, root, drive_type, expected_volume, retry] {
             auto* result = new DriveVerbResult;
             result->verb = DriveVerb::Eject;
             result->root = root;
@@ -346,7 +369,13 @@ bool StartDriveEject(HWND notify, UINT msg, const std::wstring& root, uint8_t dr
                 } else if (actual_type == DRIVE_CDROM) {
                     result->error = EjectMedia(target);
                 } else if (QueryDriveEjectable(target, static_cast<uint8_t>(actual_type))) {
-                    result->error = EjectDevice(target, result->veto_name);
+                    result->volume = expected_volume;
+                    result->device = retry.device;
+                    result->error = eject_detail::RemoveWithRetry(*result, retry, [&]() -> DWORD {
+                        const auto check = CheckDriveEjectIdentity(root, expected_volume);
+                        if (check != ERROR_SUCCESS) return check;
+                        return EjectDevice(target, *result);
+                    }, [] { Sleep(600); });
                 } else result->error = identity_error == ERROR_ACCESS_DENIED ? identity_error : ERROR_NOT_SUPPORTED;
             } else result->error = ERROR_MEDIA_CHANGED;
             Post(notify, msg, result);

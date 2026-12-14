@@ -11,6 +11,8 @@
 #endif
 #include <windows.h>
 
+#include "host/render/window_snapshot_pixels.h"
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -77,9 +79,14 @@ struct DockPreviewImage {
     int width = 0;
     int height = 0;
     std::vector<uint32_t> bgra;
+    render::WindowSnapshotPixels shared;
+
     bool Valid() const noexcept {
-        return width > 4 && height > 4 && bgra.size() == static_cast<size_t>(width) * static_cast<size_t>(height);
+        const auto count = bgra.empty() ? shared.Size() : bgra.size();
+        return width > 4 && height > 4 && count == static_cast<size_t>(width) * static_cast<size_t>(height);
     }
+    bool NeedsThumbnail(const RECT& thumb) const noexcept;
+    const uint32_t* PixelsFor(const RECT& thumb, std::vector<uint32_t>& scratch);
 };
 
 struct DockWindowPreviewRequest {

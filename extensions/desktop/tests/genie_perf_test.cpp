@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include "host/render/dock_genie.h"
+#include "dock_snapshot_cache_checks.h"
 
 #include <algorithm>
 #include <atomic>
@@ -995,6 +996,9 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
+    if (argc == 2 && std::strcmp(argv[1], "--snapshot-cache") == 0)
+        return RunDockSnapshotCacheChecks();
+
     bool run_bench = false;
     std::filesystem::path dump_dir;
     for (int i = 1; i < argc; ++i) {
@@ -1024,6 +1028,7 @@ int main(int argc, char** argv) {
 
     int fails = RunVisualDumpAndRegression(dump_dir);
     if (!run_bench) {
+        fails += RunDockSnapshotCacheChecks();
         fails += RunFunctionalAndPerfRegression(vram);
         std::printf("\nSummary: %s (%d failures)\n", fails == 0 ? "PASS" : "FAIL", fails);
         return fails == 0 ? 0 : 1;

@@ -37,12 +37,15 @@ bool Space(uint8_t c) { return c == ' ' || (c >= 9 && c <= 13); }
 struct Tokens {
     Bytes bytes;
     size_t pos = 0;
-    bool Next(std::string_view& s) {
+    void Skip() {
         while (pos < bytes.size()) {
             if (Space(bytes[pos])) { ++pos; continue; }
             if (bytes[pos] != '#') break;
             while (pos < bytes.size() && bytes[pos] != '\r' && bytes[pos] != '\n') ++pos;
         }
+    }
+    bool Next(std::string_view& s) {
+        Skip();
         const size_t start = pos;
         while (pos < bytes.size() && !Space(bytes[pos]) && bytes[pos] != '#') {
             if (++pos - start > 64) return false;
@@ -58,11 +61,7 @@ struct Tokens {
         return ec == std::errc{} && end == s.data() + s.size();
     }
     bool PlainBit(UINT& n) {
-        while (pos < bytes.size()) {
-            if (Space(bytes[pos])) { ++pos; continue; }
-            if (bytes[pos] != '#') break;
-            while (pos < bytes.size() && bytes[pos] != '\n' && bytes[pos] != '\r') ++pos;
-        }
+        Skip();
         if (pos == bytes.size() || (bytes[pos] != '0' && bytes[pos] != '1')) return false;
         n = bytes[pos++] - '0'; return true;
     }
@@ -72,6 +71,42 @@ struct Tokens {
         return true; // Further whitespace or '#' can be real raster samples.
     }
 };
+bool PamHeader(Tokens& t, UINT& w, UINT& h, UINT& channels, UINT& maxval) {
+    w = h = channels = maxval = 0;
+    std::string_view tuple;
+    while (t.pos < t.bytes.size()) {
+        const size_t start = t.pos;
+        while (t.pos < t.bytes.size() && t.bytes[t.pos] != '\n') ++t.pos;
+        if (t.pos == t.bytes.size()) return false;
+        Tokens line{t.bytes.subspan(start, t.pos - start)};
+        ++t.pos;
+        line.Skip();
+        if (line.pos == line.bytes.size()) continue;
+        std::string_view key;
+        if (start == 2 || !line.Next(key)) return false; // P7 occupies its own line.
+        if (key == "ENDHDR") {
+            line.Skip();
+            if (line.pos != line.bytes.size() || !w || !h || !maxval || maxval > 65535) return false;
+            if (tuple.empty()) return channels >= 1 && channels <= 4;
+            if (tuple == "BLACKANDWHITE") return channels == 1 && maxval == 1;
+            if (tuple == "BLACKANDWHITE_ALPHA") return channels == 2 && maxval == 1;
+            if (tuple == "GRAYSCALE") return channels == 1;
+            if (tuple == "GRAYSCALE_ALPHA") return channels == 2;
+            if (tuple == "RGB") return channels == 3;
+            return tuple == "RGB_ALPHA" && channels == 4;
+        }
+        if (key == "TUPLTYPE") {
+            if (!tuple.empty() || !line.Next(tuple)) return false;
+        } else {
+            UINT* field = key == "WIDTH" ? &w : key == "HEIGHT" ? &h :
+                key == "DEPTH" ? &channels : key == "MAXVAL" ? &maxval : nullptr;
+            if (!field || *field || !line.Uint(*field) || !*field) return false;
+        }
+        line.Skip();
+        if (line.pos != line.bytes.size()) return false;
+    }
+    return false;
+}
 uint32_t U32(const uint8_t* p, bool be) {
     if (be) return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
     return uint32_t(p[3]) << 24 | uint32_t(p[2]) << 16 | uint32_t(p[1]) << 8 | p[0];
@@ -82,32 +117,61 @@ uint8_t Srgb(double v) {
     return static_cast<uint8_t>(std::lround(255.0 * (v <= 0.0031308 ? v * 12.92 : 1.055 * std::pow(v, 1.0 / 2.4) - 0.055)));
 }
 void Put(uint8_t* dst, const uint8_t* rgb, UINT channels) {
-    dst[0] = channels == 1 ? rgb[0] : rgb[2]; dst[1] = channels == 1 ? rgb[0] : rgb[1];
-    dst[2] = rgb[0]; dst[3] = 255;
+    dst[0] = channels <= 2 ? rgb[0] : rgb[2]; dst[1] = channels <= 2 ? rgb[0] : rgb[1];
+    dst[2] = rgb[0]; dst[3] = (channels & 1) ? 255 : rgb[channels - 1];
+    if (dst[3] != 255) {
+        for (UINT i = 0; i < 3; ++i) dst[i] = static_cast<uint8_t>((dst[i] * dst[3] + 127) / 255);
+    }
 }
-bool Netpbm(Bytes b, UINT cap, Geometry& g, std::vector<uint8_t>& dst) {
-    if (b.size() < 4 || b[0] != 'P' || !Space(b[2])) return false;
+bool ReadAt(HANDLE file, size_t offset, std::span<uint8_t> bytes) {
+    OVERLAPPED at{};
+    at.Offset = static_cast<DWORD>(offset); // All inputs are limited to 96 MiB.
+    DWORD read = 0;
+    return ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, &at) && read == bytes.size();
+}
+bool Netpbm(HANDLE file, size_t size, UINT cap, Geometry& g, std::vector<uint8_t>& dst) {
+    // One window fits even a 65535-pixel float RGB row. Refill it only for rows used by the preview.
+    constexpr size_t window = 1u << 20;
+    const size_t first = (std::min)(size, window);
+    RequireDecodeMemory(first + (4ull << 20));
+    std::vector<uint8_t> b(first);
+    if (!ReadAt(file, 0, b) || b[0] != 'P' || !Space(b[2])) return false;
     const char k = static_cast<char>(b[1]);
     const bool floating = k == 'F' || k == 'f';
-    if (!floating && (k < '1' || k > '6')) return false;
+    if (!floating && (k < '1' || k > '7')) return false;
+    const bool plain = k >= '1' && k <= '3';
     Tokens t{b, 2};
     UINT w = 0, h = 0, maxval = 1;
-    if (!t.Uint(w) || !t.Uint(h) || !g.Fit(w, h, cap)) return false;
+    UINT channels = k == '3' || k == '6' || k == 'F' ? 3 : 1;
     double scale = 1;
-    if (floating) {
-        std::string_view s;
-        if (!t.Next(s)) return false;
-        if (s.starts_with('+')) {
-            s.remove_prefix(1);
-            if (s.starts_with('-')) return false;
-        }
-        if (s.empty()) return false;
-        const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), scale);
-        if (ec != std::errc{} || end != s.data() + s.size() || !std::isfinite(scale) || !scale) return false;
-    } else if (k != '1' && k != '4' && (!t.Uint(maxval) || !maxval || maxval > 65535)) return false;
-    const UINT channels = k == '3' || k == '6' || k == 'F' ? 3 : 1;
+    const auto header = [&] {
+        if (k == '7') return PamHeader(t, w, h, channels, maxval);
+        if (!t.Uint(w) || !t.Uint(h)) return false;
+        if (floating) {
+            std::string_view s;
+            if (!t.Next(s)) return false;
+            if (s.starts_with('+')) {
+                s.remove_prefix(1);
+                if (s.starts_with('-')) return false;
+            }
+            if (s.empty()) return false;
+            const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), scale);
+            if (ec != std::errc{} || end != s.data() + s.size() || !std::isfinite(scale) || !scale) return false;
+        } else if (k != '1' && k != '4' && (!t.Uint(maxval) || !maxval || maxval > 65535)) return false;
+        return plain || t.RasterDelimiter();
+    };
+    bool parsed = header();
+    // Retain full validation of plain samples and support long comments and split CRLF delimiters.
+    if (first < size && (plain || t.pos == first)) {
+        RequireDecodeMemory(size + first + (4ull << 20));
+        b.resize(size);
+        if (!ReadAt(file, first, std::span{b}.subspan(first))) return false;
+        t = {b, 2};
+        parsed = header();
+    }
+    if (!parsed || !g.Fit(w, h, cap)) return false;
     const auto quantize = [maxval](UINT n) { return static_cast<uint8_t>((n * 255 + maxval / 2) / maxval); };
-    if (k >= '1' && k <= '3') {
+    if (plain) {
         // Text encodings have no row stride: validate even samples not retained at preview size.
         if (uint64_t(w) * h * channels > b.size() - t.pos) return false;
         g.Allocate(b.size(), dst);
@@ -129,20 +193,37 @@ bool Netpbm(Bytes b, UINT cap, Geometry& g, std::vector<uint8_t>& dst) {
         }
         return true;
     }
-    if (!t.RasterDelimiter()) return false;
-    const size_t sample = floating ? 4 : maxval > 255 ? 2 : 1;
+    const UINT sample = floating ? 4 : maxval > 255 ? 2 : 1;
     const size_t row = k == '4' ? (w + 7) / 8 : size_t(w) * channels * sample;
-    if (row * h > b.size() - t.pos) return false;
+    if (row > (size - t.pos) / h || row > b.size()) return false;
     g.Allocate(b.size(), dst);
-    for (UINT oy = 0; oy < g.out_height; ++oy) {
+    std::vector<UINT> offsets(g.out_width);
+    for (UINT x = 0; x < g.out_width; ++x) offsets[x] = g.X(x) * (k == '4' ? 1 : channels * sample);
+    const bool sparse = row * h >= size_t(g.out_height) * (2 * row + 8192);
+    size_t base = 0, loaded = b.size();
+    for (UINT i = 0; i < g.out_height; ++i) {
+        const UINT oy = floating ? g.out_height - 1 - i : i;
         const UINT y = floating ? h - 1 - g.Y(oy) : g.Y(oy);
-        const auto* line = b.data() + t.pos + row * y;
-        for (UINT ox = 0; ox < g.out_width; ++ox) {
-            const UINT x = g.X(ox);
-            uint8_t rgb[3]{};
+        const size_t start = t.pos + row * y;
+        if (start < base || start + row > base + loaded) {
+            base = start;
+            loaded = sparse ? row : (std::min)(b.size(), size - start);
+            if (!ReadAt(file, base, std::span{b}.first(loaded))) return false;
+        }
+        const auto* line = b.data() + (start - base);
+        auto* out = dst.data() + 4 * size_t(oy) * g.out_width;
+        if (maxval == 255) {
+            for (const UINT x : offsets) {
+                Put(out, line + x, channels);
+                out += 4;
+            }
+            continue;
+        }
+        for (const UINT x : offsets) {
+            uint8_t rgb[4]{};
             if (k == '4') rgb[0] = line[x / 8] & (0x80 >> (x % 8)) ? 0 : 255;
             else for (UINT c = 0; c < channels; ++c) {
-                const auto* p = line + (size_t(x) * channels + c) * sample;
+                const auto* p = line + x + c * sample;
                 if (floating) {
                     const float f = std::bit_cast<float>(U32(p, scale > 0));
                     if (!std::isfinite(f)) return false;
@@ -153,10 +234,12 @@ bool Netpbm(Bytes b, UINT cap, Geometry& g, std::vector<uint8_t>& dst) {
                     rgb[c] = quantize(v);
                 }
             }
-            Put(&dst[4 * (size_t(oy) * g.out_width + ox)], rgb, channels);
+            Put(out, rgb, channels);
+            out += 4;
         }
     }
-    return true;
+    LARGE_INTEGER current{};
+    return b.size() == size || (GetFileSizeEx(file, &current) && uint64_t(current.QuadPart) >= t.pos + row * h);
 }
 
 // Uncompressed single-element RGB DPX only. Do not render unsupported packing,
@@ -219,15 +302,16 @@ bool DecodePortableRaster(const std::wstring& path, std::wstring_view ext, UINT 
         !GetFileSizeEx(file.Get(), &length) || length.QuadPart < 4 ||
         uint64_t(length.QuadPart) > kInputLimit) return false;
     const auto size = static_cast<DWORD>(length.QuadPart);
-    RequireDecodeMemory(size + (4ull << 20));
-    std::vector<uint8_t> input(size), output;
-    DWORD read = 0;
-    if (!ReadFile(file.Get(), input.data(), size, &read, nullptr) || read != size) return false;
-    if (ext == L".tga" || ext == L".wbmp" || ext == L".qoi")
-        return DecodeWuffsRaster(input, ext, cap, pixels, width, height, stride, source_width, source_height);
     Geometry g;
-    const bool ok = ext == L".dpx" ? Dpx(input, cap, g, output) : Netpbm(input, cap, g, output);
-    if (!ok) return false;
+    std::vector<uint8_t> output;
+    if (ext == L".dpx" || ext == L".tga" || ext == L".wbmp" || ext == L".qoi") {
+        RequireDecodeMemory(size + (4ull << 20));
+        std::vector<uint8_t> input(size);
+        if (!ReadAt(file.Get(), 0, input)) return false;
+        if (ext != L".dpx")
+            return DecodeWuffsRaster(input, ext, cap, pixels, width, height, stride, source_width, source_height);
+        if (!Dpx(input, cap, g, output)) return false;
+    } else if (!Netpbm(file.Get(), size, cap, g, output)) return false;
     pixels.swap(output); width = g.out_width; height = g.out_height; stride = width * 4;
     source_width = g.width; source_height = g.height;
     return true;

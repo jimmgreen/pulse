@@ -217,6 +217,7 @@ void Engine::StopPinyinWorker() {
 void Engine::PinyinWorker() {
     uint64_t processed = 0;
     for (;;) {
+        pinyin_completed_ = processed;
         uint64_t generation;
         {
             std::unique_lock<std::mutex> guard(pinyin_build_mutex_);

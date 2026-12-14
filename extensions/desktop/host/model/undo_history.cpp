@@ -1007,7 +1007,6 @@ static void WriteDesktopPreferences(JsonWriter& w, const DesktopModelState& stat
     w.Key("dock_apps_stack"); w.WriteBool(state.settings.dock_apps_stack);
     w.Key("dock_window_preview"); w.WriteBool(state.settings.dock_window_preview);
     w.Key("dock_style"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_style, 1));
-    w.Key("dock_flow_material"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_flow_material, 1));
     w.Key("stage_schema"); w.WriteUint64(2);
     w.Key("stage_manager"); w.WriteBool(state.settings.stage_manager);
     w.Key("stage_auto_hide"); w.WriteBool(state.settings.stage_auto_hide);
@@ -1114,6 +1113,7 @@ std::string SerializeModelStateJson(const DesktopModelState& state, bool layout_
         w.Elem();
         w.BeginObject();
         w.Key("path"); w.WriteWideStringLiteral(it.path);
+        if (it.manual_loose_pos) { w.Key("manual_loose_pos"); w.WriteBool(true); }
         if (layout_only) {
             w.Key("loose_pos"); w.WritePoint(it.loose_pos);
             w.Key("pinned_group_id"); w.WriteUtf8StringLiteral(it.pinned_group_id);
@@ -1480,11 +1480,6 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
             if (!ReadUint32Field(*s, "dock_style", v)) return false;
             parsed.settings.dock_style = static_cast<uint8_t>(std::min<uint32_t>(v, 1u));
         }
-        if (s->Find("dock_flow_material")) {
-            uint32_t v = 0;
-            if (!ReadUint32Field(*s, "dock_flow_material", v)) return false;
-            parsed.settings.dock_flow_material = static_cast<uint8_t>(std::min<uint32_t>(v, 1u));
-        }
         // 台前调度 arrived later: optional. Before stage_schema 2 it was off by default and every save wrote that
         // default down, so an older `false` is not a choice: the new default (on) stands.
         const JsonValue* stage_schema = s->Find("stage_schema");
@@ -1632,6 +1627,7 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
                 !ReadWideField(iv, "tag_id", it.tag_id) ||
                 !ReadPointField(iv, "native_pos", it.native_pos) ||
                 !ReadPointField(iv, "loose_pos", it.loose_pos) ||
+                !ReadBoolField(iv, "manual_loose_pos", it.manual_loose_pos) ||
                 !ReadUtf8Field(iv, "pinned_group_id", it.pinned_group_id) ||
                 !ReadBoolField(iv, "force_loose", it.force_loose)) {
                 return false;

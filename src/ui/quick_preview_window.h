@@ -572,6 +572,9 @@ private:
     bool zoom_enabled_ = false;
     bool zoom_pending_ = false;
     bool closing_ = false;
+    static constexpr UINT_PTR kClosedTrimTimer = 79;
+    static constexpr UINT kClosedTrimDelayMs = 15000;
+    uint64_t closed_trim_at_ = 0;
     POINT zoom_origin_{};
     void FinishClose(bool restore_focus);
     float scale_ = 1.0f;

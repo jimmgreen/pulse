@@ -24,6 +24,9 @@ public:
     void Start(HWND notify, UINT status_msg, UINT search_msg, std::wstring pipe_name = kPipeName,
                std::wstring helper_executable = {});
     void Stop();
+    // A stopped client cannot search. An enabled client may be asleep until the next request.
+    bool Enabled() const { return running_.load(); }
+    void SetLiveUpdates(bool enabled);
 
     std::wstring Status() const;
     std::wstring IndexPath() const;
@@ -55,7 +58,7 @@ public:
     // just to record it. Turning it on starts the service again. Blocks up to
     // a few seconds while the service is starting; call off the UI thread.
     static bool SetServiceSearch(bool enabled, bool purge_index, DWORD* error = nullptr);
-    // Empties an index folder (the per-user helper's UserIndexRoot) once no
+    // Removes known index files from the per-user helper's UserIndexRoot once no
     // helper uses it; retries while a helper finishes its idle exit.
     static void PurgeIndexFolder(const std::wstring& root);
 
@@ -86,6 +89,8 @@ private:
     UINT status_msg_ = 0;
     UINT search_msg_ = 0;
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
+    HANDLE interrupt_ = nullptr;
+    HANDLE read_event_ = nullptr;
     std::wstring pipe_name_ = kPipeName;
     std::wstring helper_executable_; // Optional caller-verified helper; default retains ExePath policy.
     HANDLE child_proc_ = nullptr;
@@ -124,6 +129,7 @@ private:
     std::map<uint64_t, uint32_t> session_requests_;
     std::map<uint32_t, SearchResult> results_;
     bool volume_refresh_requested_ = true;
+    bool live_updates_ = false;
     std::condition_variable pending_cv_;
 };
 

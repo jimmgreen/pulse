@@ -41,6 +41,9 @@ enum class Id {
     TakeSection, TakeTitle, TakeDesc, TakeBusy, TakeWinSettings, TakeConfirmEach, TakeAskSet, TakeAskChange, DblTitle, DblDesc, DblOpen, DblOpenDesc, DblBrowseDesc, TakeStatusExtract, TakeStatusOpen, TakeStatusOther, TakeStatusExcluded, TakeStatusExcludedWho, TakeStatusOff, TakeStatusOffWho, TakeStatusFree, TakeStatusUnknown, TakeOffHint, TakeSummaryAsk, TakeSummaryDone,
     Recommended, MenuDetailSmart, MenuDetailFolder, MenuDetailHere, MenuDetailFixed, MenuDetailQuick, MenuSettings, PreviewArchive, PreviewFile,
     IconSection, IconTitle, IconDesc, IconOffHint, IconDocument, IconDocumentDesc, IconFolder, IconFolderDesc, IconColor, IconColorDesc, ListSeparator,
+#define PULSE_ARCHIVE_STRING(name, zh, tw, en) name,
+#include "password_strings.inc"
+#undef PULSE_ARCHIVE_STRING
 };
 const char* Get(Id id);                       // UTF-8
 enum class MenuLanguage { ZhCN, ZhTW, EnUS };

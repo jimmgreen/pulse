@@ -2,9 +2,8 @@
 
 // Persistent shared-memory transport + cooperative cancellation control block
 // between a ThumbnailCache lane (client) and its owned Pulse.Preview.exe host.
-// Reserves up to 64 MiB upfront and commits payload pages monotonically in
-// 1 MiB chunks on demand so small sessions pay negligible commit cost while
-// steady-state frames avoid CreateFileMappingW, MapViewOfFile, and pipe ACKs.
+// Reserve up to 64 MiB. Commit small thumbnails in 64 KiB steps and larger
+// previews in 1 MiB steps. Closing the slot releases the committed pages.
 
 #include <windows.h>
 #include <algorithm>
@@ -151,7 +150,8 @@ public:
     bool EnsureCommitted(size_t payload_bytes) noexcept {
         if (!view_ || payload_bytes > capacity_) return false;
         if (payload_bytes <= committed_payload_) return true;
-        const size_t gran = kPreviewSharedCommitGranularity;
+        const size_t gran = payload_bytes < kPreviewSharedCommitGranularity
+            ? 64u * 1024u : kPreviewSharedCommitGranularity;
         const size_t rounded = ((payload_bytes + gran - 1u) / gran) * gran;
         const size_t target = (std::min)(capacity_, rounded);
         if (!VirtualAlloc(Payload() + committed_payload_, target - committed_payload_,

@@ -100,6 +100,7 @@ struct Settings::State {
     PulseResourcesV1 resources{};
     PulseStagingV1 staging{};
     std::function<void()> changed;
+    std::function<void()> manage_passwords;
     uint64_t page = 0, formats_page = 0, version = 0;
     PulseResourcesRequestId request = 0;
     // Saved values, as the page shows them.
@@ -109,7 +110,7 @@ struct Settings::State {
                                               {"take", "false"}, {"dbl", "2"}, {"inc", Hex3(association::kAllGroups)},
                                               {"icon", "0"}};
     bool loading = false, saving = false, loaded = false, dirty = false;
-    pulse::sdk::Subscription browse, edits;
+    pulse::sdk::Subscription browse, edits, passwords;
     // Legacy direct-registry worker OR SDK Default Apps watch poller.
     pulse::sdk::DispatchQueue* dispatch = nullptr;
     pulse::sdk::Subscription take_winsettings;
@@ -126,6 +127,7 @@ struct Settings::State {
         assoc_request.Cancel();
         if (request) resources.cancel_request(resources.context, request);
         browse.Reset();
+        passwords.Reset();
         edits.Reset();
         take_winsettings.Reset();
         if (formats_page) pages.Remove(formats_page);
@@ -828,6 +830,9 @@ struct Settings::State {
             ModelNode::SettingsRow("remember", text::Get(T::RememberTitle), text::Get(T::RememberDesc),
                 ready(ModelNode(PULSE_UI_MODEL_SWITCH, "remember-input").String(&N::state, "remember").Int(&N::min_width, 48).Int(&N::max_width, 48)),
                 "icon:lock", false),
+            ModelNode::SettingsRow("password-manager", text::Get(T::ArchiveVaultManager), text::Get(T::ArchiveVaultDescription),
+                ModelNode(PULSE_UI_MODEL_BUTTON, "passwords").String(&N::text, text::Get(T::ArchiveVaultManage))
+                    .String(&N::command, "passwords"), "icon:lock", false),
         });
 
         auto compress = card("compress-card", {
@@ -879,7 +884,7 @@ struct Settings::State {
             .State("cmd0", (shown >> 0) & 1 ? "true" : "false").State("cmd1", (shown >> 1) & 1 ? "true" : "false")
             .State("cmd2", (shown >> 2) & 1 ? "true" : "false").State("cmd3", (shown >> 3) & 1 ? "true" : "false")
             .State("cmd4", (shown >> 4) & 1 ? "true" : "false").State("cmd5", (shown >> 5) & 1 ? "true" : "false")
-            .Command("browse");
+            .Command("browse").Command("passwords");
         AddTakeStates(tree);
         return tree;
     }
@@ -1044,6 +1049,10 @@ struct Settings::State {
         if (result != PULSE_OK) return result;
         result = browse.Command(model, page, "browse", [this](uint64_t, PulseStringView) { try { Browse(); } catch (...) {} });
         if (result != PULSE_OK) return result;
+        result = passwords.Command(model, page, "passwords", [this](uint64_t, PulseStringView) {
+            try { if (manage_passwords) manage_passwords(); } catch (...) {}
+        });
+        if (result != PULSE_OK) return result;
         result = edits.State(model, events, page, {}, PULSE_UI_STATE_USER, [this](uint64_t, const PulseUiStateBatch& batch) {
             try {
                 Edited(batch);
@@ -1079,7 +1088,8 @@ Settings::Settings() : state_(std::make_unique<State>()) {}
 Settings::~Settings() = default;
 
 PulseStatus Settings::Initialize(const pulse::sdk::Host& host, PulseStagingV1 staging, pulse::sdk::DispatchQueue& dispatch,
-                                 std::function<void()> changed) {
+                                 std::function<void()> changed, std::function<void()> manage_passwords) {
+    state_->manage_passwords = std::move(manage_passwords);
     state_->staging = staging;
     state_->dispatch = &dispatch;
     state_->changed = std::move(changed);

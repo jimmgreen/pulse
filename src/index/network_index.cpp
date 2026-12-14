@@ -1,8 +1,11 @@
 #include "network_index.h"
 #include "../fs/drive_kind.h"
+#include "../fs/cloud_state.h"
 #include "../fs/nt_directory_record.h"
 #include "../fs/wsl_path.h"
 #include "network_crawl_schedule.h"
+#include "network_share_path.h"
+#include "mounted_scope.h"
 #include "index_config.h"
 #include "index_query.h"
 #include "../common/utf8_file.h"
@@ -54,6 +57,35 @@ constexpr uint64_t kMaxShardAge100ns = 30ull * 24 * 3600 * 10000000;
 // crawl brings the shard up to date instead.
 constexpr size_t kOverlayLimit = 50000;
 constexpr size_t kSubtreeScanLimit = 20000;
+
+bool AccessRefused(DWORD error) {
+    return error == ERROR_ACCESS_DENIED || error == ERROR_NETWORK_ACCESS_DENIED ||
+           error == ERROR_LOGON_FAILURE || error == ERROR_INVALID_PASSWORD ||
+           error == ERROR_ACCOUNT_DISABLED || error == ERROR_ACCOUNT_RESTRICTION ||
+           error == ERROR_PASSWORD_EXPIRED || error == ERROR_SESSION_CREDENTIAL_CONFLICT;
+}
+
+bool ConnectionLost(DWORD error) {
+    return error == ERROR_NETNAME_DELETED || error == ERROR_BAD_NETPATH || error == ERROR_BAD_NET_NAME ||
+           error == ERROR_NOT_CONNECTED || error == ERROR_CONNECTION_UNAVAIL || error == ERROR_NO_NETWORK ||
+           error == ERROR_NETWORK_UNREACHABLE || error == ERROR_HOST_UNREACHABLE ||
+           error == ERROR_UNEXP_NET_ERR || error == ERROR_CONNECTION_ABORTED || error == ERROR_SEM_TIMEOUT;
+}
+
+DWORD CheckMountedDirectory(const std::wstring& path) {
+    const auto handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return GetLastError();
+    BY_HANDLE_FILE_INFORMATION info{};
+    const auto error = GetFileInformationByHandle(handle, &info) ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(handle);
+    if (error) return error;
+    if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return ERROR_DIRECTORY;
+    if (pulse::fs::IsCloudPlaceholder(info.dwFileAttributes)) return ERROR_FILE_OFFLINE;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return ERROR_CANT_ACCESS_FILE;
+    return ERROR_SUCCESS;
+}
 
 void SetError(std::wstring* error, const std::wstring& value) {
     if (error) *error = value;
@@ -150,14 +182,13 @@ bool WriteBytesAtomic(const std::wstring& path, const std::vector<uint8_t>& byte
 }
 
 bool EqualPath(const std::wstring& a, const std::wstring& b) {
-    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+    return mounted::PathEqual(a, b);
 }
 
 bool StartsWithPath(const std::wstring_view value, const std::wstring_view prefix) {
     if (prefix.empty()) return true;
     if (value.size() < prefix.size()) return false;
-    if (CompareStringOrdinal(value.data(), static_cast<int>(prefix.size()), prefix.data(),
-                             static_cast<int>(prefix.size()), TRUE) != CSTR_EQUAL) return false;
+    if (!mounted::PathEqual(prefix, value.substr(0, prefix.size()))) return false;
     return value.size() == prefix.size() || prefix.back() == L'\\' ||
            value[prefix.size()] == L'\\';
 }
@@ -201,6 +232,11 @@ std::wstring ShardPath(const std::wstring& root, int slot = -1) {
     return path + L".bin";
 }
 
+std::wstring RecheckPath(const std::wstring& root) {
+    const auto path = ShardPath(root);
+    return path.empty() ? path : path + L".recheck";
+}
+
 bool WriteAll(HANDLE file, const void* data, size_t bytes) {
     const auto* cursor = static_cast<const uint8_t*>(data);
     while (bytes) {
@@ -225,17 +261,40 @@ wchar_t FoldPathChar(wchar_t c) {
         CharUpperW(reinterpret_cast<LPWSTR>(static_cast<uintptr_t>(c)))));
 }
 
+struct PathProbe {
+    std::wstring_view text;
+    size_t hash;
+    operator std::wstring_view() const noexcept { return text; }
+};
+
 struct PathKeyHash {
     using is_transparent = void;
+    static constexpr uint64_t seed = 1469598103934665603ull;
+    static uint64_t Append(uint64_t hash, wchar_t c) noexcept {
+        return (hash ^ static_cast<uint16_t>(FoldPathChar(c))) * 1099511628211ull;
+    }
+    size_t operator()(PathProbe probe) const noexcept { return probe.hash; }
     size_t operator()(std::wstring_view value) const noexcept {
-        uint64_t hash = 1469598103934665603ull;
-        for (wchar_t c : value) {
-            hash ^= static_cast<uint16_t>(FoldPathChar(c));
-            hash *= 1099511628211ull;
-        }
+        uint64_t hash = seed;
+        for (wchar_t c : value) hash = Append(hash, c);
         return static_cast<size_t>(hash);
     }
 };
+
+// Each separator completes a possible deleted ancestor. Reuse its hash for
+// the next component instead of hashing the whole UNC prefix again.
+template<class Match>
+bool MatchPathPrefixes(std::wstring_view path, size_t first_parent, size_t longest, Match match) {
+    uint64_t hash = PathKeyHash::seed;
+    for (size_t i = 0; i < path.size(); ++i) {
+        if (i >= first_parent && i > 2 && path[i] == L'\\' &&
+            match(PathProbe{path.substr(0, i), static_cast<size_t>(hash)}, false))
+            return true;
+        if (i == longest) return false;
+        hash = PathKeyHash::Append(hash, path[i]);
+    }
+    return match(PathProbe{path, static_cast<size_t>(hash)}, true);
+}
 
 struct PathKeyEqual {
     using is_transparent = void;
@@ -248,7 +307,6 @@ struct PathKeyEqual {
 
 template <typename Value>
 using PathMap = std::unordered_map<std::wstring, Value, PathKeyHash, PathKeyEqual>;
-using PathSet = std::unordered_set<std::wstring, PathKeyHash, PathKeyEqual>;
 
 bool CopyHandle(HANDLE source, HANDLE destination) {
     LARGE_INTEGER zero{};
@@ -265,8 +323,9 @@ bool CopyHandle(HANDLE source, HANDLE destination) {
 
 class ShardBuilder {
 public:
-    explicit ShardBuilder(const std::wstring& base)
-        : records_path_(base + L".records.tmp"), pool_path_(base + L".pool.tmp") {
+    explicit ShardBuilder(const std::wstring& base, bool transient = false)
+        : transient_(transient), records_path_(base + L".records.tmp"), pool_path_(base + L".pool.tmp") {
+        if (transient_) return;
         records_ = CreateFileW(records_path_.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
         pool_ = CreateFileW(pool_path_.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
@@ -274,6 +333,7 @@ public:
     }
 
     ~ShardBuilder() {
+        if (transient_) return;
         if (records_ != INVALID_HANDLE_VALUE) CloseHandle(records_);
         if (pool_ != INVALID_HANDLE_VALUE) CloseHandle(pool_);
         DeleteFileW(records_path_.c_str());
@@ -281,7 +341,7 @@ public:
     }
 
     bool Valid() const {
-        return records_ != INVALID_HANDLE_VALUE && pool_ != INVALID_HANDLE_VALUE;
+        return transient_ || (records_ != INVALID_HANDLE_VALUE && pool_ != INVALID_HANDLE_VALUE);
     }
 
     bool Add(const std::wstring& path, const WIN32_FIND_DATAW& find) {
@@ -296,17 +356,22 @@ public:
         record.flags = (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? kRecordDirectory : 0;
         record.size = (static_cast<uint64_t>(find.nFileSizeHigh) << 32) | find.nFileSizeLow;
         record.mtime = FileTimeValue(find.ftLastWriteTime);
-        if (!WriteAll(records_, &record, sizeof(record)) ||
-            !WriteAll(pool_, path.data(), path.size() * sizeof(wchar_t))) return false;
+        if (transient_) {
+            memory_records_.push_back(record);
+            memory_pool_.insert(memory_pool_.end(), path.begin(), path.end());
+        } else if (!WriteAll(records_, &record, sizeof(record)) ||
+                   !WriteAll(pool_, path.data(), path.size() * sizeof(wchar_t))) return false;
         ++count_;
         pool_chars_ += path.size();
         return true;
     }
 
     uint64_t Count() const { return count_; }
+    auto TakeRecords() { return std::move(memory_records_); }
+    auto TakePool() { return std::move(memory_pool_); }
 
     bool Save(const std::wstring& path) {
-        if (!Valid() || path.empty()) return false;
+        if (transient_ || !Valid() || path.empty()) return false;
         const std::wstring temp = path + L".tmp";
         HANDLE output = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -328,6 +393,9 @@ public:
     }
 
 private:
+    const bool transient_;
+    std::vector<NetworkRecord> memory_records_;
+    std::vector<wchar_t> memory_pool_;
     std::wstring records_path_;
     std::wstring pool_path_;
     HANDLE records_ = INVALID_HANDLE_VALUE;
@@ -455,78 +523,101 @@ struct NetworkIndex::Overlay {
         uint64_t size = 0;
         uint64_t mtime = 0;
         std::chrono::steady_clock::time_point seen{};
+
+        DWORD Read(const std::wstring& path, bool& scan) {
+            WIN32_FILE_ATTRIBUTE_DATA attributes{};
+            if (!GetFileAttributesExW(LongPath(path).c_str(), GetFileExInfoStandard, &attributes)) {
+                const auto error = GetLastError();
+                return error ? error : ERROR_GEN_FAILURE;
+            }
+            is_dir = (attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            size = (static_cast<uint64_t>(attributes.nFileSizeHigh) << 32) | attributes.nFileSizeLow;
+            mtime = FileTimeValue(attributes.ftLastWriteTime);
+            scan = scan && is_dir && !(attributes.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+            return ERROR_SUCCESS;
+        }
     };
+    struct Retry {
+        bool scan;
+        crawl_schedule::Clock::time_point seen;
+    };
+    PathMap<Retry> retries;
+    crawl_schedule::Clock::time_point retry_due{};
     PathMap<Entry> entries;                                   // created or changed
     PathMap<std::chrono::steady_clock::time_point> removed;   // deleted or renamed away
     std::vector<std::wstring> pending_scans;
     // Last change dropped because the overlay was full.
     std::chrono::steady_clock::time_point last_skipped{};
     std::chrono::steady_clock::time_point watch_started{};
+    std::chrono::steady_clock::time_point last_denied{};
     std::shared_ptr<const OverlayView> view;
 
-    size_t Size() const { return entries.size() + removed.size(); }
-    bool CanApplyScan(std::wstring_view path, std::chrono::steady_clock::time_point started) const {
-        const auto newer = entries.find(path);
-        if (newer != entries.end() && newer->second.seen >= started) return false;
-        for (;;) {
-            const auto removed_at = removed.find(path);
-            if (removed_at != removed.end() && removed_at->second >= started) return false;
-            const auto slash = path.rfind(L'\\');
-            if (slash == std::wstring_view::npos || slash <= 2) break;
-            path = path.substr(0, slash);
+    size_t Size() const { return entries.size() + removed.size() + retries.size(); }
+    void Prune(std::chrono::steady_clock::time_point before) {
+        std::erase_if(entries, [&](const auto& item) { return item.second.seen < before; });
+        std::erase_if(removed, [&](const auto& item) { return item.second < before; });
+        std::erase_if(retries, [&](const auto& item) { return item.second.seen < before; });
+        if (entries.empty() && entries.bucket_count() >= 4096) decltype(entries)().swap(entries);
+        if (removed.empty() && removed.bucket_count() >= 4096) decltype(removed)().swap(removed);
+        view.reset();
+    }
+    struct RemovalLengths { size_t first = SIZE_MAX, last = 0; };
+    RemovalLengths Lengths() const {
+        RemovalLengths lengths;
+        for (const auto& item : removed) {
+            lengths.first = (std::min)(lengths.first, item.first.size());
+            lengths.last = (std::max)(lengths.last, item.first.size());
         }
-        return true;
+        return lengths;
+    }
+    template<class Newer>
+    bool Removed(std::wstring_view path, RemovalLengths lengths, Newer newer) const {
+        if (removed.empty() || path.size() < lengths.first || path.size() <= 2) return false;
+        return MatchPathPrefixes(path, lengths.first, lengths.last, [&](PathProbe probe, bool) {
+            const auto it = removed.find(probe);
+            return it != removed.end() && newer(it->second);
+        });
     }
 };
 
 struct NetworkIndex::OverlayView {
-    std::shared_ptr<Shard> added;   // live overlay entries as records
-    PathSet replaced;               // shard records superseded by an entry
-    PathSet removed;                // hides the shard record and its subtree
+    std::shared_ptr<Shard> added;
+    // Keys borrow the immutable shard pool. Only deletions hide descendants.
+    std::unordered_map<std::wstring_view, bool, PathKeyHash, PathKeyEqual> hidden;
+    size_t longest = 0;
+    size_t first_removed = SIZE_MAX;
 
     bool Hides(std::wstring_view path) const {
-        if (replaced.find(path) != replaced.end()) return true;
-        if (removed.empty()) return false;
-        if (removed.find(path) != removed.end()) return true;
-        for (size_t slash = path.rfind(L'\\'); slash != std::wstring_view::npos && slash > 2;
-             slash = path.rfind(L'\\', slash - 1)) {
-            if (removed.find(path.substr(0, slash)) != removed.end()) return true;
-        }
-        return false;
+        if (path.size() <= first_removed) return path.size() <= longest && hidden.contains(path);
+        return MatchPathPrefixes(path, first_removed, longest, [&](PathProbe probe, bool exact) {
+            const auto it = hidden.find(probe);
+            return it != hidden.end() && (exact || it->second);
+        });
     }
 };
 
 std::wstring NormalizeNetworkRoot(std::wstring path) {
-    while (!path.empty() && iswspace(path.back())) path.pop_back();
-    size_t first = 0;
-    while (first < path.size() && iswspace(path[first])) ++first;
-    if (first) path.erase(0, first);
-    if (path.size() >= 2 && path.front() == L'\"' && path.back() == L'\"')
-        path = path.substr(1, path.size() - 2);
-    std::replace(path.begin(), path.end(), L'/', L'\\');
-    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0) path = L"\\\\" + path.substr(8);
-
-    if (path.size() >= 2 && path[1] == L':') {
-        DWORD bytes = 0;
-        const DWORD result = WNetGetUniversalNameW(path.c_str(), UNIVERSAL_NAME_INFO_LEVEL, nullptr, &bytes);
-        constexpr DWORD maximum_bytes = sizeof(UNIVERSAL_NAME_INFOW) + 32768 * sizeof(wchar_t);
-        if (result == ERROR_MORE_DATA && bytes >= sizeof(UNIVERSAL_NAME_INFOW) && bytes <= maximum_bytes) {
-            std::vector<uint8_t> buffer(bytes);
-            if (WNetGetUniversalNameW(path.c_str(), UNIVERSAL_NAME_INFO_LEVEL,
-                                      buffer.data(), &bytes) == NO_ERROR) {
-                const auto* info = reinterpret_cast<const UNIVERSAL_NAME_INFOW*>(buffer.data());
-                if (info->lpUniversalName) path = info->lpUniversalName;
-            }
-        }
+    const auto text = network_share::FolderText(path);
+    if (!network_share::AbsoluteDrive(text)) {
+        auto unc = network_share::CanonicalUnc(path);
+        return mounted::ExplicitUnc(unc) ? std::wstring{} : unc;
     }
-    while (path.size() > 2 && path.back() == L'\\') path.pop_back();
-    if (path.rfind(L"\\\\", 0) != 0) return {};
-    const size_t server_end = path.find(L'\\', 2);
-    if (server_end == std::wstring::npos || server_end == 2 || server_end + 1 >= path.size()) return {};
-    const size_t share_end = path.find(L'\\', server_end + 1);
-    const size_t share_len = (share_end == std::wstring::npos ? path.size() : share_end) - server_end - 1;
-    if (!share_len) return {};
-    return path;
+    // Agent only. A temporarily disconnected drive can still have a local
+    // LanmanRedirector mapping, including a directory below the share root.
+    DWORD bytes = 0;
+    const DWORD result = WNetGetUniversalNameW(text.c_str(), UNIVERSAL_NAME_INFO_LEVEL, nullptr, &bytes);
+    if (result == ERROR_CONNECTION_UNAVAIL || result == ERROR_NOT_CONNECTED || result == ERROR_NO_NETWORK) {
+        auto unc = network_share::ResolveSharePath(text);
+        return mounted::ExplicitUnc(unc) ? std::wstring{} : unc;
+    }
+    constexpr DWORD maximum_bytes = sizeof(UNIVERSAL_NAME_INFOW) + 32768 * sizeof(wchar_t);
+    if (result != ERROR_MORE_DATA || bytes < sizeof(UNIVERSAL_NAME_INFOW) || bytes > maximum_bytes) return {};
+    std::vector<uint8_t> buffer(bytes);
+    if (WNetGetUniversalNameW(text.c_str(), UNIVERSAL_NAME_INFO_LEVEL, buffer.data(), &bytes) != NO_ERROR)
+        return {};
+    const auto* info = reinterpret_cast<const UNIVERSAL_NAME_INFOW*>(buffer.data());
+    auto unc = info->lpUniversalName ? network_share::CanonicalUnc(info->lpUniversalName) : std::wstring{};
+    return mounted::ExplicitUnc(unc) ? std::wstring{} : unc;
 }
 
 std::wstring NetworkConfigPath() {
@@ -567,14 +658,20 @@ bool LoadNetworkRootsFile(const std::wstring& path, std::vector<std::wstring>& r
     }
     std::vector<std::wstring> parsed;
     for (const auto& raw : raw_roots) {
-        std::wstring root = NormalizeNetworkRoot(raw);
-        if (root.empty() || std::any_of(raw.begin(), raw.end(), [](wchar_t c) { return c < 0x20; })) {
+        // Legacy WSL entries (#360) and other explicitly selected mounts must
+        // never turn into a startup crawl, even with another SMB root present.
+        const auto text = network_share::FolderText(raw);
+        if (pulse::fs::IsWslPath(text) || !mounted::Resolve(raw).empty()) continue;
+        std::wstring root = network_share::ResolveSharePath(raw);
+        if (mounted::ExplicitUnc(root)) continue;
+        // A saved drive letter without a current mapping is dormant. Do not
+        // ask a network provider to reconnect it while loading configuration.
+        if (root.empty() && network_share::AbsoluteDrive(text) &&
+            mounted::Target(text, QueryDosDeviceW).empty()) continue;
+        if (root.empty()) {
             SetError(error, L"网络索引配置包含无效的服务器文件夹");
             return false;
         }
-        // A WSL root added before 1.0.57 is left out: crawling and watching it
-        // kept the distribution running and `wsl --shutdown` waiting (#360).
-        if (pulse::fs::IsWslPath(root)) continue;
         if (std::none_of(parsed.begin(), parsed.end(), [&](const auto& existing) {
                 return EqualPath(existing, root);
             })) parsed.push_back(std::move(root));
@@ -612,12 +709,13 @@ bool SaveNetworkRootsFile(const std::wstring& path, const std::vector<std::wstri
 }
 
 ChangeState NetworkIndex::ChangeCoverage(const std::wstring& path) const {
-    const auto normalized = NormalizeNetworkRoot(NormalizeChangePath(path));
+    // Change summaries can be requested in the background. Never invoke an
+    // MPR provider or consult session snapshots to determine journal coverage.
+    const auto normalized = network_share::ResolveSharePath(NormalizeChangePath(path));
+    if (normalized.empty()) return ChangeState::NotCovered;
     std::lock_guard lock(mu_);
     for (const auto& root : roots_) {
-        if (!EqualPath(normalized, root.info.path) &&
-            !(normalized.size() > root.info.path.size() && normalized[root.info.path.size()] == L'\\' &&
-              CompareStringOrdinal(normalized.c_str(), static_cast<int>(root.info.path.size()), root.info.path.c_str(), -1, TRUE) == CSTR_EQUAL)) continue;
+        if (root.mount_ticket || !StartsWithPath(normalized, root.info.path)) continue;
         if (root.info.building) return ChangeState::Scanning;
         if (!root.info.online) return ChangeState::Offline;
         return ChangeState::Gap;
@@ -648,7 +746,8 @@ void NetworkIndex::SeedChanges(const std::wstring& owner) {
         std::lock_guard lock(mu_);
         if (std::any_of(roots_.begin(), roots_.end(), [](const auto& root) { return root.info.building; })) return;
         for (const auto& root : roots_) {
-            if (!root.shard) continue;
+            if (root.mount_ticket || !root.shard || !root.info.online ||
+                (root.overlay && root.overlay->last_denied != crawl_schedule::Clock::time_point{})) continue;
             for (size_t i = 0; i < root.shard->count && baseline.size() < 100000; ++i) {
                 const auto& record = root.shard->records[i];
                 if (IsChangeJournalName(std::wstring_view(root.shard->pool + record.path_off, record.path_len))) continue;
@@ -664,14 +763,59 @@ void NetworkIndex::SeedChanges(const std::wstring& owner) {
     changes_.Seed(owner, std::move(baseline));
 }
 
+// A refused child can also be visible in a parent shard. Hide its old rows in
+// every overlapping snapshot until each has been successfully enumerated.
+// The marker contains no paths and prevents a restart from reviving these rows.
+void NetworkIndex::RestrictCachedPathLocked(const std::wstring& path) {
+    const auto now = crawl_schedule::Clock::now();
+    for (auto& root : roots_) {
+        const auto& base = root.info.path;
+        if (!StartsWithPath(path, base) && !StartsWithPath(base, path)) continue;
+        if (root.mount_ticket) {
+            // No persistent markers or background retries for an overlapping
+            // mount. A fresh selection or manual refresh revalidates it.
+            if (root.shard) {
+                root.shard.reset();
+                root.info.online = false;
+                root.info.indexed_items = root.info.progress = 0;
+                root.info.state = L"无法访问";
+                root.info.error = Win32Message(ERROR_ACCESS_DENIED);
+            }
+            continue;
+        }
+        if (!root.overlay) root.overlay = std::make_shared<Overlay>();
+        auto& overlay = *root.overlay;
+        const auto& denied = path.size() < base.size() ? base : path;
+        if (overlay.last_denied == crawl_schedule::Clock::time_point{} && root.shard) {
+            const auto marker = RecheckPath(base);
+            if (!marker.empty()) WriteBytesAtomic(marker, {}, nullptr);
+        }
+        overlay.last_denied = now;
+        std::erase_if(overlay.entries, [&](const auto& item) { return StartsWithPath(item.first, denied); });
+        std::erase_if(overlay.retries, [&](const auto& item) { return StartsWithPath(item.first, denied); });
+        std::erase_if(overlay.pending_scans, [&](const auto& item) { return StartsWithPath(item, denied); });
+        overlay.removed.insert_or_assign(denied, now);
+        overlay.view.reset();
+        if (!root.change_pending) root.change_first = now;
+        root.change_pending = true;
+        root.change_last = now;
+    }
+    ++access_generation_;
+    result_ = {};
+    crawl_cv_.notify_one();
+}
+
 void NetworkIndex::ObserveChanges(const std::wstring& root, const BYTE* data, DWORD bytes) {
     struct Update {
         std::wstring path;
         bool removed = false;
         bool scan = false;   // new directory: its children are not reported
+        bool retry = false;
         Overlay::Entry entry;
     };
     std::vector<Update> updates;
+    std::vector<std::wstring> denied;
+    bool missed_metadata = false;
     bool gap = false;
     std::wstring old_path;
     size_t offset = 0;
@@ -679,31 +823,38 @@ void NetworkIndex::ObserveChanges(const std::wstring& root, const BYTE* data, DW
         const auto* info = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(data + offset);
         if (info->FileNameLength % sizeof(wchar_t) ||
             info->FileNameLength > bytes - offset - offsetof(FILE_NOTIFY_INFORMATION, FileName)) { gap = true; break; }
+        const std::wstring_view relative(info->FileName, info->FileNameLength / sizeof(wchar_t));
+        if (relative.empty() || !network_share::ValidComponents(relative)) { gap = true; break; }
         ChangeRecord event;
-        event.path = root + L"\\" + std::wstring(info->FileName, info->FileNameLength / sizeof(wchar_t));
+        event.path = root + L"\\" + std::wstring(relative);
         if (info->Action == FILE_ACTION_RENAMED_OLD_NAME) {
             old_path = event.path;
             updates.push_back({event.path, true});
         } else {
-            // A removed entry cannot be queried; skip the SMB round trip.
-            // Otherwise one query yields everything the overlay record needs.
-            WIN32_FILE_ATTRIBUTE_DATA attributes{};
-            const bool exists = info->Action != FILE_ACTION_REMOVED &&
-                GetFileAttributesExW(LongPath(event.path).c_str(), GetFileExInfoStandard, &attributes);
-            event.is_dir = exists && (attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            Update update{event.path, !exists};
-            if (exists) {
-                update.entry.is_dir = event.is_dir;
-                update.entry.size = (static_cast<uint64_t>(attributes.nFileSizeHigh) << 32) | attributes.nFileSizeLow;
-                update.entry.mtime = FileTimeValue(attributes.ftLastWriteTime);
-                update.scan = event.is_dir && (info->Action == FILE_ACTION_ADDED ||
-                                               info->Action == FILE_ACTION_RENAMED_NEW_NAME);
+            Update update{event.path, info->Action == FILE_ACTION_REMOVED};
+            update.scan = info->Action == FILE_ACTION_ADDED || info->Action == FILE_ACTION_RENAMED_NEW_NAME;
+            const DWORD error = update.removed ? ERROR_SUCCESS : update.entry.Read(event.path, update.scan);
+            if (AccessRefused(error)) {
+                denied.push_back(event.path);
+                gap = true;
+            } else if (error && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+                // A failed metadata query is not a deletion. Retry just this
+                // item once before falling back to a full reconciliation.
+                update.retry = true;
+                missed_metadata = true;
+                updates.push_back(std::move(update));
+            } else {
+                event.is_dir = update.entry.is_dir;
+                update.removed = update.removed || error != ERROR_SUCCESS;
+                updates.push_back(std::move(update));
+                if (info->Action == FILE_ACTION_ADDED) event.kind = ChangeKind::Created;
+                else if (info->Action == FILE_ACTION_REMOVED) event.kind = ChangeKind::Deleted;
+                else if (info->Action == FILE_ACTION_RENAMED_NEW_NAME) {
+                    event.kind = ChangeKind::Renamed;
+                    event.old_path = std::move(old_path);
+                }
+                changes_.Record(std::move(event));
             }
-            updates.push_back(std::move(update));
-            if (info->Action == FILE_ACTION_ADDED) event.kind = ChangeKind::Created;
-            else if (info->Action == FILE_ACTION_REMOVED) event.kind = ChangeKind::Deleted;
-            else if (info->Action == FILE_ACTION_RENAMED_NEW_NAME) { event.kind = ChangeKind::Renamed; event.old_path = std::move(old_path); }
-            changes_.Record(std::move(event));
         }
         if (!info->NextEntryOffset) break;
         if (info->NextEntryOffset > bytes - offset || info->NextEntryOffset < offsetof(FILE_NOTIFY_INFORMATION, FileName)) { gap = true; break; }
@@ -712,7 +863,7 @@ void NetworkIndex::ObserveChanges(const std::wstring& root, const BYTE* data, DW
     // WatchLoop re-arms the same handle after each read, so the redirector
     // queues changes in between; lost events (overflow, failed reads) are
     // reported as a gap by the caller.
-    if (gap) changes_.Gap();
+    if (gap || missed_metadata) changes_.Gap();
 
     bool scan_queued = false;
     bool needs_crawl = gap;
@@ -729,6 +880,12 @@ void NetworkIndex::ObserveChanges(const std::wstring& root, const BYTE* data, DW
                     needs_crawl = true;
                     break;
                 }
+                if (update.retry) {
+                    if (overlay.retries.empty()) overlay.retry_due = now + crawl_schedule::kMetadataRetry;
+                    overlay.retries.insert_or_assign(std::move(update.path), Overlay::Retry{update.scan, now});
+                    continue;
+                }
+                overlay.retries.erase(update.path);
                 if (update.removed) {
                     if (const auto it = overlay.entries.find(update.path); it != overlay.entries.end())
                         overlay.entries.erase(it);
@@ -745,8 +902,9 @@ void NetworkIndex::ObserveChanges(const std::wstring& root, const BYTE* data, DW
             overlay.view.reset();
             break;
         }
+        for (const auto& path : denied) RestrictCachedPathLocked(path);
     }
-    if (scan_queued) crawl_cv_.notify_one();
+    if (scan_queued || missed_metadata) crawl_cv_.notify_one();
     if (needs_crawl) NoteRootChanged(root);
 }
 
@@ -757,39 +915,111 @@ std::shared_ptr<const NetworkIndex::OverlayView> NetworkIndex::OverlayViewLocked
     auto view = std::make_shared<OverlayView>();
     // An entry is gone if it, or a directory above it, was removed after the
     // entry was last seen (deleted or renamed away together with its parent).
-    auto removed_since = [&](std::wstring_view path, std::chrono::steady_clock::time_point seen) {
-        for (size_t end = path.size(); end > 2 && end != std::wstring_view::npos;
-             end = path.rfind(L'\\', end - 1)) {
-            const auto it = overlay.removed.find(path.substr(0, end));
-            if (it != overlay.removed.end() && it->second > seen) return true;
-        }
-        return false;
-    };
+    const auto lengths = overlay.Lengths();
     std::vector<NetworkRecord> records;
-    std::vector<wchar_t> pool;
+    std::vector<std::wstring_view> paths, skipped;
+    size_t chars = 0;
     records.reserve(overlay.entries.size());
+    paths.reserve(overlay.Size());
     for (const auto& [path, entry] : overlay.entries) {
-        view->replaced.insert(path);
-        if (removed_since(path, entry.seen)) continue;
+        if (overlay.Removed(path, lengths, [&](auto when) { return when > entry.seen; })) continue;
         const size_t slash = path.rfind(L'\\');
         const size_t name_length = slash == std::wstring::npos ? path.size() : path.size() - slash - 1;
         if (path.size() > UINT32_MAX || name_length > UINT16_MAX ||
-            pool.size() > UINT32_MAX - path.size()) continue;
+            chars > UINT32_MAX - path.size()) {
+            skipped.push_back(path); // Still supersedes the old record.
+            continue;
+        }
         NetworkRecord record{};
-        record.path_off = static_cast<uint32_t>(pool.size());
+        record.path_off = static_cast<uint32_t>(chars);
         record.path_len = static_cast<uint32_t>(path.size());
         record.name_len = static_cast<uint16_t>(name_length);
         record.name_off = record.path_len - record.name_len;
         record.flags = entry.is_dir ? kRecordDirectory : 0;
         record.size = entry.size;
         record.mtime = entry.mtime;
-        pool.insert(pool.end(), path.begin(), path.end());
+        chars += path.size();
+        paths.push_back(path);
         records.push_back(record);
     }
-    for (const auto& item : overlay.removed) view->removed.insert(item.first);
+    if (records.size() < records.capacity() / 2) records.shrink_to_fit();
+    for (const auto path : skipped) { paths.push_back(path); chars += path.size(); }
+    const size_t exact_count = paths.size();
+    for (const auto& [path, when] : overlay.removed) {
+        // A deleted parent already masks every old descendant. Keep all
+        // timestamps in the watch map for deciding which new entries survive.
+        const auto slash = path.rfind(L'\\');
+        if (slash != std::wstring::npos && slash > 2 &&
+            overlay.Removed(std::wstring_view(path).substr(0, slash), lengths, [](auto) { return true; })) continue;
+        paths.push_back(path);
+        chars += path.size();
+    }
+    // Store each live path once. The trailing keys hide old records but
+    // aren't searchable records themselves. No views into the watch maps escape.
+    std::vector<wchar_t> pool;
+    pool.reserve(chars);
+    view->hidden.reserve(paths.size());
+    view->first_removed = lengths.first;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const auto path = paths[i];
+        const size_t offset = pool.size();
+        pool.insert(pool.end(), path.begin(), path.end());
+        view->longest = (std::max)(view->longest, path.size());
+        view->hidden.insert_or_assign(std::wstring_view(pool.data() + offset, path.size()), i >= exact_count);
+    }
     view->added = Shard::FromMemory(std::move(records), std::move(pool));
     overlay.view = view;
     return overlay.view;
+}
+
+void NetworkIndex::RetryMetadata() {
+    struct Batch {
+        std::wstring root;
+        std::shared_ptr<Overlay> overlay;
+        PathMap<Overlay::Retry> items;
+    };
+    std::vector<Batch> batches;
+    {
+        std::lock_guard lock(mu_);
+        const auto now = crawl_schedule::Clock::now();
+        for (const auto& root : roots_) {
+            auto& overlay = root.overlay;
+            if (!overlay || overlay->retries.empty() || overlay->retry_due > now) continue;
+            batches.push_back({root.info.path, overlay, {}});
+            batches.back().items.swap(overlay->retries);
+        }
+    }
+    for (auto& batch : batches) {
+        auto& overlay = *batch.overlay;
+        bool reconcile = false;
+        for (const auto& [path, retry] : batch.items) {
+            if (!running_) return;
+            Overlay::Entry entry;
+            bool scan = retry.scan;
+            const auto error = entry.Read(path, scan);
+            std::lock_guard lock(mu_);
+            if (std::none_of(roots_.begin(), roots_.end(), [&](const auto& root) {
+                    return root.overlay == batch.overlay;
+                })) break;
+            // The watch remains armed during the read. A later notification,
+            // including an ancestor deletion, wins over this retry.
+            const auto newer = overlay.entries.find(path);
+            if (overlay.retries.contains(path) ||
+                (newer != overlay.entries.end() && newer->second.seen >= retry.seen) ||
+                overlay.Removed(path, {0, SIZE_MAX}, [&](auto when) { return when >= retry.seen; })) continue;
+            if (error || overlay.Size() >= kOverlayLimit) {
+                if (AccessRefused(error)) RestrictCachedPathLocked(path);
+                reconcile = true;
+                if (ConnectionLost(error)) break;
+                continue;
+            }
+            entry.seen = crawl_schedule::Clock::now();
+            overlay.entries.insert_or_assign(path, entry);
+            if (scan) overlay.pending_scans.push_back(path);
+            overlay.view.reset();
+        }
+        if (reconcile) NoteRootChanged(batch.root);
+    }
 }
 
 void NetworkIndex::ScanPendingSubtrees() {
@@ -807,6 +1037,8 @@ void NetworkIndex::ScanPendingSubtrees() {
             for (auto& directory : root.overlay->pending_scans)
                 jobs.push_back({root.info.path, std::move(directory), root.overlay, generation_});
             root.overlay->pending_scans.clear();
+            if (root.overlay->pending_scans.capacity() >= 1024)
+                std::vector<std::wstring>().swap(root.overlay->pending_scans);
         }
     }
     for (const auto& job : jobs) {
@@ -815,6 +1047,7 @@ void NetworkIndex::ScanPendingSubtrees() {
         std::vector<std::pair<std::wstring, Overlay::Entry>> found;
         bool truncated = false;
         DWORD failure = ERROR_SUCCESS;
+        std::wstring denied_directory;
         std::vector<std::wstring> stack{job.directory};
         while (!stack.empty() && running_ && !truncated && failure == ERROR_SUCCESS) {
             const std::wstring directory = std::move(stack.back());
@@ -832,6 +1065,7 @@ void NetworkIndex::ScanPendingSubtrees() {
                 const DWORD error = GetLastError();
                 if (error != ERROR_FILE_NOT_FOUND && error != ERROR_NO_MORE_FILES)
                     failure = error ? error : ERROR_GEN_FAILURE;
+                if (AccessRefused(failure)) denied_directory = directory;
                 continue;
             }
             do {
@@ -855,6 +1089,7 @@ void NetworkIndex::ScanPendingSubtrees() {
             const DWORD enumeration_error = GetLastError();
             if (!truncated && enumeration_error != ERROR_NO_MORE_FILES)
                 failure = enumeration_error ? enumeration_error : ERROR_GEN_FAILURE;
+            if (AccessRefused(failure)) denied_directory = directory;
             FindClose(handle);
         }
         if (!running_) return;
@@ -876,22 +1111,15 @@ void NetworkIndex::ScanPendingSubtrees() {
                 }
                 Overlay& overlay = *root.overlay;
                 if (failure != ERROR_SUCCESS) {
+                    if (!denied_directory.empty()) RestrictCachedPathLocked(denied_directory);
                     root.info.error = Win32Message(failure);
                     root.info.state = L"子目录扫描未完成，等待重新扫描";
                 }
                 for (auto& [path, entry] : found) {
                     const auto newer = overlay.entries.find(path);
                     if (newer != overlay.entries.end() && newer->second.seen >= scan_start) continue;
-                    bool removed = false;
-                    for (size_t end = path.size(); end > 2 && end != std::wstring::npos;
-                         end = path.rfind(L'\\', end - 1)) {
-                        const auto tombstone = overlay.removed.find(std::wstring_view(path).substr(0, end));
-                        if (tombstone != overlay.removed.end() && tombstone->second >= scan_start) {
-                            removed = true;
-                            break;
-                        }
-                    }
-                    if (removed) continue;
+                    // A watch event tied with the scan start also wins over the scan.
+                    if (overlay.Removed(path, {0, SIZE_MAX}, [&](auto when) { return when >= scan_start; })) continue;
                     if (overlay.Size() >= kOverlayLimit) {
                         overlay.last_skipped = scan_start;
                         needs_crawl = true;
@@ -941,6 +1169,12 @@ std::chrono::steady_clock::time_point NetworkIndex::CollectDueRootsLocked(
     Clock::time_point next = Clock::time_point::max();
     for (auto& root : roots_) {
         if (root.info.building) continue;
+        if (root.mount_ticket) {
+            if (dirty_roots_.erase(root.info.path)) due.push_back(root.info.path);
+            continue;
+        }
+        if (root.overlay && !root.overlay->retries.empty())
+            next = (std::min)(next, root.overlay->retry_due);
         Clock::time_point when = Clock::time_point::max();
         if (dirty_roots_.count(root.info.path)) when = now;
         if (root.startup_due != unset) when = (std::min)(when, root.startup_due);
@@ -1010,7 +1244,14 @@ void NetworkIndex::Start(HWND notify, UINT status_msg, UINT search_msg) {
             else state.shard = Shard::Open(ShardPath(path));
             state.info.indexed_items = state.shard ? state.shard->count : 0;
             state.info.state = state.shard ? L"等待服务器校验" : L"等待扫描";
-            if (state.shard) {
+            const auto marker = RecheckPath(path);
+            if (state.shard && (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES ||
+                                GetLastError() != ERROR_FILE_NOT_FOUND)) {
+                state.overlay = std::make_shared<Overlay>();
+                state.overlay->last_denied = started;
+                state.overlay->removed.emplace(path, started);
+                dirty_roots_.insert(path);
+            } else if (state.shard) {
                 // Search the previous session's index right away; the watch
                 // covers changes from now on and a reconcile catches up on
                 // what happened while the agent was not running.
@@ -1060,8 +1301,22 @@ std::vector<NetworkRootInfo> NetworkIndex::Roots() const {
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<NetworkRootInfo> result;
     result.reserve(roots_.size());
-    for (const auto& root : roots_) result.push_back(root.info);
+    for (const auto& root : roots_) {
+        result.push_back(root.info);
+        if (!root.DeviceCurrent()) {
+            auto& info = result.back();
+            info.online = info.building = false;
+            info.progress = 0;
+            info.indexed_items = 0;
+            info.state = L"无法访问";
+            info.error = Win32Message(ERROR_NOT_CONNECTED);
+        }
+    }
     return result;
+}
+
+bool NetworkIndex::RootState::DeviceCurrent() const {
+    return device_key.empty() || mounted::DeviceKey(info.path) == device_key;
 }
 
 std::wstring NetworkIndex::ConfigError() const {
@@ -1080,15 +1335,16 @@ bool NetworkIndex::ReloadConfigurationLocked(std::wstring* error) {
     }
     config_error_.clear();
     SetError(error, {});
-    const bool unchanged = configured.size() == roots_.size() &&
-        std::equal(configured.begin(), configured.end(), roots_.begin(),
-            [](const std::wstring& path, const RootState& root) { return EqualPath(path, root.info.path); });
-    if (!unchanged) {
+    auto next = configured.begin();
+    const bool unchanged = std::all_of(roots_.begin(), roots_.end(), [&](const auto& root) {
+        return root.mount_ticket || (next != configured.end() && EqualPath(*next++, root.info.path));
+    });
+    if (!unchanged || next != configured.end()) {
         std::vector<RootState> refreshed;
         refreshed.reserve(configured.size());
         for (const auto& path : configured) {
             auto existing = std::find_if(roots_.begin(), roots_.end(),
-                [&](const RootState& root) { return EqualPath(path, root.info.path); });
+                [&](const RootState& root) { return !root.mount_ticket && EqualPath(path, root.info.path); });
             if (existing != roots_.end()) {
                 refreshed.push_back(std::move(*existing));
             } else {
@@ -1099,6 +1355,8 @@ bool NetworkIndex::ReloadConfigurationLocked(std::wstring* error) {
                 dirty_roots_.insert(path);
             }
         }
+        for (auto& root : roots_)
+            if (root.mount_ticket) refreshed.push_back(std::move(root));
         roots_ = std::move(refreshed);
         ++generation_;
         crawl_cv_.notify_one();
@@ -1108,14 +1366,47 @@ bool NetworkIndex::ReloadConfigurationLocked(std::wstring* error) {
     return true;
 }
 
+void NetworkIndex::QueueMountedLocked(RootState& root) {
+    root.mount_ticket = ++next_mount_ticket_;
+    root.shard.reset();
+    root.info.online = root.info.building = false;
+    root.info.indexed_items = root.info.progress = 0;
+    root.info.error.clear();
+    if (root.DeviceCurrent()) {
+        root.info.state = L"等待扫描";
+        dirty_roots_.insert(root.info.path);
+    } else {
+        dirty_roots_.erase(root.info.path);
+        root.info.state = L"无法访问";
+        root.info.error = Win32Message(ERROR_NOT_CONNECTED);
+    }
+    ++access_generation_;
+    result_ = {};
+}
+
 bool NetworkIndex::AddRoot(const std::wstring& raw, std::wstring* error) {
+    if (const auto selected = mounted::Resolve(raw); !selected.empty()) {
+        const auto device_key = mounted::DeviceKey(selected);
+        if (network_share::AbsoluteDrive(selected) && device_key.empty()) {
+            SetError(error, Win32Message(ERROR_NOT_CONNECTED));
+            return false;
+        }
+        std::lock_guard lock(mu_);
+        auto found = std::find_if(roots_.begin(), roots_.end(), [&](const RootState& root) {
+            return root.mount_ticket && EqualPath(root.info.path, selected);
+        });
+        auto& root = found == roots_.end() ? roots_.emplace_back() : *found;
+        root.info.path = selected;
+        root.device_key = device_key;
+        QueueMountedLocked(root);
+        SetError(error, root.info.error);
+        crawl_cv_.notify_one();
+        NotifyStatus();
+        return root.info.error.empty();
+    }
     const std::wstring path = NormalizeNetworkRoot(raw);
     if (path.empty()) {
         SetError(error, L"请选择服务器共享中的文件夹（UNC 路径）");
-        return false;
-    }
-    if (pulse::fs::IsWslPath(path)) {
-        SetError(error, L"WSL 中的文件不能加入网络索引");
         return false;
     }
     std::lock_guard<std::mutex> lock(mu_);
@@ -1125,7 +1416,8 @@ bool NetworkIndex::AddRoot(const std::wstring& raw, std::wstring* error) {
         })) return true;
     std::vector<std::wstring> configured;
     configured.reserve(roots_.size() + 1);
-    for (const auto& root : roots_) configured.push_back(root.info.path);
+    for (const auto& root : roots_)
+        if (!root.mount_ticket) configured.push_back(root.info.path);
     configured.push_back(path);
     if (!SaveNetworkRoots(configured, error)) return false;
     RootState state;
@@ -1141,6 +1433,26 @@ bool NetworkIndex::AddRoot(const std::wstring& raw, std::wstring* error) {
 }
 
 bool NetworkIndex::RemoveRoot(const std::wstring& raw, std::wstring* error) {
+    // A detached drive must still be removable using its displayed path.
+    const auto selected = mounted::Resolve(raw);
+    const auto displayed = network_share::FolderText(raw);
+    {
+        std::lock_guard lock(mu_);
+        auto found = std::find_if(roots_.begin(), roots_.end(), [&](const auto& root) {
+            return root.mount_ticket &&
+                (EqualPath(root.info.path, displayed) || EqualPath(root.info.path, selected));
+        });
+        if (found != roots_.end()) {
+            dirty_roots_.erase(found->info.path);
+            roots_.erase(found);
+            ++access_generation_;
+            result_ = {};
+            SetError(error, {});
+            NotifyStatus();
+            return true;
+        }
+        if (!selected.empty()) return true;
+    }
     const std::wstring path = NormalizeNetworkRoot(raw);
     std::lock_guard<std::mutex> lock(mu_);
     if (!ReloadConfigurationLocked(error)) return false;
@@ -1150,13 +1462,14 @@ bool NetworkIndex::RemoveRoot(const std::wstring& raw, std::wstring* error) {
     if (found == roots_.end()) return true;
     std::vector<std::wstring> configured;
     for (const auto& root : roots_)
-        if (!EqualPath(root.info.path, path)) configured.push_back(root.info.path);
+        if (!root.mount_ticket && !EqualPath(root.info.path, path)) configured.push_back(root.info.path);
     if (!SaveNetworkRoots(configured, error)) return false;
     roots_.erase(found);
     dirty_roots_.erase(path);
     DeleteFileW(ShardPath(path).c_str());
     DeleteFileW(ShardPath(path, 0).c_str());
     DeleteFileW(ShardPath(path, 1).c_str());
+    DeleteFileW(RecheckPath(path).c_str());
     ++generation_;
     crawl_cv_.notify_one();
     if (watch_wake_event_) SetEvent(watch_wake_event_);
@@ -1165,10 +1478,16 @@ bool NetworkIndex::RemoveRoot(const std::wstring& raw, std::wstring* error) {
 }
 
 void NetworkIndex::Rebuild(const std::wstring& raw) {
+    auto path = mounted::Resolve(raw);
+    if (!raw.empty() && path.empty()) path = NormalizeNetworkRoot(raw);
+    if (!raw.empty() && path.empty()) return;
     std::lock_guard<std::mutex> lock(mu_);
-    const std::wstring path = raw.empty() ? L"" : NormalizeNetworkRoot(raw);
     for (auto& root : roots_) {
         if (path.empty() || EqualPath(root.info.path, path)) {
+            if (root.mount_ticket) {
+                QueueMountedLocked(root);
+                continue;
+            }
             dirty_roots_.insert(root.info.path);
             root.info.state = L"等待重新扫描";
         }
@@ -1177,17 +1496,19 @@ void NetworkIndex::Rebuild(const std::wstring& raw) {
     NotifyStatus();
 }
 
-bool NetworkIndex::RootStillCurrent(const std::wstring& path, uint64_t generation) const {
+bool NetworkIndex::RootStillCurrent(const std::wstring& path, uint64_t generation, uint64_t mount_ticket) const {
     std::lock_guard<std::mutex> lock(mu_);
-    return running_ && generation == generation_ &&
+    return running_ && (mount_ticket || generation == generation_) &&
            std::any_of(roots_.begin(), roots_.end(), [&](const RootState& root) {
-               return EqualPath(root.info.path, path);
+               return root.mount_ticket == mount_ticket && EqualPath(root.info.path, path);
            });
 }
 
 void NetworkIndex::BuildRoot(const std::wstring& path, uint64_t generation) {
+    uint64_t mount_ticket = 0;
+    std::wstring device_key;
     auto abandon = [&] {
-        if (!running_) return;
+        if (!running_ || mount_ticket) return;
         std::lock_guard<std::mutex> lock(mu_);
         for (auto& root : roots_) {
             if (!EqualPath(root.info.path, path)) continue;
@@ -1202,36 +1523,54 @@ void NetworkIndex::BuildRoot(const std::wstring& path, uint64_t generation) {
     const auto crawl_start = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(mu_);
-        for (auto& root : roots_) {
-            if (!EqualPath(root.info.path, path)) continue;
-            // The directory watch stays armed during the crawl.
-            root.info.building = true;
-            root.info.progress = 0;
-            root.info.state = L"正在扫描服务器文件夹";
-            root.info.error.clear();
-            break;
-        }
+        auto found = std::find_if(roots_.begin(), roots_.end(), [&](const auto& root) {
+            return EqualPath(root.info.path, path);
+        });
+        if (found == roots_.end()) return;
+        mount_ticket = found->mount_ticket;
+        device_key = found->device_key;
+        if (mount_ticket) dirty_roots_.erase(found->info.path);
+        found->info.building = true;
+        found->info.progress = 0;
+        found->info.state = L"正在扫描服务器文件夹";
+        found->info.error.clear();
     }
     NotifyStatus();
 
-    ShardBuilder builder(ShardPath(path) + L".build");
+    ShardBuilder builder(mount_ticket ? std::wstring{} : ShardPath(path) + L".build", mount_ticket != 0);
     std::vector<std::wstring> stack{path};
     DWORD failure = builder.Valid() ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
     bool root_accessible = true;
+    std::wstring denied_directory;
     uint64_t since_notify = 0;
     while (!stack.empty() && running_ && failure == ERROR_SUCCESS) {
-        if (!RootStillCurrent(path, generation)) {
+        if (!RootStillCurrent(path, generation, mount_ticket)) {
             abandon();
             return;
         }
         std::wstring directory = std::move(stack.back());
         stack.pop_back();
-        const std::wstring pattern = LongPath(directory) + L"\\*";
+        if (mount_ticket) {
+            if (!device_key.empty() && mounted::DeviceKey(path) != device_key) {
+                failure = ERROR_NOT_CONNECTED;
+                break;
+            }
+            if (directory == path) {
+                failure = CheckMountedDirectory(LongPath(directory));
+                if (failure) {
+                    if (AccessRefused(failure)) denied_directory = directory;
+                    break;
+                }
+            }
+        }
+        const std::wstring prefix = directory.back() == L'\\' ? directory : directory + L'\\';
+        const std::wstring pattern = LongPath(prefix) + L"*";
         WIN32_FIND_DATAW find{};
         HANDLE handle = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &find,
                                          FindExSearchNameMatch, nullptr,
                                          FIND_FIRST_EX_LARGE_FETCH);
-        if (handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_INVALID_PARAMETER) {
+        if (handle == INVALID_HANDLE_VALUE &&
+            (GetLastError() == ERROR_INVALID_PARAMETER || (mount_ticket && GetLastError() == ERROR_NOT_SUPPORTED))) {
             handle = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &find,
                                       FindExSearchNameMatch, nullptr, 0);
         }
@@ -1240,6 +1579,7 @@ void NetworkIndex::BuildRoot(const std::wstring& path, uint64_t generation) {
             if (error != ERROR_FILE_NOT_FOUND && error != ERROR_NO_MORE_FILES) {
                 failure = error ? error : ERROR_GEN_FAILURE;
                 if (EqualPath(directory, path)) root_accessible = false;
+                if (AccessRefused(failure)) denied_directory = directory;
             }
             continue;
         }
@@ -1247,18 +1587,25 @@ void NetworkIndex::BuildRoot(const std::wstring& path, uint64_t generation) {
             if (!running_) { failure = ERROR_OPERATION_ABORTED; break; }
             if (wcscmp(find.cFileName, L".") == 0 || wcscmp(find.cFileName, L"..") == 0)
                 continue;
-            std::wstring full = directory + L"\\" + find.cFileName;
+            if (mount_ticket && (builder.Count() & 255u) == 0 &&
+                !RootStillCurrent(path, generation, mount_ticket)) {
+                FindClose(handle);
+                return;
+            }
+            std::wstring full = prefix + find.cFileName;
             if (!builder.Add(full, find)) {
                 failure = ERROR_WRITE_FAULT;
                 break;
             }
             if ((find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
-                !(find.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) stack.push_back(std::move(full));
+                !(find.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                (!mount_ticket || !pulse::fs::IsCloudPlaceholder(find.dwFileAttributes)))
+                stack.push_back(std::move(full));
             if (++since_notify >= 2048) {
                 since_notify = 0;
                 std::lock_guard<std::mutex> lock(mu_);
                 for (auto& root : roots_) {
-                    if (!EqualPath(root.info.path, path)) continue;
+                    if (root.mount_ticket != mount_ticket || !EqualPath(root.info.path, path)) continue;
                     root.info.indexed_items = builder.Count();
                     root.info.state = L"正在扫描 · " + std::to_wstring(builder.Count()) + L" 项";
                     break;
@@ -1269,9 +1616,28 @@ void NetworkIndex::BuildRoot(const std::wstring& path, uint64_t generation) {
         const DWORD enumeration_error = GetLastError();
         if (failure == ERROR_SUCCESS && enumeration_error != ERROR_NO_MORE_FILES)
             failure = enumeration_error ? enumeration_error : ERROR_GEN_FAILURE;
+        if (AccessRefused(failure)) denied_directory = directory;
         FindClose(handle);
     }
     if (!running_) return;
+    if (mount_ticket) {
+        std::lock_guard lock(mu_);
+        for (auto& root : roots_) {
+            if (root.mount_ticket != mount_ticket) continue;
+            if (!root.DeviceCurrent()) failure = ERROR_NOT_CONNECTED;
+            if (!denied_directory.empty()) RestrictCachedPathLocked(denied_directory);
+            if (!failure) root.shard = Shard::FromMemory(builder.TakeRecords(), builder.TakePool());
+            root.info.building = false;
+            root.info.online = !failure;
+            root.info.progress = failure ? 0 : 100;
+            root.info.indexed_items = root.shard ? root.shard->count : 0;
+            root.info.state = failure ? L"无法访问" : L"已同步 · " + std::to_wstring(builder.Count()) + L" 项";
+            if (failure) root.info.error = Win32Message(failure);
+            break;
+        }
+        NotifyStatus();
+        return;
+    }
     if (!RootStillCurrent(path, generation)) {
         abandon();
         return;
@@ -1348,13 +1714,12 @@ void NetworkIndex::BuildRoot(const std::wstring& path, uint64_t generation) {
                     // The new shard already reflects everything seen before
                     // the crawl started.
                     Overlay& overlay = *root.overlay;
-                    std::erase_if(overlay.entries, [&](const auto& item) {
-                        return item.second.seen < crawl_start;
-                    });
-                    std::erase_if(overlay.removed, [&](const auto& item) {
-                        return item.second < crawl_start;
-                    });
-                    overlay.view.reset();
+                    overlay.Prune(crawl_start);
+                    if (overlay.last_denied != crawl_schedule::Clock::time_point{} &&
+                        overlay.last_denied < crawl_start) {
+                        overlay.last_denied = {};
+                        DeleteFileW(RecheckPath(path).c_str());
+                    }
                     // Changes dropped while the overlay was full may postdate
                     // what this crawl saw.
                     if (overlay.last_skipped >= crawl_start && !root.change_pending) {
@@ -1364,9 +1729,11 @@ void NetworkIndex::BuildRoot(const std::wstring& path, uint64_t generation) {
                     overlay.last_skipped = {};
                 }
             } else {
+                if (!denied_directory.empty()) RestrictCachedPathLocked(denied_directory);
                 root.info.online = server_accessible && root.shard != nullptr;
                 root.info.indexed_items = root.shard ? root.shard->count : 0;
-                root.info.state = server_accessible && root.shard
+                root.info.state = !server_accessible && AccessRefused(failure) ? L"无法访问" :
+                    server_accessible && root.shard
                     ? L"同步失败 · 继续使用旧索引"
                     : root.shard ? L"服务器离线 · 已保留索引" : L"无法访问";
                 root.info.error = Win32Message(failure);
@@ -1382,6 +1749,7 @@ void NetworkIndex::CrawlLoop() {
     while (running_) {
         SeedPendingChanges();
         changes_.Flush(false);
+        RetryMetadata();
         ScanPendingSubtrees();
         std::vector<std::wstring> work;
         uint64_t generation = 0;
@@ -1409,22 +1777,36 @@ void NetworkIndex::CrawlLoop() {
     }
 }
 
-void NetworkIndex::SetWatching(const std::wstring& path, bool watching) {
+void NetworkIndex::SetWatching(const std::wstring& path, bool watching, DWORD error) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         for (auto& root : roots_) {
             if (!EqualPath(root.info.path, path)) continue;
             if (watching && !root.info.watching) {
                 if (!root.overlay) root.overlay = std::make_shared<Overlay>();
+                const bool warm_start = root.shard && root.info.error.empty() &&
+                    root.startup_due != crawl_schedule::Clock::time_point{} &&
+                    root.overlay->watch_started == crawl_schedule::Clock::time_point{} &&
+                    root.last_crawl_end == crawl_schedule::Clock::time_point{};
                 root.overlay->watch_started = std::chrono::steady_clock::now();
-                // Also reconcile when the first baseline was published
-                // before the watch could be established.
-                dirty_roots_.insert(root.info.path);
+                // A warm start already has an age-based deadline. A new
+                // baseline or a recovered watch still needs prompt reconciliation.
+                if (!warm_start) dirty_roots_.insert(root.info.path);
                 if (!root.info.building) root.info.state = L"监视已启动 · 等待校验";
             }
             root.info.watching = watching;
             if (watching) {
-                root.info.online = true;
+                root.info.online = !root.overlay || !root.overlay->removed.contains(path);
+            } else if (ConnectionLost(error) || AccessRefused(error)) {
+                if (AccessRefused(error)) RestrictCachedPathLocked(path);
+                root.info.online = false;
+                if (!root.info.building) {
+                    root.info.state = root.shard && !AccessRefused(error) ? L"服务器离线 · 已保留索引" : L"无法访问";
+                    root.info.error = Win32Message(error);
+                }
+                const auto retry = crawl_schedule::Clock::now() + crawl_schedule::kOfflineRetry;
+                if (root.startup_due == crawl_schedule::Clock::time_point{} || root.startup_due > retry)
+                    root.startup_due = retry;
             }
             break;
         }
@@ -1465,6 +1847,17 @@ void NetworkIndex::WatchLoop() {
         }
     };
     std::vector<std::unique_ptr<Watch>> watches;
+    // Only disconnected roots get a timer. Reopening one directory lets
+    // search use its cache without waiting for the next entire tree walk.
+    PathMap<ULONGLONG> reconnect_at;
+    const auto unavailable = [&](const std::wstring& path, DWORD error) {
+        if (ConnectionLost(error)) {
+            constexpr auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(
+                crawl_schedule::kWatchRetry).count();
+            reconnect_at[path] = GetTickCount64() + delay;
+        }
+        SetWatching(path, false, error);
+    };
     bool refresh = true;
     while (running_) {
         if (refresh) {
@@ -1475,7 +1868,7 @@ void NetworkIndex::WatchLoop() {
             {
                 std::lock_guard<std::mutex> lock(mu_);
                 for (const auto& root : roots_) {
-                    if (paths.size() + 1 < MAXIMUM_WAIT_OBJECTS)
+                    if (!root.mount_ticket && paths.size() + 1 < MAXIMUM_WAIT_OBJECTS)
                         paths.push_back(root.info.path);
                 }
             }
@@ -1484,18 +1877,34 @@ void NetworkIndex::WatchLoop() {
                     return EqualPath(path, watch->path);
                 });
             });
+            std::erase_if(reconnect_at, [&](const auto& item) {
+                return std::none_of(paths.begin(), paths.end(), [&](const auto& path) {
+                    return EqualPath(path, item.first);
+                });
+            });
             for (const auto& path : paths) {
+                if (!running_) return;
                 if (std::any_of(watches.begin(), watches.end(), [&](const std::unique_ptr<Watch>& watch) {
                         return EqualPath(path, watch->path);
                     })) continue;
+                if (auto retry = reconnect_at.find(path); retry != reconnect_at.end()) {
+                    if (retry->second > GetTickCount64()) continue;
+                    reconnect_at.erase(retry);
+                }
                 auto watch = std::make_unique<Watch>();
                 watch->path = path;
                 watch->directory = CreateFileW(LongPath(path).c_str(), FILE_LIST_DIRECTORY,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
-                if (watch->directory == INVALID_HANDLE_VALUE) continue;
+                if (watch->directory == INVALID_HANDLE_VALUE) {
+                    unavailable(path, GetLastError());
+                    continue;
+                }
                 watch->event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-                if (!watch->event || !watch->Arm()) continue;
+                if (!watch->event || !watch->Arm()) {
+                    unavailable(path, GetLastError());
+                    continue;
+                }
                 SetWatching(path, true);
                 watches.push_back(std::move(watch));
             }
@@ -1506,10 +1915,14 @@ void NetworkIndex::WatchLoop() {
         if (watch_wake_event_) events.push_back(watch_wake_event_);
         for (const auto& watch : watches) events.push_back(watch->event);
         if (events.empty()) return;
+        DWORD timeout = INFINITE;
+        const auto now = GetTickCount64();
+        for (const auto& item : reconnect_at)
+            timeout = (std::min)(timeout, item.second > now ? static_cast<DWORD>(item.second - now) : DWORD{0});
         const DWORD wait = WaitForMultipleObjects(static_cast<DWORD>(events.size()), events.data(),
-                                                  FALSE, INFINITE);
+                                                  FALSE, timeout);
         if (!running_) return;
-        if (wait == WAIT_OBJECT_0 && watch_wake_event_) {
+        if (wait == WAIT_TIMEOUT || (wait == WAIT_OBJECT_0 && watch_wake_event_)) {
             refresh = true;
             continue;
         }
@@ -1534,12 +1947,12 @@ void NetworkIndex::WatchLoop() {
             NoteRootChanged(watch.path);
         }
         // Overflow keeps the handle usable; any other failure (server gone,
-        // session reset) retires the watch and the root falls back to
-        // scheduled reconciles until a crawl brings it back.
+        // session reset) retires the watch until reconnect or reconciliation.
         if ((!read && read_error != ERROR_NOTIFY_ENUM_DIR) || !watch.Arm()) {
+            const DWORD error = !read && read_error != ERROR_NOTIFY_ENUM_DIR ? read_error : GetLastError();
             const std::wstring path = watch.path;
             watches.erase(watches.begin() + static_cast<std::ptrdiff_t>(index));
-            SetWatching(path, false);
+            unavailable(path, error);
             crawl_cv_.notify_one();
             NotifyStatus();
         }
@@ -1562,21 +1975,25 @@ void NetworkIndex::SearchLoop() {
     while (running_) {
         Query query;
         uint32_t id = 0;
+        uint64_t access_generation = 0;
         std::vector<std::shared_ptr<Shard>> shards;
         // Parallel to shards: overlay whose changes supersede the shard's
         // records (null for the overlay's own in-memory shard).
         std::vector<std::shared_ptr<const OverlayView>> overlays;
         std::vector<std::wstring> owner_paths;
         std::vector<size_t> shard_owners;
+        std::vector<std::pair<std::wstring, std::wstring>> devices;
         {
             std::unique_lock<std::mutex> lock(mu_);
             search_cv_.wait(lock, [this] { return !running_ || have_pending_search_; });
             if (!running_) return;
             query = pending_query_;
             id = pending_id_;
+            access_generation = access_generation_;
             have_pending_search_ = false;
             for (auto& root : roots_) {
-                if (!root.info.online || !root.shard) continue;
+                if (!root.info.online || !root.shard || !root.DeviceCurrent()) continue;
+                if (!root.device_key.empty()) devices.emplace_back(root.info.path, root.device_key);
                 const size_t owner = owner_paths.size();
                 owner_paths.push_back(root.info.path);
                 auto view = OverlayViewLocked(root);
@@ -1590,6 +2007,10 @@ void NetworkIndex::SearchLoop() {
                 }
             }
         }
+        if (auto selected = mounted::Resolve(query.path_prefix); !selected.empty())
+            query.path_prefix = std::move(selected);
+        else if (auto unc = network_share::CanonicalUnc(query.path_prefix); !unc.empty())
+            query.path_prefix = std::move(unc);
         SearchResult result;
         const CompiledQuery compiled = ParseQuery(query.needle);
         struct Candidate {
@@ -1779,7 +2200,8 @@ void NetworkIndex::SearchLoop() {
             std::lock_guard<std::mutex> lock(mu_);
             if (latest_search_id_.load() != id) continue;
             result_id_ = id;
-            result_ = std::move(result);
+            result_ = access_generation == access_generation_ ? std::move(result) : SearchResult{};
+            result_devices_ = std::move(devices);
         }
         if (notify_ && search_msg_) PostMessageW(notify_, search_msg_, id, 0);
     }
@@ -1788,7 +2210,12 @@ void NetworkIndex::SearchLoop() {
 bool NetworkIndex::TakeResult(uint32_t id, SearchResult& result) {
     std::lock_guard<std::mutex> lock(mu_);
     if (result_id_ != id) return false;
-    result = std::move(result_);
+    // A letter can have been reassigned while a large shard was searched.
+    const bool valid = std::all_of(result_devices_.begin(), result_devices_.end(), [](const auto& item) {
+        return mounted::DeviceKey(item.first) == item.second;
+    });
+    result = valid ? std::move(result_) : SearchResult{};
+    result_devices_.clear();
     result_id_ = 0;
     return true;
 }
@@ -1808,12 +2235,16 @@ bool IsNetworkFolderPath(const std::wstring& raw) {
 
 bool NetworkRootsCover(const std::vector<NetworkRootInfo>& roots, const std::wstring& path,
                        bool require_ready) {
-    std::wstring_view value(path);
-    while (value.size() > 3 && value.back() == L'\\') value.remove_suffix(1);
+    if (roots.empty()) return false;
+    auto value = mounted::Resolve(path);
+    const bool on_demand = !value.empty();
+    if (!on_demand) value = network_share::CanonicalUnc(path);
+    if (value.empty()) return false;
     for (const auto& root : roots) {
         // A root still on its first crawl (or re-crawling) has no complete
         // shard to answer from; the live walk stays correct meanwhile.
-        if (require_ready && (!root.online || root.building || root.indexed_items == 0)) continue;
+        if (require_ready && (!root.online || root.building ||
+            (!root.indexed_items && (!on_demand || root.progress != 100)))) continue;
         if (!root.path.empty() && StartsWithPath(value, root.path)) return true;
     }
     return false;
@@ -1851,6 +2282,7 @@ void LiveNetworkWalk(const Query& query, LiveNetworkMatches& out, std::mutex& ou
         out.order = query;
     }
     std::vector<std::wstring> stack{folder};
+    const bool mounted_walk = !mounted::Resolve(folder).empty();
     ULONGLONG last_progress = GetTickCount64();
     bool stopped = false;
     bool unreported = false;
@@ -1898,11 +2330,19 @@ void LiveNetworkWalk(const Query& query, LiveNetworkMatches& out, std::mutex& ou
         }
         std::wstring directory = std::move(stack.back());
         stack.pop_back();
+        if (mounted_walk && directory == folder) {
+            if (const auto error = CheckMountedDirectory(LongPath(directory))) {
+                std::lock_guard lock(out_mutex);
+                out.error = error;
+                break;
+            }
+        }
         const std::wstring base = directory.back() == L'\\' ? directory : directory + L'\\';
         auto process_entry = [&](std::wstring_view name, DWORD attrs, uint64_t size, uint64_t mtime) {
             if (name == L"." || name == L"..") return;
             const bool is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            const bool descend = is_dir && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+            const bool descend = is_dir && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                (!mounted_walk || !pulse::fs::IsCloudPlaceholder(attrs));
             NetworkRecord record{};
             record.flags = is_dir ? kRecordDirectory : 0;
             record.size = is_dir ? 0 : size;
@@ -1970,7 +2410,8 @@ void LiveNetworkWalk(const Query& query, LiveNetworkMatches& out, std::mutex& ou
                 HANDLE dir_handle = CreateFileW(
                     dir_open.c_str(), FILE_LIST_DIRECTORY | SYNCHRONIZE,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
+                        (mounted_walk ? FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL : 0), nullptr);
                 if (dir_handle == INVALID_HANDLE_VALUE) {
                     // CreateFileW reports a missing folder as FILE_NOT_FOUND;
                     // FindFirstFileExW("folder\\*") below says PATH_NOT_FOUND,

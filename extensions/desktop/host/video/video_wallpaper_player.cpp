@@ -18,7 +18,6 @@
 
 #include "host/video/video_prober.h"
 #include "host/video/video_wallpaper_player.h"
-#include "host/video/video_decode_format_policy.h"
 #include "../../../../src/common/desktop_video_glass_ipc.h"
 
 #include <algorithm>
@@ -82,6 +81,8 @@ struct VideoWallpaperPlayer::Pipeline {
     ComPtr<ID3D11VideoProcessor> vp;
     ComPtr<IDXGISwapChain1> swap;
     ComPtr<IDXGISwapChain2> swap2;
+    ComPtr<ID3D11Texture2D> output_buffer;
+    ComPtr<ID3D11VideoProcessorOutputView> output_view;
     HANDLE frame_waitable = nullptr;
     ComPtr<ID3D11Texture2D> upload_tex;
     std::map<std::pair<ID3D11Texture2D*, UINT>, ComPtr<ID3D11VideoProcessorInputView>> in_views;
@@ -93,7 +94,7 @@ struct VideoWallpaperPlayer::Pipeline {
     ComPtr<ID3D11Texture2D> glass_tex;
     ComPtr<IDXGIKeyedMutex> glass_mutex;
     ComPtr<ID3D11VideoProcessorOutputView> glass_ov;
-    ComPtr<ID3D11Texture2D> glass_staging;
+    bool glass_ready = false;
     HANDLE glass_shared_handle = nullptr;
     uint32_t glass_w = 0;
     uint32_t glass_h = 0;
@@ -155,6 +156,7 @@ struct VideoWallpaperPlayer::Pipeline {
     LONGLONG base_pts = 0;
     LONGLONG loop_pts_offset = 0;
     LONGLONG last_raw_pts = 0;
+    LONGLONG last_shown_pts = 0; // Read-ahead and dropped samples must not advance the frozen frame.
     LONGLONG saved_pause_pts = 0;
     double base_ms = 0.0;
     double first_frame_ms = -1.0;
@@ -278,6 +280,16 @@ void VideoWallpaperPlayer::Shutdown() noexcept {
 void VideoWallpaperPlayer::EnqueueCommand(Command cmd) {
     {
         std::lock_guard<std::mutex> lk(cmd_mtx_);
+        if (cmd.kind == Command::Kind::Open || cmd.kind == Command::Kind::Close) {
+            if (cmd.generation != generation_.load(std::memory_order_acquire)) return;
+            std::erase_if(cmd_queue_, [&](const Command& queued) {
+                return queued.generation != cmd.generation && queued.kind != Command::Kind::Stop &&
+                       queued.kind != Command::Kind::TrimMemory;
+            });
+        } else if (cmd.kind == Command::Kind::RefreshGlass && !cmd_queue_.empty() &&
+                   cmd_queue_.back().kind == cmd.kind && cmd_queue_.back().generation == cmd.generation) {
+            return;
+        }
         cmd_queue_.push_back(std::move(cmd));
     }
     if (cmd_event_) SetEvent(cmd_event_);
@@ -370,15 +382,6 @@ void VideoWallpaperPlayer::TrimDeviceMemory() {
     EnqueueCommand(std::move(cmd));
 }
 
-bool VideoWallpaperPlayer::CopyLatestPreviewFrame(FrozenFrameSnapshot& out_frame) const {
-    std::lock_guard<std::mutex> lk(preview_mtx_);
-    if (latest_preview_.width == 0 || latest_preview_.height == 0 || latest_preview_.bgra.empty()) {
-        return false;
-    }
-    out_frame = latest_preview_;
-    return true;
-}
-
 VideoPlayerStats VideoWallpaperPlayer::Stats() const {
     std::lock_guard<std::mutex> lk(stats_mtx_);
     return stats_;
@@ -424,7 +427,7 @@ void VideoWallpaperPlayer::UpdateStatsLocked(const Pipeline& p) {
         stats_.retained_decode_textures = static_cast<uint32_t>(textures.size());
         stats_.retained_decode_nominal_bytes = nominal_bytes;
     }
-    stats_.position_100ns = p.last_raw_pts;
+    stats_.position_100ns = p.last_shown_pts;
     stats_.last_error = p.last_error;
 }
 
@@ -502,7 +505,7 @@ void VideoWallpaperPlayer::ReleaseMediaPipeline(Pipeline& p) noexcept {
     p.glass_venum.Reset();
     p.glass_mutex.Reset();
     p.glass_tex.Reset();
-    p.glass_staging.Reset();
+    p.glass_ready = false;
     if (p.glass_shared_handle) {
         CloseHandle(p.glass_shared_handle);
         p.glass_shared_handle = nullptr;
@@ -514,6 +517,8 @@ void VideoWallpaperPlayer::ReleaseMediaPipeline(Pipeline& p) noexcept {
         CloseHandle(p.frame_waitable);
         p.frame_waitable = nullptr;
     }
+    p.output_view.Reset();
+    p.output_buffer.Reset();
     p.swap2.Reset();
     p.swap.Reset();
     p.upload_tex.Reset();
@@ -574,6 +579,8 @@ bool VideoWallpaperPlayer::EnsureVideoProcessorAndSwapChain(Pipeline& p) {
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
         sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        p.output_view.Reset();
+        p.output_buffer.Reset();
         p.swap.Reset();
         p.swap2.Reset();
         if (p.frame_waitable) {
@@ -639,7 +646,7 @@ bool VideoWallpaperPlayer::EnsureGlassSharedTexture(Pipeline& p) {
     p.glass_venum.Reset();
     p.glass_mutex.Reset();
     p.glass_tex.Reset();
-    p.glass_staging.Reset();
+    p.glass_ready = false;
     if (p.glass_shared_handle) {
         CloseHandle(p.glass_shared_handle);
         p.glass_shared_handle = nullptr;
@@ -764,47 +771,12 @@ bool VideoWallpaperPlayer::PublishGlassFrame(Pipeline& p, ID3D11Texture2D* decod
     if (FAILED(blt_hr)) return false;
 
     p.last_glass_ms = QpcNowMs();
+    p.glass_ready = true;
     ++p.glass_seq;
     ++p.glass_frames;
 
-    // On forced updates (first frame / pause / switch), also cache a CPU copy for the BeautifyDrawer preview.
-    if (force) {
-        if (!p.glass_staging) {
-            D3D11_TEXTURE2D_DESC sd{};
-            sd.Width = p.glass_w;
-            sd.Height = p.glass_h;
-            sd.MipLevels = 1;
-            sd.ArraySize = 1;
-            sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            sd.SampleDesc.Count = 1;
-            sd.Usage = D3D11_USAGE_STAGING;
-            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            p.dev->CreateTexture2D(&sd, nullptr, &p.glass_staging);
-        }
-        if (p.glass_staging && p.glass_mutex->AcquireSync(0, 10) == S_OK) {
-            p.ctx->CopyResource(p.glass_staging.Get(), p.glass_tex.Get());
-            p.glass_mutex->ReleaseSync(0);
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if (SUCCEEDED(p.ctx->Map(p.glass_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
-                FrozenFrameSnapshot snap{};
-                snap.width = p.glass_w;
-                snap.height = p.glass_h;
-                snap.stride = p.glass_w * 4u;
-                snap.bgra.resize(static_cast<size_t>(snap.stride) * snap.height);
-                for (uint32_t y = 0; y < snap.height; ++y) {
-                    const uint8_t* srow = static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
-                    uint8_t* drow = snap.bgra.data() + static_cast<size_t>(y) * snap.stride;
-                    std::memcpy(drow, srow, snap.stride);
-                    for (uint32_t x = 0; x < snap.width; ++x) drow[x * 4u + 3u] = 255u;
-                }
-                p.ctx->Unmap(p.glass_staging.Get(), 0);
-                std::lock_guard<std::mutex> lk(preview_mtx_);
-                latest_preview_ = std::move(snap);
-            }
-        }
-    }
-
-    if (callbacks_.on_glass_frame_ready && p.glass_shared_handle) {
+    if (callbacks_.on_glass_frame_ready && p.glass_shared_handle &&
+        running_.load(std::memory_order_acquire) && generation_.load(std::memory_order_acquire) == p.active_gen) {
         const double profile_callback_start = p.profile ? QpcNowMs() : 0.0;
         callbacks_.on_glass_frame_ready(p.active_gen, p.glass_seq, p.glass_shared_handle, p.glass_w, p.glass_h);
         if (p.profile) p.profile_callback_ms = QpcNowMs() - profile_callback_start;
@@ -978,8 +950,15 @@ bool VideoWallpaperPlayer::PublishExternalGlassFrame(Pipeline& p, ID3D11Texture2
 }
 
 bool VideoWallpaperPlayer::CaptureFrozenSnapshot(Pipeline& p, FrozenFrameSnapshot& out) {
+    if (CaptureFullFrame(p, out)) return true;
+    // The drawer consumes the shared GPU surface directly. Read it back only
+    // as a fallback for this clip, after releasing any failed full-size allocation.
+    return p.glass_ready && p.glass_tex && p.glass_mutex && ReadSnapshot(p, p.glass_tex.Get(), out);
+}
+
+bool VideoWallpaperPlayer::CaptureFullFrame(Pipeline& p, FrozenFrameSnapshot& out) {
     if (!p.last_shown_tex || !p.vdev || !p.vctx || p.surface_w == 0 || p.surface_h == 0) {
-        return CopyLatestPreviewFrame(out);
+        return false;
     }
 
     // Blit the last shown decoded frame to a temporary BGRA texture at surface_w x surface_h
@@ -997,7 +976,7 @@ bool VideoWallpaperPlayer::CaptureFrozenSnapshot(Pipeline& p, FrozenFrameSnapsho
     ComPtr<ID3D11VideoProcessor> vp;
     if (FAILED(p.vdev->CreateVideoProcessorEnumerator(&cd, &venum)) ||
         FAILED(p.vdev->CreateVideoProcessor(venum.Get(), 0, &vp))) {
-        return CopyLatestPreviewFrame(out);
+        return false;
     }
 
     D3D11_TEXTURE2D_DESC td{};
@@ -1010,7 +989,7 @@ bool VideoWallpaperPlayer::CaptureFrozenSnapshot(Pipeline& p, FrozenFrameSnapsho
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET;
     ComPtr<ID3D11Texture2D> gpu_tex;
-    if (FAILED(p.dev->CreateTexture2D(&td, nullptr, &gpu_tex))) return CopyLatestPreviewFrame(out);
+    if (FAILED(p.dev->CreateTexture2D(&td, nullptr, &gpu_tex))) return false;
 
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
     ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
@@ -1021,7 +1000,7 @@ bool VideoWallpaperPlayer::CaptureFrozenSnapshot(Pipeline& p, FrozenFrameSnapsho
     ComPtr<ID3D11VideoProcessorOutputView> ov;
     if (FAILED(p.vdev->CreateVideoProcessorInputView(p.last_shown_tex.Get(), venum.Get(), &ivd, &iv)) ||
         FAILED(p.vdev->CreateVideoProcessorOutputView(gpu_tex.Get(), venum.Get(), &ovd, &ov))) {
-        return CopyLatestPreviewFrame(out);
+        return false;
     }
 
     ComPtr<ID3D11VideoContext1> vctx1;
@@ -1040,23 +1019,32 @@ bool VideoWallpaperPlayer::CaptureFrozenSnapshot(Pipeline& p, FrozenFrameSnapsho
     st.Enable = TRUE;
     st.pInputSurface = iv.Get();
     if (FAILED(p.vctx->VideoProcessorBlt(vp.Get(), ov.Get(), 0, 1, &st))) {
-        return CopyLatestPreviewFrame(out);
+        return false;
     }
+    return ReadSnapshot(p, gpu_tex.Get(), out);
+}
 
+bool VideoWallpaperPlayer::ReadSnapshot(Pipeline& p, ID3D11Texture2D* texture, FrozenFrameSnapshot& out) {
+    D3D11_TEXTURE2D_DESC td{};
+    texture->GetDesc(&td);
     td.Usage = D3D11_USAGE_STAGING;
     td.BindFlags = 0;
+    td.MiscFlags = 0;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> stg;
-    if (FAILED(p.dev->CreateTexture2D(&td, nullptr, &stg))) return CopyLatestPreviewFrame(out);
-    p.ctx->CopyResource(stg.Get(), gpu_tex.Get());
+    if (FAILED(p.dev->CreateTexture2D(&td, nullptr, &stg))) return false;
+    const bool shared = texture == p.glass_tex.Get();
+    if (shared && p.glass_mutex->AcquireSync(0, 10) != S_OK) return false;
+    p.ctx->CopyResource(stg.Get(), texture);
+    if (shared) p.glass_mutex->ReleaseSync(0);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(p.ctx->Map(stg.Get(), 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
-        return CopyLatestPreviewFrame(out);
+        return false;
     }
-    out.width = p.surface_w;
-    out.height = p.surface_h;
-    out.stride = p.surface_w * 4u;
+    out.width = td.Width;
+    out.height = td.Height;
+    out.stride = td.Width * 4u;
     out.bgra.resize(static_cast<size_t>(out.stride) * out.height);
     for (uint32_t y = 0; y < out.height; ++y) {
         const uint8_t* srow = static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
@@ -1116,6 +1104,8 @@ bool VideoWallpaperPlayer::PresentSample(Pipeline& p, IMFSample* sample, bool fo
     if (p.frame_waitable) {
         p.profile_wait_result = WaitForSingleObjectEx(p.frame_waitable, 50, FALSE);
     }
+    if (!running_.load(std::memory_order_acquire) ||
+        generation_.load(std::memory_order_acquire) != p.active_gen) return true;
     const double profile_blt_start = p.profile ? QpcNowMs() : 0.0;
     if (p.profile) p.profile_wait_ms = profile_blt_start - profile_wait_start;
 
@@ -1137,15 +1127,19 @@ bool VideoWallpaperPlayer::PresentSample(Pipeline& p, IMFSample* sample, bool fo
 
     ComPtr<ID3D11Texture2D> back;
     if (FAILED(p.swap->GetBuffer(0, IID_PPV_ARGS(&back))) || !back) return false;
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
-    ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-    ComPtr<ID3D11VideoProcessorOutputView> ov;
-    if (FAILED(p.vdev->CreateVideoProcessorOutputView(back.Get(), p.venum.Get(), &ovd, &ov))) return false;
+    if (!p.output_view || p.output_buffer.Get() != back.Get()) {
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
+        ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11VideoProcessorOutputView> view;
+        if (FAILED(p.vdev->CreateVideoProcessorOutputView(back.Get(), p.venum.Get(), &ovd, &view))) return false;
+        p.output_view = std::move(view);
+        p.output_buffer = std::move(back);
+    }
 
     D3D11_VIDEO_PROCESSOR_STREAM st{};
     st.Enable = TRUE;
     st.pInputSurface = iv;
-    if (FAILED(p.vctx->VideoProcessorBlt(p.vp.Get(), ov.Get(), 0, 1, &st))) return false;
+    if (FAILED(p.vctx->VideoProcessorBlt(p.vp.Get(), p.output_view.Get(), 0, 1, &st))) return false;
 
     const double profile_present_start = p.profile ? QpcNowMs() : 0.0;
     if (p.profile) p.profile_blt_ms = profile_present_start - profile_blt_start;
@@ -1165,6 +1159,7 @@ bool VideoWallpaperPlayer::PresentSample(Pipeline& p, IMFSample* sample, bool fo
     p.last_shown_sample = sample;
     p.last_shown_tex = tex;
     p.last_shown_slice = slice;
+    p.last_shown_pts = p.last_raw_pts;
     ++p.frames_shown;
 
     const double profile_glass_start = p.profile ? QpcNowMs() : 0.0;
@@ -1182,12 +1177,18 @@ bool VideoWallpaperPlayer::PresentSample(Pipeline& p, IMFSample* sample, bool fo
 bool VideoWallpaperPlayer::OpenPipeline(Pipeline& p, const std::wstring& path,
                                         uint32_t target_w, uint32_t target_h,
                                         int64_t start_pos_100ns, bool is_reopen) {
-    ReleaseMediaPipeline(p);
+    // Close and FreezeRelease already flushed and trimmed their devices.
+    if (p.reader) ReleaseMediaPipeline(p);
     p.last_error.clear();
     p.sw_decode = false;
     p.have_clock_base = false;
     p.loop_pts_offset = 0;
-    p.last_raw_pts = start_pos_100ns;
+    p.last_shown_pts = 0;
+    const auto cancelled = [&] {
+        return !running_.load(std::memory_order_acquire) ||
+               generation_.load(std::memory_order_acquire) != p.active_gen;
+    };
+    if (cancelled()) return false;
     p.current_path = path;
     p.target_w = target_w;
     p.target_h = target_h;
@@ -1213,6 +1214,10 @@ bool VideoWallpaperPlayer::OpenPipeline(Pipeline& p, const std::wstring& path,
         p.last_error = L"MFCreateSourceReaderFromURL failed";
         return false;
     }
+    if (cancelled()) {
+        ReleaseMediaPipeline(p);
+        return false;
+    }
 
     const DWORD vs = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     p.reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
@@ -1227,15 +1232,14 @@ bool VideoWallpaperPlayer::OpenPipeline(Pipeline& p, const std::wstring& path,
         SUCCEEDED(native_type->GetGUID(MF_MT_SUBTYPE, &native_subtype))) {
         native_type->GetUINT32(MF_MT_MPEG2_PROFILE, &native_profile);
         if (!native_profile) native_type->GetUINT32(MF_MT_VIDEO_PROFILE, &native_profile);
-        nv12_first = (native_subtype == MFVideoFormat_H264 || native_subtype == MFVideoFormat_H264_ES) &&
-            IsKnownEightBitAvcProfile(native_profile);
+        nv12_first = PreferNv12ForVideo(path, native_subtype, native_profile);
         if (nv12_first) std::swap(formats[0], formats[1]);
     }
     if (p.memory_profile) std::printf("DECODER_FORMAT_ORDER native_profile=%u nv12_first=%d\n", native_profile, nv12_first ? 1 : 0);
     bool typed = false;
     for (const GUID& want : formats) {
         ComPtr<IMFMediaType> t;
-        MFCreateMediaType(&t);
+        if (FAILED(MFCreateMediaType(&t))) break;
         t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         t->SetGUID(MF_MT_SUBTYPE, want);
         if (SUCCEEDED(p.reader->SetCurrentMediaType(vs, nullptr, t.Get()))) {
@@ -1318,10 +1322,6 @@ bool VideoWallpaperPlayer::OpenPipeline(Pipeline& p, const std::wstring& path,
     LONGLONG first_ts = 0;
     p.profile_preroll_frames = 0;
     unsigned empty_samples = 0;
-    const auto cancelled = [&] {
-        return !running_.load(std::memory_order_acquire) ||
-               generation_.load(std::memory_order_acquire) != p.active_gen;
-    };
     while (empty_samples < 64 && !first) {
         if (cancelled()) {
             p.last_error.clear();
@@ -1389,6 +1389,7 @@ bool VideoWallpaperPlayer::OpenPipeline(Pipeline& p, const std::wstring& path,
         ReleaseMediaPipeline(p);
         return false;
     }
+    p.last_raw_pts = first_ts;
     if (p.profile) p.profile_pts = first_ts;
     p.TraceMemory("first_sample_decoded");
     if (!PresentSample(p, first.Get(), /*force_glass=*/true)) {
@@ -1409,7 +1410,6 @@ bool VideoWallpaperPlayer::OpenPipeline(Pipeline& p, const std::wstring& path,
 
     p.is_open = true;
     p.frozen_released = false;
-    p.last_raw_pts = first_ts;
     p.base_pts = first_ts;
     p.base_ms = QpcNowMs();
     // Anchor the pacing clock on the first live playback frame after UI binds the swap chain
@@ -1450,6 +1450,14 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
 
     const DWORD vs = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 
+    const auto active = [&] {
+        return running_.load(std::memory_order_acquire) &&
+               p.active_gen == generation_.load(std::memory_order_acquire);
+    };
+    const auto report_error = [&] {
+        if (active() && !p.last_error.empty() && callbacks_.on_playback_error)
+            callbacks_.on_playback_error(p.active_gen, p.last_error);
+    };
     while (running_.load(std::memory_order_acquire)) {
         // 1. Drain queued commands.
         std::vector<Command> cmds;
@@ -1459,6 +1467,9 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
         }
         bool should_exit = false;
         for (auto& cmd : cmds) {
+            // The UI can replace the source after this batch leaves the queue.
+            if (cmd.kind != Command::Kind::Stop && cmd.kind != Command::Kind::TrimMemory &&
+                cmd.generation != generation_.load(std::memory_order_acquire)) continue;
             switch (cmd.kind) {
             case Command::Kind::Stop:
                 should_exit = true;
@@ -1479,11 +1490,10 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
                 p.paused = cmd.start_paused;
                 p.frozen_released = false;
                 if (!dev_ok) {
-                    if (callbacks_.on_playback_error) callbacks_.on_playback_error(p.active_gen, p.last_error);
+                    report_error();
                 } else if (!OpenPipeline(p, cmd.path, cmd.target_w, cmd.target_h, cmd.start_pos_100ns, false)) {
                     p.is_open = false;
-                    if (!p.last_error.empty() && callbacks_.on_playback_error)
-                        callbacks_.on_playback_error(p.active_gen, p.last_error);
+                    report_error();
                 }
                 UpdateStatsLocked(p);
                 break;
@@ -1491,7 +1501,7 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
             case Command::Kind::Pause:
                 if (cmd.generation == p.active_gen && p.is_open && !p.paused) {
                     p.paused = true;
-                    p.saved_pause_pts = p.last_raw_pts;
+                    p.saved_pause_pts = p.last_shown_pts;
                     p.have_clock_base = false;
                     // Publish the paused frame to Liquid Glass even in Static mode (§3.4).
                     if (p.last_shown_tex) {
@@ -1508,8 +1518,7 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
                         p.paused = false;
                         if (!OpenPipeline(p, p.current_path, p.target_w, p.target_h, p.saved_pause_pts, true)) {
                             p.is_open = false;
-                            if (!p.last_error.empty() && callbacks_.on_playback_error)
-                                callbacks_.on_playback_error(p.active_gen, p.last_error);
+                            report_error();
                         }
                     } else if (p.paused) {
                         p.paused = false;
@@ -1522,10 +1531,10 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
             case Command::Kind::FreezeRelease:
                 if (cmd.generation == p.active_gen && p.is_open && !p.frozen_released) {
                     p.paused = true;
-                    p.saved_pause_pts = p.last_raw_pts;
+                    p.saved_pause_pts = p.last_shown_pts;
                     FrozenFrameSnapshot snap{};
                     const bool got_snap = CaptureFrozenSnapshot(p, snap);
-                    if (got_snap && callbacks_.on_frozen_frame_ready) {
+                    if (got_snap && active() && callbacks_.on_frozen_frame_ready) {
                         callbacks_.on_frozen_frame_ready(p.active_gen, std::move(snap));
                     }
                     ReleaseMediaPipeline(p);
@@ -1539,8 +1548,7 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
                     p.paused = false;
                     if (!OpenPipeline(p, p.current_path, p.target_w, p.target_h, p.saved_pause_pts, true)) {
                         p.is_open = false;
-                        if (!p.last_error.empty() && callbacks_.on_playback_error)
-                            callbacks_.on_playback_error(p.active_gen, p.last_error);
+                        report_error();
                     }
                     UpdateStatsLocked(p);
                 }
@@ -1568,7 +1576,13 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
                 break;
             }
         }
-        if (should_exit) break;
+        if (should_exit || !running_.load(std::memory_order_acquire)) break;
+        if (!active()) {
+            // A replacement may still be enqueuing its path. A restarted
+            // player can also have no current generation until the next Open.
+            WaitForSingleObject(cmd_event_, INFINITE);
+            continue;
+        }
 
         // 2. If idle/paused/frozen, block with zero CPU usage until next command.
         if (!p.is_open || p.paused || p.frozen_released || !p.reader) {
@@ -1611,6 +1625,7 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
             ComPtr<IMFSample> smp;
             const double profile_read_start = p.profile ? QpcNowMs() : 0.0;
             const HRESULT hr = p.reader->ReadSample(vs, 0, &idx, &flags, &ts, &smp);
+            if (!active()) continue;
             if (p.profile) {
                 p.profile_read_ms = QpcNowMs() - profile_read_start;
                 p.profile_pts = ts;
@@ -1621,7 +1636,7 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
                 p.is_open = false;
                 ReleaseMediaPipeline(p);
                 UpdateStatsLocked(p);
-                if (callbacks_.on_playback_error) callbacks_.on_playback_error(p.active_gen, p.last_error);
+                report_error();
                 continue;
             }
             if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
@@ -1635,6 +1650,8 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
                         p.in_views.clear();
                         p.glass_in_views.clear();
                         ReleaseExternalGlassTexture(p);
+                        p.output_view.Reset();
+                        p.output_buffer.Reset();
                         p.vp.Reset();
                         p.venum.Reset();
                     }
@@ -1701,7 +1718,7 @@ void VideoWallpaperPlayer::ThreadMain(LUID adapter_luid,
                 p.is_open = false;
                 ReleaseMediaPipeline(p);
                 UpdateStatsLocked(p);
-                if (callbacks_.on_playback_error) callbacks_.on_playback_error(p.active_gen, p.last_error);
+                report_error();
                 continue;
             }
         }

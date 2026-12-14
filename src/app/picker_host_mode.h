@@ -12,7 +12,7 @@ int RunPickerHostMode(const wchar_t* pipe_name, const wchar_t* parent_pid, const
 // retires when interception no longer points at its bundle (or another
 // standby of this bundle is already idle).
 int RunPickerStandbyMode();
-// Worker only. Seed the V2 host for this exact registered runtime.
+// Worker only. The main process serves V2 requests on its own picker STA.
 bool IsCurrentWarmPickerHost(const std::wstring& executable);
-void SeedPickerStandby() noexcept;
+void SeedPickerStandby(bool isolated_test = false) noexcept;
 }

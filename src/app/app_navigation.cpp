@@ -38,6 +38,7 @@
 #include "../fs/drive_kind.h"
 #include "../fs/device_source.h"
 #include "../fs/wsl_path.h"
+#include "../index/mounted_scope.h"
 #include "device_registry.h"
 #include "shell_window_sync.h"
 #include "app_column_view.h"
@@ -414,11 +415,12 @@ static void ApplyLiveNetworkBanner(AppState& s, uint32_t id, const std::wstring&
             tab->network_live_root.clear();
         } else {
             // Mapped drives normalize to their share; the button adds that share.
-            const std::wstring share = index::NormalizeNetworkRoot(root);
+            auto share = index::mounted::Resolve(root);
+            if (share.empty()) share = index::network_share::ResolveSharePath(root);
             const bool added = !share.empty() &&
                 (tab->network_live_added_root == share ||
                  index::NetworkRootsCover(s.networkIndex.Roots(), share, false));
-            const bool drive = !fs::IsUncPath(root);
+            const bool drive = share.empty() && !fs::IsUncPath(root);
             if (added) {
                 tab->banner_title = l10n::Get(l10n::StringId::NetworkLiveAdded);
                 tab->banner_message = l10n::Get(l10n::StringId::NetworkLiveAddedMessage);
@@ -427,10 +429,7 @@ static void ApplyLiveNetworkBanner(AppState& s, uint32_t id, const std::wstring&
                 tab->banner_title = l10n::Get(l10n::StringId::NetworkLiveTitle);
                 tab->banner_message = l10n::Get(!done ? l10n::StringId::NetworkLiveRunning
                     : drive ? l10n::StringId::NetworkLiveDoneDrive : l10n::StringId::NetworkLiveDone);
-                // A drive-letter scope keeps walking live even once its share
-                // is indexed, so only share paths offer the button. WSL is
-                // never indexed (#360).
-                tab->network_live_root = drive || fs::IsWslPath(share) ? std::wstring{} : share;
+                tab->network_live_root = share;
             }
         }
         InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -1676,6 +1675,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.pending_ensure_selection_visible = false;
     tab.pending_generation = 0;
     tab.applied_generation = 0;
+    tab.folder_permission = {};
     tab.scroll_y = 0.0f;
     CancelContentSelection(s,tab);
     tab.content_results.reset();
@@ -1781,7 +1781,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
             if (shared_generation != 0) return;
             const app::Tab* other = pane.ActiveTab();
             if (!other || other == &tab || other->current_path != normalized ||
-                other->pending_generation == 0 ||
+                other->pending_generation == 0 || other->folder_permission.InFlight(other->pending_generation) ||
                 other->sort_column != tab.sort_column ||
                 other->sort_direction != tab.sort_direction ||
                 other->EffectiveGroup() != tab.EffectiveGroup() ||
@@ -1789,7 +1789,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
                 return;
             }
             shared_generation = other->pending_generation;
-            shared_snapshot = other->snapshot;
+            if (!other->folder_permission.authorized_snapshot) shared_snapshot = other->snapshot;
         });
     });
 
@@ -1828,6 +1828,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
         ? shared_generation
         : s.worker.Refresh(normalized, tab.sort_column, tab.sort_direction, tab.EffectiveGroup(),
                            SortFolderSizes(s, tab, normalized), tab.EffectiveFolderSort());
+    if (reason == PathLoadReason::History) tab.folder_permission.interactive = tab.pending_generation;
     if (fs::IsUncPath(normalized)) RequestUncProbe(s, normalized);
     else if (!normalized.empty() && !fs::IsVirtualPath(normalized) &&
              fs::TryBeginSeekPenaltyProbe(normalized)) {
@@ -1924,17 +1925,17 @@ static void ShowConnectingBanner(app::Tab& tab) {
     tab.banner_message = l10n::Get(l10n::StringId::IfTheServerAsksYouToSignInEnterTheUserNameAndPasswordInTheWi).c_str();
 }
 
-// Window layer: the panes of one window that wait for this listing. Returns
-// whether a failed listing was awaited here (that window owns the unlock prompt).
-static void RequestAuthorizedFolder(AppState& s, app::Tab& tab) {
+static void RequestAuthorizedFolder(AppState& s, app::Tab& tab, ops::FolderAuthorization mode) {
     const auto folder = tab.current_path;
-    tab.loading = true;
+    tab.loading = !tab.snapshot;
     tab.banner_title.clear();
     tab.banner_message.clear();
     tab.pending_generation = s.worker.Refresh(folder, tab.sort_column, tab.sort_direction, tab.EffectiveGroup(),
-        SortFolderSizes(s, tab, folder), tab.EffectiveFolderSort(), [folder, owner = s.hwnd](auto& entries, const auto& stale) {
+        SortFolderSizes(s, tab, folder), tab.EffectiveFolderSort(), [folder, owner = s.hwnd, mode](auto& entries, const auto& stale) {
             std::vector<WIN32_FIND_DATAW> rows;
-            const auto hr = ops::ListWithElevatedHelper(folder, owner, rows, [&] { return stale() || GetForegroundWindow() != owner; });
+            const auto hr = ops::ListWithElevatedHelper(folder, owner, rows, [&] {
+                return stale() || (mode == ops::FolderAuthorization::AllowPrompt && GetForegroundWindow() != owner);
+            }, mode);
             if (FAILED(hr)) return hr;
             entries.reserve(rows.size());
             for (const auto& row : rows) {
@@ -1951,6 +1952,7 @@ static void RequestAuthorizedFolder(AppState& s, app::Tab& tab) {
             }
             return S_OK;
         });
+    tab.folder_permission.authorizing = tab.pending_generation;
 }
 // Restore only the submitted editor's selection, using the worker's full
 // destination rather than a guessed leaf. A user click/navigation wins; a
@@ -2022,15 +2024,17 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
                 tab->banner_message = l10n::Get(l10n::StringId::DriveLockedMessage);
             } else if (res.authorized_listing) {
                 tab->banner_title = l10n::Get(l10n::StringId::LocalFolderPermissionTitle);
-                if (res.listing_error != ERROR_CANCELLED && &pane == s.pane && GetForegroundWindow() == s.hwnd)
-                    OpenNativePermissionFolder(s, res.path);
+                if (res.listing_error == ERROR_CANCELLED || res.listing_error == ERROR_ELEVATION_REQUIRED)
+                    tab->banner_message = l10n::Get(l10n::StringId::OpAuthNotGrantedShort);
             } else if ((res.listing_error == ERROR_ACCESS_DENIED || res.listing_error == ERROR_PRIVILEGE_NOT_HELD) &&
                        !tab->net_readonly && !fs::IsVirtualPath(res.path) && !fs::IsDevicePath(res.path)) {
                 tab->banner_title = l10n::Get(l10n::StringId::LocalFolderPermissionTitle);
-                if (tab->interactive_permission_generation == res.generation && &pane == s.pane && GetForegroundWindow() == s.hwnd) {
-                    tab->interactive_permission_generation = 0;
-                    RequestAuthorizedFolder(s, *tab);
-                }
+                const auto action = tab->folder_permission.OnDenied(res.generation,
+                    &pane == s.pane && GetForegroundWindow() == s.hwnd, tab->snapshot && tab->snapshot_path == res.path);
+                using Action = app::FolderPermission::Action;
+                if (action != Action::ShowBanner)
+                    RequestAuthorizedFolder(s, *tab, action == Action::PromptIfNeeded
+                        ? ops::FolderAuthorization::AllowPrompt : ops::FolderAuthorization::ExistingSessionOnly);
             } else if (tab->net_readonly && app::NetworkConnectPending(res.path)) {
                 // A second listing failed while the logon runs; ApplyNetworkConnect says how it went.
                 ShowConnectingBanner(*tab);
@@ -2114,6 +2118,7 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             tab->loading = false;
             tab->pending_generation = 0;
             tab->applied_generation = res.generation;
+            tab->folder_permission.authorized_snapshot = res.authorized_listing;
             if (tab->wall && loaded_group != tab->EffectiveGroup()) {
                 // A wall has no group headers. Request its normal sort once,
                 // just as a manual switch does, without reapplying the default.
@@ -2353,16 +2358,28 @@ static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason
     // Worker generations are shared by all windows. Rebind every subscriber
     // before replacing a request, otherwise the cancelled generation strands
     // the window that requested it first.
-    std::vector<std::pair<AppState*, app::Tab*>> subscribers;
+    struct Subscriber {
+        AppState* window;
+        app::Tab* tab;
+        bool interactive;
+    };
+    std::vector<Subscriber> subscribers;
     app::ForEachWindowSharingCore(s, [&](AppState& window) {
         ForEachPane(window, [&](app::Pane& pane) {
             auto* tab = pane.ActiveTab();
-            if (tab && tab->current_path == normalized) subscribers.emplace_back(&window, tab);
+            if (!tab || tab->current_path != normalized) return;
+            // A watcher or another pane must not displace a pending authorization.
+            const auto& permission = tab->folder_permission;
+            if (permission.InFlight(tab->pending_generation)) return;
+            // A replacement ordinary listing inherits only this tab's outstanding
+            // user request. Skipping this subscriber would strand a shared generation.
+            subscribers.push_back({&window, tab, tab->pending_generation != 0 &&
+                permission.interactive == tab->pending_generation});
         });
     });
     tabs.clear();
-    for (const auto& [owner, tab] : subscribers) tabs.push_back(tab);
-    for (const auto& [owner, tab] : subscribers) {
+    for (const auto& subscriber : subscribers) tabs.push_back(subscriber.tab);
+    for (const auto& [owner, tab, interactive] : subscribers) {
         AppState& window = *owner;
         char phase[64]{};
         std::snprintf(phase, sizeof(phase), "arm-refresh-entry initial_arm=%u reason=%u",
@@ -2393,7 +2410,7 @@ static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason
         tab->loading = !tab->snapshot;
         tab->pending_generation = 0;
     }
-    for (const auto& [owner, tab] : subscribers) {
+    for (const auto& [owner, tab, interactive] : subscribers) {
         AppState& window = *owner;
         if (tab->pending_generation != 0) continue;
         for (app::Tab* other : tabs) {
@@ -2417,6 +2434,7 @@ static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason
                     SortFolderSizes(window, *tab, normalized), tab->EffectiveFolderSort());
             } catch (...) { tab->explorer_handoff.reset(); throw; }
         }
+        tab->folder_permission.interactive = interactive ? tab->pending_generation : 0;
         if (tab->explorer_handoff) {
             if (!tab->pending_generation) tab->explorer_handoff.reset();
             else {
@@ -2604,6 +2622,13 @@ void RefreshActiveTab(AppState& s, RefreshReason reason) {
     if (reason == RefreshReason::Explicit && tab->current_path == kNetworkLocationsPath)
         RequestLanDiscovery(s, true);
     RefreshPath(s, tab->current_path, reason);
+}
+
+void RefreshFolderFromUser(AppState& s) {
+    auto* tab = ActiveTab(s);
+    if (!tab || tab->folder_permission.InFlight(tab->pending_generation)) return;
+    RefreshActiveTab(s);
+    tab->folder_permission.interactive = tab->pending_generation;
 }
 
 void QueueSnapshotValidation(AppState& s, app::Tab& tab) {
@@ -3146,7 +3171,7 @@ void NavigateTo(AppState& s, const std::wstring& path) {
         fs::IsDevicePath(normalized) || pulse::extensions::vfs::IsVfsPath(normalized);
     if (!ephemeral_virtual) RecordSearchHistory(s, normalized);
     StartLoadingPath(s, *tab, normalized);
-    tab->interactive_permission_generation = tab->pending_generation;
+    tab->folder_permission.interactive = tab->pending_generation;
     SyncTaskbarWindowTitle(s);
     RestoreNavigationReturnSelection(s, *tab, returnedChild);
     RememberPath(s, normalized);
@@ -3784,7 +3809,24 @@ bool HandlePaneBannerPress(AppState& s, const ui::HitTestResult& hit) {
     if (hit.region != ui::HitTestResult::PaneBannerButton) return false;
     using A = ui::PaneBannerAction;
     switch (static_cast<A>(hit.index)) {
-    case A::Retry:
+    case A::ExpandRelated:
+    case A::CollapseRelated: {
+        auto* tab = ActiveTab(s);
+        if (!tab || !tab->content_results || !tab->content_results->RelatedCount()) break;
+        tab->ClearSelection();
+        tab->scroll_y = 0;
+        tab->content_results->ShowRelated(static_cast<A>(hit.index) == A::ExpandRelated,
+            app::ContentFilter(tab->filter_text, s.places));
+        break;
+    }
+    case A::Retry: {
+        const auto* tab = ActiveTab(s);
+        if (tab && tab->banner_title == l10n::Get(l10n::StringId::LocalFolderPermissionTitle))
+            RefreshFolderFromUser(s);
+        else
+            RefreshActiveTab(s);
+        break;
+    }
     case A::Reconnect:
     case A::Unlock:
     case A::Refresh:
@@ -4090,6 +4132,7 @@ static void ClampSettingsScroll(AppState& s) {
 }
 
 void OpenSettingsTab(AppState& s, int page) {
+    if (!s.settingsDiscovery.navigating) app::ResetSettingsPlace(s);
     if (!IsSettingsTab(ActiveTab(s))) s.settings.set_return_tab(s.window_tabs.Active());
     s.settings.SelectPage(page);
     const std::wstring path = app::MakeSettingsPath(

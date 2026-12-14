@@ -56,6 +56,10 @@ int wmain(int argc, wchar_t** argv) {
               "relative listing rejected without launching helper");
         check(ListWithElevatedHelper(root.wstring(), nullptr, rows, [] { return true; }) == HRESULT_FROM_WIN32(ERROR_CANCELLED)
               && !ElevatedHelperProcessIdForTesting(), "stale navigation starts no authorization or helper");
+        constexpr auto reuse = FolderAuthorization::ExistingSessionOnly;
+        const auto refresh = [&] { return ListWithElevatedHelper(root.wstring(), nullptr, rows, {}, reuse); };
+        check(refresh() == HRESULT_FROM_WIN32(ERROR_ELEVATION_REQUIRED) && rows.empty() && !ElevatedHelperProcessIdForTesting(),
+              "background refresh never starts a session");
         const auto hr = ListWithElevatedHelper(root.wstring(), nullptr, rows);
         bool dir = false, file = false;
         for (const auto& row : rows) {
@@ -63,11 +67,19 @@ int wmain(int argc, wchar_t** argv) {
             file |= !wcscmp(row.cFileName, L"sample.txt") && row.nFileSizeLow == 5;
         }
         check(SUCCEEDED(hr) && rows.size() == 2 && dir && file, "authenticated listing returns exact names, kinds and size");
+        const auto pid = ElevatedHelperProcessIdForTesting();
+        Write(root / L"added.txt", "new");
+        check(SUCCEEDED(refresh()) && rows.size() == 3 && pid && ElevatedHelperProcessIdForTesting() == pid,
+              "passive refresh sees new contents through the same helper");
+        check(ListWithElevatedHelper(root.wstring(), nullptr, rows, [] { return true; }, reuse) == HRESULT_FROM_WIN32(ERROR_CANCELLED)
+              && rows.empty() && ElevatedHelperProcessIdForTesting() == pid, "obsolete refresh publishes nothing");
         check(SUCCEEDED(ListWithElevatedHelper((root / L"子目录").wstring(), nullptr, rows)) && rows.empty(),
               "empty folder succeeds without synthetic rows");
         check(FAILED(ListWithElevatedHelper((root / L"missing").wstring(), nullptr, rows)) && rows.empty(),
               "missing folder fails without publishing partial data");
         ShutdownElevatedTransferHelper();
+        check(refresh() == HRESULT_FROM_WIN32(ERROR_ELEVATION_REQUIRED) && rows.empty() && !ElevatedHelperProcessIdForTesting(),
+              "expired authorization cannot restart on passive refresh");
         std::filesystem::remove_all(root);
         return failed ? 1 : 0;
     }

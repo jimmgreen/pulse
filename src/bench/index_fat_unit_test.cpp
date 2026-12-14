@@ -105,8 +105,11 @@ int main() {
           "SelectVolumeBackend FAT16 -> DirectoryWalk");
     Check(SelectVolumeBackend(L"FAT12") == VolumeBackend::DirectoryWalk,
           "SelectVolumeBackend FAT12 -> DirectoryWalk");
-    Check(SelectVolumeBackend(L"ReFS") == VolumeBackend::Unsupported,
-          "SelectVolumeBackend ReFS -> Unsupported");
+    Check(SelectVolumeBackend(L"ReFS") == VolumeBackend::DirectoryWalk &&
+          SelectVolumeBackend(L"rEfS") == VolumeBackend::DirectoryWalk,
+          "ReFS uses directory walk without MFT/USN");
+    Check(SelectVolumeBackend(L"ReFSX") == VolumeBackend::Unsupported,
+          "SelectVolumeBackend rejects unknown suffix");
     Check(SelectVolumeBackend(L"UDF") == VolumeBackend::Unsupported,
           "SelectVolumeBackend UDF -> Unsupported");
     Check(SelectVolumeBackend(L"CDFS") == VolumeBackend::Unsupported,
@@ -121,7 +124,9 @@ int main() {
     Check(FsTagFromName(L"FAT") == VolumeFsTag::Fat, "FsTagFromName FAT -> Fat");
     Check(FsTagFromName(L"FAT16") == VolumeFsTag::Fat, "FsTagFromName FAT16 -> Fat");
     Check(FsTagFromName(L"FAT12") == VolumeFsTag::Fat, "FsTagFromName FAT12 -> Fat");
-    Check(FsTagFromName(L"ReFS") == VolumeFsTag::UnknownOrNtfs, "FsTagFromName ReFS -> UnknownOrNtfs");
+    Check(FsTagFromName(L"refs") == VolumeFsTag::ReFs &&
+          FsNameFromTag(VolumeFsTag::ReFs, VolumeBackend::DirectoryWalk) == L"ReFS", "ReFS tag round trip");
+    Check(FsTagFromName(L"ReFSX") == VolumeFsTag::UnknownOrNtfs, "Unknown tag fallback");
 
     Check(FsNameFromTag(VolumeFsTag::Fat32, VolumeBackend::DirectoryWalk) == L"FAT32",
           "FsNameFromTag Fat32 -> FAT32");
@@ -156,7 +161,7 @@ int main() {
             (out_k == k && out_b == VolumeBackend::NtfsMftUsn &&
              out_t == VolumeFsTag::UnknownOrNtfs && out_s == 0u);
 
-        for (VolumeFsTag t : {VolumeFsTag::Fat32, VolumeFsTag::ExFat, VolumeFsTag::Fat}) {
+        for (VolumeFsTag t : {VolumeFsTag::Fat32, VolumeFsTag::ExFat, VolumeFsTag::Fat, VolumeFsTag::ReFs}) {
             UnpackDiskVolMeta(
                 PackDiskVolKind(k, VolumeBackend::DirectoryWalk, t),
                 0, static_cast<int64_t>(0xDEADBEEFull), out_k, out_b, out_t, out_s);
@@ -199,6 +204,11 @@ int main() {
     Check(!VolumeIdentityMatches(kVolGuid, L"exFAT", 0x11112222u,
                                  kVolGuid, VolumeBackend::DirectoryWalk, VolumeFsTag::Fat32, 0x11112222u),
           "VolumeIdentityMatches rejects FAT32 -> exFAT reformat");
+    Check(!VolumeIdentityMatches(kVolGuid, L"ReFS", 55,
+                                 kVolGuid, VolumeBackend::DirectoryWalk, VolumeFsTag::ExFat, 55) &&
+          !VolumeIdentityMatches(kVolGuid, L"ReFS", 55,
+                                 kVolGuid, VolumeBackend::DirectoryWalk, VolumeFsTag::ReFs, 99),
+          "ReFS rejects previous filesystem and changed serial");
     Check(!VolumeIdentityMatches(kVolGuid, L"NTFS", 0x11112222u,
                                  kVolGuid, VolumeBackend::DirectoryWalk, VolumeFsTag::Fat32, 0x11112222u),
           "VolumeIdentityMatches rejects FAT32 -> NTFS reformat");

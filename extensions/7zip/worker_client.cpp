@@ -9,6 +9,7 @@
 #include "worker_client.h"
 #include "worker_ipc.h"
 #include "worker_protocol.h"
+#include "../../src/common/child_job.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -38,6 +39,42 @@ worker_client::WorkerLimits CurrentLimits() noexcept {
     std::lock_guard guard(g_config_lock);
     return g_limits;
 }
+
+// Only user-initiated 7z encoding can borrow more memory. Keep the lease
+// until the worker is reaped, including on cancellation and failed startup.
+std::mutex g_create_lock;
+uint64_t g_granted_bytes = 0;
+
+class CreateMemoryLease {
+    size_t bytes_;
+    bool counted_ = false;
+
+public:
+    CreateMemoryLease(const worker_client::WorkerLimits& limits, const engine::CreateOptions& options)
+        : bytes_(limits.task_memory_bytes) {
+        if (options.format != engine::Format::SevenZip || !options.level ||
+            !limits.adaptive_create_memory || bytes_ != create_budget::kDefaultBytes) return;
+        std::lock_guard guard(g_create_lock);
+        MEMORYSTATUSEX mem{};
+        mem.dwLength = sizeof(mem);
+        if (GlobalMemoryStatusEx(&mem)) {
+            bytes_ = static_cast<size_t>(create_budget::JobBytes(
+                mem.ullTotalPhys, mem.ullAvailPhys, mem.ullAvailPageFile, g_granted_bytes));
+        }
+        g_granted_bytes += bytes_;
+        counted_ = true;
+    }
+
+    CreateMemoryLease(const CreateMemoryLease&) = delete;
+    CreateMemoryLease& operator=(const CreateMemoryLease&) = delete;
+    ~CreateMemoryLease() {
+        if (!counted_) return;
+        std::lock_guard guard(g_create_lock);
+        g_granted_bytes -= bytes_;
+    }
+
+    size_t Bytes() const noexcept { return bytes_; }
+};
 
 std::atomic<uint64_t> g_next_request_id{0};
 std::atomic<uint64_t> g_next_task_generation{0};
@@ -196,12 +233,10 @@ public:
         if (allow_faults) cmdline += L" --allow-fault-injection";
         const std::wstring work_dir = worker_exe.parent_path().wstring();
 
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(worker_exe.c_str(), cmdline.data(), nullptr, nullptr, FALSE,
-                            CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                            nullptr, work_dir.c_str(), &si, &pi)) {
+        if (!pulse::process::CreateJobChild(job_, worker_exe.c_str(), cmdline.data(),
+                                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                           work_dir.c_str(), {}, {}, pi)) {
             error = "failed to launch pulse_7zip_worker.exe (" + Hex32(GetLastError()) + ")";
             KillAndReap();
             return false;
@@ -209,13 +244,6 @@ public:
         process_ = pi.hProcess;
         pid_ = pi.dwProcessId;
 
-        if (!AssignProcessToJobObject(job_, process_)) {
-            CloseHandle(pi.hThread);
-            error = "failed to assign pulse_7zip_worker.exe to Job Object (" + Hex32(GetLastError()) + ")";
-            KillAndReap();
-            return false;
-        }
-        ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
 
         if (WaitServerPipeConnect(channel_.NativeHandle(), process_, kConnectTimeoutMs) != IoStatus::Ok) {
@@ -459,16 +487,85 @@ public:
     }
 };
 
-std::mutex g_warm_lock;
-std::unique_ptr<WorkerSession> g_warm_preview_worker;
+// The timer owns only the idle slot. A checked-out preview or a separate
+// extraction task cannot be interrupted, even by an already queued callback.
+class PreviewWorkerPool {
+    static constexpr ULONGLONG kIdleMs = 30000;
+    std::mutex lock_;
+    std::unique_ptr<WorkerSession> idle_;
+    PTP_TIMER timer_ = nullptr;
+    ULONGLONG expires_ = 0;
+
+    void Arm(ULONGLONG ms) noexcept {
+        LARGE_INTEGER relative{};
+        relative.QuadPart = -static_cast<LONGLONG>(ms * 10000);
+        FILETIME due{relative.LowPart, static_cast<DWORD>(relative.HighPart)};
+        SetThreadpoolTimer(timer_, &due, 0, 0);
+    }
+
+    static void CALLBACK Expire(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER timer) noexcept {
+        auto& pool = *static_cast<PreviewWorkerPool*>(context);
+        std::unique_ptr<WorkerSession> expired;
+        {
+            std::lock_guard guard(pool.lock_);
+            if (timer != pool.timer_ || !pool.idle_) return;
+            const auto now = GetTickCount64();
+            if (now < pool.expires_) {
+                pool.Arm(pool.expires_ - now);
+                return;
+            }
+            expired = std::move(pool.idle_);
+        }
+        // WorkerSession shuts down outside the lock, as in Clear().
+    }
+
+public:
+    ~PreviewWorkerPool() { Clear(); }
+
+    std::unique_ptr<WorkerSession> Take() {
+        std::lock_guard guard(lock_);
+        if (idle_) SetThreadpoolTimer(timer_, nullptr, 0, 0);
+        return std::move(idle_);
+    }
+
+    void Return(std::unique_ptr<WorkerSession> session) noexcept {
+        std::lock_guard guard(lock_);
+        if (idle_) return;
+        if (!timer_) timer_ = CreateThreadpoolTimer(Expire, this, nullptr);
+        if (!timer_) return; // No timer means no cached process.
+        idle_ = std::move(session);
+        expires_ = GetTickCount64() + kIdleMs;
+        Arm(kIdleMs);
+    }
+
+    DWORD Pid() noexcept {
+        std::lock_guard guard(lock_);
+        return idle_ && idle_->Healthy() ? idle_->Pid() : 0;
+    }
+
+    void Clear() noexcept {
+        PTP_TIMER timer;
+        std::unique_ptr<WorkerSession> retired;
+        {
+            std::lock_guard guard(lock_);
+            retired = std::move(idle_);
+            timer = timer_;
+            timer_ = nullptr;
+        }
+        if (timer) {
+            SetThreadpoolTimer(timer, nullptr, 0, 0);
+            WaitForThreadpoolTimerCallbacks(timer, TRUE);
+            CloseThreadpoolTimer(timer);
+        }
+    }
+};
+PreviewWorkerPool g_preview_pool;
 
 std::unique_ptr<WorkerSession> AcquirePreviewSession(const worker_client::WorkerLimits& limits, std::string& error,
                                                      bool* out_reused = nullptr) {
     if (out_reused) *out_reused = false;
     if (!g_scoped_worker_executable) {
-        std::lock_guard guard(g_warm_lock);
-        if (g_warm_preview_worker) {
-            auto candidate = std::move(g_warm_preview_worker);
+        if (auto candidate = g_preview_pool.Take()) {
             if (candidate->Healthy() &&
                 candidate->MemoryLimitBytes() == limits.preview_memory_bytes &&
                 candidate->AllowFaults() == limits.allow_fault_injection) {
@@ -495,16 +592,7 @@ void ReleasePreviewSession(std::unique_ptr<WorkerSession> session) noexcept {
         session->KillAndReap();
         return;
     }
-    std::unique_ptr<WorkerSession> displaced;
-    {
-        std::lock_guard guard(g_warm_lock);
-        if (!g_warm_preview_worker) {
-            g_warm_preview_worker = std::move(session);
-        } else {
-            displaced = std::move(session);
-        }
-    }
-    if (displaced) displaced->ShutdownCleanly();
+    g_preview_pool.Return(std::move(session));
 }
 
 std::mutex g_formats_lock;
@@ -551,8 +639,12 @@ void ResetForTests() noexcept {
 }
 
 uint32_t WarmWorkerPidForTests() noexcept {
-    std::lock_guard guard(g_warm_lock);
-    return g_warm_preview_worker && g_warm_preview_worker->Healthy() ? g_warm_preview_worker->Pid() : 0u;
+    return g_preview_pool.Pid();
+}
+
+uint64_t GrantedCreateBytesForTests() noexcept {
+    std::lock_guard guard(g_create_lock);
+    return g_granted_bytes;
 }
 
 FaultOutcome RunFaultForTests(FaultKind kind,
@@ -637,12 +729,7 @@ FaultOutcome RunFaultForTests(FaultKind kind,
 namespace engine {
 
 void ShutdownWorkers() noexcept {
-    std::unique_ptr<WorkerSession> warm;
-    {
-        std::lock_guard guard(g_warm_lock);
-        warm = std::move(g_warm_preview_worker);
-    }
-    if (warm) warm->ShutdownCleanly();
+    g_preview_pool.Clear();
 }
 
 bool SafeRelativePath(const std::wstring& path) {
@@ -735,7 +822,7 @@ Listing List(const std::wstring& path, const Cancelled& cancelled, const AskPass
     if (!req.WStr(path) ||
         !req.U64(static_cast<uint64_t>(max_entries)) ||
         !req.Budget(budget) ||
-        !req.Bool(static_cast<bool>(password))) {
+        !req.Bool(static_cast<bool>(password)) || !req.ZipNames(budget.zip_code_page)) {
         result.status = Status::InvalidInput;
         result.error = "Invalid list arguments";
         return result;
@@ -852,7 +939,7 @@ ExtractResult Extract(const std::wstring& path, const std::wstring& destination,
         !req.Bool(test_only) ||
         !req.Budget(budget) ||
         !req.Bool(static_cast<bool>(report)) ||
-        !req.Bool(static_cast<bool>(password))) {
+        !req.Bool(static_cast<bool>(password)) || !req.ZipNames(budget.zip_code_page)) {
         result.status = Status::InvalidInput;
         result.error = "Invalid extract arguments";
         return result;
@@ -925,9 +1012,10 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
     }
 
     const auto limits = CurrentLimits();
+    const CreateMemoryLease memory(limits, options);
     std::string spawn_error;
     WorkerSession session;
-    if (!session.Spawn(limits.task_memory_bytes, limits.allow_fault_injection, spawn_error)) {
+    if (!session.Spawn(memory.Bytes(), limits.allow_fault_injection, spawn_error)) {
         result.status = Status::WorkerCrashed;
         result.error = spawn_error;
         return result;
@@ -1036,7 +1124,7 @@ ExtractResult ExtractEntry(const std::wstring& archive_path, const std::wstring&
         !req.WStr(destination_file) ||
         !req.Budget(budget) ||
         !req.Bool(static_cast<bool>(report)) ||
-        !req.Bool(static_cast<bool>(password))) {
+        !req.Bool(static_cast<bool>(password)) || !req.ZipNames(budget.zip_code_page)) {
         result.status = Status::InvalidInput;
         result.error = "Invalid extract-entry arguments";
         return result;
@@ -1114,7 +1202,7 @@ ExtractResult ExtractSelected(const std::wstring& archive_path, const std::vecto
         !req.WStr(destination) ||
         !req.Budget(budget) ||
         !req.Bool(static_cast<bool>(report)) ||
-        !req.Bool(static_cast<bool>(password))) {
+        !req.Bool(static_cast<bool>(password)) || !req.ZipNames(budget.zip_code_page)) {
         result.status = Status::InvalidInput;
         result.error = "Invalid extract-selected arguments";
         return result;

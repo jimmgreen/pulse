@@ -3,6 +3,8 @@
 #include "host/overlays/desktop_overlays.h"
 #include "host/overlays/dock_app_drawer.h"
 #include "host/render/liquid_dock_bar.h"
+#include "host/render/wallpaper_backdrop.h"
+#include "../../../src/ui/edit_host.h"
 
 #include <shellapi.h>
 #include <algorithm>
@@ -231,6 +233,56 @@ bool RectsOverlap(const D2D1_RECT_F& a, const D2D1_RECT_F& b) noexcept {
 } // namespace
 
 struct DesktopAppDrawerUiTestPeer {
+    // Snapshot captions bypass the live child EDIT. Exercise both renderers
+    // with a real hosted editor, checking alpha in the unused part of the field.
+    static bool CheckEditPixels(DesktopOverlayController& ctrl, bool native) {
+        using Microsoft::WRL::ComPtr;
+        HWND edit = ctrl.popup_edit_hwnd_;
+        if (!edit || !ctrl.shared_menu_compositor_) return false;
+        auto& compositor = *ctrl.shared_menu_compositor_;
+        auto* dc = compositor.Dc();
+        RECT rc{};
+        if (!dc || !GetClientRect(edit, &rc) || rc.right < 128 || rc.bottom < 8) return false;
+        const auto size = D2D1::SizeU(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));
+        const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+        const auto gpu = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format);
+        const auto cpu = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format);
+        ComPtr<ID2D1Bitmap1> target, readable;
+        if (FAILED(dc->CreateBitmap(size, nullptr, 0, &gpu, &target)) ||
+            FAILED(dc->CreateBitmap(size, nullptr, 0, &cpu, &readable))) return false;
+        ComPtr<ID2D1Image> old;
+        dc->GetTarget(&old);
+        float dx = 0, dy = 0;
+        dc->GetDpi(&dx, &dy);
+        dc->SetTarget(target.Get());
+        dc->SetDpi(96, 96);
+        dc->BeginDraw();
+        const auto clear = D2D1::ColorF(0, 0.0f);
+        dc->Clear(clear);
+        // A null text format forces the production WM_PRINTCLIENT fallback.
+        const bool drew = ui::DrawPulsePaintedChildEdit(compositor, native ? nullptr : ctrl.HostedPopupEditFormat(),
+            ctrl.HostedPopupEditForeground(), clear, edit,
+            D2D1::RectF(0, 0, static_cast<float>(rc.right), static_cast<float>(rc.bottom)));
+        const HRESULT hr = dc->EndDraw();
+        dc->SetTarget(old.Get());
+        dc->SetDpi(dx, dy);
+        D2D1_MAPPED_RECT map{};
+        if (!drew || FAILED(hr) || FAILED(readable->CopyFromBitmap(nullptr, target.Get(), nullptr)) ||
+            FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &map))) return false;
+        unsigned ink = 0, opaque_tail = 0;
+        for (UINT y = 0; y < size.height; ++y) {
+            const auto* row = map.bits + y * map.pitch;
+            for (UINT x = 0; x < size.width; ++x) {
+                if (row[x * 4 + 3] == 0) continue;
+                if (x < size.width / 2) ++ink;
+                if (x >= size.width * 3 / 4) ++opaque_tail;
+            }
+        }
+        readable->Unmap();
+        std::printf("EDIT_PIXELS native=%d dark=%d width=%u ink=%u tail=%u\n", native, ctrl.dark_mode_, size.width, ink, opaque_tail);
+        return ink > 10 && opaque_tail == 0;
+    }
+
     static int Run(const std::wstring& dump_dir) {
         int total = 0;
         int failed = 0;
@@ -241,6 +293,52 @@ struct DesktopAppDrawerUiTestPeer {
         };
 
         const auto sample_apps = BuildRealisticSampleApps();
+
+        {
+            render::WallpaperBackdrop backdrop;
+            DesktopOverlayController ctrl;
+            ctrl.active_kind_ = OverlayKind::DockAppDrawer;
+            ctrl.beautify_settings_.default_material = model::CardMaterial::FollowHost;
+            ctrl.host_material_ = model::CardMaterial::LiquidGlass;
+            check(!ctrl.NeedsLiveVideoFrame(), "A drawer without a backdrop does not request wallpaper frames");
+            ctrl.SetBackdropSource(&backdrop, nullptr);
+            check(ctrl.NeedsLiveVideoFrame(), "Dock app drawer follows the host's live glass material");
+            ctrl.host_material_ = model::CardMaterial::Solid;
+            check(!ctrl.NeedsLiveVideoFrame(), "Solid Dock panel does not request video redraws");
+            ctrl.active_kind_ = OverlayKind::BeautifyDrawer;
+            ctrl.beautify_tab_ = DesktopOverlayController::BeautifyTab::Wall;
+            check(ctrl.NeedsLiveVideoFrame(), "Wallpaper tab keeps a live preview on a solid panel");
+            ctrl.beautify_tab_ = DesktopOverlayController::BeautifyTab::Fx;
+            check(!ctrl.NeedsLiveVideoFrame(), "Leaving the wallpaper tab releases the solid panel's video demand");
+            ctrl.beautify_settings_.default_material = model::CardMaterial::Mica;
+            check(ctrl.NeedsLiveVideoFrame(), "A wallpaper-sampling material still refreshes on the effects tab");
+            ctrl.active_kind_ = OverlayKind::ToastCapsule;
+            check(!ctrl.NeedsLiveVideoFrame(), "Toasts never request wallpaper frames");
+            ctrl.active_kind_ = OverlayKind::None;
+            check(!ctrl.NeedsLiveVideoFrame(), "Closing an overlay stops its wallpaper demand");
+        }
+
+        for (bool dark : {false, true}) {
+            DesktopOverlayController ctrl;
+            ctrl.Initialize({});
+            ctrl.SetDipScale(dark ? 1.5f : 1.0f);
+            ctrl.SetAppearance(dark, 0xFF4CC2FFu);
+            ctrl.beautify_settings_.default_material = model::CardMaterial::LiquidGlass;
+            ctrl.card_w_ = 700;
+            ctrl.card_h_ = 560;
+            ctrl.active_kind_ = OverlayKind::DockAppDrawer;
+            ctrl.app_drawer_.search_query = L"wx";
+            ctrl.AttachAppDrawerEditToSearch();
+            check(CheckEditPixels(ctrl, false), "Dock search renders text over a transparent edit surface");
+            check(CheckEditPixels(ctrl, true), "Native Dock search fallback preserves the glass under text");
+            ctrl.BeginAppDrawerInlineCategoryEdit(AppDrawerInlineMode::CreateCategory, {});
+            if (ctrl.popup_edit_hwnd_) {
+                SetWindowTextW(ctrl.popup_edit_hwnd_, L"分类");
+                SendMessageW(ctrl.popup_edit_hwnd_, EM_SETSEL, 0, 1);
+            }
+            check(CheckEditPixels(ctrl, false), "Category selection preserves the unused field background");
+            check(CheckEditPixels(ctrl, true), "Native category edit fallback keeps the field transparent");
+        }
 
         // Prepare baseline catalog with pins, custom categories, usage, and a hidden item
         model::AppDrawerCatalog cat;
@@ -912,6 +1010,14 @@ struct DesktopAppDrawerUiTestPeer {
                 o.hovered_box = 8;
                 save_case(L"drawer_dark_home.png", o, base_state,
                           "Snapshot 2: drawer_dark_home.png (Dark, keyboard selection + hover, 150% DPI)");
+            }
+            {
+                AppDrawerSnapshotOptions o;
+                o.scale = 1.5f;
+                o.dark = false; o.material = model::CardMaterial::LiquidGlass;
+                o.inline_editor_open = true;
+                save_case(L"drawer_light_liquidglass.png", o, base_state,
+                          "Light Liquid Glass search and inline editor at 150% DPI");
             }
             // 3. drawer_dark_liquidglass.png
             {

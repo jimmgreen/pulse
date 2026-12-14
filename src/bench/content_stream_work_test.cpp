@@ -80,6 +80,70 @@ bool RowAt(const std::shared_ptr<ContentResultStore>& store, size_t index, uint6
     return false;
 }
 
+void FileActions(bool streaming) {
+    auto store = std::make_shared<ContentResultStore>(nullptr, 0);
+    std::vector<ContentHit> hits;
+    for (size_t i = 0; i < 600; ++i) {
+        auto hit = MakeHit(i, i + 1);
+        hit.modified = 0x123400000000ull + i;
+        hit.line = 19;
+        hit.snippet.assign(512, L'x');
+        hits.push_back(std::move(hit));
+    }
+    Check(streaming ? store->StreamUpsert(hits, ContentResultSort::Name, false) : store->Append(hits),
+          "file action fixture accepts complete snippets");
+    const auto resolve = [&](std::vector<int> indices, bool all, uint64_t order) {
+        auto done = std::make_shared<std::promise<ContentResultStore::Selection>>();
+        auto future = done->get_future();
+        store->Resolve(std::move(indices), all, hits.size(),
+            [done](auto result) { done->set_value(std::move(result)); }, order,
+            ContentResultStore::ResolveMode::FileActions);
+        if (future.wait_for(std::chrono::seconds(10)) == std::future_status::ready) return future.get();
+        ContentResultStore::Selection failed;
+        failed.error = ERROR_TIMEOUT;
+        return failed;
+    };
+    const auto epoch = store->OrderRevision();
+    const auto single = resolve({599}, false, epoch);
+    Check(!single.error && single.files.size() == 1 && single.files.contains(599),
+          "focused file action reads only the requested off-page row");
+    auto all = resolve({}, true, epoch);
+    Check(!all.error && all.rows.empty() && all.files.size() == hits.size() &&
+          std::all_of(all.files.begin(), all.files.end(), [&](const auto& item) {
+              const auto& [pos, row] = item;
+              const auto& e = row.entry;
+              const auto stamp = (uint64_t{e.mtime.dwHighDateTime} << 32) | e.mtime.dwLowDateTime;
+              return pos < hits.size() && e.name == hits[pos].name && e.full_path == hits[pos].path &&
+                     e.size == pos && stamp == hits[pos].modified && e.attrs == FILE_ATTRIBUTE_NORMAL &&
+                     row.file_id == pos + 1 && row.snippet.empty();
+          }), "file commands retain identity and metadata without copying snippets");
+    store->ReleaseFiles(all.files);
+    Check(all.files.empty() && Barrier(store) && !store->CachedRows(),
+          "bulk cleanup detaches immediately without filling display pages");
+    ContentResultStore::Row row;
+    const auto full = Select(store, {256});
+    Check(!full.error && full.rows.size() == 1 && full.rows[0].second.snippet == L"L19  " + hits[256].snippet &&
+          RowAt(store, 256, 256) && store->Get(256, row) && row.snippet == full.rows[0].second.snippet,
+          "display and full selection preserve line and snippet after file operations");
+    store->SetFilter([](const auto& entry) { return entry.size % 2 == 0; });
+    Check(Barrier(store) && store->Count() == 300, "filter applied before cross-page file command");
+    auto stale = resolve({1}, false, epoch);
+    auto current = resolve({299, 0, 255, 256}, false, store->OrderRevision());
+    Check(stale.error == ERROR_CANCELLED && stale.files.empty() && !current.error && current.files.size() == 4 &&
+          current.files.at(0).entry.size == 0 && current.files.at(255).entry.size == 510 &&
+          current.files.at(256).entry.size == 512 && current.files.at(299).entry.size == 598,
+          "stale command cancelled and current command uses filtered positions");
+    // The detached worker owns the spool. Don't let the test process exit
+    // before it has a chance to close and delete the last database.
+    const auto path = store->CachePath();
+    const bool existed = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    store.reset();
+    const auto deadline = GetTickCount64() + 10000;
+    while (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES && GetTickCount64() < deadline) Sleep(2);
+    Check(existed && GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+          GetLastError() == ERROR_FILE_NOT_FOUND, "closing the result store removes its temporary database");
+}
+
 void PrintPlan(const std::shared_ptr<ContentResultStore>& store) {
     sqlite3* db = nullptr;
     sqlite3_stmt* statement = nullptr;
@@ -103,7 +167,7 @@ void PrintPlan(const std::shared_ptr<ContentResultStore>& store) {
     sqlite3_close(db);
 }
 
-uint64_t Scale(size_t count) {
+uint64_t Scale(size_t count, bool batched) {
     row_writes = 0;
     display_writes = 0;
     ContentSearchRequest request;
@@ -114,23 +178,44 @@ uint64_t Scale(size_t count) {
     ContentSearchSession session(request, nullptr, 0);
     auto store = session.Results();
     bool ok = true;
+    size_t published = 0;
     const auto start = std::chrono::steady_clock::now();
     for (size_t i = count; i > 0; --i) {
         ContentSearchUpdate update;
         update.progress.generation = count;
         update.hits.push_back(MakeHit(i, i));
-        const auto accepted = session.Accept(std::move(update));
-        if (!accepted || accepted->progress.error || store->Count() != count - i + 1) {
+        const size_t submitted = count - i + 1;
+        if (batched) {
+            // The session publishes the first hit immediately, then coalesces
+            // up to 64. Unpublished rows must not leak into the displayed list.
+            const auto accepted = session.Accept(std::move(update));
+            if (!accepted) {
+                if (!published || submitted - published >= 64 || store->Count() != published) {
+                    ok = false;
+                    break;
+                }
+                continue;
+            }
+            ok = !accepted->progress.error && accepted->results == store;
+        } else {
+            // Exercise the worst case independently: one write and a hot page
+            // refresh for every single hit, even when the session would batch.
+            ok = store->StreamUpsert(update.hits, request.sort, false);
+        }
+        if (!ok || store->Count() != submitted) {
             ok = false;
             break;
         }
+        published = submitted;
         // Keep page zero hot, as a visible result pane would during streaming.
-        if (i == count) ok = ok && RowAt(store, 0, count);
+        if (i == count && !RowAt(store, 0, count)) { ok = false; break; }
     }
+    auto cancelled = session.Fail(ERROR_CANCELLED);
     const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     const uint64_t writes = row_writes.load();
     const uint64_t positions = display_writes.load();
-    std::printf("[WORK] hits=%zu row_writes=%llu display_writes=%llu elapsed_ms=%.2f\n", count,
+    std::printf("[WORK] %s hits=%zu row_writes=%llu display_writes=%llu elapsed_ms=%.2f\n",
+                batched ? "session" : "per-hit", count,
                 static_cast<unsigned long long>(writes), static_cast<unsigned long long>(positions), elapsed);
     Check(ok && store->RawCount() == count && store->Error() == 0, "single-hit session publishes every result");
     Check(writes >= count && writes <= count * 8 && positions <= count * 4,
@@ -140,7 +225,6 @@ uint64_t Scale(size_t count) {
           selected.rows[0].second.entry.size == 1 && selected.rows[1].second.entry.size == 256 &&
           selected.rows[2].second.entry.size == 257 && selected.rows[3].second.entry.size == count &&
           RowAt(store, 256, 257), "stream sorting and cross-page positions are exact");
-    auto cancelled = session.Fail(ERROR_CANCELLED);
     Check(cancelled && cancelled->progress.done && cancelled->progress.error == ERROR_CANCELLED &&
           cancelled->results == store && store->Count() == count && RowAt(store, 0, 1),
           "cancellation preserves all published partial results");
@@ -245,11 +329,15 @@ void Rollback() {
 }
 
 int main() {
-    const auto one = Scale(1000);
-    const auto two = Scale(2000);
-    const auto four = Scale(4000);
-    Check(two <= one * 3 && four <= two * 3, "doubling hits does not quadruple SQLite writes");
+    for (bool batched : {false, true}) {
+        const auto one = Scale(1000, batched);
+        const auto two = Scale(2000, batched);
+        const auto four = Scale(4000, batched);
+        Check(two <= one * 3 && four <= two * 3, "doubling hits does not quadruple SQLite writes");
+    }
     Mutations();
     Rollback();
+    FileActions(false);
+    FileActions(true);
     return failures == 0 ? 0 : 1;
 }

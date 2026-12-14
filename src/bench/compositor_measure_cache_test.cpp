@@ -1,4 +1,5 @@
 #include "../ui/ui_compositor.h"
+#include "../ui/lumatext_renderer.h"
 #include "../ui/typography.h"
 #include "../ui/text_contrast_scope.h"
 #include <chrono>
@@ -6,6 +7,50 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+
+static bool IdleText(pulse::ui::Compositor& main) {
+    const auto* stats = main.GetLumaTextStats();
+    if (!stats || !main.LumaTextEnabled()) return false;
+    const auto label = [&](int id, float width = 280.0f) {
+        return main.DrawLumaText(L"文档 Report " + std::to_wstring(id), main.TextFormat(),
+                                 {0, 0, width, 22}, {0, 0, 0, 1}, {1, 1, 1, 1});
+    };
+    auto* dc = main.Dc();
+    if (!dc) return false;
+    dc->BeginDraw();
+    // At some font sizes the narrow layout still overflows after ellipsizing.
+    // That case must take the same DirectWrite fallback before and after trim.
+    const auto initial = *stats;
+    const bool narrow = label(199, 92.0f);
+    bool ok = stats->fail_bounds == initial.fail_bounds + !narrow;
+    for (int i = 0; i < 200; ++i) ok &= label(i);
+    if (FAILED(dc->EndDraw()) || !ok) return false;
+    const auto before = *stats;
+    main.TrimIdleTextCaches();
+    main.TrimIdleTextCaches();
+    dc->BeginDraw();
+    const auto check = [&](int id, float width, bool hit) {
+        const auto prev = *stats;
+        const bool drawn = label(id, width);
+        const auto hits = stats->surface_cache_hits - prev.surface_cache_hits;
+        const auto misses = stats->surface_cache_misses - prev.surface_cache_misses;
+        const bool valid = drawn && hits == (hit ? 1u : 0u) && misses == (hit ? 0u : 1u);
+        std::printf("[%s] label=%d width=%.0f drawn=%d hits=%llu misses=%llu\n",
+                    valid ? "PASS" : "FAIL", id, width, drawn, hits, misses);
+        ok &= valid;
+    };
+    check(199, 280.0f, true);
+    check(0, 280.0f, false);
+    check(199, 240.0f, false);
+    ok &= label(199, 92.0f) == narrow;
+    ok &= stats->fail_bounds == before.fail_bounds + !narrow;
+    check(199, 280.0f, true);
+    ok &= SUCCEEDED(dc->EndDraw()) && stats->fallback_draws == before.fallback_draws + !narrow;
+    std::printf("narrow_drawn=%d bounds_fallbacks=%llu\n", narrow, stats->fail_bounds - before.fail_bounds);
+    std::printf("[%s] idle text retains hot commands, evicts cold ones and respects width changes\n",
+                ok ? "PASS" : "FAIL");
+    return ok;
+}
 
 int wmain(int argc, wchar_t** argv) {
     const bool require_preserved = argc > 1 && wcscmp(argv[1], L"--expect-preserve") == 0;
@@ -25,7 +70,9 @@ int wmain(int argc, wchar_t** argv) {
         main.RecreateTextFormats(1.0f);
         std::vector<std::wstring> text;
         for (int i = 0; i < count; ++i) text.push_back(L"Report document file " + std::to_wstring(i));
-        for (int round = 0; round < 5; ++round) {
+        if (argc > 1 && wcscmp(argv[1], L"--idle-text") == 0) {
+            if (!IdleText(main)) ++failures;
+        } else for (int round = 0; round < 5; ++round) {
             double expected = 0;
             for (const auto& line : text) expected += typography::MeasureLine(&main, main.TextFormat(), line);
             const auto generation = typography::Generation();

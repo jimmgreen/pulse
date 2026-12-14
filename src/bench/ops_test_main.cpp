@@ -947,6 +947,148 @@ int RunMulti(int argc, wchar_t** argv) {
     return failed ? 1 : 0;
 }
 
+int RunQueueListTests() {
+    // Hold the queue before dispatch, so each timing reads exactly the same
+    // requests and never includes disk traffic or task completion.
+    using Clock = std::chrono::steady_clock;
+    ops::OpsManager manager;
+    std::vector<uint64_t> ids;
+    for (size_t count : {64u, 512u, 2048u}) {
+        while (ids.size() < count) {
+            auto request = SimpleOp(ops::OpType::Copy, {L"D:\\from\\file.txt"}, L"D:\\dest");
+            ids.push_back(manager.Submit(std::move(request)));
+        }
+        Check(manager.PauseTask(ids[4]), L"queue: pause a waiting row");
+        for (const bool strip : {false, true}) {
+            std::vector<double> samples;
+            bool correct = true;
+            for (int pass = 0; pass < 105; ++pass) {
+                const auto started = Clock::now();
+                {
+                    const auto snapshot = manager.TaskList(strip ? 9 : SIZE_MAX);
+                    const auto& rows = snapshot.tasks;
+                    correct &= rows.size() + snapshot.omitted_queued == count && rows.size() == (strip ? 9 : count) &&
+                        rows[4].pause_requested && rows[4].source_label == L"file.txt" &&
+                        rows[4].destination_label == L"dest" && rows.back().task_id == ids[rows.size() - 1];
+                    for (size_t i = 0; i < (std::min)(rows.size(), size_t{8}); ++i)
+                        correct &= rows[i].task_id == ids[i] && rows[i].phase == ops::OpPhase::Queued;
+                }
+                if (pass >= 4) samples.push_back(std::chrono::duration<double, std::micro>(Clock::now() - started).count());
+            }
+            std::sort(samples.begin(), samples.end());
+            wprintf(L"QUEUE_LIST n=%zu strip=%u p50_us=%.2f p95_us=%.2f max_us=%.2f\n",
+                count, static_cast<unsigned>(strip), samples[50], samples[95], samples.back());
+            Check(correct, L"queue: ordered labels, pause state and exact total in every snapshot");
+        }
+    }
+    return g_fail ? 1 : 0;
+}
+
+int RunQueueResponseTests(bool pressure = false) {
+    using Clock = std::chrono::steady_clock;
+    namespace fs = std::filesystem;
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const auto base = SandboxRoot();
+    if (base.empty()) return 2;
+    const auto root = fs::path(base).parent_path() /
+        (L"queue_response_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directories(root)) return 2;
+    const auto source = root / L"busy", target = root / L"to", item = root / L"small.txt";
+    const auto held = target / L"busy", output = root / L"out";
+    fs::create_directories(held);
+    fs::create_directory(source);
+    fs::create_directory(output);
+    std::ofstream(item) << "queue payload";
+    for (int i = 0; i < 512; ++i) std::ofstream(source / std::to_wstring(i)) << i;
+    const auto wait = [](const auto& ready, DWORD timeout) {
+        const auto deadline = GetTickCount64() + timeout;
+        do { if (ready()) return true; Sleep(1); } while (GetTickCount64() < deadline);
+        return false;
+    };
+    ops::OpsManager manager;
+    manager.SetJournalPath((root / L"journal.json").wstring());
+    manager.Start([] {}, false);
+    const auto first = manager.Submit(SimpleOp(ops::OpType::Copy, {source.c_str()}, target.c_str()));
+    Check(wait([&] {
+        const auto task = manager.QueryTask(first);
+        return task && task->active && task->phase != ops::OpPhase::Queued && manager.PauseTask(first);
+    }, 3000), L"queue: primary transfer held on its own task ID");
+    if (pressure) {
+        // A long prefix touching the paused copy's target must stay put.
+        // A small independent copy behind it should still be dispatched.
+        std::vector<uint64_t> prefix;
+        const auto other = root / L"independent.txt";
+        std::ofstream(other) << "independent payload";
+        const auto begin = Clock::now();
+        for (int i = 0; i < 384; ++i)
+            prefix.push_back(manager.Submit(SimpleOp(ops::OpType::Copy, {item.c_str()}, held.c_str())));
+        const auto quick = manager.Submit(SimpleOp(ops::OpType::Copy, {other.c_str()}, output.c_str()));
+        std::vector<double> times;
+        bool listed = true;
+        const bool arrived = wait([&] {
+            const auto read = Clock::now();
+            const auto snapshot = manager.TaskList(9);
+            times.push_back(std::chrono::duration<double, std::micro>(Clock::now() - read).count());
+            listed &= snapshot.tasks.size() <= 13 && snapshot.omitted_queued >= prefix.size() - 9;
+            return manager.FinalStatus(quick).has_value();
+        }, 15000);
+        const double latency = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+        std::sort(times.begin(), times.end());
+        wprintf(L"QUEUE_PRESSURE blocked=%zu quick_ms=%.3f reads=%zu p95_us=%.2f max_us=%.2f\n",
+            prefix.size(), latency, times.size(), times[(times.size() - 1) * 95 / 100], times.back());
+        Check(arrived && listed && !manager.FinalStatus(first) && !fs::exists(held / item.filename()) &&
+            FileHash((output / other.filename()).wstring()) == FileHash(other.wstring()),
+            L"queue: unrelated work passes a deep queue without touching blocked paths");
+        bool accepted = true;
+        for (const auto id : prefix) accepted &= manager.CancelTask(id);
+        std::vector<uint64_t> receipts;
+        Check(accepted && wait([&] {
+            for (const auto& result : manager.DrainFinishedTasks())
+                if (result.final_status && result.final_status->last_error_hr == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+                    receipts.push_back(result.task_id);
+            return receipts.size() >= prefix.size();
+        }, 10000), L"queue: every waiting transfer cancelled before the primary resumes");
+        std::sort(receipts.begin(), receipts.end());
+        Check(receipts == prefix && !fs::exists(held / item.filename()), L"queue: no duplicate or misdirected cancellation");
+    }
+    const auto blocked = manager.Submit(SimpleOp(ops::OpType::Move, {item.c_str()}, held.c_str()));
+    const auto follow = manager.Submit(SimpleOp(ops::OpType::Copy, {item.c_str()}, output.c_str()));
+    const auto waiting = [&](uint64_t id) {
+        for (const auto& st : manager.ActiveStatuses(true))
+            if (st.task_id == id) return st.phase == ops::OpPhase::Queued && st.wait_reason == ops::OpWaitReason::SamePlace;
+        return false;
+    };
+    Check(wait([&] { return waiting(blocked) && waiting(follow); }, 3000) &&
+        !fs::exists(output / item.filename()), L"queue: a pending move protects its source from a subsequent copy");
+    Check(manager.RetainTask(blocked), L"queue: retain the waiting move");
+    const auto start = Clock::now();
+    Check(manager.CancelTask(blocked), L"queue: cancel only the waiting move");
+    const bool done = wait([&] { return manager.FinalStatus(follow) && manager.FinalStatus(blocked); }, 1500);
+    wprintf(L"QUEUE_RELEASE completed=%d elapsed_ms=%.3f\n", done,
+        std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+    const auto cancelled = manager.QueryTask(blocked), copied = manager.FinalStatus(follow);
+    Check(done && cancelled && !cancelled->active && cancelled->phase == ops::OpPhase::Failed &&
+        cancelled->last_error_hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && !manager.ResumeTask(blocked),
+        L"queue: cancelled move retires without waiting behind the paused primary");
+    Check(copied && copied->phase == ops::OpPhase::Completed && fs::exists(item) &&
+        !fs::exists(held / item.filename()) && FileHash(output.wstring() + L"\\small.txt") == FileHash(item.wstring()) &&
+        !manager.FinalStatus(first), L"queue: newly independent copy finishes with intact data while primary stays paused");
+    manager.ReleaseTask(blocked);
+    manager.CancelTask(first);
+    Check(wait([&] { return !manager.HasPendingOperations(); }, 5000), L"queue: drains after cancellation");
+    manager.Stop();
+    const auto finished = manager.DrainFinishedTasks();
+    Check(std::count_if(finished.begin(), finished.end(), [&](const auto& result) {
+        return result.task_id == blocked && !result.success && result.final_status &&
+            result.sources == std::vector<std::wstring>{item.wstring()} && result.moved_sources.empty();
+    }) == 1, L"queue: cancelled move has exactly one terminal receipt");
+    std::error_code error;
+    fs::remove_all(root, error);
+    Check(!error, L"queue: isolated fixture cleanup");
+    CoUninitialize();
+    return g_fail ? 1 : 0;
+}
+
 // Several operations at once: separate paths run side by side, a shared path
 // waits for the operation it shares, and each can be paused or cancelled alone.
 int RunLaneTests() {
@@ -1382,8 +1524,7 @@ int RunLanePrimaryTests() {
     }
 
     // A queued copy held paused does not start; resumed, it does.
-    // Cancelled while queued: gone from the list at once; it ends for good when
-    // the main worker reaches it (after the lane it waited for).
+    // Cancelled while queued: gone from the list at once.
     g_ops.CancelTask(blocked);
     {
         const auto listed = g_ops.ActiveStatuses(true);
@@ -1915,6 +2056,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--item-failure-run-only") return RunItemFailureRunTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--big-chunk-copy-only") return RunBigChunkCopyTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--merge-move-only") return RunMergeMoveTests();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--queue-list-only") return RunQueueListTests();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--queue-response-only") return RunQueueResponseTests();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--queue-pressure-only") return RunQueueResponseTests(true);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--lanes-only") return RunLaneTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--lane-links-only") return RunLaneLinkTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--lane-network-only") return RunLaneNetworkTests();

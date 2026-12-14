@@ -27,7 +27,9 @@ ShellTransferResult DeleteWithElevatedHelper(const std::vector<std::wstring>& so
 ShellTransferResult EjectWithElevatedHelper(const storage::VirtualDiskIdentity& identity, HWND owner,
     std::atomic<bool>& cancel);
 void ShutdownElevatedTransferHelper();
-HRESULT ListWithElevatedHelper(const std::wstring&, HWND, std::vector<WIN32_FIND_DATAW>&, const std::function<bool()>& stale = {});
+enum class FolderAuthorization { AllowPrompt, ExistingSessionOnly };
+HRESULT ListWithElevatedHelper(const std::wstring&, HWND, std::vector<WIN32_FIND_DATAW>&,
+    const std::function<bool()>& stale = {}, FolderAuthorization mode = FolderAuthorization::AllowPrompt);
 ShellTransferResult CreateEmptyFileWithElevatedHelper(const std::wstring& path, HWND owner,
     std::atomic<bool>& cancel, ElevatedTransferCallbacks callbacks = {});
 ShellTransferResult CreateFolderWithElevatedHelper(const std::wstring& path, HWND owner,

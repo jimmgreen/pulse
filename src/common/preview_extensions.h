@@ -37,7 +37,8 @@ enum class PreviewFamily {
 namespace formats {
 
 inline constexpr std::wstring_view kText[] = {
-    L".txt", L".md", L".log", L".json", L".jsonl", L".ndjson", L".xml", L".yaml", L".yml",
+    L".txt", L".md", L".markdown", L".mdown", L".mkd", L".mkdn",
+    L".log", L".json", L".jsonc", L".jsonl", L".ndjson", L".xml", L".yaml", L".yml",
     L".ini", L".cfg", L".conf", L".csv", L".tsv", L".cpp", L".c",
     L".h", L".hpp", L".cc", L".cxx", L".cs", L".java", L".js",
     L".jsx", L".ts", L".tsx", L".py", L".rs", L".go", L".php",
@@ -57,7 +58,7 @@ inline constexpr std::wstring_view kRaw[] = {
 };
 
 inline constexpr std::wstring_view kPortableRaster[] = {
-    L".pbm", L".pgm", L".ppm", L".pnm", L".pfm", L".dpx", L".tga", L".wbmp"
+    L".pbm", L".pgm", L".ppm", L".pnm", L".pam", L".pfm", L".dpx", L".tga", L".wbmp"
 };
 
 // Media families describe file categories; decoder availability remains backend-specific.
@@ -73,7 +74,7 @@ inline constexpr std::wstring_view kAudio[] = {
 // Vector documents WIC cannot decode but Direct2D renders natively. They are
 // deliberately not part of the image list: that list feeds the WIC decoder,
 // and sending an SVG there only produced "image-decode-failed".
-inline constexpr std::wstring_view kVector[] = { L".svg" };
+inline constexpr std::wstring_view kVector[] = { L".svg", L".svgz" };
 
 // Windows metafiles: WIC only decodes them where its codec is installed and the
 // shell exposes no thumbnail provider for them, so the host draws them with GDI.

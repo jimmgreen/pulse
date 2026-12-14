@@ -49,6 +49,19 @@ void WalkNode(const PulseUiModelNode* n, size_t depth, size_t& nodes, size_t& ma
     }
 }
 struct Host {
+    std::set<std::string> controls;
+    pulse::extensions::UiTree rendered;
+    void Capture(const PulseUiModelTree* t) {
+        Validate(t);
+        rendered = g_last_ui_tree;
+        controls.clear();
+        auto visit = [&](auto&& recurse, const PulseUiModelNode& n) -> void {
+            if (n.state.present) controls.insert(Str(n.state.value));
+            if (n.children.present)
+                for (uint32_t i = 0; i < n.children.count; ++i) recurse(recurse, n.children.data[i]);
+        };
+        visit(visit, *t->root);
+    }
     std::map<std::string,std::string> all_states;
     std::map<std::string,std::pair<PulseUiClickFn,void*>> command_callbacks;
     unsigned saves=0;
@@ -103,7 +116,7 @@ struct Host {
             api.create = [](void* p, PulseStringView, const PulseUiModelTree* tree, uint64_t* id) -> PulseStatus {
                 auto& h = *static_cast<Host*>(p);
                 if (tree) {
-                    Validate(tree);
+                    h.Capture(tree);
                     if (model_capture) model_capture(tree);
                     h.tree_nodes = 0;
                     h.tree_max_depth = 0;
@@ -147,7 +160,7 @@ struct Host {
             api.update = [](void* p, uint64_t, const PulseUiModelTree* tree) -> PulseStatus {
                 auto& h = *static_cast<Host*>(p);
                 if (!tree || !tree->root) return PULSE_ERROR_ARGUMENT;
-                Validate(tree);
+                h.Capture(tree);
                 size_t nodes = 0, depth = 0, id = 0, opt = 0, text = 0;
                 WalkNode(tree->root, 0, nodes, depth, id, opt, text);
                 // The SDK rejects it (sdk/native/include/pulse/ui_model.h: nodes 384/depth 12, states 128).
@@ -206,6 +219,44 @@ struct Host {
         PulseResourcesReply reply{}; reply.status = conflict ? PULSE_ERROR_STATE : PULSE_OK;
         if (conflict) reply.error = Sv(error);
         reply.settings.version = version; cb(user, &reply);
+    }
+};
+
+// V2 uses a separate model/events adapter for each panel, but one resource store.
+struct TabHost {
+    Host storage;
+    std::map<uint64_t, Host> panels;
+    std::vector<std::string> ids;
+    size_t reject_at = 0;
+    static PulseStatus PULSE_CALL Query(void* ctx, PulseStringView name, uint32_t version, void* out, uint32_t size) {
+        auto& self = *static_cast<TabHost*>(ctx);
+        if (Str(name) != PULSE_SETTINGS_PAGES_INTERFACE_NAME || version != PULSE_SETTINGS_PAGES_VERSION_2)
+            return Host::Query(&self.storage, name, version, out, size);
+        if (size != sizeof(PulseSettingsPagesV2)) return PULSE_ERROR_ARGUMENT;
+        PulseSettingsPagesV2 api{};
+        api.context = ctx;
+        api.create_tab = [](void* p, const PulseSettingsTabDesc* d, const PulseUiModelTree* t, uint64_t* id) -> PulseStatus {
+            auto& h = *static_cast<TabHost*>(p);
+            if (!d || !t || d->size != sizeof(*d) || d->order != static_cast<int32_t>(h.ids.size()) ||
+                h.reject_at == h.ids.size() + 1) return PULSE_ERROR_ARGUMENT;
+            h.ids.push_back(Str(d->id));
+            *id = h.ids.size();
+            auto& panel = h.panels[*id];
+            PulseSettingsPagesV1 v1{};
+            Host::Query(&panel, Sv(PULSE_SETTINGS_PAGES_INTERFACE_NAME), 1, &v1, sizeof(v1));
+            uint64_t unused = 0;
+            return v1.create(&panel, d->title, t, &unused);
+        };
+        api.query = [](void* p, uint64_t id, PulseStringView n, uint32_t v, void* o, uint32_t bytes) -> PulseStatus {
+            auto& panels = static_cast<TabHost*>(p)->panels;
+            if (!panels.contains(id)) return PULSE_ERROR_ARGUMENT;
+            return Host::Query(&panels.at(id), n, v, o, bytes);
+        };
+        api.remove = [](void* p, uint64_t id) -> PulseStatus {
+            return static_cast<TabHost*>(p)->panels.erase(id) ? PULSE_OK : PULSE_ERROR_ARGUMENT;
+        };
+        std::memcpy(out, &api, size);
+        return PULSE_OK;
     }
 };
 }
@@ -331,6 +382,87 @@ int main(int argc, char** argv) {
     pulse::desktop::plugin::DesktopSettingsPage page;
     int failed = 0;
     auto check = [&](bool ok, const char* name) { std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name); failed += !ok; };
+    {
+        TabHost tabs;
+        PulseHostV1 api{sizeof(PulseHostV1), 1, &tabs, TabHost::Query};
+        pulse::desktop::plugin::DesktopSettingsPage controller;
+        std::vector<std::string> invoked;
+        if (controller.Open(&api, {}, [&](std::string_view cmd) { invoked.emplace_back(cmd); }) != PULSE_OK ||
+            tabs.panels.size() != 5 || !tabs.storage.get) return 1;
+        check(tabs.ids == std::vector<std::string>{"common", "dock", "appearance", "widgets", "pulse"},
+              "five ordered native settings tabs share the package resource store");
+        tabs.storage.Load("{}", 10);
+        auto& common = tabs.panels.at(1);
+        auto& dock = tabs.panels.at(2);
+        auto& appearance = tabs.panels.at(3);
+        auto& widgets = tabs.panels.at(4);
+        auto& integration = tabs.panels.at(5);
+        // Compare actual controls (not just state definitions) including every conditional branch.
+        Host legacy;
+        PulseHostV1 legacy_api{sizeof(PulseHostV1), 1, &legacy, Host::Query};
+        pulse::desktop::plugin::DesktopSettingsPage single;
+        if (single.Open(&legacy_api, {}, {}) != PULSE_OK) return 1;
+        legacy.Load("{}", 10);
+        bool complete = true;
+        std::set<std::string> coverage;
+        for (int i = 0; i < 8; ++i) {
+            const auto tab = std::to_string(i);
+            widgets.SelectKey("w_tab", tab.c_str());
+            legacy.SelectKey("w_tab", tab.c_str());
+            std::set<std::string> combined;
+            for (const auto& [id, panel] : tabs.panels) {
+                for (const auto& key : panel.controls) {
+                    if (!combined.insert(key).second || !panel.all_states.contains(key)) complete = false;
+                }
+            }
+            if (combined != legacy.controls) complete = false;
+            coverage.insert(combined.begin(), combined.end());
+        }
+        std::printf("[INFO] V2 distinct control keys: %zu\n", coverage.size());
+        check(complete && coverage.size() >= 60 && tabs.storage.saves == 0 && common.updates == 0 && dock.updates == 0,
+              "all eight widget views match single-page controls without writes or rebuilding other tabs");
+        common.SelectKey("desktop_mode_full", "true");
+        check(dock.all_states["dock_enabled"] == "true" && dock.all_states["stage_manager"] == "true" &&
+              dock.all_states["dock_taskbar"] == "true", "full preset synchronizes the Dock panel");
+        dock.SelectKey("dock_display", "2");
+        dock.SelectKey("dock_pos", "1");
+        check(dock.all_states["dock_fixed"] == "true" && dock.all_states["dock_style"] == "1" &&
+              dock.all_states["dock_can_magnify"] == "true", "fixed screen and side docking reveal matching controls");
+        dock.SelectKey("dock_style", "0");
+        dock.SelectKey("stage_manager", "false");
+        check(common.all_states["desktop_mode_custom"] == "true" && dock.all_states["dock_pos"] == "0" &&
+              dock.all_states["dock_can_magnify"] == "false", "Flow forces bottom and reports custom preset to Common");
+        appearance.SelectKey("material", "5");
+        appearance.SelectKey("wp_kind", "1");
+        controller.SetVideoWallpaperStatus("sample.mp4", "ready");
+        controller.SetStatusText("ok");
+        controller.SetAiOrganizerEnabled(false);
+        check(appearance.all_states["is_liquid_glass"] == "true" && appearance.all_states["is_video_wallpaper"] == "true" &&
+              appearance.all_states["video_status"].starts_with("sample.mp4") && common.all_states["status"] == "ok" &&
+              common.all_states["ai_organize_enabled"] == "false" && !common.all_states.contains("video_status"),
+              "async video and AI status stay on their owning panels");
+        widgets.SelectKey("w_tab", "4");
+        widgets.Command("pick-photo-folder");
+        appearance.Command("pick-video-wallpaper");
+        common.Command("run-health");
+        check(invoked == std::vector<std::string>{"pick-photo-folder", "pick-video-wallpaper", "run-health"},
+              "commands on independent adapters route once to the controller");
+        integration.SelectKey("sync_tray", "false");
+        tabs.storage.SaveReply(false, 11);
+        tabs.storage.SaveReply(false, 12);
+        check(pulse::desktop::plugin::DesktopPrefs::FromJson(tabs.storage.stored) == controller.Prefs() &&
+              !controller.Prefs().sync_tray && controller.Prefs().material == 5,
+              "changes across tabs survive coalesced save and reload");
+        controller.Close();
+        check(tabs.panels.empty(), "close removes every V2 panel");
+        TabHost partial;
+        partial.reject_at = 3;
+        api.context = &partial;
+        check(controller.Open(&api, {}, {}) == PULSE_OK && partial.panels.empty() && partial.storage.state &&
+              partial.storage.controls.contains("material") && partial.storage.controls.contains("dock_enabled") &&
+              partial.storage.controls.contains("w_tab"), "partial tab creation rolls back to the full V1 page");
+        controller.Close();
+    }
     check(page.Open(&host, {}, {}) == PULSE_OK && h.state && h.get, "real settings controller starts asynchronous load");
     check(h.initial_ui_material == "1" && h.initial_ui_opacity == "3" &&
           page.Prefs().material == 1 && page.Prefs().opacity_percent == 60 &&

@@ -5,6 +5,11 @@
 #include "picker_places_catalog.h"
 #include "picker_tray_consume.h"
 #include "quick_access.h"
+#include "sidebar_tag_drag.h"
+#include "tag_manager.h"
+#include "tag_library.h"
+#include "context_menu.h"
+#include "app_commands.h"
 #include "../common/picker_places_snapshot.h"
 
 namespace pulse {
@@ -54,15 +59,122 @@ inline LRESULT HandlePickerStageTray(AppState& s, const COPYDATASTRUCT* data) {
     }
     return static_cast<LRESULT>(added);
 }
+// A modal manager must start after the cross-window request has returned.
+// A window-owned one-shot also goes away if the chosen Pulse window closes.
+inline constexpr UINT_PTR kPickerEditQuickTimer = 0x50514544;
+inline constexpr UINT_PTR kPickerManageTagsTimer = 0x50544147;
+inline constexpr UINT_PTR kPickerImportTagsTimer = 0x5054494D;
+inline constexpr UINT_PTR kPickerExportTagsTimer = 0x50544558;
+inline thread_local bool picker_editor_active = false;
+inline void CALLBACK OpenPickerSidebarEditor(HWND hwnd, UINT, UINT_PTR timer, DWORD) {
+    KillTimer(hwnd, timer);
+    auto* window = GetAppState(hwnd);
+    if (picker_editor_active || !window || window->hwnd != hwnd) return;
+    POINT point{};
+    GetCursorPos(&point);
+    picker_editor_active = true;
+    try {
+        switch (timer) {
+        case kPickerEditQuickTimer: ShowQuickAccessEditor(*window, point); break;
+        case kPickerManageTagsTimer: ShowTagManager(*window, point); break;
+        case kPickerImportTagsTimer: ImportTagLibrary(*window); break;
+        case kPickerExportTagsTimer: ExportTagLibrary(*window); break;
+        }
+        if (IsWindow(hwnd) && GetAppState(hwnd) == window) PublishPickerPlaces(*window, true);
+    } catch (...) { MessageBeep(MB_ICONWARNING); }
+    picker_editor_active = false;
+}
+inline bool ApplyPickerSidebarAction(AppState& s, const picker_places::ManagePlacesRequest& request) {
+    using Action = picker_places::ManagePlacesAction;
+    const auto& paths = request.paths;
+    const auto& id = request.group;
+    const auto& name = request.name;
+    switch (request.action) {
+    case Action::PinQuickAccess:
+    case Action::UnpinQuickAccess:
+        return HandleQuickAccessCommand(s, request.action == Action::PinQuickAccess
+            ? app::CmdPinQuickAccess : app::CmdUnpinQuickAccess, paths);
+    case Action::QuickBefore:
+    case Action::QuickAfter:
+        return MoveQuickAccessRelative(s, paths[0], paths[1], request.action == Action::QuickAfter);
+    case Action::FavoriteBefore:
+    case Action::FavoriteAfter: {
+        const auto* from = s.places.FindStarred(paths[0]);
+        const auto* to = s.places.FindStarred(paths[1]);
+        if (!from || !to || from == to || from->kind != to->kind || from->group != to->group) return false;
+        const auto* base = s.places.starred_items.data();
+        const size_t source = static_cast<size_t>(from - base);
+        const size_t anchor = static_cast<size_t>(to - base);
+        const size_t target = anchor + (request.action == Action::FavoriteAfter ? 1u : 0u) - (source < anchor ? 1u : 0u);
+        return source == target || s.places.MoveStarredItem(source, target);
+    }
+    case Action::PinNetwork:
+        return s.places.PinNetwork(paths.front(), {}) >= 0;
+    case Action::RenameNetwork:
+        return s.places.RenameNetwork(paths.front(), picker_places::TrimGroupName(name));
+    case Action::UnpinNetwork:
+        return s.places.UnpinNetwork(paths.front());
+    case Action::TagsByGroup:
+    case Action::TagsByFavorite:
+    case Action::TagsOnlyFavorites:
+        s.places.SetTagSidebarMode(request.action == Action::TagsByGroup ? app::TagSidebarMode::AllByGroup :
+            request.action == Action::TagsOnlyFavorites ? app::TagSidebarMode::FavoritesOnly : app::TagSidebarMode::FavoritesAndGroups);
+        return true;
+    case Action::TagBefore:
+    case Action::TagAfter:
+        return MoveSidebarTagRelative(s, id, name, request.action == Action::TagAfter);
+    case Action::TagItems:
+        if (!s.places.FindTag(id)) return false;
+        // A repeated drag must never toggle an already assigned tag off.
+        return s.places.GetSelectionState(id, paths) == app::TagSelectionState::All ||
+            ToggleTagForSelection(s, id, paths);
+    case Action::FavoriteTag:
+    case Action::UnfavoriteTag:
+        return s.places.SetTagFavorite(id, request.action == Action::FavoriteTag);
+    case Action::RenameTag: {
+        if (!s.places.RenameTag(id, name)) return false;
+        QueueTagAds(s, BuildTagAdsUpdates(s.places, s.places.PathsForTag(id)));
+        return true;
+    }
+    case Action::MoveTag:
+        return (name.empty() || s.places.FindTagGroup(name)) && s.places.SetTagGroup(id, name);
+    case Action::RenameTagGroup:
+        return s.places.RenameTagGroup(id, name);
+    case Action::CreateTag: {
+        const auto& palette = TagColorPalette(s);
+        return !palette.empty() && !s.places.CreateTag(name, palette[s.places.tags.size() % palette.size()]).empty();
+    }
+    case Action::CreateTagGroup:
+        return !s.places.CreateTagGroup(name).empty();
+    default: return false;
+    }
+}
 inline bool HandlePickerManagePlaces(AppState& s, const COPYDATASTRUCT* data) {
     picker_places::ManagePlacesRequest request;
     if (!picker_places::DecodeManagePlaces(data, request) || s.places.load_failed) return false;
     using Action = picker_places::ManagePlacesAction;
+    auto* recent = s.core.windows.MostRecent();
+    AppState& window = recent ? *recent : s;
+    UINT_PTR editor = 0;
+    switch (request.action) {
+    case Action::EditQuickAccess: editor = kPickerEditQuickTimer; break;
+    case Action::ManageTags: editor = kPickerManageTagsTimer; break;
+    case Action::ImportTags: editor = kPickerImportTagsTimer; break;
+    case Action::ExportTags: editor = kPickerExportTagsTimer; break;
+    default: break;
+    }
+    if (editor) {
+        if (picker_editor_active || !window.hwnd || GetAppState(window.hwnd) != &window) return false;
+        return SetTimer(window.hwnd, editor, USER_TIMER_MINIMUM, OpenPickerSidebarEditor) != 0;
+    }
     bool accepted = false;
     {
         app::PlacesCatalog::ScopedAsyncSave save(s.places);
         if (request.action <= Action::DeleteGroup) {
             accepted = app::ApplyPickerStarredManagement(s.places, request);
+        } else if (request.action >= Action::PinQuickAccess) {
+            // Use the same active window whose sidebar was published to the picker.
+            accepted = ApplyPickerSidebarAction(window, request);
         } else {
             const auto& root = request.paths[0];
             const int index = s.places.FindWorkspace(root);

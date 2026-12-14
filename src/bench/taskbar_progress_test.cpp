@@ -134,6 +134,9 @@ int main() {
         TaskbarTask q = Copy(3, 0, -1); q.queued = true;
         v = m.Update({a, q}, 1, TaskbarEnd::None, 10003, true);
         check(v.permille == 500 && v.tasks == 2 && v.remaining_seconds < 0, "queued task: not in the bar, time unknown");
+        v = m.Update({a, q}, 1, TaskbarEnd::None, 10003, true, 2046);
+        check(v.tasks == 2048 && v.task_id == a.task_id && v.permille == 500 && v.remaining_seconds < 0,
+              "compact queue keeps every task counted and only weights running progress");
         b.remaining_seconds = 30; b.indeterminate = true;
         v = m.Update({a, b}, 1, TaskbarEnd::None, 10004, true);
         check(v.bar == TaskbarBar::Indeterminate, "a task still counting: indeterminate");

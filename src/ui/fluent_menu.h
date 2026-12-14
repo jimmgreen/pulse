@@ -164,6 +164,7 @@ public:
     int WidthPx() const { return width_; }
     int HeightPx() const { return height_; }
     float InlineLabelWidthPx() const { return inline_label_width_; }
+    float EdgeInsetPx(const FluentMenuItem& item) const;
     float RowHeightPx() const { return row_h_; }
     float RowHeightPx(int i) const;   // row i's height: heading rows are shorter
     int Count() const { return (int)items_.size(); }
@@ -202,6 +203,7 @@ private:
     float heading_h_ = 26.0f; // a heading row (26 DIP)
     float detail_row_h_ = 48.0f; // a row with a detail line (row + 16 DIP)
     float inline_label_width_ = 0.0f;
+    bool edge_column_ = false;
     int width_ = 0;
     int locked_width_ = 0;    // PatchInPlace: Layout keeps this width
     std::vector<unsigned char> truncated_;

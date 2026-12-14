@@ -140,10 +140,28 @@ std::wstring LogPath() {
         if (directory.empty()) return {};
         directory += L"\\Pulse\\logs";
     }
-    std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    if (error) return {};
-    PruneForeignLogs(directory);
+    // A new log or a rotation changes the directory timestamp. Avoid scanning
+    // other processes' logs on each keystroke, even during concurrent queries.
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(directory.c_str(), GetFileExInfoStandard, &info)) {
+        std::error_code error;
+        std::filesystem::create_directories(directory, error);
+        if (error || !GetFileAttributesExW(directory.c_str(), GetFileExInfoStandard, &info)) return {};
+    }
+    if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return {};
+    static std::mutex mutex;
+    static std::wstring checked;
+    static FILETIME modified{};
+    static ULONGLONG last_check = 0;
+    std::unique_lock lock(mutex, std::try_to_lock);
+    const auto now = GetTickCount64();
+    if (lock && (directory != checked || CompareFileTime(&modified, &info.ftLastWriteTime) ||
+                 now - last_check >= 30000)) {
+        PruneForeignLogs(directory);
+        checked = directory;
+        modified = info.ftLastWriteTime;
+        last_check = now;
+    }
     return (std::filesystem::path(directory) /
         (L"content-timing-" + std::to_wstring(GetCurrentProcessId()) + L".jsonl")).wstring();
 }

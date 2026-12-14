@@ -2,6 +2,7 @@
 #include "host/stage/stage_view.h"
 #include "host/render/desktop_text_renderer.h"
 #include "host/render/tile_liquid_glass.h"
+#include "../../../../src/ui/ui_compositor.h"
 
 #include <d3d11.h>
 #include <dcomp.h>
@@ -69,7 +70,6 @@ ComPtr<IDCompositionAnimation> EaseAnim(IDCompositionDevice* dev, float from, fl
 
 struct Gfx {
     ComPtr<ID3D11Device> d3d;
-    ComPtr<IDXGIDevice> dxgi;
     ComPtr<ID2D1Factory1> d2df;
     ComPtr<ID2D1Device> d2d;
     ComPtr<ID2D1DeviceContext> dc;
@@ -81,21 +81,32 @@ struct Gfx {
     bool Ready() const noexcept { return dcomp && dc; }
     bool Create() {
         if (Ready()) return true;
-        const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)) &&
-            FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)))
-            return false;
-        if (FAILED(d3d.As(&dxgi)) ||
-            FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), reinterpret_cast<void**>(d2df.GetAddressOf()))) ||
-            FAILED(d2df->CreateDevice(dxgi.Get(), &d2d)) || FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)) ||
-            FAILED(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&dcomp))) ||
+        // The strip runs on the desktop UI thread. Keep its draw state local, but
+        // use the same device and composition surfaces as the other desktop layers.
+        ui::Compositor::SharedThreadDevices shared{};
+        if (!ui::Compositor::AcquireSharedThreadDevices(shared)) return false;
+        d3d = shared.d3d;
+        d2df = shared.d2d_factory;
+        d2d = shared.d2d;
+        dcomp = shared.dcomp;
+        if (!dcomp || FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)) ||
             FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf())))) {
             Release();
             return false;
         }
         return true;
     }
-    void Release() noexcept { glass.Reset(); text.Reset(); dw.Reset(); dcomp.Reset(); dc.Reset(); d2d.Reset(); d2df.Reset(); dxgi.Reset(); d3d.Reset(); }
+    void Release() noexcept {
+        glass.Reset();
+        text.Reset();
+        dw.Reset();
+        dcomp.Reset();
+        dc.Reset();
+        d2d.Reset();
+        d2df.Reset();
+        if (d3d) ui::Compositor::ReleaseSharedThreadDevices(d3d.Get());
+        d3d.Reset();
+    }
 
     // A composition surface of w × h px drawn in DIP (`scale` px per DIP).
     ComPtr<IDCompositionSurface> Surface(UINT w, UINT h, float scale, const std::function<void(ID2D1DeviceContext*)>& draw) {
@@ -174,7 +185,9 @@ uint64_t LabelKey(const StripCard& c, bool dark, float scale, bool centred) {
 // the glass there wants dark or light ink. -1 when `at` is not on the picture.
 float MeanLuma(const StageImage& img, const RECT& covers, const RECT& at) {
     const LONG cw = covers.right - covers.left, ch = covers.bottom - covers.top;
-    if (!img.Valid() || cw <= 0 || ch <= 0) return -1.0f;
+    std::vector<uint32_t> scratch;
+    const auto* pixels = img.Pixels(scratch);
+    if (!pixels || cw <= 0 || ch <= 0) return -1.0f;
     double sum = 0;
     int n = 0;
     for (int j = 0; j < 5; ++j)
@@ -182,7 +195,7 @@ float MeanLuma(const StageImage& img, const RECT& covers, const RECT& at) {
             const LONG sx = at.left + (at.right - at.left) * (2 * i + 1) / 18, sy = at.top + (at.bottom - at.top) * (2 * j + 1) / 10;
             const int x = static_cast<int>((sx - covers.left) * img.width / cw), y = static_cast<int>((sy - covers.top) * img.height / ch);
             if (x < 0 || y < 0 || x >= img.width || y >= img.height) continue;
-            const uint32_t p = img.bgra[static_cast<size_t>(y) * img.width + x];
+            const uint32_t p = pixels[static_cast<size_t>(y) * img.width + x];
             sum += (0.2126 * ((p >> 16) & 0xFF) + 0.7152 * ((p >> 8) & 0xFF) + 0.0722 * (p & 0xFF)) / 255.0;
             ++n;
         }
@@ -769,13 +782,8 @@ void StageView::Impl::RedrawBar() {
         if (gkey != bar_glass_key) {
             bar_glass_key = gkey;
             if (src != glass_bmp_of) {
-                glass_bmp.Reset();
-                glass_bmp_of = nullptr;
-                const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-                                                            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-                if (SUCCEEDED(gfx.dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(src->width), static_cast<UINT32>(src->height)), src->bgra.data(),
-                                                   static_cast<UINT32>(src->width) * 4u, props, &glass_bmp)))
-                    glass_bmp_of = src;
+                glass_bmp = src->Bitmap(gfx.dc.Get());
+                glass_bmp_of = glass_bmp ? src : nullptr;
             }
             bool drew = false;
             if (glass_bmp) {
@@ -1113,12 +1121,8 @@ void StageView::Fly(const std::vector<Flight>& list, double seconds) {
                 ++im.fly_cache_hits;
             }
         if (!surface) surface = im.gfx.Surface(static_cast<UINT>(img.width), static_cast<UINT>(img.height), 1.0f, [&](ID2D1DeviceContext* dc) {
-            ComPtr<ID2D1Bitmap1> bmp;
-            const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-                                                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-            if (FAILED(dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(img.width), static_cast<UINT32>(img.height)), img.bgra.data(),
-                                        static_cast<UINT32>(img.width) * 4u, props, &bmp)))
-                return;
+            auto bmp = img.Bitmap(dc);
+            if (!bmp) return;
             ComPtr<ID2D1BitmapBrush1> brush;
             if (FAILED(dc->CreateBitmapBrush(bmp.Get(), &brush))) return;
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0, 0, static_cast<float>(img.width), static_cast<float>(img.height)),
@@ -1261,6 +1265,8 @@ void StageView::Shutdown() noexcept {
     im.bar_hot_close = im.bar_press_close = false;
     im.bar_px = RECT{};
     im.all.clear();
+    im.bar_data = {};
+    im.behind.reset();
     im.lay = StripLayout{};
     im.glass_key = 0;
     im.glass_alpha = Eased{};

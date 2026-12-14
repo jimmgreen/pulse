@@ -1,6 +1,6 @@
 // settings_render_test.cpp - Paints the 桌面整理 settings page the way Pulse's settings host does: the page builds
 // its tree against the settings_page_test fake host, Pulse's ConvertUiModel validates it, and Pulse's own
-// ExtensionTreeView draws it. Writes one PNG per 小组件 tab and theme into the given (absolute, new) folder.
+// ExtensionTreeView draws it. Writes each native tab, expanded variants and all widgets in both themes into the given (absolute, new) folder.
 #define main settings_page_test_main
 #include "settings_page_test.cpp"
 #undef main
@@ -85,34 +85,47 @@ int wmain(int argc, wchar_t** argv) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 2;
     // argv[2] == "tint": 着色 with a picked swatch and three cities (shows the swatches and 添加城市).
     const bool tint = argc >= 3 && std::wstring(argv[2]) == L"tint";
-    const std::string prefs = "{}";
+    const int width = argc >= 4 ? std::clamp(_wtoi(argv[3]), 480, 1400) : 760;
     int failed = 0;
     for (bool dark : {false, true}) {
-        for (int tab : {0, 1, 3, 6}) {
-            Host h;
-            PulseHostV1 host{sizeof(PulseHostV1), 1, &h, Host::Query};
-            pulse::desktop::plugin::DesktopSettingsPage page;
-            if (page.Open(&host, {}, {}) != PULSE_OK) { ++failed; continue; }
-            h.Load(prefs.c_str(), 1);
-            const auto t = std::to_string(tab);
-            if (tab) h.SelectKey("w_tab", t.c_str());
-            if (tint) { h.SelectKey("w_scheme_3", "true"); h.Command("w-tint-3"); h.Command("w-city-del-3"); }
-            if (!g_validator_errors.empty()) {
-                std::printf("[FAIL] validator: %s\n", g_validator_errors.back().c_str());
-                ++failed;
-                continue;
-            }
-            auto tree = g_last_ui_tree;
+        TabHost tabs;
+        PulseHostV1 host{sizeof(PulseHostV1), 1, &tabs, TabHost::Query};
+        pulse::desktop::plugin::DesktopSettingsPage page;
+        if (page.Open(&host, {}, {}) != PULSE_OK || tabs.panels.size() != 5) { ++failed; continue; }
+        tabs.storage.Load("{}", 1);
+        auto paint = [&](uint64_t id, const std::string& suffix) {
+            const auto& h = tabs.panels.at(id);
+            auto tree = h.rendered;
             for (auto& e : tree.state) {
                 const auto at = h.all_states.find(e.key);
                 if (at != h.all_states.end()) e.value = at->second;
             }
-            const auto name = std::string(dark ? "dark" : "light") + "-tab" + t + ".png";
-            const bool ok = Paint(tree, dir / name, dark, 1.0f, 760);
+            const auto name = std::string(dark ? "dark-" : "light-") + tabs.ids[id - 1] + suffix + ".png";
+            const bool ok = g_validator_errors.empty() && Paint(tree, dir / name, dark, 1.0f, width);
             std::printf("[%s] render %s\n", ok ? "PASS" : "FAIL", name.c_str());
             failed += !ok;
-            page.Close();
+        };
+        for (uint64_t id : {1, 2, 3, 5}) paint(id, "");
+        auto& common = tabs.panels.at(1);
+        common.SelectKey("view_mode_1", "true");
+        paint(1, "-widgets-only");
+        common.SelectKey("desktop_mode_full", "true");
+        auto& dock = tabs.panels.at(2);
+        dock.SelectKey("dock_pos", "1");
+        dock.SelectKey("dock_display", "2");
+        paint(2, "-expanded");
+        auto& appearance = tabs.panels.at(3);
+        appearance.SelectKey("material", "5");
+        appearance.SelectKey("wp_kind", "1");
+        paint(3, "-expanded");
+        auto& widgets = tabs.panels.at(4);
+        if (tint) { widgets.SelectKey("w_scheme_3", "true"); widgets.Command("w-tint-3"); widgets.Command("w-city-del-3"); }
+        for (int tab = 0; tab < 8; ++tab) {
+            auto t = std::to_string(tab);
+            widgets.SelectKey("w_tab", t.c_str());
+            paint(4, "-" + t);
         }
+        page.Close();
     }
     CoUninitialize();
     return failed ? 1 : 0;

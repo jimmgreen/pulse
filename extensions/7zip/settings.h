@@ -18,7 +18,8 @@ public:
     ~Settings();
     // `changed` runs on the UI thread after values load or change. `dispatch` brings the
     // association work (接管压缩包, a worker thread) back to the UI thread.
-    PulseStatus Initialize(const pulse::sdk::Host&, PulseStagingV1, pulse::sdk::DispatchQueue& dispatch, std::function<void()> changed);
+    PulseStatus Initialize(const pulse::sdk::Host&, PulseStagingV1, pulse::sdk::DispatchQueue& dispatch,
+                           std::function<void()> changed, std::function<void()> manage_passwords);
     void RefreshLanguage();
     bool Ready() const;
     void EnsureLoaded();

@@ -59,6 +59,7 @@ struct Snapshot {
     std::wstring archive_worker;
     std::vector<Entry> quick_access;
     bool quick_access_available = false;
+    bool sidebar_actions_available = false;
     bool operator==(const Snapshot&) const = default;
 };
 void PublishArchiveRuntime(const Snapshot& snapshot);
@@ -154,6 +155,9 @@ inline void PublishRows(Writer& writer, const std::wstring& current, const std::
 }
 // A separate list keeps v1 pins and v2/v3 places byte-compatible with older
 // picker hosts. Its rows never displace user favorites or network locations.
+// The pins mapping has no current directory. Older readers ignore this field
+// and older writers leave it empty, including for an explicitly empty pin list.
+inline constexpr wchar_t kSidebarActions[] = L"pulse:sidebar-actions:1";
 inline std::wstring QuickAccessName() {
     const auto base = Name();
     return base.empty() ? base : base + L".pins.1";
@@ -176,7 +180,7 @@ inline void Publish(const Snapshot& snapshot) {
     if (!snapshot.quick_access_available) pins.reset();
     else {
         if (!pins) pins = std::make_unique<detail::Writer>(detail::QuickAccessName());
-        detail::PublishRows(*pins, {}, snapshot.quick_access);
+        detail::PublishRows(*pins, detail::kSidebarActions, snapshot.quick_access);
     }
     static std::unique_ptr<detail::Writer> cloud;
     if (!cloud && !snapshot.cloud.empty()) cloud = std::make_unique<detail::Writer>(detail::CloudName());

@@ -5316,22 +5316,23 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             painted_columns_[static_cast<size_t>(pane_index)] = mask;
         }
         float cx = columns.left;
-        // Item check boxes: a select-all box heads the gutter, the Name label follows it.
+        // Reserve the gutter even when the select-all box is hidden so Name stays put.
         const bool headerCheck = CheckGutterDip(pane) > 0.0f && !pane.curated_order &&
                                  !pane.column_strip.Active() && pane.EntryCount() > 0 && pane.checkable_count != 0;
         const float nameLead = headerCheck ? CheckGutterDip(pane) * scale_ : 0.0f;
-        if (headerCheck) {
+        const bool checkHot = vm.hover_region == static_cast<int>(HitTestResult::HeaderCheck);
+        const bool nameHot = vm.hover_region == static_cast<int>(HitTestResult::ColumnHeader) &&
+                             vm.hover_sub_index == static_cast<int>(ColumnKind::Name);
+        if (headerCheck && !pane.marquee_active && vm.hover_pane_index == pane_index && (checkHot || nameHot)) {
             const D2D1_RECT_F box = HeaderCheckRect(columns.left, y);
             const size_t total = pane.checkable_count >= 0 ? static_cast<size_t>(pane.checkable_count) : pane.EntryCount();
             const size_t picked = static_cast<size_t>(std::max(0, pane.checked_count >= 0 ? pane.checked_count : pane.selected_count));
-            const bool hot = vm.hover_region == static_cast<int>(HitTestResult::HeaderCheck) &&
-                             vm.hover_pane_index == pane_index;
             EnsureRoundCapStroke(dc, roundCapStroke_);
             const Theme& check_t = (glass_pane && active_pane_glass_cols_ && active_pane_glass_cols_->active && active_pane_glass_cols_->count > 0)
                 ? active_pane_glass_cols_->themes[0] : pane_theme;
             MakeBrush(dc, glass_pane ? check_t.accent : accent_ink, brTagDot_);
             DrawItemCheckBox(dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_, check_t, IsHighContrast(),
-                             picked == 0 ? 0 : picked >= total ? 1 : 2, hot, 1.0f, 1.0f);
+                             picked == 0 ? 0 : picked >= total ? 1 : 2, checkHot, 1.0f, 1.0f);
         }
         int col_header_idx = 0;
         auto drawCol = [&](const std::wstring& label, SortColumn col, float cw, bool right = false,
@@ -7357,12 +7358,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             }
 
             bool selected = vm.IsRowSelected(src);
-            float check_tick = 1.0f;
-            if (draw_shapes && checks && !e.path.empty()) {
-                const auto sample = checks->Update(e.path, selected, motion_frame_, motion_now_, animate_checks);
-                check_tick = sample.progress;
-                if (sample.active) RequestMotionFrame();
-            }
 
             // A marquee sweeps across many rows: hover feedback (row highlight,
             // link pill) would flicker under the pointer and animate every link.
@@ -7797,14 +7792,17 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 }
             }
             if (draw_shapes && wallPic && !morph_item) DrawWallTileChrome(thumbRect, hover && src != vm.rename_index, selected, theme);
-            // Item check boxes: on the hovered and selected rows, on every row
-            // while several are selected.
-            const int checkedOrSelected = vm.checked_count >= 0 ? vm.checked_count : vm.selected_count;
-            const bool inherited_check = detailsView && item_checks_ && vm.InheritsTreeCheck(src);
-            if (draw_shapes && item_checks_ && !morph_item && !morphing && src != vm.rename_index &&
-                (hover || selected || inherited_check || checkedOrSelected >= 2) && vm.RowCheckable(src)) {
+            if (draw_shapes && item_checks_ && hover && !morph_item && !morphing &&
+                src != vm.rename_index && vm.RowCheckable(src)) {
                 const D2D1_RECT_F box = ItemCheckRect(vm, cell, checkBaseX);
                 if (box.right > box.left) {
+                    const bool inherited_check = detailsView && vm.InheritsTreeCheck(src);
+                    float check_tick = 1.0f;
+                    if (checks && !e.path.empty()) {
+                        const auto sample = checks->Update(e.path, selected, motion_frame_, motion_now_, animate_checks);
+                        check_tick = sample.progress;
+                        if (sample.active) RequestMotionFrame();
+                    }
                     if (!detailsView) {
                         // Icon grids: a ring in the card colour keeps it off the thumbnail.
                         MakeBrush(dc, theme.bg, brTagDot_);
@@ -7814,10 +7812,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     }
                     EnsureRoundCapStroke(dc, roundCapStroke_);
                     MakeBrush(dc, theme.accent, brTagDot_);
-                    // Shown only because several are selected: faint until hovered.
                     DrawItemCheckBox(dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_, theme, IsHighContrast(),
-                                     (selected || inherited_check) ? 1 : 0, hover && !inherited_check, check_tick,
-                                     inherited_check && !selected ? 0.62f : !hover && !selected ? 0.5f : 1.0f);
+                                     (selected || inherited_check) ? 1 : 0, !inherited_check, check_tick,
+                                     inherited_check && !selected ? 0.62f : 1.0f);
                 }
             }
             // Text shares the same opaque pass as the short geometry transition.
