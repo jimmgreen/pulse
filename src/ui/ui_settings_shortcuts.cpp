@@ -234,13 +234,17 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         if (glass) {
             const auto body = D2D1::RectF(card.rect.left, card.head.bottom - 4*s, card.rect.right, card.rect.bottom - 2*s);
             if (!card.rows.empty()) glass_style_.Widget(GlassWidget::Sheet, body, {});
-            const auto label = group.title + L"   " + std::to_wstring(group.rows.size());
-            glass_style_.Widget(GlassWidget::Divider, card.head, {}, {}, 0, 0, label);
+            // 分组标题与其他设置页相同：左对齐的标题字，后面跟灰色条数和问题数。
+            IDWriteTextFormat* head_fmt = compositor_->HeaderFormat();
+            const auto title = D2D1::RectF(card.head.left + 2*s, card.head.bottom - 24*s, card.head.right, card.head.bottom);
+            painter_.DrawText(group.title, title, head_fmt, theme.text);
+            const std::wstring count = std::to_wstring(group.rows.size());
+            const float count_x = title.left + text_width(group.title, head_fmt) + 8*s;
+            painter_.DrawText(count, D2D1::RectF(count_x, title.top, card.head.right, title.bottom),
+                              compositor_->TextFormat(), theme.text_secondary);
             if (group.issues > 0) {
-                // Sit beside the centred group pill instead of drifting to the far edge.
-                const float y = (card.head.top + card.head.bottom) * 0.5f;
-                const float cx = (card.head.left + card.head.right) * 0.5f;
-                const float bx = cx + SysCtxTextWidth(&painter_, label, s) * 0.5f + 6*s;
+                const float y = (title.top + title.bottom) * 0.5f;
+                const float bx = count_x + text_width(count, compositor_->TextFormat()) + 8*s;
                 glass_style_.Widget(GlassWidget::Count,
                     D2D1::RectF(bx, y - 10*s, bx + 24*s, y + 10*s),
                     {}, level_color(group.level), 0, 0, std::to_wstring(group.issues));

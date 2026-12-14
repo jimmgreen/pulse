@@ -172,7 +172,8 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
     auto button_w = [&](std::wstring_view text) { return painter ? painter->MeasureButtonWidth(text) : 88.0f * s; };
     auto section = [&](bool first) {
         const bool glass = painter && painter->GlassWorkspace();
-        y += (glass ? (first ? 0.0f : 6.0f) : (first ? 4.0f : 22.0f)) * s;
+        // 玻璃模式下标题字上方留 32，与其他设置页的分组标题一致。
+        y += (glass ? 12.0f : (first ? 4.0f : 22.0f)) * s;
         const auto r = D2D1::RectF(left, y, right, y + (glass ? 44.0f : 30.0f) * s);
         y = r.bottom;
         return r;

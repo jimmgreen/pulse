@@ -113,6 +113,11 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                           is_small ? theme.text_secondary : theme.text);
     };
     const bool glass = painter_.GlassWorkspace();
+    // 分组标题与其他设置页相同：左对齐的标题字，不再用居中的分隔胶囊。
+    auto section_title = [&](const D2D1_RECT_F& r, std::wstring_view label) {
+        painter_.DrawText(label, D2D1::RectF(r.left + 2*s, r.bottom - 24*s, r.right, r.bottom),
+                          compositor_->HeaderFormat(), theme.text);
+    };
     auto card = [&](D2D1_RECT_F r) {
         if (glass && glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
         if (r.bottom <= r.top) return;
@@ -203,7 +208,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
         painter_.DrawSwitch(o.enabled_toggle, L"", state);
     }
     // 模型服务.
-    if (glass) glass_style_.Widget(GlassWidget::Divider, o.model_section, {}, {}, 0, 0, asst_text::T(I::AsstModelSection));
+    if (glass) section_title(o.model_section, asst_text::T(I::AsstModelSection));
     else painter_.DrawText(asst_text::T(I::AsstModelSection), o.model_section, compositor_->TextFormat(), theme.text);
     if (paired) {
         card(o.head);
@@ -443,7 +448,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                        const D2D1_COLOR_F* caption_color = nullptr) {
         head(r, nullptr, title, caption, controls_left, caption_color);
     };
-    if (glass) glass_style_.Widget(GlassWidget::Divider, o.voice_section, {}, {}, 0, 0, asst_text::T(I::AsstVoiceSection));
+    if (glass) section_title(o.voice_section, asst_text::T(I::AsstVoiceSection));
     else painter_.DrawText(asst_text::T(I::AsstVoiceSection), o.voice_section, compositor_->TextFormat(), theme.text);
     card(o.voice_card);
     head(o.voice_head, L"\xE720", asst_text::T(I::AsstVoiceTitle), asst_text::T(I::AsstVoiceDesc), o.voice_badge.left);
@@ -510,7 +515,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                                     o.voice_foot.right - o.voice_foot.left, theme.text_secondary);
 
     // 55 P3 历史对话.
-    if (glass) glass_style_.Widget(GlassWidget::Divider, o.hist_section, {}, {}, 0, 0, asst_text::T(I::AiHist));
+    if (glass) section_title(o.hist_section, asst_text::T(I::AiHist));
     else painter_.DrawText(asst_text::T(I::AiHist), o.hist_section, compositor_->TextFormat(), theme.text);
     card(o.hist_card);
     head(o.hist_row, L"\xE81C", asst_text::T(I::AiHistSaveRow), asst_text::T(I::AiHistSaveDesc), o.hist_toggle.left);
@@ -541,7 +546,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     }
 
     // 让其他 AI 应用使用 Pulse.
-    if (glass) glass_style_.Widget(GlassWidget::Divider, o.mcp_section, {}, {}, 0, 0, asst_text::T(I::AsstMcpSection));
+    if (glass) section_title(o.mcp_section, asst_text::T(I::AsstMcpSection));
     else painter_.DrawText(asst_text::T(I::AsstMcpSection), o.mcp_section, compositor_->TextFormat(), theme.text);
     card(o.mcp_card);
     head(o.mcp_card, L"\xE99A", asst_text::T(I::AiPackTitle), asst_text::T(I::AsstMcpDesc), o.mcp_button.left);
