@@ -192,7 +192,7 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
     // Fields are 280 wide when there is room (half the row at most).
     const float field_w = (std::min)(280.0f * s, (inner_right - text_left) * 0.42f);
 
-    y += caption_h(asst_text::Intro(), right - left) + 18.0f * s;
+    y += caption_h(asst_text::Intro(), right - left) + 24.0f * s;
 
     o.enabled_row = row(asst_text::T(I::AsstEnabledDesc), inner_right - 56.0f * s);
     o.enabled_toggle = place(o.enabled_row, inner_right, 42.0f * s);
@@ -348,14 +348,15 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
             o.model_row = D2D1::RectF(left, top, left+w, y);
             o.think_row = D2D1::RectF(second, top, right, y);
             const auto controls = D2D1::RectF(left,y-46*s,right,y-14*s);
-            o.model_choice = place(controls, left+w-16*s, w-32*s);
+            // 下拉框、滑块和开关都从标题文字列（+54）开始，与其他设置卡片一致。
+            o.model_choice = place(controls, left+w-16*s, w-70*s);
             if (o.think_value.right > o.think_value.left)
                 o.think_value = place(controls, inner_right, o.think_value.right-o.think_value.left, 24);
             if (o.think_slider.right > o.think_slider.left)
-                o.think_slider = place(controls, o.think_value.left-12*s, o.think_value.left-second-32*s,
+                o.think_slider = place(controls, o.think_value.left-12*s, o.think_value.left-second-66*s,
                                        fluent::StepSliderHeight(s)/s);
             if (o.think_toggle.right > o.think_toggle.left)
-                o.think_toggle = place(controls, second+58*s, 42*s);
+                o.think_toggle = place(controls, second+96*s, 42*s);
             const float key_end = left + w - 16*s;
             const float a = o.key_buttons[0].right - o.key_buttons[0].left;
             const float b = o.key_buttons[1].right - o.key_buttons[1].left;
