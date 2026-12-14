@@ -155,14 +155,17 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         const bool about_in_list = needed() > avail;
         if (about_in_list) {
             const float room = (l.nav.bottom - nav_top) / scale - 6.0f;
-            auto fits = [&]() { return top_pad + (rows + 1) * pitch + kSettingsNavGroups * sep <= room; };
+            // 关于 sits at least 13 px below the last row for its divider, which
+            // can exceed the separator plus the row's own padding: budget it.
+            auto about_extra = [&]() { return (std::max)(0.0f, 13.0f - sep - (pitch - row_h) * 0.5f); };
+            auto fits = [&]() { return top_pad + (rows + 1) * pitch + kSettingsNavGroups * sep + about_extra() <= room; };
             if (!fits()) { pitch = 34.0f; row_h = 31.0f; sep = 11.0f; }
             if (!fits()) { pitch = 32.0f; row_h = 30.0f; sep = 9.0f; top_pad = 4.0f; }
             if (!fits()) { pitch = 30.0f; row_h = 28.0f; sep = 7.0f; }
             if (!fits() && compact) { sep = 5.0f; top_pad = 2.0f; }
             if (!fits()) {
                 // The icon rail needs only its 22 px glyph; labelled rows keep 26.
-                pitch = (std::max)(compact ? 24.0f : 26.0f, (room - top_pad - kSettingsNavGroups * sep) / static_cast<float>(rows + 1));
+                pitch = (std::max)(compact ? 24.0f : 26.0f, (room - top_pad - kSettingsNavGroups * sep - (std::max)(0.0f, 12.0f - sep)) / static_cast<float>(rows + 1));
                 row_h = pitch - 2.0f;
             }
         }
@@ -195,6 +198,24 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         // the rail's bottom edge are dropped (search still reaches their pages)
         // rather than painted over the status bar.
         const float rail_floor = l.nav.bottom - 4.0f * scale;
+        if (about_in_list && l.nav_row[3].bottom > rail_floor) {
+            // 关于 (diagnostics) keeps its place at the end; the list rows
+            // above it give way instead, keeping the same gap and divider.
+            const auto& tail = l.nav_row[kSettingsNavOrder[rows - 1]];
+            const float gap = l.nav_row[3].top - tail.bottom;
+            const float about_h = l.nav_row[3].bottom - l.nav_row[3].top;
+            for (int k = rows - 1; k >= 0; --k) {
+                auto& last = l.nav_row[kSettingsNavOrder[k]];
+                if (last.bottom + gap + about_h <= rail_floor) {
+                    l.nav_row[3] = D2D1::RectF(l.nav_row[3].left, last.bottom + gap,
+                                               l.nav_row[3].right, last.bottom + gap + about_h);
+                    break;
+                }
+                last = {};
+            }
+            for (auto& line : l.nav_separator)
+                if (line.bottom > l.nav_row[3].top - gap + 1.0f * scale) line = {};
+        }
         for (auto& row : l.nav_row)
             if (row.bottom > rail_floor) row = {};
         for (auto& line : l.nav_separator)

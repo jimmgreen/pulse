@@ -398,7 +398,16 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
                 const std::wstring desc=l10n::Get(I::SettingsBlankClickBackDesc);
                 const bool stack=!narrow && painter && text_w>0 &&
                     painter->MeasureWrappedCaptionHeight(desc,text_w)>painter->MeasureWrappedCaptionHeight(L"\x4E2D",text_w)+0.5f*scale;
-                l.blank_click_row=row(stack ? 98.0f : seg_h);
+                // Stacked: title, wrapped caption, a breathing gap, then the choices.
+                // Grows with the interface font and with a caption that wraps.
+                float stack_h=98.0f;
+                if(stack) {
+                    const float font=static_cast<float>(vm.settings_ui_font_scale)/100.0f;
+                    const float full_w=right-left-70*scale;
+                    const float wraps=painter->MeasureWrappedCaptionHeight(desc,full_w)-painter->MeasureWrappedCaptionHeight(L"\x4E2D",full_w);
+                    stack_h=104.0f+32.0f*(font-1.0f)+(std::max)(0.0f,wraps)/scale;
+                }
+                l.blank_click_row=row(stack ? stack_h : seg_h);
                 if(stack) {
                     const float x0=l.blank_click_row.left+54*scale,w=(std::min)(282*scale,l.blank_click_row.right-16*scale-x0)/3;
                     for(int i=0;i<3;++i) l.blank_click_choice[i]=D2D1::RectF(x0+i*w,l.blank_click_row.bottom-44*scale,x0+(i+1)*w,l.blank_click_row.bottom-12*scale);
