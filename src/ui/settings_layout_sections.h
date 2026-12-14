@@ -1721,13 +1721,26 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
     {
         const bool narrow = right - left < 560*scale;
         auto segments = [&](D2D1_RECT_F r, D2D1_RECT_F* output, int count, float width, bool stack = false) {
-            const auto c = D2D1::RectF(narrow || stack ? r.left + 16*scale : r.right - (width + 16)*scale,
-                r.bottom - 44*scale, r.right - 16*scale, r.bottom - 12*scale);
+            // Inline segments stay centred when a wrapped description makes the row taller.
+            const bool below = narrow || stack;
+            const float mid = (r.top + r.bottom)*0.5f + 4*scale;
+            const auto c = D2D1::RectF(below ? r.left + 16*scale : r.right - (width + 16)*scale,
+                below ? r.bottom - 44*scale : mid - 16*scale, r.right - 16*scale,
+                below ? r.bottom - 12*scale : mid + 16*scale);
             const float w = (c.right - c.left) / static_cast<float>(count);
             for (int i = 0; i < count; ++i)
                 output[i] = D2D1::RectF(c.left + w*static_cast<float>(i), c.top, c.left + w*static_cast<float>(i + 1), c.bottom);
         };
         const float h = narrow ? 112.0f : 64.0f + 8.0f*(font - 1.0f)*4.0f;
+        // Row height in DIP: the base height plus any lines the description wraps onto.
+        auto fit = [&](std::wstring_view desc, float width, bool stack = false) {
+            const bool below = narrow || stack;
+            const float base = below && !narrow ? 112.0f : h;
+            const float desc_w = below ? right - left - 70*scale
+                                       : right - left - 54*scale - (width + 32)*scale;
+            const float extra = caption_h(desc, desc_w) - caption_h(L"x", desc_w);
+            return base + (std::max)(0.0f, extra) / scale;
+        };
         const bool grid = painter && painter->GlassWorkspace() && right-left >= 820*scale*font;
         auto pair = [&](D2D1_RECT_F& a, D2D1_RECT_F& b, std::wstring_view desc_a, std::wstring_view desc_b) {
             const float gap = 12*scale, w = (right-left-gap)*0.5f;
@@ -1749,25 +1762,25 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
                 segments(l.hover_size_row, l.hover_size_choice, 4, 300*font, true);
             }
         } else {
-            l.trigger_row = row(h);
+            l.trigger_row = row(fit(pack_text::TriggerDesc(vm.settings_preview_trigger), 220*font));
             segments(l.trigger_row, l.trigger_choice, 2, 220*font);
             if (vm.settings_preview_trigger == 0) {
                 y += 8*scale;
-                l.hover_delay_row = row(h);
+                l.hover_delay_row = row(fit(pack_text::DelayDesc(), 240*font));
                 segments(l.hover_delay_row, l.hover_delay_choice, 3, 240*font);
                 y += 8*scale;
-                l.hover_size_row = row(h);
+                l.hover_size_row = row(fit(pack_text::SizeDesc(), 300*font));
                 segments(l.hover_size_row, l.hover_size_choice, 4, 300*font);
             }
             y += 8*scale;
-            l.hold_row = row(h);
+            l.hold_row = row(fit(pack_text::HoldDesc(), 300*font));
             segments(l.hold_row, l.hold_choice, 4, 300*font);
         }
         y += 24*scale;
         // 预览窗口: five sizes need more room before they sit beside the text.
         const bool stack_sizes = right - left < 820*scale;
         l.window_section = row(28*font);
-        l.preview_size_row = row(narrow || stack_sizes ? 112.0f : h);
+        l.preview_size_row = row(fit(pack_text::WindowSizeDesc(), 420*font, stack_sizes));
         segments(l.preview_size_row, l.preview_size_choice, 5, 420*font, stack_sizes);
         y += 8*scale;
         l.preview_remember_row = row((caption_h(pack_text::RememberDesc(), right - left - 126*scale) + 47*scale) / scale);
@@ -1777,10 +1790,10 @@ float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float sc
             segments(l.space_row, l.space_choice, 2, 260*font, true);
             segments(l.loop_row, l.loop_choice, 3, 320*font, true);
         } else {
-            l.space_row = row(h);
+            l.space_row = row(fit(pack_text::SpaceDesc(), 260*font));
             segments(l.space_row, l.space_choice, 2, 260*font);
             y += 8*scale;
-            l.loop_row = row(h);
+            l.loop_row = row(fit(pack_text::LoopDesc(), 320*font));
             segments(l.loop_row, l.loop_choice, 3, 320*font);
         }
         y += 24*scale;
