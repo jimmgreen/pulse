@@ -348,6 +348,11 @@ void QuickPreviewWindow::UpdateArchiveDropTarget() {
 void QuickPreviewWindow::SetHandlerCovered(bool covered) {
     handler_covered_ = covered;
     handler_.SetCovered(covered || embedded_occluded_);
+    if (native_viewport_.IsActive()) {
+        const bool viewport_visible = !closing_ && !handler_covered_ &&
+            (embedded_ ? embedded_open_ : (IsWindowVisible(hwnd_) != FALSE || zoom_pending_));
+        native_viewport_.SetVisible(compositor_, viewport_visible);
+    }
 }
 
 QuickPreviewWindow::~QuickPreviewWindow() {
@@ -421,6 +426,8 @@ void QuickPreviewWindow::ResetTextState() {
 
 void QuickPreviewWindow::ResetView() {
     native_preview_.Reset();
+    if (!closing_ && !native_viewport_.CanReuseFor(owner_, item_.path))
+        native_viewport_.Reset(&compositor_);
     if (hwnd_) KillTimer(hwnd_, kPreviewDeadlineTimer);
     preview_deadline_ = 0;
     thumbnails_.TakeRetryDeadline();
@@ -762,8 +769,16 @@ void QuickPreviewWindow::Close() {
     KillTimer(hwnd_, kFitTimer);
     LeaveFullScreen(false);   // the next Show places the window again
     handler_.Hide();
+    native_viewport_.CancelPointer(hwnd_);
+    // Keep the last viewport frame attached while the close zoom animates;
+    // FinishClose() tears down the session once hidden.
+    const bool keep_viewport_for_zoom = zoom_enabled_ && IsWindowVisible(hwnd_) && native_viewport_.SurfaceReady();
+    if (!keep_viewport_for_zoom)
+        native_viewport_.SetVisible(compositor_, false);
     ResetAnimation();
+    if (keep_viewport_for_zoom) closing_ = true;
     ResetView();
+    if (keep_viewport_for_zoom) closing_ = false;
     thumbnails_.Evict();
     preview_pixels_ = 0;
     close_hover_ = false;
@@ -793,6 +808,7 @@ void QuickPreviewWindow::FinishClose(bool restore_focus) {
         always_on_top_ = false;
         ApplyAlwaysOnTopWindowPos();
     }
+    native_viewport_.Reset(&compositor_);
     if (hwnd_) {
         KillTimer(hwnd_, kZoomCloseTimer);
         ShowWindow(hwnd_, SW_HIDE);
@@ -2648,6 +2664,8 @@ HCURSOR QuickPreviewWindow::ContentCursor(POINT client) const {
     if (client.x < content.left || client.x >= content.right ||
         client.y < content.top || client.y >= content.bottom)
         return LoadCursorW(nullptr, IDC_ARROW);
+    if (native_kind_ == NativeKind::Viewport)
+        return native_viewport_.Cursor();
     if (DraggingPreviewScrollbar() ||
         OverPreviewScrollbar(static_cast<float>(client.x), static_cast<float>(client.y)))
         return LoadCursorW(nullptr, IDC_ARROW);
@@ -2767,12 +2785,23 @@ void QuickPreviewWindow::Render() {
     footer_hint_.clear();
     footer_controls_.clear();
     const bool offline = OfflinePlaceholder();
-    const bool plugin_preview = !offline && !safe_mode_ && !(item_.attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+    const D2D1_RECT_F viewport_rect = ContentRect();
+    const bool viewport_visible = !closing_ && !handler_covered_ &&
+        (embedded_ ? embedded_open_ : (IsWindowVisible(hwnd_) != FALSE || zoom_pending_));
+    bool viewport_active = false;
+    if (!offline && !safe_mode_ && !(item_.attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+        compositor_.UsesTransparentComposition() && native_viewport_.Available(owner_, item_.path)) {
+        viewport_active = native_viewport_.Sync(owner_, hwnd_, compositor_, viewport_rect,
+            item_.path, item_.modified, item_.size, generation_, scale_, dark_, embedded_, viewport_visible);
+    }
+    if (!viewport_active) native_viewport_.Reset(&compositor_);
+    else native_preview_.Reset();
+    const bool plugin_preview = !viewport_active && !offline && !safe_mode_ && !(item_.attrs & FILE_ATTRIBUTE_DIRECTORY) &&
         native_preview_.Available(owner_, item_.path);
     const bool can_host = !(item_.attrs & FILE_ATTRIBUTE_DIRECTORY) && PreviewHandlerHost::CanHost(item_.path);
     const bool office_content = (kDocView && IsOfficeDocumentFile(item_.path)) ||
                                 (kTableView && TableFileKind(item_.path) == 2);
-    const bool system_allowed = !plugin_preview && !offline && !safe_mode_ && !video_.active() &&
+    const bool system_allowed = !viewport_active && !plugin_preview && !offline && !safe_mode_ && !video_.active() &&
         !(kMarkdownRender && SyntaxLanguageName(L"." + ExtensionLabel(item_.path)) == L"Markdown") &&
         !(kDocView && ExtensionLabel(item_.path) == L"EPUB");
     const bool use_handler = system_allowed && can_host && (options_.prefer_system || !office_content);
@@ -2841,6 +2870,20 @@ void QuickPreviewWindow::Render() {
         native_kind_ = NativeKind::None;
         if (!DrawCloudCard(dc, ContentRect(), text_brush.get()))
             status = pulse::l10n::Get(pulse::l10n::StringId::PreviewCloudOnly);
+    } else if (viewport_active) {
+        native_kind_ = NativeKind::Viewport;
+        if (!native_viewport_.FooterStatus().empty())
+            SetFooterParts({native_viewport_.FooterStatus()});
+        if (!native_viewport_.FooterHint().empty())
+            footer_hint_ = native_viewport_.FooterHint();
+        if (!native_viewport_.SurfaceReady()) {
+            if (!native_viewport_.StatusMessage().empty())
+                status = native_viewport_.StatusMessage();
+            else if (native_viewport_.IsFailed())
+                status = pulse::l10n::Get(pulse::l10n::StringId::PreviewCannotRender);
+            else
+                status = pulse::l10n::Get(pulse::l10n::StringId::PreviewLoading);
+        }
     } else if (video_.active()) {
         evidence.route = 2;
         native_kind_ = NativeKind::None;
@@ -3354,7 +3397,15 @@ void QuickPreviewWindow::Render() {
     if (nav_layer) {
         dc->PopLayer();
     }
-    // The shell remains fully opaque during the content transition.
+    if (viewport_active && native_viewport_.SurfaceReady()) {
+        // Punch a transparent hole through the premultiplied UI layer so the
+        // DirectComposition viewport visual beneath shows under the chrome.
+        dc->PushAxisAlignedClip(viewport_rect, D2D1_ANTIALIAS_MODE_ALIASED);
+        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        dc->PopAxisAlignedClip();
+        compositor_.UpdateViewportBounds(viewport_rect, viewport_visible);
+    }
+    // Header and footer stay fully opaque during the content transition.
     LayoutHeader();
     DrawInfoDrawer(dc, palette);
     if (!fullscreen_) {
@@ -3551,6 +3602,11 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_MOUSEWHEEL: {
+        if (native_kind_ == NativeKind::Viewport) {
+            bool suppress = false;
+            if (native_viewport_.HandlePointer(hwnd_, ContentRect(), message, wparam, lparam, suppress))
+                return 0;
+        }
         const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
         POINT cursor{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(hwnd_, &cursor);
@@ -3581,13 +3637,18 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         } else if (native_kind_ == NativeKind::Tree) {
             tree_.Scroll(steps);
             tree_.Hover(static_cast<float>(cursor.x), static_cast<float>(cursor.y));
-        } else {
+        } else if (native_kind_ != NativeKind::Viewport) {
             text_scroll_ = (std::max)(0.0f, text_scroll_ - steps * 56.0f * scale_);
         }
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     }
     case WM_MOUSEHWHEEL: {
+        if (native_kind_ == NativeKind::Viewport) {
+            bool suppress = false;
+            if (native_viewport_.HandlePointer(hwnd_, ContentRect(), message, wparam, lparam, suppress))
+                return 0;
+        }
         // Tilt wheel / touchpad sideways: the table grid scrolls horizontally.
         if (native_kind_ != NativeKind::Table && native_kind_ != NativeKind::Markdown) break;
         const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
@@ -3645,6 +3706,12 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         const D2D1_RECT_F content = ContentRect();
         if (point.x < content.left || point.x >= content.right ||
             point.y < content.top || point.y >= content.bottom) return 0;
+        if (native_kind_ == NativeKind::Viewport) {
+            if (GetFocus() != hwnd_) SetFocus(hwnd_);
+            bool suppress = false;
+            native_viewport_.HandlePointer(hwnd_, content, message, wparam, lparam, suppress);
+            return 0;
+        }
         if (native_kind_ == NativeKind::Archive) {
             const float x = static_cast<float>(point.x), y = static_cast<float>(point.y);
             if (archive_.ScrollbarMouseDown(x, y)) {
@@ -3743,6 +3810,11 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         const D2D1_RECT_F content = ContentRect();
         const bool in_content = point.x >= content.left && point.x < content.right &&
             point.y >= content.top && point.y < content.bottom;
+        if (in_content && native_kind_ == NativeKind::Viewport) {
+            bool suppress = false;
+            native_viewport_.HandlePointer(hwnd_, content, message, wparam, lparam, suppress);
+            return 0;
+        }
         if (in_content && native_kind_ == NativeKind::Markdown &&
             markdown_.ScrollbarMouseDown(static_cast<float>(point.x), static_cast<float>(point.y))) {
             selecting_ = false;
@@ -3828,6 +3900,11 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
     case WM_MOUSEMOVE: {
         POINT point{};
         ClientPoint(lparam, point);
+        if (native_kind_ == NativeKind::Viewport && native_viewport_.IsCaptured()) {
+            bool suppress = false;
+            native_viewport_.HandlePointer(hwnd_, ContentRect(), message, wparam, lparam, suppress);
+            return 0;
+        }
         GalleryMouseMove(point);
         if (markdown_.DraggingScrollbar()) {
             if (!(wparam & MK_LBUTTON)) {
@@ -3892,6 +3969,11 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         if (!mouse_tracking_) {
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd_, 0};
             mouse_tracking_ = TrackMouseEvent(&tracking) != FALSE;
+        }
+        if (native_kind_ == NativeKind::Viewport) {
+            bool suppress = false;
+            native_viewport_.HandlePointer(hwnd_, ContentRect(), message, wparam, lparam, suppress);
+            return 0;
         }
         if (archive_press_ && native_kind_ == NativeKind::Archive && (wparam & MK_LBUTTON) != 0) {
             POINT now{};
@@ -3981,6 +4063,10 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
     case WM_MOUSELEAVE:
         mouse_tracking_ = false;
         GalleryMouseLeave();
+        if (native_kind_ == NativeKind::Viewport) {
+            bool suppress = false;
+            native_viewport_.HandlePointer(hwnd_, ContentRect(), message, wparam, lparam, suppress);
+        }
         if (markdown_.Leave()) InvalidateRect(hwnd_, nullptr, FALSE);
         if (archive_.Leave()) InvalidateRect(hwnd_, nullptr, FALSE);
         KillTimer(hwnd_, kTableTipTimer);
@@ -4005,6 +4091,14 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
     case WM_LBUTTONUP:
     case WM_CAPTURECHANGED:
     case WM_CANCELMODE:
+        if (native_kind_ == NativeKind::Viewport) {
+            if (message == WM_LBUTTONUP) {
+                bool suppress = false;
+                native_viewport_.HandlePointer(hwnd_, ContentRect(), message, wparam, lparam, suppress);
+            } else {
+                native_viewport_.CancelPointer(hwnd_);
+            }
+        }
         if (message == WM_LBUTTONUP && playback_drag_)
             SeekPlayback(static_cast<float>(GET_X_LPARAM(lparam)));
         if (message == WM_LBUTTONUP && playback_volume_drag_)
@@ -4060,9 +4154,29 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             tree_.MouseUp();
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
-        if ((message == WM_LBUTTONUP || message == WM_CANCELMODE) && GetCapture() == hwnd_) ReleaseCapture();
+        if ((message == WM_CANCELMODE ||
+             (message == WM_LBUTTONUP && (native_kind_ != NativeKind::Viewport ||
+                 (wparam & (MK_RBUTTON | MK_MBUTTON)) == 0))) && GetCapture() == hwnd_) {
+            ReleaseCapture();
+        }
         return 0;
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP: {
+        if (native_kind_ == NativeKind::Viewport) {
+            if (message != WM_MBUTTONUP && GetFocus() != hwnd_) SetFocus(hwnd_);
+            bool suppress = false;
+            if (native_viewport_.HandlePointer(hwnd_, ContentRect(), message, wparam, lparam, suppress))
+                return 0;
+        }
+        return 0;
+    }
     case WM_RBUTTONUP: {
+        if (native_kind_ == NativeKind::Viewport) {
+            bool suppress = false;
+            native_viewport_.HandlePointer(hwnd_, ContentRect(), message, wparam, lparam, suppress);
+            if (suppress) return 0;
+        }
         POINT point{};
         ClientPoint(lparam, point);
         if (find_open_ && FindBarHeight() > 0.0f) {
@@ -4287,8 +4401,15 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         if (find_open_ && find_edit_ && wparam >= 32 && wparam != 127) {
             if (GetFocus() != find_edit_) SetFocus(find_edit_);
             SendMessageW(find_edit_, WM_CHAR, wparam, lparam);
+        } else if (!find_open_ && native_kind_ == NativeKind::Viewport) {
+            native_viewport_.HandleKey(message, wparam, lparam);
         }
         return 0;
+    case WM_KEYUP:
+        if (!find_open_ && native_kind_ == NativeKind::Viewport &&
+            native_viewport_.HandleKey(message, wparam, lparam))
+            return 0;
+        break;
     case WM_KEYDOWN: {
         if (embedded_ && !find_open_ && (wparam == VK_ESCAPE || wparam == VK_SPACE)) {
             if (wparam == VK_SPACE && HasPlayback()) {
@@ -4318,6 +4439,8 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         }
         if (wparam == VK_ESCAPE) {
             if (find_open_) CloseFind();
+            else if (native_kind_ == NativeKind::Viewport &&
+                     native_viewport_.HandleKey(message, wparam, lparam)) return 0;
             else if (fullscreen_) LeaveFullScreen(true);   // Esc leaves full screen first
             else Close();
             return 0;
@@ -4338,6 +4461,9 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             return 0;
         }
         if (!embedded_ && !find_open_ && !ctrl && !shift && !(GetKeyState(VK_MENU) & 0x8000) && wparam == 'T') {
+            if (native_kind_ == NativeKind::Viewport &&
+                native_viewport_.HandleKey(message, wparam, lparam))
+                return 0;
             if (!repeat) ToggleAlwaysOnTop();
             return 0;
         }
@@ -4402,6 +4528,9 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                 return 0;
             }
         }
+        if (!find_open_ && native_kind_ == NativeKind::Viewport &&
+            native_viewport_.HandleKey(message, wparam, lparam))
+            return 0;
         if (native_kind_ == NativeKind::Archive && !find_open_) {
             // With a row selected, Left/Right fold the tree; otherwise they
             // keep stepping through files. Paging keys scroll the tree.
@@ -4528,6 +4657,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         window_active_ = active;
         handler_.NotifyAppActivate(window_active_ || always_on_top_);
         if (!active) {
+            native_viewport_.CancelPointer(hwnd_);
             HWND other = reinterpret_cast<HWND>(lparam);
             if (find_edit_ && other != find_edit_ && other != hwnd_) {
                 const HWND other_owner = other ? GetWindow(other, GW_OWNER) : nullptr;
@@ -4565,6 +4695,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         ResetPlayback();
         ResetAnimation();
         handler_.Reset();
+        native_viewport_.Reset(&compositor_);
         thumbnails_.Reset();
         DestroyFindEdit();
         close_format_.reset();

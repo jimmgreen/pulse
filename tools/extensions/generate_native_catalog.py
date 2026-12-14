@@ -41,6 +41,7 @@ EXPERIMENTAL_INTERFACES = (
     "pulse.columns",
     "pulse.statusbar",
     "pulse.fileevents",
+    "pulse.preview.viewport",
 )
 
 STABILITY_TIERS = {
@@ -500,8 +501,20 @@ def outputs():
         "lifetime": "Event strings are borrowed for the callback; unsubscribe returns after a running callback for the subscription returned; session close removes every subscription.",
         "documentation": "sdk/native/include/pulse/fileevents.h"
     })
-    refreshed_names = ("pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs", "pulse.icons", "pulse.diagnostics", "pulse.pickers", "pulse.workbench", "pulse.tray", "pulse.search", "pulse.shell", "pulse.associations", "pulse.vfs", "pulse.columns", "pulse.statusbar", "pulse.fileevents")
-    catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [model, data, directories, context, fileops, mount, commands, preview, tasks, staging, settings_pages, dialogs, icons, diagnostics, pickers, workbench, tray, search, shell, associations, vfs, columns, statusbar, fileevents]
+    viewport = header_interface("preview_viewport.h", "pulse.preview.viewport", "PulsePreviewViewportV1",
+                                "PULSE_PREVIEW_VIEWPORT_INTERFACE_NAME", "PULSE_PREVIEW_VIEWPORT_VERSION_1",
+                                ["register_provider", "unregister_provider"])
+    viewport.update({
+        "thread": "Owner UI thread for registration, session callbacks and host surface/status calls; marshal background worker updates via pulse.dispatch",
+        "limits": {"providersPerInstance": 16, "extensionMinBytes": 2, "extensionMaxBytes": 32,
+                   "statusMessageUtf8Bytes": 512, "footerUtf8Bytes": 512},
+        "composition": "DirectComposition shared surface handle (DCompositionCreateSurfaceHandle) bound to an out-of-process or in-process flip-model swap chain via IDXGIFactoryMedia::CreateSwapChainForCompositionSurfaceHandle; host duplicates handle and composes beneath its premultiplied UI layer",
+        "fallback": "May overlap extensions registered in pulse.preview; Quick Preview prefers pulse.preview.viewport when DirectComposition is available and falls back to pulse.preview otherwise",
+        "input": "Host forwards physical-pixel pointer and keyboard events within ContentRect; Space stays reserved for closing Quick Preview, Esc and other keys negotiate via handled return bitmask",
+        "documentation": "sdk/native/include/pulse/preview_viewport.h"
+    })
+    refreshed_names = ("pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.preview.viewport", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs", "pulse.icons", "pulse.diagnostics", "pulse.pickers", "pulse.workbench", "pulse.tray", "pulse.search", "pulse.shell", "pulse.associations", "pulse.vfs", "pulse.columns", "pulse.statusbar", "pulse.fileevents")
+    catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [model, data, directories, context, fileops, mount, commands, preview, viewport, tasks, staging, settings_pages, dialogs, icons, diagnostics, pickers, workbench, tray, search, shell, associations, vfs, columns, statusbar, fileevents]
     from native_author_mcp import TOOLS
     catalog["authoring"] = {
         "mcpServer": "tools/extensions/native_author_mcp.py",

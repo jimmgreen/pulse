@@ -16,6 +16,7 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
@@ -168,6 +169,18 @@ void Compositor::Shutdown() {
     held_.reset();
     targetBitmap_.reset();
     if (dc_.get()) dc_->SetTarget(nullptr);
+    if (compositionVisual_.get() && viewportAttached_ && viewportVisual_.get())
+        compositionVisual_->RemoveVisual(viewportVisual_.get());
+    viewportAttached_ = false;
+    viewportVisual_.reset();
+    viewportSurface_.reset();
+    if (viewportHandle_) {
+        CloseHandle(viewportHandle_);
+        viewportHandle_ = nullptr;
+    }
+    viewportBounds_ = {};
+    viewportVisible_ = false;
+    contentVisual_.reset();
     if (compositionTarget_.get()) compositionTarget_->SetRoot(nullptr);
     if (compositionDevice_.get()) compositionDevice_->Commit();
     compositionVisual_.reset();
@@ -516,13 +529,16 @@ bool Compositor::CreateSwapChain() {
     }
     if (SUCCEEDED(hr)) hr = compositionDevice_->CreateTargetForHwnd(hwnd_, composition_above_children_ ? TRUE : FALSE, &compositionTarget_);
     if (SUCCEEDED(hr)) hr = compositionDevice_->CreateVisual(&compositionVisual_);
-    if (SUCCEEDED(hr)) hr = compositionVisual_->SetContent(swapChain_.get());
+    if (SUCCEEDED(hr)) hr = compositionDevice_->CreateVisual(&contentVisual_);
+    if (SUCCEEDED(hr)) hr = contentVisual_->SetContent(swapChain_.get());
+    if (SUCCEEDED(hr)) hr = compositionVisual_->AddVisual(contentVisual_.get(), FALSE, nullptr);
     if (SUCCEEDED(hr)) hr = compositionTarget_->SetRoot(compositionVisual_.get());
     if (SUCCEEDED(hr)) hr = compositionDevice_->Commit();
 
     if (SUCCEEDED(hr)) {
         transparentComposition_ = true;
     } else {
+        contentVisual_.reset();
         compositionVisual_.reset();
         compositionTarget_.reset();
         compositionDevice_.reset();
@@ -737,6 +753,93 @@ void Compositor::ClearZoom() {
     compositionDevice_->Commit();
 }
 
+void Compositor::SyncViewportVisual() {
+    if (!compositionDevice_.get() || !compositionVisual_.get() ||
+        !contentVisual_.get() || !viewportVisual_.get()) return;
+    const float left = std::floor(viewportBounds_.left);
+    const float top = std::floor(viewportBounds_.top);
+    const float w = (std::max)(0.0f, std::ceil(viewportBounds_.right) - left);
+    const float h = (std::max)(0.0f, std::ceil(viewportBounds_.bottom) - top);
+    const bool show = viewportVisible_ && w > 0.0f && h > 0.0f;
+    if (show) {
+        viewportVisual_->SetOffsetX(left);
+        viewportVisual_->SetOffsetY(top);
+        viewportVisual_->SetClip(D2D1::RectF(0.0f, 0.0f, w, h));
+        if (!viewportAttached_) {
+            if (SUCCEEDED(compositionVisual_->AddVisual(viewportVisual_.get(), FALSE, contentVisual_.get())))
+                viewportAttached_ = true;
+        }
+    } else if (viewportAttached_) {
+        compositionVisual_->RemoveVisual(viewportVisual_.get());
+        viewportAttached_ = false;
+    }
+    compositionDevice_->Commit();
+}
+
+bool Compositor::AttachViewportSurface(HANDLE surface_handle, const D2D1_RECT_F& bounds) {
+    if (!transparentComposition_ || !compositionDevice_.get() || !compositionVisual_.get() ||
+        !contentVisual_.get() || !surface_handle || surface_handle == INVALID_HANDLE_VALUE)
+        return false;
+    HANDLE duplicated = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), surface_handle, GetCurrentProcess(),
+                         &duplicated, 0, FALSE, DUPLICATE_SAME_ACCESS) || !duplicated)
+        return false;
+    ComPtr<IUnknown> surface;
+    if (FAILED(compositionDevice_->CreateSurfaceFromHandle(duplicated, &surface)) || !surface.get()) {
+        CloseHandle(duplicated);
+        return false;
+    }
+    ComPtr<IDCompositionVisual> visual;
+    if (FAILED(compositionDevice_->CreateVisual(&visual)) || !visual.get() ||
+        FAILED(visual->SetContent(surface.get()))) {
+        CloseHandle(duplicated);
+        return false;
+    }
+    if (viewportAttached_ && viewportVisual_.get()) {
+        compositionVisual_->RemoveVisual(viewportVisual_.get());
+        viewportAttached_ = false;
+    }
+    if (viewportHandle_) CloseHandle(viewportHandle_);
+    viewportHandle_ = duplicated;
+    viewportSurface_ = std::move(surface);
+    viewportVisual_ = std::move(visual);
+    viewportBounds_ = bounds;
+    viewportVisible_ = true;
+    SyncViewportVisual();
+    return true;
+}
+
+void Compositor::UpdateViewportBounds(const D2D1_RECT_F& bounds, bool visible) {
+    if (!viewportVisual_.get()) {
+        viewportBounds_ = bounds;
+        viewportVisible_ = visible;
+        return;
+    }
+    if (viewportVisible_ == visible &&
+        viewportBounds_.left == bounds.left && viewportBounds_.top == bounds.top &&
+        viewportBounds_.right == bounds.right && viewportBounds_.bottom == bounds.bottom)
+        return;
+    viewportBounds_ = bounds;
+    viewportVisible_ = visible;
+    SyncViewportVisual();
+}
+
+void Compositor::DetachViewportSurface() {
+    const bool had_any = viewportAttached_ || viewportVisual_.get() || viewportSurface_.get() || viewportHandle_;
+    if (viewportAttached_ && compositionVisual_.get() && viewportVisual_.get())
+        compositionVisual_->RemoveVisual(viewportVisual_.get());
+    viewportAttached_ = false;
+    viewportVisual_.reset();
+    viewportSurface_.reset();
+    if (viewportHandle_) {
+        CloseHandle(viewportHandle_);
+        viewportHandle_ = nullptr;
+    }
+    viewportVisible_ = false;
+    viewportBounds_ = {};
+    if (had_any && compositionDevice_.get()) compositionDevice_->Commit();
+}
+
 namespace {
 std::atomic<bool> g_frame_copy_enabled{false};
 }
@@ -901,10 +1004,20 @@ bool Compositor::Recover() {
     if (!device_lost_) return true;
     const HWND hwnd = hwnd_;
     if (!hwnd) return false;
+    HANDLE saved_viewport = viewportHandle_;
+    viewportHandle_ = nullptr;
+    const D2D1_RECT_F saved_bounds = viewportBounds_;
+    const bool saved_visible = viewportVisible_;
     Shutdown();
     if (!Init(hwnd)) {
+        if (saved_viewport) CloseHandle(saved_viewport);
         device_lost_ = true;
         return false;
+    }
+    if (saved_viewport) {
+        if (AttachViewportSurface(saved_viewport, saved_bounds) && !saved_visible)
+            UpdateViewportBounds(saved_bounds, false);
+        CloseHandle(saved_viewport);
     }
     return true;
 }

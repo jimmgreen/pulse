@@ -9,6 +9,7 @@
 #include "context_adapter.h"
 #include "commands_adapter.h"
 #include "previews_adapter.h"
+#include "viewport_adapter.h"
 #include "tasks_adapter_host.h"
 #include "staging_adapter_host.h"
 #include "settings_pages_adapter.h"
@@ -275,6 +276,7 @@ struct Session : std::enable_shared_from_this<Session> {
     std::unique_ptr<ContextAdapter> context;
     std::unique_ptr<CommandsAdapter> commands;
     std::unique_ptr<PreviewsAdapter> previews;
+    std::unique_ptr<ViewportAdapter> viewports;
     std::unique_ptr<TasksAdapter> tasks;
     std::unique_ptr<StagingAdapter> staging;
     std::unique_ptr<SettingsPagesAdapter> settings_pages;
@@ -327,6 +329,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (tasks && tasks->CallbackActive()) ++count;
         if (staging && staging->CallbackActive()) ++count;
         if (previews && previews->CallbackActive()) ++count;
+        if (viewports && viewports->InCallback()) ++count;
         if (commands && commands->CallbackActive()) ++count;
         if (ui && ui->InCallback()) ++count;
         if (files && files->CallbackActive()) ++count;
@@ -443,6 +446,7 @@ struct Session : std::enable_shared_from_this<Session> {
             if (settings_pages) settings_pages->Close();
             if (commands) commands->Close();
             if (icons) icons->Close();
+            if (viewports) viewports->Close();
             if (previews) previews->Close();
             if (staging) staging->Close();
             if (tasks) tasks->Close();
@@ -561,6 +565,7 @@ PulseStatus PULSE_CALL Query(void* context, PulseStringView name, uint32_t versi
     if (Name(name, PULSE_TASKS_INTERFACE_NAME)) return session->tasks->Query(version, out, size);
     if (Name(name, PULSE_STAGING_INTERFACE_NAME)) return session->staging->Query(version, out, size);
     if (Name(name, PULSE_PREVIEW_INTERFACE_NAME)) return session->previews->Query(version, out, size);
+    if (Name(name, PULSE_PREVIEW_VIEWPORT_INTERFACE_NAME)) return session->viewports->Query(version, out, size);
     if (Name(name, PULSE_COMMANDS_INTERFACE_NAME)) return session->commands->Query(version, out, size);
     if (Name(name, PULSE_CONTEXT_INTERFACE_NAME)) return session->context->Query(version, out, size);
     if (Name(name, PULSE_DIRECTORIES_INTERFACE_NAME)) return session->directories->Query(version, out, size);
@@ -766,6 +771,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
         }
     });
     session->previews = std::make_unique<PreviewsAdapter>(owner.hwnd, is_live, wake, manifest->id);
+    session->viewports = std::make_unique<ViewportAdapter>(owner.hwnd, is_live);
     session->tasks = std::make_unique<TasksAdapter>(owner.hwnd, is_live, MakeTasksBackend(owner.hwnd), wake, manifest->id);
     session->staging = std::make_unique<StagingAdapter>(owner.hwnd, is_live, MakeStagingBackend(owner.hwnd, *binding), wake, manifest->id);
     session->directories = std::make_unique<DirectoriesAdapter>(owner, *binding);
