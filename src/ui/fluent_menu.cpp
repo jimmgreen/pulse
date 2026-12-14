@@ -2109,9 +2109,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     } else {
                         // Quiet in the menu: smaller, softened toward the menu
                         // surface; full colour only when checked, mixed or hovered.
-                        const D2D1_COLOR_F dot = swatch.checked || swatch.mixed || hovered ? swatch.color
+                        const bool roomy = it->palette_choice;
+                        const D2D1_COLOR_F dot = roomy || swatch.checked || swatch.mixed || hovered ? swatch.color
                             : MixColor(swatch.color, theme.surface_flyout, 0.4f);
-                        painter_.DrawTagDotState(D2D1::Point2F(center_x, center_y), 4.5f,
+                        painter_.DrawTagDotState(D2D1::Point2F(center_x, center_y), roomy ? 7.0f : 4.5f,
                                                  dot, swatch.checked, swatch.mixed,
                                                  hovered);
                     }

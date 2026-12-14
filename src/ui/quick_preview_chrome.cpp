@@ -145,7 +145,7 @@ std::wstring Fill(std::wstring text, std::wstring_view key, const std::wstring& 
 
 // Full screen hides the header and the footer; Esc or F brings them back.
 float QuickPreviewWindow::HeaderHeight() const noexcept { return (embedded_ || fullscreen_) ? 0.0f : kHeaderHeight * scale_; }
-float QuickPreviewWindow::FooterHeight() const noexcept { return fullscreen_ || Immersive() || (embedded_ && video_.active()) ? 0.0f : (embedded_ ? 26.0f : kFooterHeight) * scale_; }
+float QuickPreviewWindow::FooterHeight() const noexcept { return fullscreen_ || Immersive() || (embedded_ && (video_.active() || native_kind_ == NativeKind::Archive)) ? 0.0f : (embedded_ ? 26.0f : kFooterHeight) * scale_; }
 
 D2D1_RECT_F QuickPreviewWindow::FooterRect() const {
     const float width = static_cast<float>(compositor_.Width());
@@ -177,6 +177,7 @@ QuickPreviewWindow::ChromePalette QuickPreviewWindow::Palette() const {
     const bool dark = dark_ || Immersive();
     // A theme pack's tokens recolor the chrome; Pulse's own neutral greys otherwise.
     p.bg = ThemePackColorOr("background", dark, dark ? HexColor(0x151515) : HexColor(0xF7F7F7));
+    if (embedded_ && embedded_surface_.a > 0.0f) p.bg = embedded_surface_;
     p.ink = ThemePackColorOr("text", dark, dark ? HexColor(0xF4F4F4) : HexColor(0x202020));
     p.ink2 = ThemePackColorOr("textSecondary", dark, dark ? HexColor(0xA8A8A8) : HexColor(0x5F5F5F));
     p.ink3 = ThemePackColorOr("textDisabled", dark, dark ? HexColor(0x767676) : HexColor(0x9A9A9A));

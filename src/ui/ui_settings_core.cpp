@@ -1980,7 +1980,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.global_search_row,I::GlobalSearch,I::GlobalSearchDesc,L"\xE721",vm.settings_global_search_enabled,15);divider(lay.global_search_row);
         label(lay.global_search_hotkey_row,l10n::Get(I::GlobalSearchHotkey),
             vm.settings_global_search_error.empty() ? l10n::Get(I::GlobalSearchHotkeyDesc) : vm.settings_global_search_error,
-            L"\xE765",lay.global_search_hotkey_row.right-16*scale_);
+            L"\xE765",lay.global_search_hotkey_button.top<lay.global_search_hotkey_row.top+40*scale_
+                ? lay.global_search_hotkey_button.left-12*scale_ : lay.global_search_hotkey_row.right-16*scale_);
         button(lay.global_search_hotkey_button,vm.settings_global_search_capturing ? l10n::Get(I::GlobalSearchRecording) : vm.settings_global_search_hotkey,H::SettingsGlobalSearchHotkey,0);
         divider(lay.global_search_hotkey_row);
         {
@@ -1993,9 +1994,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             auto dim_end=[&](bool dim) { if(dim) dc->PopLayer(); };
             // Why a row is inert, at full caption contrast in place of its description:
             // a small lock and "Turn on ... first".
-            auto needs=[&](D2D1_RECT_F r,I hint) {
+            auto needs=[&](D2D1_RECT_F r,I hint,float right=0.0f) {
                 if(r.bottom<=r.top) return;
                 const float x=r.left+54*scale_, y=r.top+35*scale_;
+                if(right>0.0f) r.right=right+72*scale_;  // stop short of a control on the title line
                 DrawUilIcon(static_cast<wchar_t>(0x100+static_cast<int>(command_icons::Icon::Lock)),
                     D2D1::RectF(x,y+4.5f*scale_,x+12*scale_,y+16.5f*scale_),theme.text_secondary,theme.text_secondary);
                 painter_.DrawText(l10n::Get(hint),D2D1::RectF(x+17*scale_,y,(std::max)(x+17*scale_,r.right-72*scale_),y+21*scale_),
@@ -2013,7 +2015,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 I::GlobalSearchDoubleCtrlGap,dim_gap ? I::GlobalSearchDoubleCtrlGap : I::GlobalSearchDoubleCtrlGapDesc,3,L"\xE916",dim_gap ? 7u : 0u);
             divider(lay.global_search_gap_card);
             dim_end(dim_gap);
-            if(dim_gap) needs(lay.global_search_gap_card,gs ? I::SettingsNeedsDoubleCtrl : I::SettingsNeedsGlobalSearch);
+            if(dim_gap) needs(lay.global_search_gap_card,gs ? I::SettingsNeedsDoubleCtrl : I::SettingsNeedsGlobalSearch,
+                lay.global_search_gap[0].top<lay.global_search_gap_card.top+40*scale_ ? lay.global_search_gap[0].left-12*scale_ : 0.0f);
             const bool dim_apps=dim_begin(!gs);
             toggle(lay.global_search_apps_row,I::GlobalSearchApps,I::GlobalSearchAppsDesc,L"\xE71D",vm.settings_global_search_apps,43,0.0f,gs);
             divider(lay.global_search_apps_row);

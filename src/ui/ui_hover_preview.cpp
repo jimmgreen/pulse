@@ -365,11 +365,29 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         hover_card_rect_ = D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
                                       static_cast<float>(r.right), static_cast<float>(r.bottom));
         const auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
-        const LONG inset = static_cast<LONG>(std::ceil((look.glass ? kInset + 2.0f : kInset) * s));
+        // Glass: the child (an opaque HWND) sits on a sheet of its own colour in
+        // the card's well, inset so its square corners stay inside the well's
+        // curve - one rounded sheet with the same 6 DIP glass rim as a picture.
+        const LONG inset = static_cast<LONG>(std::ceil((look.glass ? kInset + 0.3f * (kGlassRadius - kInset)
+                                                                   : kInset) * s));
         hover_embedded_archive_rect_ = {r.left + inset, r.top + inset, r.right - inset, r.bottom - inset};
+        hover_embedded_archive_surface_ = {};
         auto surface = theme;
         if (!DrawInFrameFlyout(hover_card_rect_, look.card_r, surface))
             DrawSnackPlate(dc, hover_card_rect_, look.card_r, MakeSnackPalette(theme, high_contrast), s, high_contrast);
+        if (look.glass) {
+            const bool dark_card = theme.text.r + theme.text.g + theme.text.b > 1.5f;
+            hover_embedded_archive_surface_ = dark_card ? D2D1::ColorF(0x1B1E25) : D2D1::ColorF(0xF8FAFC);
+            const D2D1_RECT_F sheet = D2D1::RectF(hover_card_rect_.left + kInset * s, hover_card_rect_.top + kInset * s,
+                                                  hover_card_rect_.right - kInset * s, hover_card_rect_.bottom - kInset * s);
+            ComPtr<ID2D1SolidColorBrush> sheet_brush;
+            if (SUCCEEDED(dc->CreateSolidColorBrush(hover_embedded_archive_surface_, &sheet_brush))) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(sheet, look.well_r, look.well_r), sheet_brush.get());
+                sheet_brush->SetColor(dark_card ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0x0B1018, 0.07f));
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sheet.left + 0.5f, sheet.top + 0.5f,
+                    sheet.right - 0.5f, sheet.bottom - 0.5f), look.well_r, look.well_r), sheet_brush.get(), 1.0f);
+            }
+        }
         return;  // The child paints its own name, controls, status and tree.
     }
     // Renew Office cards' budgeted thumbnail uploads, including timer-only paints.
@@ -700,18 +718,27 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     } else if (textual) {
         if (!preview_mono_format_.get() && compositor_->DwriteFactory()) {
             typography::CreateTextFormat(compositor_->DwriteFactory(),
-                {typography::FontRole::Monospace, 11.0f * s}, &preview_mono_format_);
+                {typography::FontRole::Monospace, 12.0f * s}, &preview_mono_format_);
             if (preview_mono_format_.get()) {
                 preview_mono_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 preview_mono_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
         }
-        const D2D1_RECT_F lines = D2D1::RectF(content.left + 8.0f * s, content.top + 6.0f * s,
-                                              content.right - 4.0f * s, content.bottom - 2.0f * s);
+        if (look.glass) {
+            // Lines of text read on paper, not on frost: over a busy (dark)
+            // wallpaper the 6% well left them on a smeared grey.
+            const bool dark_card = palette.text.r + palette.text.g + palette.text.b > 1.5f;
+            fill(well, look.well_r, dark_card ? D2D1::ColorF(0x15171D, 0.90f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f));
+            brush->SetColor(look.rim);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(well.left + 0.5f, well.top + 0.5f,
+                well.right - 0.5f, well.bottom - 0.5f), look.well_r, look.well_r), brush.get(), 1.0f);
+        }
+        const D2D1_RECT_F lines = D2D1::RectF(content.left + 10.0f * s, content.top + 8.0f * s,
+                                              content.right - 6.0f * s, content.bottom - 2.0f * s);
         if (preview_text.empty()) {
             text(l10n::Get(l10n::StringId::EmptyFile), lines, compositor_->SmallFormat(), palette.text_secondary);
         } else if (preview_mono_format_.get()) {
-            const float line_h = 11.0f * s * 1.34f;
+            const float line_h = 12.0f * s * 1.34f;
             const int max_lines = std::clamp(static_cast<int>((lines.bottom - lines.top) / line_h) + 1, 4, 80);
             const std::wstring excerpt = Excerpt(preview_text, max_lines);
             brush->SetColor(palette.text);

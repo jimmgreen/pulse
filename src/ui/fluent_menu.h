@@ -78,6 +78,9 @@ struct FluentMenuItem {
     fluent::MenuPictogram pictogram = fluent::MenuPictogram::None;
     D2D1_COLOR_F swatch_color{};
     std::vector<FluentMenuSwatch> quick_swatches;
+    // The swatches are the choice itself (标签页颜色), not a quiet extra on a
+    // file menu: full colour at a size you can aim at.
+    bool palette_choice = false;
     // Non-empty => the row is a one-level flyout header (software-owned
     // Explorer submenu). Hover/click/→ opens the flyout; the row itself never
     // returns a command. Children may not nest further.

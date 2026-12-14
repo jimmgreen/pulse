@@ -1188,6 +1188,7 @@ void SyncArchive(AppState& s) {
             return;
         }
         host.SetAccent(s.accentColor);
+        host.SetEmbeddedSurface(s.renderer.HoverEmbeddedArchiveSurface());
         host.SetOptions(QuickPreviewOptionsFromPrefs(s.appPrefs));
         card.archive_open = true;
         host.ShowEmbedded(item, rect, s.darkMode, s.safeMode);
@@ -1195,6 +1196,7 @@ void SyncArchive(AppState& s) {
         if (!s.shot.active) SetTimer(s.hwnd, kTimerHoverArchivePointer, 120, nullptr);
     } else {
         host.SetEmbeddedBounds(rect);
+        host.SetEmbeddedSurface(s.renderer.HoverEmbeddedArchiveSurface());
     }
     host.SetEmbeddedOcclusion(s.renderer.GroupWheelPicker().OcclusionBounds());
 }

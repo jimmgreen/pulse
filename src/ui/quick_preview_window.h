@@ -87,6 +87,13 @@ public:
     // The transient hover host delegates Escape/Space back to its card once the
     // archive has finished handling its own search, selection and drag shortcuts.
     void SetEmbeddedOwnerKeyMessage(UINT message) { embedded_owner_key_ = message; }
+    // Embedded: paint on the owner's sheet colour (a = 0: the usual background).
+    void SetEmbeddedSurface(const D2D1_COLOR_F& c) {
+        if (c.r == embedded_surface_.r && c.g == embedded_surface_.g && c.b == embedded_surface_.b &&
+            c.a == embedded_surface_.a) return;
+        embedded_surface_ = c;
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    }
     bool ArchiveInteractionActive() const { return archive_dragging_ || text_menu_.IsOpen(); }
     // Subtract a parent-rendered flyout from the child without closing or
     // reloading its preview. Empty bounds restore the complete child.
@@ -142,6 +149,7 @@ private:
     bool embedded_open_ = false;
     UINT embedded_owner_key_ = 0;
     bool embedded_occluded_ = false;
+    D2D1_COLOR_F embedded_surface_{};
     bool handler_covered_ = false;
     RECT embedded_occlusion_{}, embedded_region_bounds_{};
     std::vector<std::wstring> suspended_volumes_;

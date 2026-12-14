@@ -251,15 +251,25 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
                 l.glass_tiles.push_back(second);
                 y += (h+12)*scale;
             };
-            pair(l.global_search_row, l.global_search_hotkey_row, 124);
+            // Each tile's control sits on its title line (level with the
+            // neighbour's switch), so a pair is as tall as a switch tile.
+            pair(l.global_search_row, l.global_search_hotkey_row, 84);
             const auto& hotkey = l.global_search_hotkey_row;
-            l.global_search_hotkey_button = D2D1::RectF(hotkey.left+16*scale, hotkey.bottom-48*scale,
-                                                        hotkey.right-16*scale, hotkey.bottom-12*scale);
-            pair(l.global_search_double_ctrl_row, l.global_search_gap_card, 120);
+            l.global_search_hotkey_button = D2D1::RectF(hotkey.right-184*scale, hotkey.top+16*scale,
+                                                        hotkey.right-16*scale, hotkey.top+48*scale);
+            const float tile_w = mid - 6*scale - card_left;
+            const bool inline_gap = tile_w - (54+16+12+216)*scale >= 180*scale;
+            pair(l.global_search_double_ctrl_row, l.global_search_gap_card, inline_gap ? 84 : 120);
             const auto& interval = l.global_search_gap_card;
-            const float x = interval.left+16*scale, w = (interval.right-16*scale-x)/3;
-            for (int i=0; i<3; ++i)
-                l.global_search_gap[i] = D2D1::RectF(x+i*w,interval.bottom-44*scale,x+(i+1)*w,interval.bottom-12*scale);
+            if (inline_gap) {
+                const float w = 72*scale, x = interval.right-16*scale-3*w;   // room for "200 毫秒"
+                for (int i=0; i<3; ++i)
+                    l.global_search_gap[i] = D2D1::RectF(x+i*w,interval.top+16*scale,x+(i+1)*w,interval.top+48*scale);
+            } else {
+                const float x = interval.left+16*scale, w = (interval.right-16*scale-x)/3;
+                for (int i=0; i<3; ++i)
+                    l.global_search_gap[i] = D2D1::RectF(x+i*w,interval.bottom-44*scale,x+(i+1)*w,interval.bottom-12*scale);
+            }
             pair(l.global_search_apps_row, l.global_search_apps_first_row, 84);
         } else {
             l.global_search_row = D2D1::RectF(card_left, y, card_right, y + 88*scale);

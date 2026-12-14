@@ -282,7 +282,9 @@ std::vector<ui::FluentMenuItem> TabController::BuildTabMenu(WindowTabs& tabs, in
         pulse::l10n::Get(pulse::l10n::StringId::TabRename).c_str(), L"\xE8AC"));
     ui::FluentMenuItem colors;
     colors.text = pulse::l10n::Get(pulse::l10n::StringId::TabColor);
+    colors.glyph = L"\xE790";
     ui::FluentMenuItem palette;
+    palette.palette_choice = true;
     for (int i = 0; i < static_cast<int>(std::size(kPalette)); ++i) {
         ui::FluentMenuSwatch swatch;
         swatch.command = CmdTabColorBase + i;
@@ -299,10 +301,11 @@ std::vector<ui::FluentMenuItem> TabController::BuildTabMenu(WindowTabs& tabs, in
     items.back().separator_after = true;
     if (!tab.pinned && tab.tab_group == 0) {
         items.push_back(MenuItem(CmdTabAddToNewGroup,
-            TabText(tabs.tab_groups.empty() ? Text::TabCreateGroup : Text::TabNewGroup)));
+            TabText(tabs.tab_groups.empty() ? Text::TabCreateGroup : Text::TabNewGroup), L"\xE8F4"));
         if (!tabs.tab_groups.empty()) {
             ui::FluentMenuItem join;
             join.text = TabText(Text::TabJoinGroup);
+            join.glyph = L"\xE71B";
             for (size_t i = 0; i < tabs.tab_groups.size(); ++i) {
                 auto child = MenuItem(CmdTabJoinGroupBase + static_cast<int>(i),
                     tabs.tab_groups[i].name.empty() ? TabText(Text::TabUnnamedGroup)
@@ -313,7 +316,7 @@ std::vector<ui::FluentMenuItem> TabController::BuildTabMenu(WindowTabs& tabs, in
         }
         items.back().separator_after = true;
     } else if (!tab.pinned) {
-        items.push_back(MenuItem(CmdTabRemoveFromGroup, TabText(Text::TabRemoveGroup)));
+        items.push_back(MenuItem(CmdTabRemoveFromGroup, TabText(Text::TabRemoveGroup), L"\xE738"));
         items.back().separator_after = true;
     }
     items.push_back(MenuItem(CmdTabClose, TabText(Text::TabClose), L"\xE711"));

@@ -119,6 +119,8 @@ public:
     D2D1_RECT_F HoverCardRect() const noexcept { return hover_card_rect_; }
     // Inset, pixel-aligned bounds for the archive child; empty for any other card.
     RECT HoverEmbeddedArchiveRect() const noexcept { return hover_embedded_archive_rect_; }
+    // The sheet colour the embedded archive child paints on (a = 0: its own).
+    D2D1_COLOR_F HoverEmbeddedArchiveSurface() const noexcept { return hover_embedded_archive_surface_; }
     D2D1_RECT_F HoverFolderListRect() const noexcept { return hover_list_rect_; }
     float HoverFolderScrollMax() const noexcept { return hover_scroll_max_; }
     float HoverFolderRowHeight() const noexcept { return 26.0f * scale_; }
@@ -2280,6 +2282,7 @@ private:
                              const Theme& theme, bool high_contrast);
     D2D1_RECT_F hover_card_rect_{}, hover_list_rect_{};
     RECT hover_embedded_archive_rect_{};
+    D2D1_COLOR_F hover_embedded_archive_surface_{};
     float hover_scroll_max_ = 0.0f;
     std::unordered_map<int, ComPtr<IDWriteTextFormat>> sized_icon_formats_;
     ComPtr<ID2D1DeviceContext5> empty_state_svg_dc_;
