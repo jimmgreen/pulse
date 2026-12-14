@@ -415,12 +415,15 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
     const float right = std::round(window_w - margin);
     const float top = std::round(window_h - px(48.0f) - height);
     card_ = D2D1::RectF(right - width, top, right, top + height);
-    const float radius = px(10.0f);
+    // LG Popup 的大圆角（24 DIP），矮卡片不超过半高，和胶囊、弹出面一致。
+    const float radius = (std::min)(px(24.0f), height * 0.5f);
     const Pose pose = CurrentPose(scale, width, high_contrast);
     if (visible_) drawn_w_ = width;
     PoseScope scope(dc, std::round(pose.dy));
     auto surface = theme;
+    bool on_glass = false;
     if (!high_contrast && glass && glass(card_, radius, surface, pose.plate_alpha)) {
+        on_glass = true;
         pal = MakeSnackPalette(surface, false);
         painter_.BeginFrame(surface, false);
     } else {
@@ -430,7 +433,12 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
     scope.Fade(pose.content_alpha);
     const bool toned = kind_ == fluent::InfoBarKind::Error ||
                        (kind_ == fluent::InfoBarKind::Warning && !actions_.empty());
-    if (toned && !high_contrast) {
+    if (toned && !high_contrast && on_glass) {
+        // 玻璃上不描色边（玻璃边缘里不放直线）：整张卡染一层很淡的状态色，图标负责说明语气。
+        D2D1_COLOR_F tint = painter_.StatusToneColor(kind_);
+        tint.a = actions_.empty() ? 0.06f : 0.09f;
+        painter_.FillRoundedRect(card_, radius, tint);
+    } else if (toned && !high_contrast) {
         // A card with buttons is tinted in its tone: it asks for a next step.
         if (!actions_.empty()) {
             D2D1_COLOR_F tint = painter_.StatusToneColor(kind_);
