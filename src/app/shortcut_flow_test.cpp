@@ -41,8 +41,9 @@ LPARAM KeyLparam(UINT vk, bool alt) {
 
 }  // namespace
 
-#ifdef PULSE_WITH_SELFTEST
 void Render(pulse::AppState&);
+
+#ifdef PULSE_WITH_SELFTEST
 
 // Settings > 快捷键 (page 7) driven like a user: clicks go through the page's
 // click handler (and one real hit test), keys through the window procedure.
