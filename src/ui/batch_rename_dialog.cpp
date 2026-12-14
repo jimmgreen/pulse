@@ -2149,8 +2149,13 @@ private:
             qa_box_ = box;
             if (!qa_full) {
                 const bool hov = Hov({H::AddStep, -1, 1}) || (menu_ == Menu::AddStep && menu_from_box_);
-                if (hov) Fill(box, X(10), pal_.hover);
-                DashedBox(box, X(10));
+                // 添加步骤：静止时是一道浅凹槽，悬停 / 菜单打开时浮成玻璃珠；不用虚线框。
+                const bool slot = hov ? painter_.Glass().Widget(GlassWidget::Button, box, StateFor({H::AddStep, -1, 1}))
+                                      : painter_.Glass().Widget(GlassWidget::Track, box, {});
+                if (!slot) {
+                    if (hov) Fill(box, X(10), pal_.hover);
+                    DashedBox(box, X(10));
+                }
                 const std::wstring hint = S(StringId::BrAddStepHint);
                 const float tw = Measure(hint, Fmt::T13) + X(20);
                 const float hx = (box.left + box.right - tw) * 0.5f;
@@ -2165,8 +2170,10 @@ private:
             for (const QaChip& c : chips) {
                 const D2D1_RECT_F r = R(box.left + c.x, box.top + c.y, c.w, X(28));
                 const bool hov = Hov({H::AddItem, static_cast<int>(c.type)});
-                Fill(r, X(7), hov ? pal_.hover : pal_.glass);
-                Stroke(r, X(7), hov ? pal_.line : pal_.line2);
+                if (!painter_.Glass().Widget(GlassWidget::Button, r, StateFor({H::AddItem, static_cast<int>(c.type)}))) {
+                    Fill(r, X(7), hov ? pal_.hover : pal_.glass);
+                    Stroke(r, X(7), hov ? pal_.line : pal_.line2);
+                }
                 Ico(StepIcon(c.type), r.left + X(10), r.top + X(7), X(14), hov ? pal_.text : pal_.text2);
                 Text(c.label, Fmt::T12, D2D1::RectF(r.left + X(29), r.top, r.right, r.bottom), hov ? pal_.text : pal_.text2);
                 Reg(r, {H::AddItem, static_cast<int>(c.type)});
@@ -2468,8 +2475,9 @@ private:
         const bool lens = !lifted && fade_ >= 1 && painter_.Glass().Widget(GlassWidget::Card, card, {});
         if (!lens) Fill(card, X(10), lifted ? pal_.card : pal_.glass);
         const bool focused = focus_step_ == ui.id || lifted;
+        // 玻璃卡片上的焦点是一圈柔和的强调光，不是硬描边。
         if (focused) Stroke(D2D1::RectF(card.left - X(0.75f), card.top - X(0.75f), card.right + X(0.75f), card.bottom + X(0.75f)),
-                            X(10.75f), pal_.accent, X(1.5f));
+                            X(10.75f), lens ? Alpha(pal_.accent, dark_ ? 0.72f : 0.62f) : pal_.accent, lens ? X(1.25f) : X(1.5f));
         else if (!lens) Stroke(card, X(10), pal_.line);
         Reg(card, {H::Card, si});
 
@@ -2481,7 +2489,7 @@ private:
         Ico(kGrip, card.left + X(6), hy + X(13), X(14), Alpha(pal_.text3, Hov({H::Grip, si}) ? 1.0f : 0.7f));
         Reg(grip, {H::Grip, si});
         const D2D1_RECT_F sn = R(card.left + X(28), hy + X(10), X(20), X(20));
-        Fill(sn, X(6), pal_.hover);
+        Fill(sn, X(10), pal_.hover);
         Text(std::to_wstring(i + 1), Fmt::T115b, sn, pal_.text2, DWRITE_TEXT_ALIGNMENT_CENTER);
         Ico(StepIcon(st.type), card.left + X(56), hy + X(12), X(16), pal_.text2);
         float tx = card.left + X(80);
@@ -2489,14 +2497,15 @@ private:
         if (st.ai) {
             const float aw = Measure(L"AI", Fmt::T11b) + X(6 + 10 + 3 + 6);
             const D2D1_RECT_F tag = R(tx, hy + X(11), aw, X(18));
-            Fill(tag, X(5), pal_.ai_bg);
+            Fill(tag, X(9), pal_.ai_bg);
             Ico(kSpark, tag.left + X(6), tag.top + X(4), X(10), pal_.ai);
             Text(L"AI", Fmt::T11b, D2D1::RectF(tag.left + X(19), tag.top, tag.right, tag.bottom), pal_.ai);
         }
         fade_ = enter;
         // Switch + delete.
         const D2D1_RECT_F del = R(card.right - X(8 + 26), hy + X(7), X(26), X(26));
-        if (Hov({H::Delete, si})) Fill(del, X(6), pal_.hover);
+        if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Quiet, del, StateFor({H::Delete, si})))
+            if (Hov({H::Delete, si})) Fill(del, X(13), pal_.hover);
         Ico(kX, del.left + X(7), del.top + X(7), X(12), pal_.text3);
         Reg(del, {H::Delete, si});
         const D2D1_RECT_F sw = R(del.left - X(8 + 32), hy + X(11), X(32), X(18));
@@ -2541,7 +2550,14 @@ private:
         auto chip = [&](const std::wstring& s, float cx, float cy, bool on_, Hit hit, bool token = false) {
             const float w = Measure(s, on_ ? Fmt::T12m : Fmt::T12) + X(18);
             const D2D1_RECT_F r = R(cx, cy, w, X(24));
-            if (on_) Fill(r, X(6), pal_.accent_soft);
+            // LiquidGlassUI 胶囊珠；选中时珠内透一层强调色。
+            auto cs = StateFor(hit);
+            cs.selected = on_;
+            const bool bead = fade_ >= 1 && painter_.Glass().Widget(GlassWidget::Button, r, cs);
+            if (bead) {
+                if (on_) Fill(D2D1::RectF(r.left + X(2), r.top + X(2), r.right - X(2), r.bottom - X(2)), X(10),
+                              Alpha(pal_.accent, dark_ ? 0.30f : 0.16f));
+            } else if (on_) Fill(r, X(6), pal_.accent_soft);
             else {
                 Fill(r, X(6), Hov(hit) ? pal_.hover : pal_.glass);
                 if (token) DashedStroke(r, X(6), Alpha(pal_.ai, 0.7f));
@@ -2609,7 +2625,7 @@ private:
             if (const std::wstring hint = WsHint(st.text); !hint.empty()) {
                 const float hw = Measure(hint, Fmt::T11) + X(12);
                 const D2D1_RECT_F hr = R(r.right - X(6) - hw, r.top + X(6), hw, X(18));
-                Fill(hr, X(5), pal_.hover);
+                Fill(hr, X(9), pal_.hover);
                 Text(hint, Fmt::T11, hr, pal_.text2, DWRITE_TEXT_ALIGNMENT_CENTER);
             }
             by += X(38);
@@ -2631,7 +2647,7 @@ private:
             field_box(kSep, r, pal_.field);
             if (const std::wstring hint = WsHint(st.sep); !hint.empty()) {
                 const float hw = Measure(hint, Fmt::T11) + X(12);
-                Fill(R(r.right - X(6) - hw, r.top + X(6), hw, X(18)), X(5), pal_.hover);
+                Fill(R(r.right - X(6) - hw, r.top + X(6), hw, X(18)), X(9), pal_.hover);
                 Text(hint, Fmt::T11, R(r.right - X(6) - hw, r.top + X(6), hw, X(18)), pal_.text2, DWRITE_TEXT_ALIGNMENT_CENTER);
             }
             by += X(38);
@@ -2648,7 +2664,7 @@ private:
                 if (const std::wstring hint = WsHint(v); !hint.empty()) {
                     const float hw = Measure(hint, Fmt::T11) + X(12);
                     const D2D1_RECT_F hr = R(r.right - X(6) - hw, r.top + X(6), hw, X(18));
-                    Fill(hr, X(5), pal_.hover);
+                    Fill(hr, X(9), pal_.hover);
                     Text(hint, Fmt::T11, hr, pal_.text2, DWRITE_TEXT_ALIGNMENT_CENTER);
                 } else if (f == kWith && v.empty()) {
                     Field* fld = FindField(ui.id, kWith);
