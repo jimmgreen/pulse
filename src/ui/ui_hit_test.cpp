@@ -1025,7 +1025,8 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     r.index = static_cast<int>(PackAction::StoreBrowse);
                     return r;
                 }
-            } else if (vm.settings_page == kSettingsPageNativeExtensions && ContainsPt(lay.native_store_crumb, x, y)) {
+            } else if (vm.settings_page == kSettingsPageNativeExtensions &&
+                       (ContainsPt(lay.native_store_crumb, x, y) || ContainsPt(lay.native_empty_store, x, y))) {
                 r.region = HitTestResult::SettingsPackAction;
                 r.index = static_cast<int>(PackAction::StoreBrowse);
                 return r;

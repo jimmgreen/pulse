@@ -7158,4 +7158,7 @@ BEGIN
     IDS_LIBRARY_SAVE_LOCATION "儲存位置"
     IDS_LIBRARY_CHOOSE_FOLDER "選擇要加入媒體櫃的資料夾"
     IDS_LIBRARY_SAVE_FAILED "無法儲存媒體櫃"
+    IDS_DUP_WHERE_DESC "在一個資料夾、選定的磁碟或全部本機磁碟裡尋找。"
+    IDS_DUP_EMPTY_DESC "三步都相同才算重複；掃描只讀取，不會改動任何檔案。"
+    IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC "在擴充商店安裝並啟用增強套件後，它們的設定會出現在這裡。"
 END

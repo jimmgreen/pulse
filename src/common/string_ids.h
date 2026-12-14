@@ -7180,5 +7180,8 @@
 #define IDS_DESKTOP_LAYOUT_INVALID                                                       8674
 #define IDS_DESKTOP_PROJECT_HINT                                                         8675
 #define IDS_DESKTOP_QUICK_EMPTY                                                          8676
+#define IDS_DUP_WHERE_DESC                                                               8732
+#define IDS_DUP_EMPTY_DESC                                                               8733
+#define IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC                                         8734
 
 #endif  // PULSE_STRING_IDS_H

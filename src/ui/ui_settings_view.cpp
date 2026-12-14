@@ -654,9 +654,36 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         // Nothing to configure yet: one glass card with the LiquidGlassUI empty state instead of a blank page.
         const float top = lay.native_settings_content.bottom > lay.native_settings_content.top
             ? lay.native_settings_content.top : origin + 116.0f * scale_;
+        const bool with_store = lay.native_empty_store.right > lay.native_empty_store.left;
         const D2D1_RECT_F card = D2D1::RectF(lay.content.left + pad, top, lay.content.right - pad,
-                                             (std::min)(lay.content.bottom - pad, top + 220.0f * scale_));
-        if (card.bottom - card.top > 150.0f * scale_) {
+            with_store ? lay.native_empty_store.bottom + 34.0f * scale_
+                       : (std::min)(lay.content.bottom - pad, top + 220.0f * scale_));
+        if (with_store) {
+            // A tinted puzzle badge, the title, one line on how pages appear, and the way to the store.
+            if (!glass_style_.Widget(painter_.GlassWorkspace() ? GlassWidget::Sheet : GlassWidget::Card, card, {}))
+                painter_.FillRoundedRect(card, theme.radius_control * scale_, theme.surface_card);
+            const float cx = std::round((card.left + card.right) * 0.5f);
+            const float rr = 32.0f * scale_, ccy = card.top + 36.0f * scale_ + rr;
+            MakeBrush(dc, WithAlpha(theme.accent, dark_ui ? 0.20f : 0.12f), brFillHover_);
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, ccy), rr, rr), brFillHover_.get());
+            MakeBrush(dc, WithAlpha(theme.accent, dark_ui ? 0.34f : 0.22f), brAccent_);
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, ccy), rr - 0.5f * scale_, rr - 0.5f * scale_), brAccent_.get(), 1.0f * scale_);
+            const D2D1_COLOR_F ink = dark_ui ? WithAlpha(theme.text, 0.92f) : theme.accent;
+            DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Puzzle)),
+                D2D1::RectF(cx - 14.0f * scale_, ccy - 14.0f * scale_, cx + 14.0f * scale_, ccy + 14.0f * scale_), ink, ink);
+            const float ty = card.top + 120.0f * scale_;
+            painter_.DrawText(l10n::Get(l10n::StringId::NativeExtensionSettingsEmpty),
+                D2D1::RectF(card.left, ty, card.right, ty + 24.0f * scale_), compositor_->TextFormat(), theme.text,
+                fluent::HorizontalAlignment::Center);
+            painter_.DrawText(l10n::Get(l10n::StringId::NativeExtensionSettingsEmptyDesc),
+                D2D1::RectF(card.left, ty + 28.0f * scale_, card.right, ty + 48.0f * scale_), compositor_->SmallFormat(),
+                theme.text_secondary, fluent::HorizontalAlignment::Center);
+            fluent::ControlState go{};
+            go.hovered = IsHovered(vm, HitTestResult::SettingsPackAction, static_cast<int>(PackAction::StoreBrowse));
+            go.pressed = go.hovered && vm.button_pressed;
+            painter_.DrawButton({lay.native_empty_store, l10n::Get(l10n::StringId::StoreBrowse), {},
+                fluent::ButtonKind::Primary, go});
+        } else if (card.bottom - card.top > 150.0f * scale_) {
             if (!glass_style_.Widget(painter_.GlassWorkspace() ? GlassWidget::Sheet : GlassWidget::Card, card, {}))
                 painter_.FillRoundedRect(card, theme.radius_control * scale_, theme.surface_card);
             const std::wstring empty_title = l10n::Get(l10n::StringId::NativeExtensionSettingsEmpty);
@@ -1559,6 +1586,160 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     } else if (vm.settings_page == 4) {
         const bool split_options = lay.dup_min_size[0].left > lay.dup_scope[2].right;
         if (split_options) {
+            const float P = 20.0f * scale_;
+            const bool dk = ThemeIsDark(theme);
+            const auto& opts = lay.duplicate_options;
+            const D2D1_RECT_F lcard = D2D1::RectF(opts.left, opts.top, lay.dup_scope[2].right + P, opts.bottom);
+            const D2D1_RECT_F rcard = D2D1::RectF(lay.dup_min_size[0].left - P, opts.top, opts.right, opts.bottom);
+            draw_card(lcard);
+            draw_card(rcard);
+            MakeBrush(dc, theme.text_secondary, brTextSecondary_);
+            DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(), vm.dup_hint,
+                         lay.content.left + pad, origin + pad + 44.0f * scale_,
+                         lay.content.right - lay.content.left - pad * 2, 28.0f * scale_);
+            // Card headers: a 16 px line icon, the title, then (size card) its caption.
+            const auto header = [&](const D2D1_RECT_F& card, command_icons::Icon icon, l10n::StringId title) {
+                const float hx = card.left + P, hy = card.top + P;
+                DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(icon)),
+                    D2D1::RectF(hx, hy + 3.0f * scale_, hx + 16.0f * scale_, hy + 19.0f * scale_),
+                    theme.text_secondary, theme.text_secondary);
+                painter_.DrawText(l10n::Get(title), D2D1::RectF(hx + 26.0f * scale_, hy, card.right - P, hy + 22.0f * scale_),
+                    compositor_->TextFormat(), theme.text);
+            };
+            header(lcard, command_icons::Icon::Folder, l10n::StringId::Location);
+            header(rcard, command_icons::Icon::FolderSize, l10n::StringId::DupMinSize);
+            painter_.DrawWrappedCaption(l10n::Get(l10n::StringId::DupWhereDesc),
+                {lcard.left + P + 26.0f * scale_, lcard.top + P + 26.0f * scale_},
+                lcard.right - lcard.left - 2 * P - 26.0f * scale_, theme.text_secondary);
+            painter_.DrawWrappedCaption(l10n::Get(l10n::StringId::DupMinSizeDesc),
+                {rcard.left + P + 26.0f * scale_, rcard.top + P + 26.0f * scale_},
+                rcard.right - rcard.left - 2 * P - 26.0f * scale_, theme.text_secondary);
+            static constexpr pulse::l10n::StringId kScopeG[] = {
+                pulse::l10n::StringId::DupScopeFolder, pulse::l10n::StringId::DupScopeDrive, pulse::l10n::StringId::DupScopeAll};
+            static constexpr pulse::l10n::StringId kMinG[] = {
+                pulse::l10n::StringId::DupMinSize1KB, pulse::l10n::StringId::DupMinSize1MB, pulse::l10n::StringId::DupMinSize10MB};
+            const auto segmented = [&](const D2D1_RECT_F* cells, const pulse::l10n::StringId* names, int value, HitTestResult::Region region) {
+                glass_style_.Widget(GlassWidget::Segmented, {cells[0].left, cells[0].top, cells[2].right, cells[2].bottom},
+                    {.enabled = !vm.dup_scanning}, {}, static_cast<float>(value), 3);
+                for (int i = 0; i < 3; ++i) {
+                    if (!vm.dup_scanning && i != value && IsHovered(vm, region, i))
+                        glass_style_.Draw(GlassPart::Hover, cells[i]);
+                    painter_.DrawText(l10n::Get(names[i]), cells[i], compositor_->TextFormat(),
+                        vm.dup_scanning ? theme.text_disabled : i == value ? theme.text : theme.text_secondary,
+                        fluent::HorizontalAlignment::Center);
+                }
+            };
+            segmented(lay.dup_scope, kScopeG, vm.dup_scope, HitTestResult::SettingsDupScope);
+            segmented(lay.dup_min_size, kMinG, vm.dup_min_size, HitTestResult::SettingsDupMinSize);
+            const float row = lay.dup_scan.top;
+            if (vm.dup_scope == 0) {
+                // The folder as a glass field: icon, path (or the prompt), Browse inside its right end.
+                const D2D1_RECT_F field = D2D1::RectF(lay.dup_scope[0].left, row, lay.dup_scope[2].right, row + 40.0f * scale_);
+                if (!glass_style_.Widget(GlassWidget::Field, field, {.enabled = !vm.dup_scanning}, theme.accent)) {
+                    painter_.FillRoundedRect(field, 20.0f * scale_, theme.fill_input);
+                    painter_.StrokeRoundedRect(field, 20.0f * scale_, theme.stroke_card);
+                }
+                DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Folder)),
+                    D2D1::RectF(field.left + 14.0f * scale_, row + 12.0f * scale_, field.left + 30.0f * scale_, row + 28.0f * scale_),
+                    theme.text_secondary, theme.text_secondary);
+                const bool chosen = !vm.dup_folder.empty();
+                MakeBrush(dc, chosen ? theme.text : theme.text_secondary, brText_);
+                DrawTextRect(dc, compositor_->SmallFormat(), brText_.get(),
+                    chosen ? vm.dup_folder : pulse::l10n::Get(pulse::l10n::StringId::DupFolderPlaceholder),
+                    field.left + 40.0f * scale_, row + 4.0f * scale_,
+                    (std::max)(0.0f, lay.dup_browse.left - field.left - 50.0f * scale_), 32.0f * scale_);
+                fluent::ControlState browse{};
+                browse.enabled = !vm.dup_scanning;
+                browse.hovered = browse.enabled && IsHovered(vm, HitTestResult::SettingsDupBrowse);
+                painter_.DrawButton({lay.dup_browse, pulse::l10n::Get(pulse::l10n::StringId::DupBrowse), {},
+                    fluent::ButtonKind::Standard, browse});
+            } else if (vm.dup_scope == 1) {
+                for (size_t i = 0; i < vm.dup_drives.size() && i < lay.dup_drives.size(); ++i) {
+                    fluent::ControlState chip{};
+                    chip.checked = vm.dup_drives[i].selected;
+                    chip.selected = vm.dup_drives[i].selected;
+                    chip.enabled = !vm.dup_scanning;
+                    chip.hovered = chip.enabled && IsHovered(vm, HitTestResult::SettingsDupDrive, static_cast<int>(i));
+                    painter_.DrawButton({lay.dup_drives[i], vm.dup_drives[i].label, {}, fluent::ButtonKind::Toggle, chip});
+                }
+            } else {
+                // All local disks: say what that covers, on the field's line.
+                DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Drive)),
+                    D2D1::RectF(lay.dup_scope[0].left + 2.0f * scale_, row + 12.0f * scale_,
+                                lay.dup_scope[0].left + 18.0f * scale_, row + 28.0f * scale_),
+                    theme.text_secondary, theme.text_secondary);
+                MakeBrush(dc, theme.text_secondary, brTextSecondary_);
+                DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(), vm.dup_hint,
+                    lay.dup_scope[0].left + 28.0f * scale_, row + 4.0f * scale_,
+                    lay.dup_scope[2].right - lay.dup_scope[0].left - 28.0f * scale_, 32.0f * scale_);
+            }
+            fluent::ControlState scan{};
+            scan.enabled = vm.dup_can_scan && !vm.dup_scanning;
+            scan.hovered = scan.enabled && IsHovered(vm, HitTestResult::SettingsDupScan);
+            painter_.DrawButton({lay.dup_scan, pulse::l10n::Get(pulse::l10n::StringId::DupScan), {},
+                fluent::ButtonKind::Primary, scan});
+            if (vm.dup_scanning) {
+                fluent::ControlState cancel{};
+                cancel.enabled = true;
+                cancel.hovered = IsHovered(vm, HitTestResult::SettingsDupCancel);
+                painter_.DrawButton({lay.dup_cancel, pulse::l10n::Get(pulse::l10n::StringId::Cancel), {},
+                    fluent::ButtonKind::Standard, cancel});
+            }
+            // Nothing scanned yet: a quiet empty state with the three checks a
+            // match passes, instead of a bare page.
+            const float area_top = opts.bottom + 28.0f * scale_;
+            const float area_bottom = lay.content.bottom - 28.0f * scale_;
+            if (!vm.dup_scanning && !vm.dup_show_progress && vm.dup_empty.empty() && vm.dup_groups.empty() &&
+                area_bottom - area_top >= 190.0f * scale_) {
+                const float block_h = 186.0f * scale_;
+                const float by = area_top + (std::max)(0.0f, (area_bottom - area_top - block_h) * 0.36f);
+                const float cx = std::round((opts.left + opts.right) * 0.5f);
+                const float rr = 36.0f * scale_;
+                const float ccy = by + rr;
+                MakeBrush(dc, WithAlpha(theme.accent, dk ? 0.20f : 0.12f), brFillHover_);
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, ccy), rr, rr), brFillHover_.get());
+                MakeBrush(dc, WithAlpha(theme.accent, dk ? 0.34f : 0.22f), brAccent_);
+                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, ccy), rr - 0.5f * scale_, rr - 0.5f * scale_), brAccent_.get(), 1.0f * scale_);
+                const D2D1_COLOR_F ink = dk ? WithAlpha(theme.text, 0.92f) : theme.accent;
+                DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Compare)),
+                    D2D1::RectF(cx - 15.0f * scale_, ccy - 15.0f * scale_, cx + 15.0f * scale_, ccy + 15.0f * scale_), ink, ink);
+                const float ty = by + 2.0f * rr + 16.0f * scale_;
+                painter_.DrawText(l10n::Get(l10n::StringId::ActFindDuplicates),
+                    D2D1::RectF(opts.left, ty, opts.right, ty + 24.0f * scale_), compositor_->TextFormat(), theme.text,
+                    fluent::HorizontalAlignment::Center);
+                painter_.DrawText(l10n::Get(l10n::StringId::DupEmptyDesc),
+                    D2D1::RectF(opts.left, ty + 26.0f * scale_, opts.right, ty + 46.0f * scale_), compositor_->SmallFormat(),
+                    theme.text_secondary, fluent::HorizontalAlignment::Center);
+                static constexpr l10n::StringId kSteps[] = {l10n::StringId::DupFS1, l10n::StringId::DupFS2, l10n::StringId::DupFS3};
+                float w[3]{}, total = 0.0f;
+                const float chev = 22.0f * scale_;
+                for (int k = 0; k < 3; ++k) {
+                    w[k] = std::ceil(typography::MeasureLine(compositor_, compositor_->SmallFormat(), l10n::Get(kSteps[k]))) + 28.0f * scale_;
+                    total += w[k];
+                }
+                total += 2.0f * chev;
+                float sx = std::round(cx - total * 0.5f);
+                const float sy = ty + 46.0f * scale_ + 16.0f * scale_;
+                for (int k = 0; k < 3; ++k) {
+                    const D2D1_RECT_F chip = D2D1::RectF(sx, sy, sx + w[k], sy + 30.0f * scale_);
+                    // A frosted pill: white veil and a bright rim (glass), a quiet plate otherwise.
+                    painter_.FillRoundedRect(chip, 15.0f * scale_,
+                        painter_.GlassWorkspace() ? D2D1::ColorF(1, 1, 1, dk ? 0.07f : 0.46f) : theme.fill_input);
+                    painter_.StrokeRoundedRect(chip, 15.0f * scale_,
+                        painter_.GlassWorkspace() ? D2D1::ColorF(1, 1, 1, dk ? 0.14f : 0.80f) : theme.stroke_card);
+                    painter_.DrawText(l10n::Get(kSteps[k]), chip, compositor_->SmallFormat(), theme.text_secondary,
+                        fluent::HorizontalAlignment::Center);
+                    sx += w[k];
+                    if (k < 2) {
+                        DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::ChevronRight)),
+                            D2D1::RectF(sx + 5.0f * scale_, sy + 9.0f * scale_, sx + 17.0f * scale_, sy + 21.0f * scale_),
+                            WithAlpha(theme.text_secondary, 0.7f), WithAlpha(theme.text_secondary, 0.7f));
+                        sx += chev;
+                    }
+                }
+            }
+        } else {
+        if (split_options) {
             const float bottom = lay.dup_scan.top - 14*scale_;
             const auto& opts = lay.duplicate_options;
             draw_card(D2D1::RectF(opts.left, opts.top, lay.dup_scope[2].right+16*scale_, bottom));
@@ -1697,6 +1878,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         cancel.hovered = cancel.enabled && IsHovered(vm, HitTestResult::SettingsDupCancel);
         painter_.DrawButton({lay.dup_cancel, pulse::l10n::Get(pulse::l10n::StringId::Cancel), {},
             fluent::ButtonKind::Standard, cancel});
+        }
         if (vm.dup_show_progress) {
             draw_card(lay.dup_progress);
             MakeBrush(dc, theme.text, brText_);

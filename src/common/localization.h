@@ -7170,6 +7170,9 @@ enum class StringId : UINT {
     DesktopLayoutInvalid = IDS_DESKTOP_LAYOUT_INVALID,
     DesktopProjectHint = IDS_DESKTOP_PROJECT_HINT,
     DesktopQuickEmpty = IDS_DESKTOP_QUICK_EMPTY,
+    DupWhereDesc = IDS_DUP_WHERE_DESC,
+    DupEmptyDesc = IDS_DUP_EMPTY_DESC,
+    NativeExtensionSettingsEmptyDesc = IDS_NATIVE_EXTENSION_SETTINGS_EMPTY_DESC,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

@@ -788,6 +788,12 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         const float top = (std::min)(bottom, l.content.top + (inline_store ? 60 : 88)*scale +
             (vm.native_settings_title.empty() ? intro + 18.0f*scale : 12.0f*scale));
         l.native_settings_content = D2D1::RectF(left, top, right, bottom);
+        if (vm.native_settings_empty && !l.native_head.on && bottom - top >= 270.0f * scale) {
+            // Empty state card (drawn by the view): its store button sits under the text.
+            const float bw = (painter ? painter->MeasureButtonWidth(l10n::Get(l10n::StringId::StoreBrowse)) : 96.0f * scale) + 32.0f * scale;
+            const float cx = std::round((left + right) * 0.5f);
+            l.native_empty_store = D2D1::RectF(cx - bw * 0.5f, top + 190.0f * scale, cx + bw * 0.5f, top + 230.0f * scale);
+        }
         l.content_h = l.content.bottom - l.content.top;
         return l;
     } else if (vm.settings_page == kSettingsPageAi) {
@@ -801,6 +807,50 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         const float inner = 16.0f * scale;
         const float btn_h = 32.0f * scale;
         const bool split_options = painter && painter->GlassWorkspace() && card_right - card_left >= 740*scale;
+        if (split_options) {
+            // Two matched cards: 位置 (where) and 最小大小 (size). Their headers,
+            // segmented rows and bottom rows line up; the primary Scan button
+            // closes the size card instead of floating under both.
+            const float P = 20.0f * scale;
+            const float top = y + 38.0f * scale;
+            const float mid = card_left + (card_right - card_left) * 0.56f;
+            const float lcl = card_left + P, lcr = mid - 7.0f * scale - P;
+            const float rcl = mid + 7.0f * scale + P, rcr = card_right - P;
+            const float cap_h = (std::max)(
+                painter->MeasureWrappedCaptionHeight(l10n::Get(l10n::StringId::DupMinSizeDesc), rcr - rcl - 26.0f * scale),
+                painter->MeasureWrappedCaptionHeight(l10n::Get(l10n::StringId::DupWhereDesc), lcr - lcl - 26.0f * scale));
+            const float seg_top = top + P + 22.0f * scale + 4.0f * scale + cap_h + 14.0f * scale;
+            const float sw = (lcr - lcl) / 3.0f, mw = (rcr - rcl) / 3.0f;
+            for (int i = 0; i < 3; ++i) {
+                l.dup_scope[i] = D2D1::RectF(lcl + i * sw, seg_top, lcl + (i + 1) * sw, seg_top + 36.0f * scale);
+                l.dup_min_size[i] = D2D1::RectF(rcl + i * mw, seg_top, rcl + (i + 1) * mw, seg_top + 36.0f * scale);
+            }
+            const float row = seg_top + 48.0f * scale;
+            float row_bottom = row + 40.0f * scale;
+            if (vm.dup_scope == 0) {
+                const float browse_w = label_btn_w(pulse::l10n::Get(pulse::l10n::StringId::DupBrowse));
+                l.dup_browse = D2D1::RectF(lcr - 4.0f * scale - browse_w, row + 4.0f * scale,
+                                           lcr - 4.0f * scale, row + 36.0f * scale);
+            } else if (vm.dup_scope == 1) {
+                float cx = lcl, cy = row + 4.0f * scale;
+                l.dup_drives.reserve(vm.dup_drives.size());
+                for (const auto& drive : vm.dup_drives) {
+                    const float chip_w = (std::max)(56.0f * scale, label_btn_w(drive.label));
+                    if (cx > lcl && cx + chip_w > lcr) { cx = lcl; cy += 40.0f * scale; }
+                    l.dup_drives.push_back(D2D1::RectF(cx, cy, cx + chip_w, cy + 32.0f * scale));
+                    cx += chip_w + gap;
+                }
+                row_bottom = (std::max)(row_bottom, cy + 36.0f * scale);
+            }
+            const float scan_w = (std::max)(112.0f * scale,
+                label_btn_w(pulse::l10n::Get(pulse::l10n::StringId::DupScan)) + 24.0f * scale);
+            const float cancel_w = label_btn_w(pulse::l10n::Get(pulse::l10n::StringId::Cancel));
+            l.dup_scan = D2D1::RectF(rcr - scan_w, row, rcr, row + 40.0f * scale);
+            l.dup_cancel = D2D1::RectF(l.dup_scan.left - gap - cancel_w, row, l.dup_scan.left - gap, row + 40.0f * scale);
+            y = row_bottom + P;
+            l.duplicate_options = D2D1::RectF(card_left, top, card_right, y);
+            y += 36.0f * scale;
+        } else {
         y += (split_options ? 56.0f : 40.0f) * scale;
         const float options_top = y - (split_options ? 18 : 12)*scale;
         const float source_end = split_options ? card_left + (card_right-card_left)*0.54f - 7*scale : card_right;
@@ -860,6 +910,7 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         y += 48.0f * scale;
         l.duplicate_options=D2D1::RectF(card_left,options_top,card_right,y);
         y += 36.0f * scale;
+        }
         if (vm.dup_show_progress) {
             l.dup_progress = D2D1::RectF(card_left, y, card_right, y + 72.0f * scale);
             y += 84.0f * scale;
