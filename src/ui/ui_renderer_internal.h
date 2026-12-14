@@ -545,10 +545,12 @@ void ClearTextWidthCache() {
         SidebarMetrics m;
         m.scale = scale;
         m.pad = 8.0f * scale;
-        m.headerH = 36.0f * scale;
-        m.itemH = 32.0f * scale;
-        m.driveH = 60.0f * scale;
-        m.tagH = 26.0f * scale;
+        // Rows grow with a larger interface font (typography::UiChromeScale).
+        const float k = typography::UiChromeScale();
+        m.headerH = std::round(36.0f * k) * scale;
+        m.itemH = std::round(32.0f * k) * scale;
+        m.driveH = std::round(60.0f * k) * scale;
+        m.tagH = std::round(26.0f * k) * scale;
         m.itemGap = 2.0f * scale;
         m.groupGap = 16.0f * scale;
         m.trayInner = 8.0f * scale;
@@ -876,7 +878,7 @@ void ClearTextWidthCache() {
                 for (int i = 0; i < static_cast<int>(group.items.size()); ++i) {
                     if (group.items[i].starred_child) continue;
                     // Tags are a colored dot each, so their rail rows are shorter.
-                    const float itemH = group.items[i].is_tag ? 32.0f * scale : rowH;
+                    const float itemH = group.items[i].is_tag ? std::round(32.0f * typography::UiChromeScale()) * scale : rowH;
                     if (y + itemH > sb.bottom - trayH) {
                         if (group.items[i].is_tag) {
                             // The last fitting tag row becomes "+N" for the rest.

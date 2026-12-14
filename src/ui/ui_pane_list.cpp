@@ -1729,7 +1729,7 @@ D2D1_RECT_F MainRenderer::NameCellRect(const D2D1_RECT_F& pane_bounds, int view_
     const float list_y = list.top;
     const float name_w = DetailsColumns(list, column_dividers, search_view,
                                         search_dividers).widths[0];
-    const float icon_size = 16.0f * scale_;
+    const float icon_size = RowIconDip() * scale_;
     const float row_h = row_height_px > 0.0f ? row_height_px : row_height_;
     const float row_y = list_y + static_cast<float>(view_row) * row_h - scroll_y;
     const float name_x = list_x + margin_ + icon_size + margin_ + 4.0f * scale_;

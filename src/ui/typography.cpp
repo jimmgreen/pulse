@@ -160,7 +160,7 @@ HRESULT CreateTextFormat(IDWriteFactory2* factory, const TextFormatSpec& spec,
     if (!factory || spec.size <= 0.0f) return E_INVALIDARG;
     const wchar_t* family = ResolveFamily(factory, spec.role);
     const wchar_t* locale = spec.role == FontRole::Icon ? L"en-US" : LocaleName();
-    const float size = spec.role == FontRole::Icon ? spec.size : spec.size * UiFontScale();
+    const float size = spec.role == FontRole::Icon ? spec.size * UiChromeScale() : spec.size * UiFontScale();
     const HRESULT result = factory->CreateTextFormat(
         family, nullptr, spec.weight, spec.style, spec.stretch, size, locale, format);
     if (SUCCEEDED(result) && *format && spec.role != FontRole::Icon) {
@@ -254,6 +254,10 @@ int UiFontScalePercent() noexcept {
 
 float UiFontScale() noexcept {
     return static_cast<float>(UiFontScalePercent()) / 100.0f;
+}
+
+float UiChromeScale() noexcept {
+    return std::max(1.0f, UiFontScale());
 }
 
 void InvalidateCaches() {

@@ -7454,6 +7454,8 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         ui::typography::InvalidateCaches();
         s.compositor.RecreateTextFormats(s.scale);
         s.renderer.InvalidateTypography();
+        // Bar, tab and sidebar rows follow the font (UiChromeScale): lay them out again.
+        s.renderer.SetScale(s.scale);
         RefreshEditFonts(s);
     }
     if (app::HasEffect(effects, app::SettingsEffect::RowHeight) ||

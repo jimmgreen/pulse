@@ -2300,7 +2300,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     }
     const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
         : (spec.accent_text && !high_contrast_ ? theme_->accent : theme_->text);
-    const float icon_slot = Px(16.0f);
+    const float icon_slot = Px(16.0f * typography::UiChromeScale());
     auto content = spec.bounds;
     content.left += Px(10.0f);
     content.right -= Px(10.0f) + spec.trailing_reserve;
@@ -2377,6 +2377,18 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
         if (!spec.custom_badge_color && !spec.suppress_text && compositor_ && NavFormat() && CaptionFormat()) {
             const float label_width = typography::MeasureLine(compositor_, NavFormat(), spec.text);
             const float room = (std::max)(Px(44.0f), Width(content) - label_width - Px(10.0f));
+            // A branch with its ahead count ("main \x2191246") drops the count
+            // first, so a larger interface font keeps the whole branch name.
+            const size_t count_at = spec.badge_text.find(L' ');
+            if (badge_width > room && count_at != std::wstring_view::npos && count_at > 0) {
+                const std::wstring branch(spec.badge_text.substr(0, count_at));
+                const float branch_width = MeasureBadgeWidth(branch);
+                if (branch_width <= room) {
+                    fitted_badge = branch;
+                    badge_label = fitted_badge;
+                    badge_width = branch_width;
+                }
+            }
             if (badge_width > room) {
                 const float text_room = room - Px(14.0f);
                 size_t lo = 0, hi = spec.badge_text.size();
@@ -3603,7 +3615,7 @@ D2D1_RECT_F Painter::ButtonGlyphRect(const D2D1_RECT_F& bounds, bool icon_only) 
 D2D1_RECT_F Painter::SidebarItemIconRect(const D2D1_RECT_F& bounds, bool status_dot) const {
     float left = bounds.left + Px(10.0f);
     if (status_dot) left += Px(10.0f);
-    const float slot = Px(16.0f);
+    const float slot = Px(16.0f * typography::UiChromeScale());
     return D2D1::RectF(left, bounds.top + Px(4.0f), left + slot, bounds.bottom - Px(4.0f));
 }
 

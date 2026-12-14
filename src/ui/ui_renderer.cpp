@@ -608,12 +608,13 @@ void MainRenderer::SetScale(float scale) {
         ClearTextWidthCache();
     }
     scale_ = scale;
-    title_bar_height_ = (embedded_ ? embedded_top_dip_ : kTitleBarHeight) * scale;
+    title_bar_height_ = (embedded_ ? embedded_top_dip_ : std::round(kTitleBarHeight * typography::UiChromeScale())) * scale;
     toolbar_height_ = ToolbarHeightDip() * scale;
     status_height_ = StatusHeightDip() * scale;
     sidebar_width_ = sidebar_width_dip_ * scale;
-    pane_header_height_ = (pane_header_folded_ ? 0.0f : 40.0f) * scale;
-    column_header_height_ = 32.0f * scale;
+    pane_header_height_ = (pane_header_folded_ ? 0.0f : PaneHeaderDip()) * scale;
+    column_header_height_ = std::round(32.0f * typography::UiChromeScale()) * scale;
+    SetRowIconDip(std::round(16.0f * typography::UiChromeScale()));
     row_height_ = row_height_dip_ * scale;
     margin_ = (floating_chrome_ ? 12.0f : 4.0f) * scale;
     gap_ = (gap_dip_ + (floating_chrome_ ? 8.0f : 0.0f)) * scale;
@@ -5774,7 +5775,7 @@ void MainRenderer::UpdateTabLayout(const WindowViewModel& vm, float width) {
     const auto strip = ComputeTabStrip(vm, width);
     tab_rows_mode_ = vm.tab_layout;
     title_bar_height_ = (embedded_ ? embedded_top_dip_ :
-        TitleAddress() ? kTitleBarHeight :
+        TitleAddress() ? std::round(kTitleBarHeight * typography::UiChromeScale()) :
         TabStripShown() ? TabRowDip() * static_cast<float>(strip.rows) : TabRowDip()) * scale_;
 }
 

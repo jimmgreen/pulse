@@ -45,11 +45,14 @@ UINT TextBackendChangedMessage() noexcept;
 inline bool UseLumaTextForUi() noexcept { return CurrentTextRenderMode() == TextRenderMode::Auto; }
 
 // Process-wide UI font size (Settings > Interface font size), in percent of the
-// built-in sizes: 90, 100, 112 or 125. Applies to every role except Icon, so
-// glyph icons keep their slots. Callers recreate cached formats after a change.
+// built-in sizes: 90, 100, 112 or 125. Callers recreate cached formats after a change.
 void SetUiFontScale(int percent) noexcept;
 int UiFontScalePercent() noexcept;
 float UiFontScale() noexcept;
+// What the chrome grows by with a larger interface font (never shrinks below
+// 1): bar and tab rows, sidebar rows, their icon slots and glyph icons, so the
+// text does not swell inside fixed 100% boxes and icons stay in proportion.
+float UiChromeScale() noexcept;
 
 // Native EDIT controls hosted on Pulse surfaces (address bar and rename,
 // dialog fields, menu filters, Quick Look find) all use this font: the UI text

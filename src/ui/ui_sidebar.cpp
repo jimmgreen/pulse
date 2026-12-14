@@ -350,7 +350,7 @@ void MainRenderer::DrawThemedSidebarIcon(command_icons::Icon icon, const D2D1_RE
     // 液态玻璃：图标单色（不再一笔强调色），和画廊的线性图标一致。
     MakeBrush(dc, glass_style_.Workspace() && !IsHighContrast() ? ink : theme.accent, brThemedIconAccent_);
     command_icons::DrawTwoTone(dc, brThemedIcon_.get(), brThemedIconAccent_.get(), paneHeaderStroke_.get(), icon,
-                               command_icons::CenteredBounds(rc, 16.0f * scale_), 1.0f,
+                               command_icons::CenteredBounds(rc, 16.0f * typography::UiChromeScale() * scale_), 1.0f,
                                command_icons::kStroke * scale_);
 }
 

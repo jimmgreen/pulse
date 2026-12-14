@@ -165,6 +165,11 @@ struct ViewLayoutParams {
     const ListColumns* list_columns = nullptr;
 };
 
+// Icon side (DIP) of a Details or List row: 16, grown by the renderer with a
+// larger interface font so row icons keep their proportion to the name.
+void SetRowIconDip(float dip) noexcept;
+float RowIconDip() noexcept;
+
 struct ViewLayoutMetrics {
     float cell_width = 0.0f;
     float cell_height = 0.0f;

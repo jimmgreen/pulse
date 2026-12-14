@@ -53,7 +53,11 @@ float IconGridSlotHeight(ViewMode mode, float scale, float icon_dip) noexcept {
     default: return 48.0f * scale;
     }
 }
+float g_row_icon_dip = 16.0f;
 } // namespace
+
+void SetRowIconDip(float dip) noexcept { g_row_icon_dip = dip > 0.0f ? dip : 16.0f; }
+float RowIconDip() noexcept { return g_row_icon_dip; }
 
 float IconGridNameWidth(ViewMode mode, float scale, float icon_dip) noexcept {
     const float cell = std::max(IconGridSlotWidth(mode, scale, icon_dip) + 2.0f * kIconGridInsetDip * scale,
@@ -354,7 +358,7 @@ ViewLayout::ViewLayout(ViewMode mode, D2D1_RECT_F viewport, size_t item_count,
     case ViewMode::List: {
         metrics_.cell_width = kListColumnDefaultDip * scale_;
         metrics_.cell_height = kListRowDip * scale_;
-        metrics_.icon_size = 16.0f * scale_;
+        metrics_.icon_size = g_row_icon_dip * scale_;
         metrics_.column_major = true;
         metrics_.rows_per_column = ListRowsPerColumn(height, scale_);
         const size_t cols = (count_ + static_cast<size_t>(metrics_.rows_per_column) - 1) /
@@ -371,7 +375,7 @@ ViewLayout::ViewLayout(ViewMode mode, D2D1_RECT_F viewport, size_t item_count,
     case ViewMode::Details:
         metrics_.cell_width = width;
         metrics_.cell_height = (row_height_dip > 0.0f ? row_height_dip : 28.0f) * scale_;
-        metrics_.icon_size = 16.0f * scale_;
+        metrics_.icon_size = g_row_icon_dip * scale_;
         content_width_ = width;
         content_height_ = static_cast<float>(count_) * metrics_.cell_height;
         break;

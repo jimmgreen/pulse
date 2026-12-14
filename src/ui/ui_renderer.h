@@ -5,6 +5,7 @@
 #pragma once
 #include <span>
 #include "ui_view_model.h"
+#include "typography.h"
 #include "address_search_layout.h"
 #include "ui_compositor.h"
 #include "embedded_surface.h"
@@ -150,7 +151,7 @@ public:
     // Layout metrics (DIPs).
     void UpdateTabLayout(const WindowViewModel& vm, float width);
     float TitleBarHeight() const { return title_bar_height_; }
-    float TabRowDip() const { return floating_chrome_ ? 52.0f : kTabRowHeight; }
+    float TabRowDip() const { return std::round((floating_chrome_ ? 52.0f : kTabRowHeight) * typography::UiChromeScale()); }
     float TitleControlsHeight() const { return (!TitleAddress() && !embedded_ ? TabRowDip() : kTitleBarHeight) * scale_; }
     float ToolbarHeight() const { return toolbar_height_; }
     // Where the panes start: the sidebar plus the docked Pulse 助手 column.
@@ -245,7 +246,7 @@ public:
         if (embedded_) on = false;
         if (pane_header_folded_ == on) return;
         pane_header_folded_ = on;
-        pane_header_height_ = (on ? 0.0f : 40.0f) * scale_;
+        pane_header_height_ = (on ? 0.0f : PaneHeaderDip()) * scale_;
     }
     bool PaneHeaderFolded() const { return pane_header_folded_; }
     // 侧边栏 浮起 / 隐藏: no docked column; the full sidebar only as the peek overlay.
@@ -285,8 +286,9 @@ public:
     bool StatusBarShown() const { return embedded_ || ui_chrome_.status_bar; }
     float StatusHeightDip() const {
         if (embedded_) return embedded_bottom_dip_;
-        return ui_chrome_.status_bar ? (floating_chrome_ ? 40.0f : 28.0f) : 0.0f;
+        return ui_chrome_.status_bar ? std::round((floating_chrome_ ? 40.0f : 28.0f) * typography::UiChromeScale()) : 0.0f;
     }
+    float PaneHeaderDip() const { return std::round(40.0f * typography::UiChromeScale()); }
     // 收藏栏: one more row under the command row (never in embedded hosts).
     void SetFavoritesBar(bool on) {
         favorites_bar_ = on && !embedded_;
@@ -308,7 +310,9 @@ public:
         bar_dip_ = dip;
         SetScale(scale_);
     }
-    float BarHeightDip() const { return embedded_ ? 44.0f : bar_dip_ + (floating_chrome_ ? 8.0f : 0.0f); }
+    float BarHeightDip() const {
+        return embedded_ ? 44.0f : std::round(bar_dip_ * typography::UiChromeScale()) + (floating_chrome_ ? 8.0f : 0.0f);
+    }
     bool EmbeddedPickerLayout() const { return embedded_ && embedded_picker_layout_; }
     // 侧边栏通顶: a docked sidebar (and the assistant docked beside it) runs
     // from the title bar down; the address, command and favorites rows, and a
