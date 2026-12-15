@@ -20,6 +20,7 @@
 #include <lg/Switch.h>
 #include <lg/SplitButton.h>
 #include <lg/InfoBar.h>
+#include <lg/ActionButton.h>
 #include <lg/runtime/Theme.h>
 #include <algorithm>
 #include <cmath>
@@ -125,6 +126,76 @@ protected:
 // The library's InfoBar without text, action or close: the frosted panel, the
 // wash of the type colour on the left and the solid glass type bead. Pulse
 // draws its own title, message, actions and close on top (its hit tests).
+// The library's ActionButton. Pulse owns the work and the clicks: the wanted
+// state (idle / pending / success) is replayed into the button, the springs
+// snap (motion_scale 0); only the pending ring turns with Pulse's clock.
+class HostedAction final : public lg::ActionButton {
+public:
+    HostedAction() {
+        SizeClass(lg::GlassSize::Small);
+        OnAction([this](Settle settle) { settle_ = std::move(settle); });
+    }
+    void Render(lg::Painter& painter, lg::Theme& theme, lg::Rect rect, const fluent::ControlState& state,
+                int want, std::wstring_view label, int icon, const lg::Material& material) {
+        Material(material);
+        Icon(icon == 1 ? lg::Icon::KitSparkle : lg::Icon::None);
+        Enabled(true);
+        // 每个状态的文字都由 Pulse 给（已本地化），先放好再换状态，宽度按新文字量。
+        const std::wstring text(label);
+        const bool changed = text != text_now_;
+        text_now_ = text;
+        if (want == 1) PendingLabel(text);
+        else if (want == 2) SuccessLabel(text);
+        else if (changed) Text(text);
+        if (want == 0 && State() != lg::ActionState::Idle) Reset();
+        else if (want == 1 && State() == lg::ActionState::Success) Reset();
+        if (want >= 1 && State() == lg::ActionState::Idle) AutomationInvoke();
+        if (want == 2 && State() == lg::ActionState::Pending && settle_) {
+            auto settle = std::move(settle_);
+            settle_ = nullptr;
+            settle(true);
+        }
+        // 空闲时文字变了（例如数量）：库只在换状态时量文字宽度，来回一次让它量新文字。
+        if (changed && want == 0 && State() == lg::ActionState::Idle) {
+            AutomationInvoke();
+            Reset();
+            settle_ = nullptr;
+        }
+        Enabled(state.enabled);
+        lg::ActionButton::Measure({rect.w, rect.h}, theme);
+        lg::ActionButton::Arrange(rect);
+        hovered_ = state.enabled && state.hovered;
+        pressed_ = state.enabled && state.pressed;
+        pointer_ = {rect.w * 0.5f, rect.h * 0.5f};
+        lg::ActionButton::TickMotion(0.0f);
+        hover_x_.Snap(hovered_ ? 0.45f : 0.0f);
+        hover_y_.Snap(hovered_ ? 0.45f : 0.0f);
+        press_.Snap(pressed_ ? 0.75f : 0.0f);
+        if (State() == lg::ActionState::Pending) {
+            // 进行中的圈跟着 Pulse 的时钟转（Pulse 只在忙时重画，静止零开销）。
+            const ULONGLONG now = GetTickCount64();
+            const float dt = last_ms_ ? std::min(0.05f, static_cast<float>(now - last_ms_) / 1000.0f) : 0.0f;
+            last_ms_ = now;
+            const float keep = theme.motion_scale;
+            theme.motion_scale = 1.0f;
+            lg::ActionButton::TickMotion(dt);
+            theme.motion_scale = keep;
+            lg::ActionButton::TickMotion(0.0f);
+        } else {
+            last_ms_ = 0;
+        }
+        lg::ActionButton::Prepare(painter, theme);
+        lg::ActionButton::Draw(painter, theme);
+    }
+private:
+    Settle settle_;
+    std::wstring text_now_;
+    ULONGLONG last_ms_ = 0;
+protected:
+    void Prepare(lg::Painter&, const lg::Theme&) override {}
+    void Draw(lg::Painter&, const lg::Theme&) override {}
+};
+
 class HostedInfo final : public lg::InfoBar {
 public:
     HostedInfo() { Closable(false); Compact(true); }
@@ -234,6 +305,7 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
     Hosted<lg::Segmented>& segment = root.Add<Hosted<lg::Segmented>>();
     HostedSplit& split = root.Add<HostedSplit>();
     HostedInfo& info = root.Add<HostedInfo>();
+    HostedAction& action = root.Add<HostedAction>();
 
     explicit Impl(lg::StackPanel& owner) : root(owner) {
         check.SizeClass(lg::CheckboxSize::Small);
@@ -286,6 +358,16 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     const auto neutral = dark ? lg::Color::Hex(0x3c3c3e) : white;
     const auto accent = color.a > 0.0f ? color : lg::Color::Hex(0x237ff4);
     switch (kind) {
+    case GlassWidget::Action: {
+        auto lens = material;
+        lens.shadow *= 0.46f;
+        if (color.a > 0.0f) {
+            lens = lg::Material::Tinted(color);
+            lens.shadow *= 0.35f;
+        }
+        c.action.Render(painter, c.theme, rect, state, static_cast<int>(std::lround(position)), label, stops, lens);
+        return true;
+    }
     case GlassWidget::Lens: {
         // LiquidGlassUI Carousel::PaintLens 的同一组值。珠子底下本来就是画面，不取样页面背景
         // （那会把珠子染成页面的黑）：软影 → 霜（上亮下透）→ 底缘聚光 → 内凹高光 + 细亮边。

@@ -2420,6 +2420,19 @@ private:
         const D2D1_RECT_F btn = D2D1::RectF(l, pr.top + X(4), l + w, pr.bottom - X(8));
         const bool can = n > 0;
         const bool hov = Hov({H::CStart});
+        // LiquidGlassUI ActionButton：火花在分开的液滴里；生成中液滴融回转圈，文字换成「停止」（点它停止）。
+        {
+            const std::wstring act = S(busy ? StringId::BrStop : (c_ran_ ? StringId::BrCmRegenShort : StringId::BrCmStart));
+            const float aw = (std::min)(btn.right - btn.left, X(16) + Measure(act, Fmt::T135b) + X(56));
+            const D2D1_RECT_F ar = D2D1::RectF((btn.left + btn.right - aw) * 0.5f, btn.top,
+                                               (btn.left + btn.right + aw) * 0.5f, btn.bottom);
+            if (painter_.Glass().Active() &&
+                painter_.Glass().Widget(GlassWidget::Action, ar, StateFor({H::CStart}, busy || can),
+                                        busy ? D2D1_COLOR_F{} : pal_.accent, busy ? 1.0f : 0.0f, 1, act)) {
+                if (busy || can) Reg(ar, {H::CStart});
+                return;
+            }
+        }
         std::wstring label;
         const Icon* icon = nullptr;
         D2D1_COLOR_F fg{};
@@ -3219,16 +3232,22 @@ private:
         // Buttons, right to left.
         const bool can = CanApply();
         const std::wstring go = FmtS(StringId::BrRenameN, plan_.renames);
-        const float gw = X(16) + Measure(go, Fmt::T135b) + X(6) + Measure(L"Enter", Fmt::T11) + X(16);
+        // LiquidGlassUI ActionButton：文字 + 右端分开的一颗箭头液滴（左距 16、液滴区 52）。
+        const bool act_kit = painter_.Glass().Active();
+        const float gw = act_kit ? X(16) + Measure(go, Fmt::T135b) + X(56)
+                                 : X(16) + Measure(go, Fmt::T135b) + X(6) + Measure(L"Enter", Fmt::T11) + X(16);
         const D2D1_RECT_F apply = R(W_ - X(16) - gw, cy - X(17), gw, X(34));
         const auto apply_fill = can ? (Hov({H::Apply}) ? pal_.accent_h : pal_.accent) : pal_.hover;
-        const bool tinted = painter_.Glass().Widget(can ? GlassWidget::Accent : GlassWidget::Button,
-            apply, StateFor({H::Apply}, can), apply_fill);
-        if (!tinted) Fill(apply, X(8), apply_fill);
-        const D2D1_COLOR_F gc = can ? (tinted ? AutoAccentText(apply_fill) : pal_.on_accent) : pal_.text3;
-        const float gx = apply.left + X(16);
-        const float gtw = Text(go, Fmt::T135b, D2D1::RectF(gx, apply.top, apply.right, apply.bottom), gc);
-        Text(L"Enter", Fmt::T11, D2D1::RectF(gx + gtw + X(6), apply.top + X(1), apply.right, apply.bottom), Alpha(gc, 0.75f));
+        if (!(act_kit && painter_.Glass().Widget(GlassWidget::Action, apply, StateFor({H::Apply}, can),
+                                                 can ? pal_.accent : D2D1_COLOR_F{}, 0.0f, 0, go))) {
+            const bool tinted = painter_.Glass().Widget(can ? GlassWidget::Accent : GlassWidget::Button,
+                apply, StateFor({H::Apply}, can), apply_fill);
+            if (!tinted) Fill(apply, X(8), apply_fill);
+            const D2D1_COLOR_F gc = can ? (tinted ? AutoAccentText(apply_fill) : pal_.on_accent) : pal_.text3;
+            const float gx = apply.left + X(16);
+            const float gtw = Text(go, Fmt::T135b, D2D1::RectF(gx, apply.top, apply.right, apply.bottom), gc);
+            Text(L"Enter", Fmt::T11, D2D1::RectF(gx + gtw + X(6), apply.top + X(1), apply.right, apply.bottom), Alpha(gc, 0.75f));
+        }
         Reg(apply, {H::Apply});
         const std::wstring cancel = S(StringId::Cancel);
         const float cw = Measure(cancel, Fmt::T135) + X(32);

@@ -23,7 +23,11 @@ enum class GlassWidget {
     Key,
     // LiquidGlassUI Carousel 的透镜珠：浮在图片 / 视频上的玻璃（沉浸式预览的标题栏）。
     // 不取样页面背景；color.a > 0 时是强调色珠。
-    Lens
+    Lens,
+    // LiquidGlassUI ActionButton（Small，32 DIP）：label 是文字，右端分开一颗玻璃液滴（stops：0 箭头，
+    // 1 火花）。position：0 空闲（液滴分开）、1 进行中（液滴融回，转圈）、2 成功（勾）。
+    // color.a > 0 时是强调色玻璃。宽度由调用方给：左距 16 + 文字 + 52。
+    Action
 };
 
 enum class GlassPart {
